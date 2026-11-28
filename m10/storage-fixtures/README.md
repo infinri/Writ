@@ -11,3 +11,41 @@ python3 -B -m unittest discover -s m10/storage-fixtures -v
 ```
 
 Both lost-commit branches have the same caller outcome. Tests may inspect the fixture state to assert which branch was simulated. A dispatch intent blocks reuse in the committed branch, and recording completion requires the fixture observer's exact matching record. The model has no worker, real authorization, effect API, database connection, or automatic recovery loop. Its ordered requests model the two serializations of competing reservations. Production acceptance still requires a PostgreSQL isolation and fencing design and live failure, load, migration and tenant-isolation campaigns with independent effect observations.
+
+## Scoped quota and worker recovery
+
+The separate `writ-tenant-quota-fixture/1` contract models a per-tenant
+in-flight capacity shared across projects. A reservation checks idempotency,
+grant use and quota together, and commits them as one state transition.
+Losing a response leaves capacity charged only when that reservation was
+durable. A reservation already present under the exact key can resume
+without another unit. A confirmed effect releases capacity but cannot
+replenish the grant or reuse the key for another attempt.
+
+Each dispatch binds a unique fixture permit. A new epoch fences prior
+workers. Recovery records unresolved intent without releasing quota or
+enabling redispatch. Terminal confirmation requires matching synthetic
+observer evidence. Owner epochs, grants and observer evidence are test
+doubles. The model shares the broker's intended transaction boundaries and
+does not execute the broker or its adapters.
+
+Run the reproducible serial workload from the workspace root.
+
+```sh
+python3 -B m10/storage-fixtures/benchmark_quota.py --tenants 64
+```
+
+It measures in-memory fixture execution and reports outcomes, population,
+quota profile, Python version and elapsed time. The workload allocates,
+fences, resolves and refills capacity using synthetic evidence. Database
+performance and effect safety require the reviewed design and live evidence
+described in [the PostgreSQL contract draft](POSTGRESQL-CONTRACT.md).
+
+The `writ-postgresql-migration-fixture/1` inventory model checks explicit
+runtime/schema compatibility, same-store expansion versus staged
+cross-dialect conversion, exact scope, and a canonical digest and record
+count for each named synthetic authoritative stream. These projections
+require reviewed real export and schema mappings before use with a live
+store. Rollback planning verifies the retained source and the target
+boundary and routes any changes admitted by a new writer to reviewed
+recovery.

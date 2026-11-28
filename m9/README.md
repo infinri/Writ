@@ -31,3 +31,26 @@ updates preserve durable stores and may plan to return to the compatible
 previous runtime. A mismatched checkpoint requires reconciliation before a
 recovery plan can be produced. The fixture leaves activation, store migration,
 and interruption drills to the operator and the supported environment.
+
+## Configuration and management views
+
+`operations_fixture.py` accepts a closed UTF-8 JSON configuration using
+`writ-m9-local-config-fixture/1`. Managed store and backup directories are
+distinct relative directory names. The parser refuses inconsistent names,
+nested store/backup directories, duplicate fields and invalid retention.
+It describes directory intent for a synthetic local fixture. The live
+installer must still verify the managed root, ownership and filesystem
+resolution.
+
+`writ-m9-operations-view-fixture/1` provides the same status values and ordered
+audit projection to CLI JSON and structured API consumers. Each view emits
+only enumerated statuses and audit operation codes with sequence numbers.
+The caller supplies the scoped audit projection. It remains distinct from
+durable audit records. Conflicting recovery observations produce a
+reconciliation-required state. [UI technology ADR draft](UI-TECHNOLOGY-ADR.md)
+
+The restore workflow binds preview and stage verification to an exact managed
+destination, backup and schema. Staging re-verifies read-back bytes. A
+synthetic report must match the plan and affirm store consistency and audit
+continuity to reach operator review. Recovery checks the presence and
+binding of staged inventory and preserves the staged backup on retry.

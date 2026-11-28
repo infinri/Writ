@@ -17,6 +17,8 @@ class Outcome(Enum):
     IDENTITY_CONFLICT = auto()
     STATE_CONFLICT = auto()
     COMMIT_UNKNOWN = auto()
+    UNKNOWN_RECONCILE = auto()
+    QUOTA_EXHAUSTED = auto()
 
 
 class Commit(Enum):
@@ -28,6 +30,7 @@ class Commit(Enum):
 class Phase(Enum):
     RESERVED = auto()
     DISPATCH_INTENT = auto()
+    UNKNOWN_RECONCILE = auto()
     CONFIRMED = auto()
 
 
@@ -43,6 +46,7 @@ class Attempt:
     key: str
     digest: str
     phase: Phase = Phase.RESERVED
+    permit: int | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,7 @@ class State:
     epoch: int
     grant_scope: Scope
     attempt: Attempt | None = None
+    next_permit: int = 1
 
     def next_epoch(self):
         """Advance the model's externally assigned ownership epoch."""
@@ -79,7 +84,8 @@ def dispatch_intent(state, epoch, reserved, commit=Commit.CONFIRMED):
         return state, Outcome.FENCED
     if reserved is None or reserved != state.attempt or reserved.phase != Phase.RESERVED:
         return state, Outcome.STATE_CONFLICT
-    confirmed = replace(state, attempt=replace(reserved, phase=Phase.DISPATCH_INTENT))
+    dispatched = replace(reserved, phase=Phase.DISPATCH_INTENT, permit=state.next_permit)
+    confirmed = replace(state, attempt=dispatched, next_permit=state.next_permit + 1)
     if commit == Commit.LOST_BEFORE_COMMIT:
         return state, Outcome.COMMIT_UNKNOWN
     if commit == Commit.LOST_AFTER_COMMIT:
@@ -96,3 +102,31 @@ def observe_completion(state, epoch, observed):
     if observed is None or observed != state.attempt or observed.phase != Phase.DISPATCH_INTENT:
         return state, Outcome.STATE_CONFLICT
     return replace(state, attempt=replace(observed, phase=Phase.CONFIRMED)), Outcome.CONFIRMED
+
+
+@dataclass(frozen=True)
+class EffectObservation:
+    """A scoped receipt correlation from the fixture's independent effect observer."""
+
+    scope: Scope
+    key: str
+    digest: str
+    permit: int
+
+
+def reconcile(state, epoch, observation=None):
+    """Keep unresolved effects charged and record only exact observer evidence."""
+    if epoch != state.epoch:
+        return state, Outcome.FENCED
+    attempt = state.attempt
+    if attempt is None or attempt.phase not in (Phase.DISPATCH_INTENT, Phase.UNKNOWN_RECONCILE):
+        return state, Outcome.STATE_CONFLICT
+    if observation is None:
+        if attempt.phase is Phase.UNKNOWN_RECONCILE:
+            return state, Outcome.UNKNOWN_RECONCILE
+        return replace(state, attempt=replace(attempt, phase=Phase.UNKNOWN_RECONCILE)), Outcome.UNKNOWN_RECONCILE
+    expected = EffectObservation(attempt.scope, attempt.key, attempt.digest, attempt.permit)
+    if (type(observation) is not EffectObservation or type(observation.permit) is not int
+            or observation != expected):
+        return state, Outcome.STATE_CONFLICT
+    return replace(state, attempt=replace(attempt, phase=Phase.CONFIRMED)), Outcome.CONFIRMED

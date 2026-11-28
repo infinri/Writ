@@ -1,0 +1,107 @@
+"""Offline compatibility model for synthetic enterprise ledger migration inventories."""
+
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+import re
+
+CONTRACT = "writ-postgresql-migration-fixture/1"
+AUTHORITATIVE_STREAMS = (
+    "approvals", "audit", "grants", "ownership", "permits", "quota", "receipts", "trusted-time",
+)
+
+
+def is_digest(value):
+    return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+@dataclass(frozen=True)
+class Schema:
+    dialect: str
+    revision: int
+    fingerprint: str
+
+    def __post_init__(self):
+        if (type(self.dialect) is not str or self.dialect not in ("sqlite", "postgresql")
+                or type(self.revision) is not int
+                or self.revision < 1 or not is_digest(self.fingerprint)):
+            raise ValueError("invalid fixture schema identity")
+
+
+@dataclass(frozen=True)
+class Stream:
+    name: str
+    records: int
+    digest: str
+
+    def __post_init__(self):
+        if (type(self.name) is not str or self.name not in AUTHORITATIVE_STREAMS
+                or type(self.records) is not int or self.records < 0 or not is_digest(self.digest)):
+            raise ValueError("invalid authoritative stream projection")
+
+
+@dataclass(frozen=True)
+class Inventory:
+    scope: tuple[str, str]
+    schema: Schema
+    streams: tuple[Stream, ...]
+
+    def __post_init__(self):
+        if (type(self.scope) is not tuple or len(self.scope) != 2
+                or any(type(value) is not str or not value for value in self.scope)
+                or type(self.schema) is not Schema or type(self.streams) is not tuple
+                or any(type(stream) is not Stream for stream in self.streams)
+                or tuple(stream.name for stream in self.streams) != AUTHORITATIVE_STREAMS):
+            raise ValueError("migration inventory requires exact scope and authoritative streams")
+
+    @property
+    def digest(self):
+        record = {"contract": CONTRACT, **asdict(self)}
+        raw = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return hashlib.sha256(raw).hexdigest()
+
+
+@dataclass(frozen=True)
+class MigrationPlan:
+    source_digest: str
+    staged_digest: str
+    target_schema: Schema
+    steps: tuple[str, ...]
+
+
+def plan_migration(source, staged, *, expected_source_digest, expected_target_schema,
+                   supported_sources, target_runtime_schemas, previous_runtime_schemas):
+    """Bind a staged conversion or same-store expansion to exact supported schemas."""
+    if (type(source) is not Inventory or type(staged) is not Inventory
+            or not is_digest(expected_source_digest) or source.digest != expected_source_digest):
+        raise ValueError("migration source inventory differs from expected digest")
+    before, after = source.schema, staged.schema
+    if (type(expected_target_schema) is not Schema or after != expected_target_schema
+            or before not in supported_sources or after.dialect != "postgresql"
+            or before not in previous_runtime_schemas or after not in target_runtime_schemas):
+        raise ValueError("migration schemas or runtimes are incompatible")
+    if source.scope != staged.scope or source.streams != staged.streams:
+        raise ValueError("staged inventory differs from authoritative source projection")
+    if before.dialect == after.dialect:
+        if after.revision <= before.revision or after not in previous_runtime_schemas:
+            raise ValueError("same-store migration requires dual-compatible schema expansion")
+        preparation = "verify-compatible-schema-expansion"
+    else:
+        preparation = "verify-staged-cross-dialect-conversion"
+    return MigrationPlan(source.digest, staged.digest, after, (
+        preparation, "reconcile-authoritative-streams", "request-operator-review",
+    ))
+
+
+def plan_rollback(plan, retained, staged, *, target_writer_admitted):
+    """Keep automatic fixture rollback before new writer admission only."""
+    if (type(plan) is not MigrationPlan or type(retained) is not Inventory or type(staged) is not Inventory
+            or type(target_writer_admitted) is not bool
+            or retained.digest != plan.source_digest or staged.scope != retained.scope
+            or staged.schema != plan.target_schema):
+        raise ValueError("rollback inventories differ from migration plan")
+    if target_writer_admitted:
+        return ("request-reviewed-write-recovery",)
+    if staged.digest != plan.staged_digest:
+        raise ValueError("rollback inventories differ from migration plan")
+    return ("preserve-staged-target", "verify-retained-source", "request-rollback-review")
