@@ -265,7 +265,9 @@ carry-over task criteria continue to apply.
 | M11 | Optional orchestration and plugins | Deferred pending documented workload and separate owner approval | Record workload and proposed test scope before seeking approval |
 | M12 | Synthetic migration fixtures | Identify applicable contracts | Deterministic lineage and migration, idempotence, interruption and rollback with no effect dispatch |
 
-Initial isolated implementations under D-051 are available for conventional review.
+The [D-051 development handoff](D051-DEVELOPMENT-HANDOFF.md) records the current
+fixture verification, integration dependencies, and gaps. The initial
+isolated implementations below remain available for conventional review.
 
 - M6 validates a typed policy manifest against explicit evaluator, enforcement point and fixture registrations. The fixture tests deterministic compilation and conflict handling. [Registry fixture](../../m6/rule-registry/README.md)
 - M7 resolves scoped evidence by exact digest and provides budgeted deterministic advisory retrieval. M8 uses the same canonical digest and scope identifiers for in-memory provenance, consent and bounded graph traversal. Golden-query parity and authenticated integration remain pending. [Catalog](../../m7/evidence-catalog/README.md) · [Recall](../../m8/README.md)
