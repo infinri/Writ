@@ -22,3 +22,28 @@ An inventory pass establishes fixture byte integrity and completeness of the
 listed categories. Artifact meaning, actual rollback rehearsal, signed owner
 sign-off, independent findings, and production eligibility require the
 existing release gates. The fixture has no signing or deployment API.
+
+## Reconciliation and rollback fixture
+
+`reconcile_export` validates the export again before comparing it with a
+disposable V2 record projection. The report contains proposed additions, exact
+replays, both sides of each lineage conflict, and V2-only rows. Lineage binds the
+legacy identity to scope, source commit, export digest and transformed
+disposition for both nodes and relationships. A conflict suppresses the inverse for the batch. For a
+conflict-free batch, the inverse lists only new rows with their full expected
+lineage in reverse order. A future rollback executor must compare that lineage
+against current state before removing a row. Relationships are added after
+their endpoints and listed before them in the inverse. Receipt-backed durable
+rollback still requires implementation.
+
+## Cargo input BOM fixture
+
+`cargo_input_bom` produces canonical unsigned JSON for an independently pinned
+Cargo lockfile digest, candidate source and build digest, build profile,
+toolchain version, and target. It checks registry checksums and includes
+source-identified package versions in deterministic order.
+`verify_cargo_input_bom` compares an independently pinned BOM digest and
+reproduces the expected bytes. Cargo.lock describes the entire dependency
+resolution. A target-specific shipped SBOM also needs the actual feature
+graph, native and installation dependencies, license disposition and signed
+release provenance.
