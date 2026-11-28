@@ -1,0 +1,10 @@
+[Unit]
+Description=Execute owner-admitted Writ M5a-12 attempt %i
+
+[Service]
+Type=oneshot
+UMask=0077
+KillMode=control-group
+TimeoutStartSec=3100
+TimeoutStopSec=30
+ExecStart=/usr/bin/python3 -EBs /opt/writ-ci-host/host-supervised/controller.py execute %i

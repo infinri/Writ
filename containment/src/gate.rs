@@ -64,7 +64,7 @@ impl Gate {
     /// **Test-only fault** (feature `test-faults`): close the writer without a kill, as a
     /// faulty error path would. Used only by the P-JOB-IDENTITY gate-EOF negative control.
     #[cfg(feature = "test-faults")]
-    pub fn close_unverified_for_fault(mut self) {
+    pub fn close_unverified_for_fault(&mut self) {
         drop(self.writer.take());
     }
 }

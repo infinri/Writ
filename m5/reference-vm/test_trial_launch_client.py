@@ -1,5 +1,6 @@
 import array
 import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -28,11 +29,14 @@ HELLO = {
 
 
 REQUEST = {"job_id": "fixture", "limits": {"output_max_bytes": 1024}}
+REQUEST_DIGEST = "sha256:" + hashlib.sha256(
+    json.dumps(REQUEST, sort_keys=True, separators=(",", ":")).encode()
+).hexdigest()
 STARTED = {"contract": "writ-launch-started/1", "job_id": "fixture"}
 REFUSED = {"contract": "writ-launch-refused/1", "job_id": "", "code": "LAUNCH_UNAVAILABLE"}
 RESULT = {
     "contract": "writ-launch-result/1", "job_id": "fixture", "reason": "exited",
-    "exit_status": 0, "signal": None, "request_digest": "sha256:" + "a" * 64,
+    "exit_status": 0, "signal": None, "request_digest": REQUEST_DIGEST,
     "kill": {"used": True, "populated_zero": True}, "cpu_usage_usec": 0,
     "memory_events": {"max": 0, "oom": 0, "oom_kill": 0}, "pids_events": {"max": 0},
     "output_bytes": {"stdout": 0, "stderr": 0},
@@ -283,6 +287,31 @@ class TrialLaunchClientTest(unittest.TestCase):
                 self.assertEqual(stdout, b"")
                 self.assertIn("outcome=malformed_response",
                               (self.evidence / "launch-ident.txt").read_text().splitlines())
+
+    def test_finished_result_must_bind_to_the_exact_request(self):
+        for matches, status in [(True, 0), (False, 3)]:
+            with self.subTest(matches=matches), socket.socket(socket.AF_UNIX) as server:
+                self.socket = self.root / f"binding-{matches}.sock"
+                server.bind(str(self.socket))
+                server.listen()
+                server.settimeout(5)
+                with subprocess.Popen(self.launch_command(), stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE) as process:
+                    conn, _ = server.accept()
+                    with conn, conn.makefile("rb") as request:
+                        conn.settimeout(5)
+                        conn.sendall(control_frame(HELLO))
+                        length, _ = struct.unpack(">IB", request.read(5))
+                        self.assertEqual(json.loads(request.read(length)), REQUEST)
+                        digest = REQUEST_DIGEST if matches else "sha256:" + "a" * 64
+                        conn.sendall(control_frame(STARTED)
+                                     + control_frame(dict(RESULT, request_digest=digest)))
+                    process.communicate(timeout=5)
+                self.assertEqual(process.returncode, status)
+                diagnostic = (self.evidence / "launch-ident.txt").read_text().splitlines()
+                self.assertIn("outcome=finished" if matches else "outcome=malformed_response",
+                              diagnostic)
+                self.assertIn("hello_launcher_digest=" + HELLO["launcher_digest"], diagnostic)
 
     def test_launcher_refusal_is_preserved_as_a_successful_client_outcome(self):
         self.client.chmod(0o644)

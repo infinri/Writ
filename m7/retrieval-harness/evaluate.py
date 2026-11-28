@@ -1,0 +1,265 @@
+"""Prepare the V1 golden query workload and score independent offline run records."""
+
+import argparse
+from collections import defaultdict
+from hashlib import sha256
+import json
+from math import ceil, log2
+from pathlib import Path
+from statistics import mean
+import subprocess
+
+BASELINE = "ebdafe5450b201339f81e717ed104e6bcfd3fe3e"
+GOLDEN_DIGEST = "sha256:a9b387f2e47a4de13f6d2122c3b5fddfeeeb3f06506bb634cbbd10b9a67f2ee0"
+INPUT_CONTRACT = "writ-retrieval-benchmark-input/1"
+RUN_CONTRACT = "writ-retrieval-benchmark-run/1"
+PROJECTION = "v1-corpus-text-projection/1"
+TEXT_FIELDS = (
+    "name", "title", "statement", "trigger", "description", "summary",
+    "body", "rationale", "trigger_keywords", "tags",
+)
+
+
+def digest(raw):
+    return "sha256:" + sha256(raw).hexdigest()
+
+
+def unique(pairs):
+    output = {}
+    for key, value in pairs:
+        if key in output:
+            raise ValueError(f"duplicate key {key}")
+        output[key] = value
+    return output
+
+
+def read_json(raw):
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def git_read(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args])
+
+
+def read_golden(raw):
+    if digest(raw) != GOLDEN_DIGEST:
+        raise ValueError("golden workload does not match the pinned M0 export")
+    data = read_json(raw)
+    if data["baseline_commit"] != BASELINE:
+        raise ValueError("unexpected V1 source pin")
+    return data
+
+
+def project_for(case):
+    if case["expect"] == "document":
+        return "docs"
+    if case["set"].startswith("methodology/"):
+        return "methodology"
+    return "rules"
+
+
+def queries_for(golden):
+    return [
+        {"case_id": case["case_id"], "query": case["query"], "project": project_for(case)}
+        for case in golden["cases"]
+    ]
+
+
+def prepare(repo, golden):
+    # Ordinary M0 parsing dependency. No graph service or V1 loader is used.
+    from writ_m0.audit.cypher import parse_corpus
+
+    for source in golden["lineage"]:
+        blob = git_read(repo, "show", f"{BASELINE}:{source['path']}")
+        if digest(blob) != "sha256:" + source["sha256"]:
+            raise ValueError(f"V1 lineage mismatch for {source['path']}")
+    corpus = []
+    cypher = git_read(repo, "show", f"{BASELINE}:writ-corpus.cypher")
+    for node in parse_corpus(cypher.decode("utf-8")).nodes:
+        fields = [node.dump_id]
+        for name in TEXT_FIELDS:
+            value = node.props.get(name)
+            if isinstance(value, str):
+                fields.append(value)
+            elif isinstance(value, list):
+                fields.extend(item for item in value if isinstance(item, str))
+        entry = {"id": node.dump_id, "project": "methodology", "text": "\n".join(fields)}
+        corpus.append(entry)
+        if node.label == "Rule":
+            corpus.append({**entry, "project": "rules"})
+    paths = git_read(repo, "ls-tree", "-r", "--name-only", "-z", BASELINE, "--", "docs")
+    for path in paths.decode("utf-8").split("\0"):
+        if path.endswith(".md"):
+            text = git_read(repo, "show", f"{BASELINE}:{path}").decode("utf-8")
+            corpus.append({"id": path, "project": "docs", "text": f"{path}\n{text}"})
+    corpus.sort(key=lambda entry: (entry["project"], entry["id"]))
+    return {
+        "contract": INPUT_CONTRACT,
+        "baseline_commit": BASELINE,
+        "golden_digest": GOLDEN_DIGEST,
+        "projection": PROJECTION,
+        "tenant": "frozen-v1",
+        "max_matches": 10,
+        "context_bytes": 64 * 1024,
+        "corpus": corpus,
+        "queries": queries_for(golden),
+    }
+
+
+def validate_input(workload, golden):
+    if (workload["contract"] != INPUT_CONTRACT or workload["golden_digest"] != GOLDEN_DIGEST
+            or workload["baseline_commit"] != BASELINE or workload["projection"] != PROJECTION
+            or workload["queries"] != queries_for(golden)):
+        raise ValueError("workload does not match the frozen query set")
+    for key in ("max_matches", "context_bytes"):
+        if type(workload[key]) is not int or workload[key] <= 0:
+            raise ValueError(f"invalid benchmark budget {key}")
+    corpus = {}
+    for entry in workload["corpus"]:
+        key = entry["project"], entry["id"]
+        if key in corpus:
+            raise ValueError(f"duplicate corpus entry {key}")
+        corpus[key] = len(entry["text"].encode("utf-8"))
+    for case in golden["cases"]:
+        for expected in case["expected_ids"]:
+            key = project_for(case), expected
+            if key not in corpus:
+                raise ValueError(f"missing golden target from its projected corpus {key}")
+    return corpus
+
+
+def validate_run(record, input_digest, workload, corpus):
+    if record["contract"] != RUN_CONTRACT or record["input_digest"] != input_digest:
+        raise ValueError("run contract or exact workload digest mismatch")
+    if not isinstance(record["engine"], str) or not record["engine"].strip():
+        raise ValueError("missing engine provenance")
+    queries = {case["case_id"]: case for case in workload["queries"]}
+    results = {}
+    for result in record["results"]:
+        case_id = result["case_id"]
+        if case_id in results or case_id not in queries:
+            raise ValueError(f"duplicate or unknown run case {case_id}")
+        project = queries[case_id]["project"]
+        ids = result["ids"]
+        if (type(ids) is not list or any(type(item) is not str for item in ids)
+                or len(ids) != len(set(ids)) or len(ids) > workload["max_matches"]):
+            raise ValueError(f"invalid result list for {case_id}")
+        if result["status"] not in ("completed", "query_limit") or (result["status"] == "query_limit" and ids):
+            raise ValueError(f"invalid run status for {case_id}")
+        if any((project, item) not in corpus for item in ids):
+            raise ValueError(f"unknown or incorrectly scoped result for {case_id}")
+        if sum(corpus[project, item] for item in ids) > workload["context_bytes"]:
+            raise ValueError(f"result exceeds byte budget for {case_id}")
+        results[case_id] = result
+    if results.keys() != queries.keys():
+        raise ValueError("run is missing golden queries")
+    measurements = [record.get("setup_ns"), record.get("peak_rss_kib")]
+    measurements.extend(result.get("latency_ns") for result in results.values())
+    if any(value is not None and (type(value) is not int or value < 0) for value in measurements):
+        raise ValueError("invalid performance measurements")
+    return results
+
+
+def quality(case, result):
+    ids = result["ids"]
+    if case["expect"] == "abstain":
+        return {"abstained": int(result["status"] == "completed" and not ids)}
+    relevant = set(case["expected_ids"])
+    hits = [position for position, item in enumerate(ids, start=1) if item in relevant]
+    ideal = sum(1 / log2(position + 1) for position in range(1, min(10, len(relevant)) + 1))
+    return {
+        "hit@5": int(bool(hits) and hits[0] <= 5),
+        "rr@5": 1 / hits[0] if hits and hits[0] <= 5 else 0,
+        "recall@10": sum(position <= 10 for position in hits) / len(relevant),
+        "ndcg@10": sum(1 / log2(position + 1) for position in hits if position <= 10) / ideal,
+    }
+
+
+def summary(per_case):
+    groups = defaultdict(lambda: defaultdict(list))
+    for case, scores in per_case:
+        for metric, score in scores.items():
+            groups[case["set"]][metric].append(score)
+    return {
+        group: {metric: {"n": len(values), "mean": mean(values)} for metric, values in metrics.items()}
+        for group, metrics in groups.items()
+    }
+
+
+def performance(record, results):
+    latencies = [item.get("latency_ns") for item in results.values()]
+    return {
+        "setup_ns": record.get("setup_ns"),
+        "peak_rss_kib": record.get("peak_rss_kib"),
+        "p95_ns": sorted(latencies)[ceil(len(latencies) * 0.95) - 1]
+        if latencies and all(value is not None for value in latencies) else None,
+    }
+
+
+def run_summary(record, results, scores):
+    return {
+        "engine": record["engine"],
+        "quality": summary(scores),
+        "performance": performance(record, results),
+        "query_limit_cases": sorted(case_id for case_id, result in results.items()
+                                    if result["status"] == "query_limit"),
+    }
+
+
+def score(workload_raw, golden, candidate, reference=None):
+    workload = read_json(workload_raw)
+    corpus = validate_input(workload, golden)
+    input_digest = digest(workload_raw)
+    candidate_results = validate_run(candidate, input_digest, workload, corpus)
+    cases = golden["cases"]
+    candidate_scores = [
+        (case, quality(case, candidate_results[case["case_id"]])) for case in cases
+    ]
+    report = {
+        "input_digest": input_digest,
+        "projection": PROJECTION,
+        "corpus_entries": len(corpus),
+        "cases": len(cases),
+        "candidate": run_summary(candidate, candidate_results, candidate_scores),
+        "reference": None,
+        "paired_candidate_minus_reference": None,
+    }
+    if reference is not None:
+        reference_results = validate_run(reference, input_digest, workload, corpus)
+        reference_scores = [
+            (case, quality(case, reference_results[case["case_id"]])) for case in cases
+        ]
+        report["reference"] = run_summary(reference, reference_results, reference_scores)
+        report["paired_candidate_minus_reference"] = summary(
+            (case, {metric: value - previous[metric] for metric, value in current.items()})
+            for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
+        )
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--golden", required=True, type=Path)
+    sub = parser.add_subparsers(dest="operation", required=True)
+    prepare_parser = sub.add_parser("prepare")
+    prepare_parser.add_argument("--repo", required=True, type=Path)
+    score_parser = sub.add_parser("score")
+    score_parser.add_argument("--input", required=True, type=Path)
+    score_parser.add_argument("--candidate", required=True, type=Path)
+    score_parser.add_argument("--reference", type=Path)
+    args = parser.parse_args()
+    try:
+        golden = read_golden(args.golden.read_bytes())
+        if args.operation == "prepare":
+            result = prepare(args.repo, golden)
+            validate_input(result, golden)
+        else:
+            reference = read_json(args.reference.read_bytes()) if args.reference else None
+            result = score(args.input.read_bytes(), golden, read_json(args.candidate.read_bytes()), reference)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main()

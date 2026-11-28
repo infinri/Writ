@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry Writ M5a-12 recovery
+
+[Timer]
+OnBootSec=15
+OnUnitInactiveSec=15
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

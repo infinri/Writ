@@ -4,12 +4,14 @@
 
 mod claude;
 mod cli;
+mod outcome;
 
 use writ_kernel::json::{self, Map, Value};
 use writ_rpc::frame::MAX_CONTROL_BYTES;
 
 pub use claude::{claude_observation, claude_protected_write};
 pub use cli::{cli_observation, cli_protected_write};
+pub use outcome::{AdapterRefusal, BrokerStatus, HostOutcome, Mode};
 
 const MAX_TARGET_BYTES: usize = 4096;
 const MAX_TARGET_DEPTH: usize = 64;

@@ -1,0 +1,96 @@
+"""Offline restore staging and recovery over verified backup fixture inputs."""
+
+from dataclasses import asdict, dataclass, replace
+from enum import Enum
+
+from backup_fixture import BackupIdentity, RestorePlan, plan_restore, sha256
+from install_fixture import canonical
+
+CONTRACT = "writ-m9-restore-workflow-fixture/1"
+
+
+class RestorePhase(Enum):
+    PREVIEW = "preview"
+    STAGED = "staged"
+    REVIEW_READY = "review-ready"
+
+
+@dataclass(frozen=True)
+class Destination:
+    scope: tuple[str, str]
+    restore_target: str
+    schema_epoch: int
+
+
+@dataclass(frozen=True)
+class RestoreProgress:
+    backup: RestorePlan
+    destination: Destination
+    phase: RestorePhase = RestorePhase.PREVIEW
+
+    @property
+    def binding(self):
+        return sha256(canonical({
+            "contract": CONTRACT,
+            "backup": asdict(self.backup),
+            "destination": asdict(self.destination),
+        }))
+
+
+@dataclass(frozen=True)
+class VerificationReport:
+    binding: str
+    store_consistent: bool
+    audit_continuous: bool
+
+
+def preview_restore(raw, files, *, expected_identity, expected_manifest_sha256, destination):
+    """Verify backup bytes and exact destination compatibility before preview."""
+    if (type(destination) is not Destination or type(expected_identity) is not BackupIdentity
+            or destination.scope != (expected_identity.tenant, expected_identity.project)
+            or type(destination.restore_target) is not str
+            or not 1 <= len(destination.restore_target) <= 96):
+        raise ValueError("restore destination differs from expected scope or identity")
+    backup = plan_restore(
+        raw, files, expected_identity=expected_identity,
+        expected_manifest_sha256=expected_manifest_sha256,
+        target_schema_epoch=destination.schema_epoch,
+    )
+    return RestoreProgress(backup, destination)
+
+
+def stage_restore(progress, binding, raw, staged_files):
+    """Verify read-back staging bytes before moving to consistency checks."""
+    if binding != progress.binding or progress.phase is not RestorePhase.PREVIEW:
+        raise ValueError("restore staging differs from active preview")
+    plan_restore(
+        raw, staged_files, expected_identity=progress.backup.identity,
+        expected_manifest_sha256=progress.backup.manifest_sha256,
+        target_schema_epoch=progress.destination.schema_epoch,
+    )
+    return replace(progress, phase=RestorePhase.STAGED)
+
+
+def review_restore(progress, report):
+    """Require exact-bound synthetic verification before operator review."""
+    if (progress.phase is not RestorePhase.STAGED or type(report) is not VerificationReport
+            or progress.binding != report.binding):
+        raise ValueError("restore verification differs from staged plan")
+    if report.store_consistent is not True or report.audit_continuous is not True:
+        raise ValueError("restore requires store consistency and audit continuity")
+    return replace(progress, phase=RestorePhase.REVIEW_READY)
+
+
+def restore_recovery(progress, *, observed_binding, staged_present):
+    """Describe recovery actions for independently observed synthetic inventory."""
+    if type(staged_present) is not bool:
+        raise ValueError("expected observed staging presence")
+    expected_binding = progress.binding if staged_present else None
+    if (observed_binding != expected_binding
+            or staged_present != (progress.phase is not RestorePhase.PREVIEW)):
+        return ("reconcile-staging-inventory",)
+    if not staged_present:
+        return ("restart-preview",)
+    if progress.phase is RestorePhase.REVIEW_READY:
+        return ("preserve-staged-backup", "request-operator-review")
+    return ("preserve-staged-backup", "verify-store-consistency", "verify-audit-continuity")

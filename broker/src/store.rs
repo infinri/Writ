@@ -14,8 +14,9 @@ use crate::execute::{
     DispatchIntent, Dispatched, FailureRecord, Observation, PendingReceipt, Reconciled, Resolution,
 };
 use crate::grants::{GrantInsert, NewGrant, ReserveOutcome, ReserveRequest};
-use crate::policy::ExclusiveHold;
+use crate::policy::{ExclusiveHold, SharedPolicy};
 use crate::refusal::Refusal;
+use crate::workflow::WorkflowKey;
 /// The kernel timestamp used by the trusted-time operations.
 pub use writ_kernel::time::Timestamp;
 
@@ -334,4 +335,16 @@ pub trait ExecuteLedger: GrantLedger {
             },
         ))
     }
+}
+
+/// The authoritative state read used by a broker's ledger-backed execute path.
+pub trait ExecutionStateLedger: ExecuteLedger {
+    /// Read a scoped workflow's current revision in an owner-fenced, read-only
+    /// transaction. The broker holds the policy gate and the workflow lock
+    /// throughout the read and subsequent execution.
+    fn execution_revision(
+        &self,
+        workflow: &WorkflowKey,
+        policy: &SharedPolicy<'_>,
+    ) -> Result<Option<i64>, StoreError>;
 }

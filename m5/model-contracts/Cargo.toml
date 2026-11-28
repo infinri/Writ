@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["contract", "runner", "stub-a", "stub-b"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false

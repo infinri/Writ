@@ -284,21 +284,35 @@ fn storage_id_and_source_syntax_are_distinct_from_target_syntax() {
 
 #[test]
 fn target_depth_length_and_component_bounds_agree() {
-    let too_deep = format!("a{}", "/a".repeat(MAX_TARGET_DEPTH));
-    let too_wide = "é".repeat(MAX_COMPONENT_BYTES / 2 + 1);
-    let component = "a".repeat(MAX_COMPONENT_BYTES);
-    let too_long = [component.as_str(); 17].join("/");
-    for path in [too_deep, too_wide, too_long] {
-        let hook = encode(&claude_request(&path));
-        let cli = encode(&cli_request(&path));
-        assert_eq!(
-            claude_protected_write(hook.as_bytes(), ROOT),
-            Err(InputError::Malformed)
-        );
-        assert_eq!(
-            cli_protected_write(cli.as_bytes()),
-            Err(InputError::Malformed)
-        );
+    let multibyte_component = format!("{}a", "é".repeat(127));
+    let deepest_target = ["a"; 64].join("/");
+    let longest_target = format!(
+        "{}/{}/a",
+        [multibyte_component.as_str(); 15].join("/"),
+        "é".repeat(127)
+    );
+    assert_eq!(multibyte_component.len(), 255);
+    assert_eq!(deepest_target.split('/').count(), 64);
+    assert_eq!(longest_target.len(), 4096);
+
+    for (boundary, accepted) in [
+        (multibyte_component.clone(), true),
+        (format!("{multibyte_component}a"), false),
+        (deepest_target.clone(), true),
+        (format!("{deepest_target}/a"), false),
+        (longest_target.clone(), true),
+        (format!("{longest_target}a"), false),
+    ] {
+        let hook = encode(&claude_request(&boundary));
+        let cli = encode(&cli_request(&boundary));
+        let hook_result = claude_protected_write(hook.as_bytes(), ROOT);
+        let cli_result = cli_protected_write(cli.as_bytes());
+        assert_eq!(hook_result, cli_result);
+        if accepted {
+            assert_eq!(hook_result.unwrap().relative_path, boundary);
+        } else {
+            assert_eq!(hook_result, Err(InputError::Malformed));
+        }
     }
     let hook = encode(&claude_request("report.txt"));
     for root in [

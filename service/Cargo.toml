@@ -15,6 +15,7 @@ publish.workspace = true
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "signal"] }
 writ-approval = { path = "../approval" }
 writ-broker = { path = "../broker" }
+writ-containment = { path = "../containment" }
 writ-hostsys = { path = "../hostsys" }
 writ-keys = { path = "../keys" }
 writ-ledger-sqlite = { path = "../persistence/sqlite" }
