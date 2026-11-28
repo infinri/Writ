@@ -25,3 +25,8 @@ rustc --edition=2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
 ```
 
 Production adoption still requires trusted provider configuration, transport enforcement of the actual destination including redirects, and verification of the kernel, broker and service dependency closures.
+
+The fixture runner also exposes a caller-local attempt observer for diagnostic
+projections. It reports the configured provider ID and outcome for each
+eligible provider actually consulted, including fallback after provider failure
+or incompatible output. It omits prompt text, endpoint and proposal payload.

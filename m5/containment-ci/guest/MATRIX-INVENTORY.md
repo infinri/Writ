@@ -6,7 +6,7 @@ requirements in the verified source. Implementation status describes the
 sandbox candidate. The manifest contains 22 positive/control pairs and four
 standalone scenarios, for 48 distinct rows. Live qualification remains
 pending for all rows. The saved candidate has 42 implementation-complete rows,
-four partial rows, two diagnostic-only rows and no missing rows. This describes
+4 partial rows, 2 diagnostic-only rows and no missing rows. This describes
 the source wiring. The fault service registers four of the six control
 producers. The separate job-denial `/tmp` experiment is a diagnostic and the
 fault service does not dispatch it. The full fault roster and 44-case

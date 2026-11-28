@@ -398,3 +398,60 @@ fn hosted_fallback_requires_exact_endpoint_and_matching_residency() {
         }),
     );
 }
+
+#[test]
+fn fixture_diagnostics_report_eligible_fallback_attempts_in_order() {
+    use writ_agent_runner_stub::{Attempt, AttemptOutcome};
+
+    struct WrongShape;
+    impl ModelAdapter for WrongShape {
+        fn propose(&self, _: &Request<'_>) -> Result<Proposal, ProviderError> {
+            Ok(Proposal::Tool {
+                name: "proposal".into(),
+                arguments: "fixture".into(),
+            })
+        }
+    }
+
+    let providers = [
+        local("excluded", &LocalText { offline: false }),
+        local("offline", &LocalText { offline: true }),
+        local("malformed", &WrongShape),
+        local("ready", &LocalText { offline: false }),
+        local("unneeded", &LocalText { offline: false }),
+    ];
+    let runner = AgentRunner {
+        policies: &[policy(&["offline", "malformed", "ready", "unneeded"])],
+        providers: &providers,
+    };
+    let mut attempts = Vec::new();
+    let run = runner.managed_with_observer(SCOPE, &REQUEST, |attempt| attempts.push(attempt));
+    assert!(matches!(run, Run::Proposed(Proposal::Text(_))));
+    assert_eq!(
+        attempts,
+        [
+            Attempt {
+                provider_id: "offline",
+                outcome: AttemptOutcome::Unavailable
+            },
+            Attempt {
+                provider_id: "malformed",
+                outcome: AttemptOutcome::InvalidProposal
+            },
+            Attempt {
+                provider_id: "ready",
+                outcome: AttemptOutcome::Proposed
+            },
+        ]
+    );
+    attempts.clear();
+    let wrong_scope = Scope {
+        project: "other-project",
+        ..SCOPE
+    };
+    assert_eq!(
+        runner.managed_with_observer(wrong_scope, &REQUEST, |attempt| attempts.push(attempt)),
+        Run::RoutingPolicyUnavailable
+    );
+    assert!(attempts.is_empty());
+}
