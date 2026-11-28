@@ -5,6 +5,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use writ_kernel::json::Digest;
 
+pub mod coverage;
+pub mod manifest;
+pub mod registry;
+pub mod waiver;
+
 /// Version of the local compiler interface.
 pub const CONTRACT: &str = "writ-rule-registry-fixture/1";
 
