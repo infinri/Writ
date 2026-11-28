@@ -163,6 +163,10 @@ Memory types: user-approved durable preference, project decision, tool outcome, 
 
 ## 10. Implementation program and acceptance
 
+The owner approved scoped parallel development in [D-051](DECISION-LOG.md#d-051--parallel-development-sequencing-owner-approved) against the [reviewed sequencing amendment](https://github.com/infinri/Writ/blob/705f7bc/docs/implementation/Writ-V2-sequencing-amendment.md). M5a and already authorized M5b work continue. Isolated M6 registry, policy and acceptance-policy work, M7 retrieval and evidence-catalog work, M8 provenance, scope, consent and graph-port work, and M9 local operations and Control Center work may proceed in parallel. M10 synthetic transaction work can start once the consumed contracts are identified or represented by explicit test doubles. M12 migration-fixture work can start once its applicable contracts are identified. M11 requires documented workload justification and separate owner approval before development starts. [Current amendment and dependency graph](Writ-V2-sequencing-amendment.md)
+
+Early work and conventional tests use synthetic or approved sanitized inputs. Protected integration requires verified consumed foundations. All milestone exits in this table and the existing production release gates continue to apply, including the M5 readiness and publication gates.
+
 | Milestone | Deliverable | Blocking gate |
 |---|---|---|
 | **M0 — audit and cross-domain contracts** | Source census, 52 hooks, 288-rule disposition, V1 corpus; TaskSpec/Artifact/Evidence; coding/research/review task fixtures; ModelAdapter/CapabilityPack schemas | Security inventory and provider/domain-neutral fixtures verified without real model credentials |

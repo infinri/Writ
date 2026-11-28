@@ -1,0 +1,13 @@
+[package]
+name = "writ-model-stub-a"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+writ-model-contract = { path = "../contract" }

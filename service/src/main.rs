@@ -1,7 +1,8 @@
 //! `writ-serviced` (M5a-04; J-1, J-2): the single-owner trusted service.
 //!
 //! Usage: `writ-serviced --config <path>` serves; `writ-serviced --init --config <path>`
-//! creates the ledger and the snapshot store; `writ-serviced --print-static-facts --config
+//! creates the ledger and the snapshot store; `--init-runner <manifest>` provisions new
+//! runner stores from protected local inputs; `writ-serviced --print-static-facts --config
 //! <path>` prints the `writ-static-facts/1` object for the configured fact plan, observed as
 //! this process (the operator runs it as the service user and records it in the readiness
 //! report, J-9). No other argument, no environment variable, no key on the command line.
@@ -28,11 +29,12 @@ use writ_hostsys::sock::{check_service_identity, process_identity, restrict_umas
 use writ_service::config::ServiceConfig;
 use writ_service::{daemon, shutdown, Service};
 
-const USAGE: &str = "usage: writ-serviced [--init | --print-static-facts] --config <path>";
+const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts] --config <path>";
 
 enum Mode {
     Serve,
     Init,
+    InitRunner(PathBuf),
     PrintFacts,
 }
 
@@ -46,6 +48,10 @@ fn args() -> Option<(Mode, PathBuf)> {
             "--config" if config.is_none() => config = Some(PathBuf::from(it.next()?)),
             "--init" if !mode_set => {
                 mode = Mode::Init;
+                mode_set = true;
+            }
+            "--init-runner" if !mode_set => {
+                mode = Mode::InitRunner(PathBuf::from(it.next()?));
                 mode_set = true;
             }
             "--print-static-facts" if !mode_set => {
@@ -107,8 +113,13 @@ fn main() -> ExitCode {
         eprintln!("writ-serviced: refusing to run: startup identity check failed ({why:?})");
         return ExitCode::from(3);
     }
-    if let Mode::Init = mode {
-        return match Service::initialize(&config) {
+    let initialized = match mode {
+        Mode::Init => Some(Service::initialize(&config)),
+        Mode::InitRunner(path) => Some(Service::initialize_runner(config.clone(), &path)),
+        _ => None,
+    };
+    if let Some(result) = initialized {
+        return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("writ-serviced: init refused: {e}");

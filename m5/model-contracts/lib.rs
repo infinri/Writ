@@ -1,8 +1,8 @@
-//! M5b-05 dependency-free proposal contracts and deterministic fixture providers.
+//! M5b-05 dependency-free model proposal and routing interfaces.
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 
 /// The kind of work requested of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +68,10 @@ pub struct ProviderBinding<'a> {
 /// Agent-side model output. An effect requires separate broker authorization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Proposal {
-    Text(&'static str),
+    Text(Cow<'static, str>),
     Tool {
-        name: &'static str,
-        arguments: &'static str,
+        name: Cow<'static, str>,
+        arguments: Cow<'static, str>,
     },
 }
 
@@ -86,128 +86,3 @@ pub enum ProviderError {
 pub trait ModelAdapter {
     fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError>;
 }
-
-/// Agent-side runner outcomes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Run {
-    ExternalHost,
-    Proposed(Proposal),
-    RoutingPolicyUnavailable,
-    RoutingConfigurationInvalid,
-    NoEligibleProvider,
-    ProvidersUnavailable,
-}
-
-/// Fixture runner with no policy evaluation or effect API.
-pub struct AgentRunner<'a> {
-    pub policies: &'a [RoutingPolicy<'a>],
-    pub providers: &'a [ProviderBinding<'a>],
-}
-
-impl AgentRunner<'_> {
-    /// The external-host path requires no model binding or managed prompt.
-    pub fn external_host() -> Run {
-        Run::ExternalHost
-    }
-
-    /// Apply the bound routing policy before sharing the prompt with each candidate.
-    pub fn managed(&self, scope: Scope<'_>, request: &Request<'_>) -> Run {
-        let mut matching = self.policies.iter().filter(|policy| policy.scope == scope);
-        let Some(policy) = matching.next() else {
-            return Run::RoutingPolicyUnavailable;
-        };
-        if matching.next().is_some() {
-            return Run::RoutingPolicyUnavailable;
-        }
-
-        let mut provider_ids = HashSet::new();
-        if self
-            .providers
-            .iter()
-            .any(|binding| binding.id.is_empty() || !provider_ids.insert(binding.id))
-        {
-            return Run::RoutingConfigurationInvalid;
-        }
-
-        let mut eligible = false;
-        for binding in self.providers {
-            let egress_allowed = match (binding.residency, binding.egress) {
-                (Residency::Local, Egress::None) => true,
-                (Residency::HostedEu, Egress::Endpoint(endpoint)) => {
-                    !endpoint.is_empty() && policy.approved_endpoints.contains(&endpoint)
-                }
-                _ => false,
-            };
-            if !policy.allowed_providers.contains(&binding.id)
-                || !policy.allowed_residencies.contains(&binding.residency)
-                || !binding.capabilities.contains(&request.capability)
-                || !egress_allowed
-            {
-                continue;
-            }
-            eligible = true;
-            if let Ok(proposal) = binding.adapter.propose(request) {
-                let shape_allowed = matches!(
-                    (request.capability, &proposal),
-                    (Capability::Text, Proposal::Text(_))
-                        | (Capability::StructuredTools, Proposal::Tool { .. })
-                );
-                if shape_allowed {
-                    return Run::Proposed(proposal);
-                }
-            }
-        }
-        if eligible {
-            Run::ProvidersUnavailable
-        } else {
-            Run::NoEligibleProvider
-        }
-    }
-}
-
-/// The local fixture supports text only.
-pub struct LocalText {
-    pub offline: bool,
-}
-
-impl ModelAdapter for LocalText {
-    fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError> {
-        if request.capability != Capability::Text {
-            return Err(ProviderError::UnsupportedCapability);
-        }
-        if self.offline {
-            return Err(ProviderError::Unavailable);
-        }
-        let text = match request.task {
-            Task::Code => "Draft a patch for review",
-            Task::Research => "Collect sources for review",
-            Task::Review => "Summarize the review findings",
-        };
-        Ok(Proposal::Text(text))
-    }
-}
-
-/// The hosted fixture proposes structured tool calls only.
-pub struct HostedTools {
-    pub offline: bool,
-}
-
-impl ModelAdapter for HostedTools {
-    fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError> {
-        if request.capability != Capability::StructuredTools {
-            return Err(ProviderError::UnsupportedCapability);
-        }
-        if self.offline {
-            return Err(ProviderError::Unavailable);
-        }
-        let (name, arguments) = match request.task {
-            Task::Code => ("inspect_source", "src/lib.rs"),
-            Task::Research => ("suggest_search", "documentation"),
-            Task::Review => ("inspect_diff", "pending changes"),
-        };
-        Ok(Proposal::Tool { name, arguments })
-    }
-}
-
-#[cfg(test)]
-mod tests;

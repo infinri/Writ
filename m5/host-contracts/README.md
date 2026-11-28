@@ -26,6 +26,8 @@ The standalone Rust test interface has separate Claude Code and generic CLI modu
 
 The protected functions recognize separate synthetic `writ_fs_create` and `create-file` inputs. They produce inert create-only proposals with an exact target path, source path, snapshot ID, manifest digest and content digest. They share the existing strict parser and input cap but map fields and validate target paths independently. The Claude module takes a trusted configured path prefix. Both enforce J-7 lexical target limits. Source paths use the storage syntax for printable ASCII and snapshot IDs use `snap-` followed by a lowercase digest in hex. The service must still apply its configured limits and verify snapshot scope and membership. Target resolution remains the protected adapter's job.
 
+The Rust outcome projection takes an operation mode and either a broker decision status or an adapter refusal. It produces the proposed display record, including the advisory label for broker decisions, the ungoverned label for advisory adapter refusals, and blocked dispositions for governed adapter refusals. The fixture compares all supported mappings and the shared portability examples. The projection carries no permit or dispatch authority.
+
 Run the Rust checks from the Writ root with the pinned toolchain.
 
 ```bash

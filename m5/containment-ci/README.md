@@ -1,5 +1,7 @@
 # Isolated containment CI (M5a-12, D-047)
 
+The owner approved the host-supervised alternative on 2026-11-26. [Current implementation and commissioning state](host-supervised/README.md). The Actions/JIT design below is historical. The containment gate is open.
+
 **BLOCKED.** [workflow.yml](workflow.yml) is a draft for a private, owner-controlled CI repository with a restricted runner group and a host-side provisioner. The [guest wrapper and required-result manifest](GUEST-GATE.md) and [host lifecycle controller](HOST-CONTROL.md) are available for offline review. The live matrix driver, infrastructure adapters, deployed watchdog and dedicated required status are outstanding. The six existing required jobs remain in place. The [reference-VM checklist](../../docs/implementation/M5A-GATE-REVIEW.md#4-verify-in-vm-checklist-all-open) stays open.
 
 ## Admission

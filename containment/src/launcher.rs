@@ -676,6 +676,23 @@ impl Job<'_> {
                 return self.refuse_prepared(conn, &job_id, LaunchCode::Unavailable, Some(&cg))
             }
         };
+        let make_args = || bwrap::args(&runtime, &top, &self.work_path(), &self.req);
+        #[cfg(not(feature = "test-faults"))]
+        let args = make_args();
+        #[cfg(feature = "test-faults")]
+        let args = {
+            use bwrap::QualificationNamespace;
+            let namespace = if crate::helper::fault("network-visible") {
+                Some(QualificationNamespace::Network)
+            } else if crate::helper::fault("pid-visible") {
+                Some(QualificationNamespace::Pid)
+            } else {
+                None
+            };
+            namespace.map_or_else(make_args, |namespace| {
+                bwrap::qualification_args(&runtime, &top, &self.work_path(), &self.req, namespace)
+            })
+        };
         let plan = Plan {
             cgroup_root: self.paths.cgroup_root.clone(),
             unit: self.unit.rel.clone(),
@@ -684,7 +701,7 @@ impl Job<'_> {
             rlimits: self.rlimits(),
             mode: HelperMode::Run {
                 bwrap: self.paths.bwrap.clone(),
-                args: bwrap::args(&runtime, &top, &self.work_path(), &self.req),
+                args,
             },
         };
         let mut gate = Gate::new(pipes.gate_write);
@@ -776,6 +793,12 @@ impl Job<'_> {
                 let verified = cg.job_procs().map_err(|e| e.to_string()).and_then(|procs| {
                     identity::verify_job_set(&self.view(), &procs, direct, Some(pid), &expect)
                 });
+                #[cfg(feature = "test-faults")]
+                let verified = if crate::helper::fault("qualification-gate-eof") {
+                    verified.and(Err("qualification injected verification refusal".into()))
+                } else {
+                    verified
+                };
                 if verified.is_ok() {
                     // The trial records this line as P-JOB-IDENTITY `pre_verified=1`.
                     log(&format!(
@@ -785,6 +808,21 @@ impl Job<'_> {
                 match verified {
                     Err(why) => {
                         log(&format!("verification: {why}"));
+                        #[cfg(feature = "test-faults")]
+                        if crate::helper::fault("skip-setgroups")
+                            || crate::helper::fault("qualification-gate-eof")
+                        {
+                            log(&format!(
+                                "qualification pre-gate refused: job {job_id} direct {direct} sandbox child {pid} reason {why}"
+                            ));
+                            if why == "qualification injected verification refusal"
+                                && crate::helper::fault("qualification-gate-eof")
+                            {
+                                gate.close_unverified_for_fault();
+                                log(&format!("qualification gate closed early: job {job_id}"));
+                                std::thread::sleep(Duration::from_secs(3));
+                            }
+                        }
                         Some(Reason::StartFailed)
                     }
                     Ok(()) => match gate.release() {
@@ -819,7 +857,8 @@ impl Job<'_> {
         };
         #[cfg(feature = "test-faults")]
         if reason == Some(Reason::StartFailed) && crate::helper::fault("gate-eof") {
-            // P-JOB-IDENTITY control (2): an error path that closes the gate without killing.
+            // Preserve the reference trial's legacy comparison. The protected
+            // qualification case observes the live marker before cleanup.
             gate.close_unverified_for_fault();
             std::thread::sleep(Duration::from_millis(500));
             return Exit::Ok;
@@ -874,6 +913,11 @@ impl Job<'_> {
         };
         gate.close_after(&proof);
         let cleaned = self.cleanup(&cg, &proof);
+        if conn_lost && cleaned {
+            log(&format!(
+                "connection lost: verified cleanup for job {job_id}"
+            ));
+        }
         if !conn_lost {
             s.send_control(&fin(true, &s).to_value());
             s.flush(Instant::now() + Duration::from_secs(2));

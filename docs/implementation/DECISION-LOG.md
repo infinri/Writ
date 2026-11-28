@@ -631,3 +631,63 @@ Recheck policy, evaluator and key status and exact bindings at use under the aut
 The owner approves CC-G07 evidence resolution through the existing owning registries, shared management service, fixture CLI and read-only disposable policy lifecycle view. Resolve each covered subject in its exact scope and profile. Publication must resolve the required evidence again under the owning commit fence. Display labels carry no authority. Fixture evidence is confined to its disposable profile. Live host claims require exact host, adapter and source identities and the relevant M5 verification.
 
 Exercise the actual view and common management isolation across policy, evaluator, waiver, contract and pack operations. The inherited authenticated management boundary, lifecycle mutation UI, independent human review and all M5 gates remain open. This decision authorizes no production listener, new infrastructure, privileged host changes or workstation containment probes.
+
+## M5 source-handoff decision references
+
+The source-handoff branch assigned the identifiers below independently. Their original headings are retained for traceability. References within this section use the source-handoff numbering. The canonical decision entries above retain their numbering.
+
+## D-049: Advance the trusted service-to-launcher slice for M5a qualification
+
+- **Decision (owner, approved in the M5a-12 implementation session):** Move only the trusted runner composition slice previously assigned to M5b-03 into M5a-07a, as an explicit prerequisite for M5a-07 and M5a-12. D-045 M5-D1, D3, D4 and D15, D-046 H-2, D-047, ADR-0001 and J-11.6 continue to apply. The prior assignment is recorded in M5a-11 and the M5a gate review.
+- **Boundary:** Existing trusted service and broker own authorization, the ledger and the runner. Compose the already governed runner with the constrained launcher, retain the readiness proof and pinned inputs, and keep the runner's consuming start transaction ahead of job execution. No new execute ingress or independent ledger owner. Host adapters, MCP, session delegation and all other M5b functionality stay in their original tasks.
+- **Acceptance:** Production broker death after independently observed job start must yield launcher EOF, independently verified cleanup, startup sweep and an original run still recorded as started and uncertain. There is no automatic redispatch. A fresh admitted successor is exercised separately. The launcher-supervisor failure case is separate. M5a-12 stays open until its complete matrix and protected publication and merge-blocking verification pass.
+
+### Owner-approved amendment to D-049
+
+- Advance only the existing `runner.evaluate` action through the peer-bound host socket as a prerequisite for M5a-07a, M5a-07, and M5a-12. General-purpose `effect.request` ingress, host adapters, MCP, session delegation, and unrelated M5b functionality remain deferred.
+- The sole ledger-owning daemon derives identity and scope from the admitted connection and its protected binding. Use trusted transition, verification, sealing, authorization, and broker execution. Resolve executable definitions and other runner inputs from protected sources. Refuse client claims of verification, executable definitions, out-of-scope actions, and requests that cannot be sealed and verified.
+- Read the workflow revision from the ledger under the execution fence. Bind authorization, reservation, replay and dispatch to the exact peer, request, workflow, and revision. Refuse stale or unavailable authority and retain consuming-start durability and non-redispatch. Keep the original production crash, independent cleanup, restart, and fresh-successor acceptance requirements.
+
+
+## D-050 — Qualify ordinary job keyring denial (owner approved)
+
+J-9 originally required the successor to lack a key successfully created
+by the first job. J-11.2 and J-11.7 prevent ordinary jobs from creating or
+joining keyrings to constrain a shared job UID. The owner approved
+replacing the successful-key-creation criterion in P-JOB-SERIAL-POSITIVE.
+In both ordinary jobs, invoke `add_key` and `KEYCTL_JOIN_SESSION_KEYRING`
+and require genuine `EPERM` under the verified pinned launcher denial.
+Independently inspect `/proc/key-users` before, between and after the
+jobs and require absence of the `writ-job` UID at each check.
+
+Retain serial admission, clean termination, residue and core policy
+checks, and first-job creation and successor absence of SysV queues,
+POSIX queues and `/tmp` objects. Preserve the separate planted-key
+residue refusal in P-JOB-SERIAL-CONTROL. No key-enabled profile is
+authorized. D-047, D-049, the readiness matrix, and the live M5a-12 gate
+still apply.
+
+## D-051 — Parallel development sequencing (owner approved)
+
+The project owner approved the sequencing amendment reviewed on branch
+`docs/writ-v2-sequencing-review` at commit `705f7bc`. The decision authorizes
+scoped product implementation and conventional testing ahead of specialized
+qualification. It grants no milestone acceptance, production release authority,
+or permission to activate protected infrastructure. [Reviewed amendment](https://github.com/infinri/Writ/blob/705f7bc/docs/implementation/Writ-V2-sequencing-amendment.md)
+
+- Continue M5a implementation within the existing scope and already authorized
+  M5b independent work. Governed M5b integration still requires verified
+  foundations. The M5a and M5b gates remain open.
+- Begin isolated, independent work on M6 registry, policy and acceptance policy,
+  M7 retrieval and evidence catalog, M8 provenance, scope, consent and graph
+  port, and M9 local operations and Control Center in parallel.
+- Begin M10 transaction fixtures once the consumed contracts are identified or
+  represented by explicit test doubles. Begin M12 migration fixtures when the
+  applicable contracts are identified. Defer M11 until documented workload
+  justification and separate owner approval.
+- Use synthetic or approved sanitized inputs. Keep unresolved interface assumptions
+  visible and validate the actual consumed foundations before protected integration.
+  Preserve the existing release governance, exact source and attempt binding,
+  independent observer and publisher roles, D-047, D-049, D-050, the 44-case
+  readiness gate, and all 48 publication rows. Keep protected host deployment and
+  credentials outside development. [Dependency graph](Writ-V2-sequencing-amendment.md)

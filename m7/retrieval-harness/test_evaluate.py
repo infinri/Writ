@@ -1,0 +1,85 @@
+from copy import deepcopy
+import json
+from unittest import TestCase
+
+from evaluate import (
+    BASELINE, GOLDEN_DIGEST, INPUT_CONTRACT, PROJECTION, RUN_CONTRACT,
+    digest, queries_for, score,
+)
+
+
+class EvaluationTest(TestCase):
+    def setUp(self):
+        self.golden = {"cases": [
+            {"case_id": "q1", "set": "rules/a", "query": "one", "expect": "rank",
+             "expected_ids": ["one", "two"]},
+            {"case_id": "q2", "set": "abstain/a", "query": "three", "expect": "abstain",
+             "expected_ids": []},
+        ]}
+        self.workload = {
+            "contract": INPUT_CONTRACT, "baseline_commit": BASELINE, "golden_digest": GOLDEN_DIGEST,
+            "projection": PROJECTION, "max_matches": 2, "context_bytes": 9,
+            "queries": queries_for(self.golden),
+            "corpus": [
+                {"id": item, "project": project, "text": item}
+                for project, item in (("rules", "one"), ("rules", "two"), ("rules", "three"),
+                                      ("other", "secret"))
+            ],
+        }
+        self.raw = json.dumps(self.workload, sort_keys=True).encode()
+        self.candidate = {
+            "contract": RUN_CONTRACT, "input_digest": digest(self.raw), "engine": "candidate",
+            "peak_rss_kib": 30, "setup_ns": 20,
+            "results": [
+                {"case_id": "q1", "status": "completed", "ids": ["one", "two"], "latency_ns": 9},
+                {"case_id": "q2", "status": "completed", "ids": [], "latency_ns": 3},
+            ],
+        }
+
+    def test_pairing_uses_the_same_frozen_cases_and_digest(self):
+        reference = deepcopy(self.candidate)
+        reference["engine"] = "synthetic-reference"
+        reference["results"][0]["ids"] = ["three", "two"]
+        reference["results"][1]["status"] = "query_limit"
+        reference["results"].reverse()
+        report = score(self.raw, self.golden, self.candidate, reference)
+        self.assertEqual(report["candidate"]["performance"]["p95_ns"], 9)
+        self.assertEqual(report["reference"]["query_limit_cases"], ["q2"])
+        paired = report["paired_candidate_minus_reference"]
+        self.assertEqual(paired["rules/a"]["rr@5"], {"mean": 0.5, "n": 1})
+        self.assertEqual(paired["rules/a"]["recall@10"], {"mean": 0.5, "n": 1})
+        self.assertEqual(paired["abstain/a"]["abstained"], {"mean": 1, "n": 1})
+
+    def test_rejects_incomplete_different_scope_or_different_input_runs(self):
+        for defect, expected in (
+            ({"ids": ["secret"]}, "incorrectly scoped"),
+            ({"ids": ["one", "one"]}, "invalid result list"),
+            ({"ids": ["one", "three", "two"]}, "invalid result list"),
+            ({"status": "query_limit"}, "invalid run status"),
+            ({"latency_ns": -1}, "invalid performance"),
+        ):
+            with self.subTest(defect=defect):
+                reference = deepcopy(self.candidate)
+                reference["results"][0].update(defect)
+                with self.assertRaisesRegex(ValueError, expected):
+                    score(self.raw, self.golden, self.candidate, reference)
+        reference = deepcopy(self.candidate)
+        reference["results"].pop()
+        with self.assertRaisesRegex(ValueError, "missing golden queries"):
+            score(self.raw, self.golden, self.candidate, reference)
+        reference["input_digest"] = "sha256:" + "f" * 64
+        with self.assertRaisesRegex(ValueError, "workload digest"):
+            score(self.raw, self.golden, self.candidate, reference)
+
+    def test_rejects_query_changes_and_over_budget_rankings(self):
+        modified = deepcopy(self.workload)
+        modified["queries"][0]["query"] = "amended"
+        with self.assertRaisesRegex(ValueError, "frozen query set"):
+            score(json.dumps(modified).encode(), self.golden, self.candidate)
+        modified = deepcopy(self.workload)
+        modified["context_bytes"] = 5
+        raw = json.dumps(modified).encode()
+        candidate = deepcopy(self.candidate)
+        candidate["input_digest"] = digest(raw)
+        with self.assertRaisesRegex(ValueError, "exceeds byte budget"):
+            score(raw, self.golden, candidate)

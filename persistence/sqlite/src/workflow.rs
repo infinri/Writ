@@ -16,8 +16,9 @@ use writ_broker::clock::timestamp_from_parts;
 use writ_broker::contracts::RegistryEntry;
 use writ_broker::grants::{GrantCheck, PrerequisiteView, ReserveRequest};
 use writ_broker::keys::MaterialDigest;
+use writ_broker::policy::SharedPolicy;
 use writ_broker::refusal::Refusal;
-use writ_broker::store::{StoreError, TxFailure};
+use writ_broker::store::{ExecutionStateLedger, StoreError, TxFailure};
 use writ_broker::workflow::{
     AdminChange, AdminRequest, LastPromotion, PromotionIntent, PromotionOutcome, PromotionView,
     SignoffRequest, StoredEntry, StoredPolicy, StoredWorkflow, WorkflowKey, WorkflowLedger,
@@ -75,6 +76,25 @@ pub(crate) fn read_workflow(
         },
     )
     .optional()
+}
+
+impl ExecutionStateLedger for SqliteLedger {
+    fn execution_revision(
+        &self,
+        workflow: &WorkflowKey,
+        _policy: &SharedPolicy<'_>,
+    ) -> Result<Option<i64>, StoreError> {
+        self.transact("execution_revision", |tx| {
+            let stored = read_workflow(
+                tx,
+                &workflow.tenant_id,
+                &workflow.project_id,
+                &workflow.workflow_id,
+            )?;
+            Ok(End::Rollback(stored.map(|state| state.revision)))
+        })
+        .map_err(StoreError::from)
+    }
 }
 
 fn read_policy(

@@ -210,7 +210,56 @@ pub fn manifest(root: &Path, owner_uid: u32) -> Result<(Top, String), String> {
 /// The bubblewrap arguments (without argv[0]) for `req` with the runtime profile at
 /// `runtime` (its validated top level `top`) and the job's `work` directory.
 pub fn args(runtime: &Path, top: &Top, work: &Path, req: &Request) -> Vec<OsString> {
-    let mut a: Vec<OsString> = FIXED_HEAD.iter().map(OsString::from).collect();
+    args_with_templates(runtime, top, work, req, &FIXED_HEAD, &FIXED_TAIL)
+}
+
+/// Assemble a namespace comparison for an isolated qualification launcher.
+#[cfg(feature = "test-faults")]
+pub enum QualificationNamespace {
+    /// Keep the systemd unit's network namespace.
+    Network,
+    /// Keep the systemd unit's PID namespace and procfs view.
+    Pid,
+}
+
+/// Assemble a namespace comparison for an isolated qualification launcher.
+#[cfg(feature = "test-faults")]
+pub fn qualification_args(
+    runtime: &Path,
+    top: &Top,
+    work: &Path,
+    req: &Request,
+    namespace: QualificationNamespace,
+) -> Vec<OsString> {
+    let omit_namespace = match namespace {
+        QualificationNamespace::Network => "--unshare-net",
+        QualificationNamespace::Pid => "--unshare-pid",
+    };
+    let head: Vec<_> = FIXED_HEAD
+        .iter()
+        .copied()
+        .filter(|arg| *arg != omit_namespace)
+        .collect();
+    if matches!(namespace, QualificationNamespace::Pid) {
+        // A new procfs mount in the inherited PID namespace would require
+        // CAP_SYS_ADMIN in its owning user namespace. Reuse the restricted
+        // proc view of this disposable launcher's own mount namespace.
+        let mut tail = vec!["--ro-bind", "/proc", "/proc"];
+        tail.extend(&FIXED_TAIL[2..]);
+        return args_with_templates(runtime, top, work, req, &head, &tail);
+    }
+    args_with_templates(runtime, top, work, req, &head, &FIXED_TAIL)
+}
+
+fn args_with_templates(
+    runtime: &Path,
+    top: &Top,
+    work: &Path,
+    req: &Request,
+    head: &[&str],
+    tail: &[&str],
+) -> Vec<OsString> {
+    let mut a: Vec<OsString> = head.iter().map(OsString::from).collect();
     for (k, v) in &req.env {
         a.extend(["--setenv".into(), k.into(), v.into()]);
     }
@@ -223,7 +272,7 @@ pub fn args(runtime: &Path, top: &Top, work: &Path, req: &Request) -> Vec<OsStri
         a.extend(["--symlink".into(), t.into(), format!("/{l}").into()]);
     }
     a.extend(["--bind".into(), work.as_os_str().to_owned(), "/work".into()]);
-    a.extend(FIXED_TAIL.iter().map(OsString::from));
+    a.extend(tail.iter().map(OsString::from));
     a.push("--".into());
     a.push(format!("/work/{}", req.program).into());
     a.extend(req.args.iter().map(OsString::from));
@@ -301,6 +350,36 @@ mod tests {
     fn profile_digest_is_stable() {
         assert_eq!(profile_digest(), profile_digest());
         assert!(crate::config::is_digest(&profile_digest()));
+    }
+
+    #[cfg(feature = "test-faults")]
+    #[test]
+    fn namespace_comparisons_change_only_the_selected_namespace_and_proc_view() {
+        let runtime = Path::new("/runtime");
+        let work = Path::new("/jobs/work");
+        let top = Top::default();
+        let r = req(vec![], vec![]);
+        let ordinary = args(runtime, &top, work, &r);
+        let network = qualification_args(runtime, &top, work, &r, QualificationNamespace::Network);
+        assert_eq!(
+            network,
+            ordinary
+                .iter()
+                .filter(|arg| *arg != "--unshare-net")
+                .cloned()
+                .collect::<Vec<_>>()
+        );
+        let pid = qualification_args(runtime, &top, work, &r, QualificationNamespace::Pid);
+        let mut expected: Vec<_> = ordinary
+            .into_iter()
+            .filter(|arg| arg != "--unshare-pid")
+            .collect();
+        let proc = expected.iter().position(|arg| arg == "--proc").unwrap();
+        expected.splice(
+            proc..proc + 2,
+            ["--ro-bind", "/proc", "/proc"].map(OsString::from),
+        );
+        assert_eq!(pid, expected);
     }
 
     #[test]

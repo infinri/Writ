@@ -12,6 +12,7 @@ no-request, cancel-after-started, gate-eof, peer, peer-access (a negative peer o
 import argparse
 import array
 import errno
+import hashlib
 import json
 import re
 import socket
@@ -170,6 +171,9 @@ def main():
         hello = parse_hello(f[1])
         out["hello"] = "1"
         out["instance"] = hello["instance"]
+        out["hello_build"] = hello.get("build", "")
+        out["hello_launcher_digest"] = hello.get("launcher_digest", "")
+        out["hello_exec_digest"] = hello.get("exec_digest", "")
         if peer_test:
             out["outcome"] = "hello"
         elif a.mode == "no-request":
@@ -239,9 +243,15 @@ def main():
                 if (out["started"] == "1" and msg["reason"] != "output_exceeded"
                         and msg["output_bytes"] != output_size):
                     raise ValueError("incomplete output")
+                if a.mode in ("normal", "cancel-after-started", "gate-eof"):
+                    digest = "sha256:" + hashlib.sha256(canonical(request)).hexdigest()
+                    if msg["request_digest"] != digest:
+                        raise ValueError("result request digest differs")
                 out["outcome"] = "finished"
                 out["result_reason"] = msg["reason"]
                 out["result_exit_status"] = "" if msg["exit_status"] is None else str(msg["exit_status"])
+                out["result_signal"] = "" if msg["signal"] is None else str(msg["signal"])
+                out["result_cgroup_kill_used"] = "true" if msg["kill"]["used"] is True else "false"
                 out["result_populated_zero"] = "true" if msg["kill"]["populated_zero"] else "false"
                 out["result_request_digest"] = msg["request_digest"]
                 break
