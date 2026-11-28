@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use writ_kernel::decision::{in_scope, is_canonical_resource_id};
-use writ_kernel::ids::{is_digest, is_id, is_name};
+use writ_kernel::ids::{is_digest, is_id, is_name, is_snapshot_id};
 use writ_kernel::json::{Map, Value};
 use writ_kernel::time::Timestamp;
 use writ_kernel::transition::workflow_id;
@@ -199,6 +199,7 @@ impl std::error::Error for ContractError {}
 enum Kind {
     Const(&'static str),
     Id,
+    SnapshotId,
     Name,
     Version,
     Digest,
@@ -290,7 +291,7 @@ const RUNNER_ATTESTATION: &[Field] = &[
     req("task_id", Kind::Id),
     req("workflow_id", Kind::Name),
     req("transition", Kind::Object(TRANSITION)),
-    req("artifact_snapshot_id", Kind::Id),
+    req("artifact_snapshot_id", Kind::SnapshotId),
     req("artifact_digest", Kind::Digest),
     req("canonical_target", Kind::Target),
     req("acceptance_policy_id", Kind::Id),
@@ -331,7 +332,7 @@ const EVALUATION_RECORD_SCOPE: &[Field] = &[
     req("task_id", Kind::Id),
     req("workflow_id", Kind::Name),
     req("transition", Kind::Object(TRANSITION)),
-    req("artifact_snapshot_id", Kind::Id),
+    req("artifact_snapshot_id", Kind::SnapshotId),
     req("artifact_digest", Kind::Digest),
     req("canonical_target", Kind::Target),
     req("acceptance_policy_id", Kind::Id),
@@ -518,6 +519,7 @@ impl Checker {
                 }
             }
             Kind::Id => self.pattern(value, path, is_id, Rule::InvalidId),
+            Kind::SnapshotId => self.pattern(value, path, is_snapshot_id, Rule::InvalidId),
             Kind::Name => self.pattern(value, path, is_name, Rule::InvalidName),
             Kind::Version => self.pattern(value, path, is_version, Rule::InvalidVersion),
             Kind::Digest => self.pattern(value, path, is_digest, Rule::InvalidDigest),
@@ -1005,6 +1007,31 @@ mod tests {
         assert_eq!(entry_rule(&same), Ok(()));
         let after = with(&revoked, &["revoked_at"], json::s("2026-11-08T00:00:00Z"));
         assert_eq!(entry_rule(&after), Ok(()));
+    }
+
+    #[test]
+    fn content_derived_snapshot_ids_validate_only_as_artifact_ids() {
+        let snapshot = format!("snap-{}", "a1".repeat(32));
+        let bound_attestation = with(
+            &attestation(),
+            &["artifact_snapshot_id"],
+            json::s(&snapshot),
+        );
+        let bound_record = with(&record(), &["artifact_snapshot_id"], json::s(&snapshot));
+        assert_eq!(attestation_rule(&bound_attestation), Ok(()));
+        assert_eq!(record_rule(&bound_record), Ok(()));
+        assert_eq!(
+            attestation_rule(&with(&bound_attestation, &["task_id"], json::s(&snapshot))),
+            err("task_id", Rule::InvalidId)
+        );
+        assert_eq!(
+            record_rule(&with(
+                &bound_record,
+                &["artifact_snapshot_id"],
+                json::s(&format!("snap-{}", "g".repeat(64))),
+            )),
+            err("artifact_snapshot_id", Rule::InvalidId)
+        );
     }
 
     #[test]

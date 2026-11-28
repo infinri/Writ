@@ -2620,6 +2620,7 @@ dependencies = [
  "tokio",
  "writ-approval",
  "writ-broker",
+ "writ-containment",
  "writ-hostsys",
  "writ-keys",
  "writ-ledger-sqlite",

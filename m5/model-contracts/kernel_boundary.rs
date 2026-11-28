@@ -1,8 +1,9 @@
+use writ_agent_runner_stub::{AgentRunner, Run};
 use writ_kernel::{commands, json};
-use writ_model_contracts::{
-    AgentRunner, Capability, Egress, HostedTools, Proposal, ProviderBinding, Request, Residency,
-    RoutingPolicy, Run, Scope, Task,
+use writ_model_contract::{
+    Capability, Egress, Proposal, ProviderBinding, Request, Residency, RoutingPolicy, Scope, Task,
 };
+use writ_model_stub_b::HostedTools;
 
 #[test]
 fn real_kernel_decisions_survive_provider_outage_and_model_proposals() {
@@ -72,8 +73,8 @@ fn real_kernel_decisions_survive_provider_outage_and_model_proposals() {
         assert_eq!(
             available.managed(scope, &request),
             Run::Proposed(Proposal::Tool {
-                name: "inspect_diff",
-                arguments: "pending changes"
+                name: "inspect_diff".into(),
+                arguments: "pending changes".into(),
             })
         );
         assert_eq!(

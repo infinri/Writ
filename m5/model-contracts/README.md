@@ -1,25 +1,27 @@
 # Model adapter contract fixtures (M5b-05)
 
-The dependency-free Rust contract defines the agent-side runner, a local text stub and a hosted structured-tool stub. The external-host path takes no model binding. The managed path uses a locally configured tenant and project policy. Before any adapter receives a prompt, the runner checks the configured provider ID, residency, capability and exact egress endpoint. It repeats the same checks at each fallback and refuses missing or ambiguous policy bindings and duplicate provider IDs. A hosted binding requires an approved endpoint. The model request carries only task, prompt and capability.
+This standalone Rust workspace contains the shared model contract, the agent-side runner, a local text stub and a hosted structured-tool stub. The four crates use only local dependencies. The production workspace does not depend on them. The external-host path takes no model binding. The managed path uses a locally configured tenant and project policy. Before any adapter receives a prompt, the runner checks the configured provider ID, residency, capability and exact egress endpoint. It repeats the same checks at each fallback and refuses incomplete scope, missing or ambiguous policy bindings and duplicate provider IDs. A hosted binding requires an approved endpoint. The model request carries only task, prompt and capability.
 
-Synthetic coding, research and review tasks produce text or tool proposals. Proposals carry no authorization decisions, grants, permits or receipts. The tests cover incompatible output and providers that lack eligibility, including forbidden endpoint and region. The boundary test calls the actual kernel with existing golden fixtures while the model is unavailable and after it offers a tool proposal. Allow, deny, approval-required and unavailable decisions remain identical. The test uses no model SDK or network. [M5 start plan](../../docs/implementation/M5-START-PLAN.md)
+Synthetic coding, research and review tasks produce text or tool proposals. Providers can return owned generated data. The deterministic stubs use borrowed literals. Proposals carry no authorization decisions, grants, permits or receipts. The tests cover incompatible output and providers that lack eligibility, including forbidden endpoint and region. The boundary test calls the actual kernel with existing golden fixtures while the model is unavailable and after it offers a tool proposal. Allow, deny, approval-required and unavailable decisions remain identical. The test uses no model SDK or network. [M5 start plan](../../docs/implementation/M5-START-PLAN.md)
 
 Run the fixtures from the Writ root with the pinned Rust toolchain.
 
 ```bash
 source m1/tools/env.sh
 test_dir=$(mktemp -d)
-rustc --edition=2021 -D warnings --test m5/model-contracts/lib.rs -o "$test_dir/model-tests"
-"$test_dir/model-tests"
+manifest=m5/model-contracts/Cargo.toml
+model_debug="$test_dir/model/debug"
+cargo test --manifest-path "$manifest" --target-dir "$test_dir/model" --workspace --locked --offline
+cargo build --manifest-path "$manifest" --target-dir "$test_dir/model" --workspace --locked --offline
 cargo build --locked -p writ-kernel --target-dir "$test_dir/target"
-rustc --edition=2021 -D warnings --crate-name writ_model_contracts --crate-type rlib \
-  m5/model-contracts/lib.rs -o "$test_dir/libwrit_model_contracts.rlib"
 rustc --edition=2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
-  -L dependency="$test_dir/target/debug/deps" \
-  --extern writ_kernel="$test_dir/target/debug/libwrit_kernel.rlib" \
-  --extern writ_model_contracts="$test_dir/libwrit_model_contracts.rlib" \
+  -L "dependency=$test_dir/target/debug/deps" -L "dependency=$model_debug/deps" \
+  --extern "writ_kernel=$test_dir/target/debug/libwrit_kernel.rlib" \
+  --extern "writ_model_contract=$model_debug/libwrit_model_contract.rlib" \
+  --extern "writ_agent_runner_stub=$model_debug/libwrit_agent_runner_stub.rlib" \
+  --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
   -o "$test_dir/kernel-boundary-tests"
 "$test_dir/kernel-boundary-tests"
 ```
 
-Production adoption still requires separate agent-side crates, trusted provider configuration, transport enforcement of the actual destination including redirects, and a closure scan for kernel, broker and service. This fixture does not wire a managed model or broker effect path.
+Production adoption still requires trusted provider configuration, transport enforcement of the actual destination including redirects, and verification of the kernel, broker and service dependency closures.

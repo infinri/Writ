@@ -26,8 +26,10 @@
 //!
 //! - `host.sock`: `snapshot.ingest.begin`, `snapshot.ingest.file` (followed by data frames),
 //!   `snapshot.ingest.commit` (scope from the connection binding, J-4); `status.receipt`
-//!   (the key is scoped by OS principal and binding, J-2). `host.event` and
-//!   `effect.request` are M5b (sealing exists in [`seal`]) and refuse here.
+//!   (the key is scoped by OS principal and binding, J-2). The D-049 amendment
+//!   enables `effect.request` only for `runner.evaluate` with protected runner
+//!   configuration and a peer-bound proposal accepted by [`seal`].
+//!   `host.event` and general-purpose effects remain in M5b.
 //! - `admin.sock` (uids `admin_uids`, default `[0]`): `readiness`; `keys.revoke`
 //!   (J-11.8: explicit scope, registered purpose and digest, OS-peer provenance, ordering
 //!   row, idempotent). `keys.reload`, `registry.*` refuse here (later tasks).
@@ -48,12 +50,17 @@
 //!
 //! **Start-time sweep ([`sweep`]).** Leftover job state through the launcher contract.
 //!
-//! **Not in this crate yet (recorded):** the runner supervisor composed over the launcher
-//! client (M5a-07 client exists; composition with the execute path is M5b-03) and the broker
-//! execute path over an effect adapter (M5a-09, M5b-03).
+//! **Trusted runner composition (D-049):** one daemon-owned worker holds the
+//! launcher-backed broker and reconciles before the socket acceptors start.
+//! The broker checks the workflow revision from the ledger under its execution fence.
 
 pub mod config;
 pub mod daemon;
+mod launcher_runner;
+mod runner_daemon;
+mod runner_inputs;
+mod runner_provision;
+pub use launcher_runner::LauncherBrokerConfig;
 pub mod seal;
 pub mod shutdown;
 pub mod sweep;
@@ -114,6 +121,20 @@ pub enum StartError {
     Clock,
     /// The snapshot store could not be created, opened or owned.
     Snapshots(StoreError),
+    /// The runner store could not be opened or bound to this ledger.
+    RunnerStore(StoreError),
+    /// The daemon already owns a launcher broker or could not release one safely.
+    RunnerOwned,
+    /// Protected runner settings are unavailable or invalid.
+    RunnerConfig,
+    /// Protected runner provisioning inputs were refused.
+    RunnerProvision,
+    /// The trusted broker refused a fresh-install workflow change.
+    RunnerProvisionRefused(writ_broker::refusal::Refusal),
+    /// The deployment, sweep or trusted launcher configuration refused.
+    RunnerReadiness,
+    /// Startup reconciliation could not establish trusted receipt state.
+    RunnerReconcile(writ_broker::refusal::Refusal),
     /// The key directory refused.
     Keys(DirRefusal),
     /// The approval verifier, channel or listener refused.
@@ -131,6 +152,13 @@ impl std::fmt::Display for StartError {
             StartError::Ledger(e) => write!(f, "ledger: {e}"),
             StartError::Clock => f.write_str("trusted clock unavailable or blocked"),
             StartError::Snapshots(e) => write!(f, "snapshot store: {e}"),
+            StartError::RunnerStore(e) => write!(f, "runner store: {e}"),
+            StartError::RunnerOwned => f.write_str("launcher broker ownership unavailable"),
+            StartError::RunnerConfig => f.write_str("protected runner configuration unavailable"),
+            StartError::RunnerProvision => f.write_str("protected runner provisioning refused"),
+            StartError::RunnerProvisionRefused(e) => write!(f, "runner provisioning: {}", e.code()),
+            StartError::RunnerReadiness => f.write_str("trusted launcher readiness unavailable"),
+            StartError::RunnerReconcile(e) => write!(f, "runner reconciliation: {}", e.code()),
             StartError::Keys(r) => write!(f, "key directory: {r}"),
             StartError::Approval(e) => write!(f, "approval listener: {e}"),
             StartError::Socket(which, k) => write!(f, "socket {which}: {k:?}"),
@@ -147,6 +175,7 @@ pub struct Service {
     snapshots: Arc<SqliteSnapshotStore>,
     deployment: Option<Arc<VerifiedDeployment>>,
     sweep: Option<SweepReport>,
+    launcher_withdrawn: AtomicBool,
     clock: Arc<Clock>,
     ledger: Arc<SqliteLedger>,
 }
@@ -155,6 +184,7 @@ impl Service {
     /// Operator initialization (before the first start, as the service user): create a new
     /// ledger and a new snapshot store bound to it. Both paths must not exist.
     pub fn initialize(config: &ServiceConfig) -> Result<(), StartError> {
+        let runner_store = runner_daemon::initial_store(config)?;
         let ledger = SqliteLedger::create(&config.ledger).map_err(StartError::Ledger)?;
         SqliteSnapshotStore::create(
             &config.snapshots,
@@ -162,7 +192,17 @@ impl Service {
             SnapshotLimits::REFERENCE,
         )
         .map_err(StartError::Snapshots)?;
+        if let Some(path) = runner_store {
+            writ_ledger_sqlite::SqliteRunnerStore::create(&path, ledger.ledger_id())
+                .map_err(StartError::RunnerStore)?;
+        }
         Ok(())
+    }
+
+    /// Provision fresh, verified runner installation stores before enabling the daemon.
+    /// The root-owned manifest authorizes only initialization of its configured host binding.
+    pub fn initialize_runner(config: ServiceConfig, manifest: &Path) -> Result<(), StartError> {
+        runner_provision::initialize(config, manifest)
     }
 
     /// Open and own everything (module documentation for the order).
@@ -212,6 +252,7 @@ impl Service {
             snapshots: Arc::new(snapshots),
             deployment,
             sweep: None,
+            launcher_withdrawn: AtomicBool::new(false),
             clock: Arc::new(clock),
             ledger: Arc::new(ledger),
         })
@@ -329,6 +370,11 @@ impl Service {
     pub fn serve_with(self, sockets: Sockets) -> Result<Running, StartError> {
         let service = Arc::new(self);
         let config = &service.config;
+        if config.runner.is_some()
+            && (!config.socket_activation || !matches!(&sockets, Sockets::Inherited(_)))
+        {
+            return Err(StartError::RunnerConfig);
+        }
         let host_table = AdmissionTable::new(
             Endpoint::Host,
             config
@@ -385,8 +431,10 @@ impl Service {
         let lifecycle = Arc::new(Lifecycle::default());
         let connections: Arc<Mutex<Vec<Open>>> = Arc::new(Mutex::new(Vec::new()));
         let mut threads = Vec::new();
+        let launcher_broker = Arc::new(launcher_runner::LauncherBrokerState::default());
+        let jobs = Arc::new(AtomicBool::new(false));
         let mut approval = None;
-        if let Some(a) = &config.approval {
+        let listener = if let Some(a) = &config.approval {
             let backend = Arc::new(LedgerBackend::new(
                 Arc::clone(&service.ledger),
                 Arc::clone(&service.clock),
@@ -406,6 +454,24 @@ impl Service {
                     "origin differs from the configuration".into(),
                 ));
             }
+            Some(listener)
+        } else if approval_socket.is_some() {
+            return Err(StartError::Activation(
+                "an approval socket was received but no approval listener is configured".into(),
+            ));
+        } else {
+            None
+        };
+        let runner = config
+            .runner
+            .as_deref()
+            .map(|path| runner_daemon::start(&service, &launcher_broker, &lifecycle, &jobs, path))
+            .transpose()?;
+        let (dispatch, runner) = match runner {
+            Some((dispatch, worker)) => (Some(dispatch), Some(worker)),
+            None => (None, None),
+        };
+        if let Some(listener) = listener {
             let control = listener.control();
             let stop = Arc::clone(&stop);
             approval = Some((
@@ -413,10 +479,6 @@ impl Service {
                 thread::spawn(move || {
                     let _ = listener.serve(stop);
                 }),
-            ));
-        } else if approval_socket.is_some() {
-            return Err(StartError::Activation(
-                "an approval socket was received but no approval listener is configured".into(),
             ));
         }
         if let Some(proof) = &service.deployment {
@@ -430,6 +492,9 @@ impl Service {
                 service: Arc::clone(&service),
                 table: Arc::new(table),
                 endpoint,
+                dispatch: (endpoint == Endpoint::Host)
+                    .then(|| dispatch.clone())
+                    .flatten(),
                 caps: caps.clone(),
                 stop: Arc::clone(&stop),
                 lifecycle: Arc::clone(&lifecycle),
@@ -439,9 +504,11 @@ impl Service {
         }
         Ok(Running {
             service,
+            launcher_broker,
             stop,
             lifecycle,
-            jobs: Arc::new(AtomicBool::new(false)),
+            jobs,
+            runner,
             approval,
             threads,
             connections,
@@ -660,9 +727,11 @@ struct Open {
 /// [`Running::stop_gracefully`] leaves the threads running.
 pub struct Running {
     service: Arc<Service>,
+    launcher_broker: Arc<launcher_runner::LauncherBrokerState>,
     stop: Arc<AtomicBool>,
     lifecycle: Arc<Lifecycle>,
     jobs: Arc<AtomicBool>,
+    runner: Option<JoinHandle<()>>,
     approval: Option<(Arc<ServeControl>, JoinHandle<()>)>,
     threads: Vec<JoinHandle<()>>,
     connections: Arc<Mutex<Vec<Open>>>,
@@ -754,6 +823,16 @@ impl Running {
         for o in open {
             let _ = o.thread.join();
         }
+        if let Some(worker) = self.runner {
+            while !worker.is_finished() && Instant::now() < hard {
+                thread::sleep(
+                    Duration::from_millis(5).min(hard.saturating_duration_since(Instant::now())),
+                );
+            }
+            if worker.is_finished() {
+                let _ = worker.join();
+            }
+        }
         if self.bound_self {
             let _ = std::fs::remove_file(&self.service.config.host_socket);
             let _ = std::fs::remove_file(&self.service.config.admin_socket);
@@ -781,6 +860,7 @@ struct Acceptor {
     service: Arc<Service>,
     table: Arc<AdmissionTable<Option<HostBinding>>>,
     endpoint: Endpoint,
+    dispatch: Option<runner_daemon::Dispatch>,
     caps: ConnectionCaps,
     stop: Arc<AtomicBool>,
     lifecycle: Arc<Lifecycle>,
@@ -839,13 +919,23 @@ impl Acceptor {
             let service = Arc::clone(&self.service);
             let lifecycle = Arc::clone(&self.lifecycle);
             let endpoint = self.endpoint;
+            let dispatch = self.dispatch.clone();
             // One clone lets the release step shut the socket down; another shuts it down
             // when the connection ends, so the registry's clone never keeps it open.
             let handle_stream = stream.try_clone().ok();
             let closer = stream.try_clone().ok();
             let handle = thread::spawn(move || {
                 let _slot = slot;
-                serve_connection(&service, &lifecycle, stream, endpoint, peer, binding);
+                let mut conn = Conn {
+                    service: &service,
+                    lifecycle: &lifecycle,
+                    peer,
+                    binding,
+                    runner_identity: None,
+                    dispatch,
+                    ingest: None,
+                };
+                serve_connection(&mut conn, stream, endpoint);
                 if let Some(c) = closer {
                     let _ = c.shutdown(Shutdown::Both);
                 }
@@ -906,20 +996,16 @@ struct Ingest {
 
 struct Conn<'a> {
     service: &'a Service,
+    lifecycle: &'a Arc<Lifecycle>,
     peer: PeerCred,
     binding: Option<HostBinding>,
+    runner_identity: Option<seal::ConnectionIdentity>,
+    dispatch: Option<runner_daemon::Dispatch>,
     ingest: Option<Ingest>,
 }
 
-fn serve_connection(
-    service: &Service,
-    lifecycle: &Arc<Lifecycle>,
-    stream: UnixStream,
-    endpoint: Endpoint,
-    peer: PeerCred,
-    binding: Option<HostBinding>,
-) {
-    let limits = service.config.limits;
+fn serve_connection(conn: &mut Conn<'_>, stream: UnixStream, endpoint: Endpoint) {
+    let limits = conn.service.config.limits;
     if stream.set_nonblocking(false).is_err()
         || stream
             .set_write_timeout(Some(Duration::from_secs(limits.request_seconds)))
@@ -930,12 +1016,6 @@ fn serve_connection(
     let frame_limits = match endpoint {
         Endpoint::Host => FrameLimits::host(),
         Endpoint::Admin => FrameLimits::admin(),
-    };
-    let mut conn = Conn {
-        service,
-        peer,
-        binding,
-        ingest: None,
     };
     let mut writer = &stream;
     let idle = Duration::from_secs(limits.idle_seconds);
@@ -949,7 +1029,7 @@ fn serve_connection(
         }
         // J-8: a request that arrives while stopping is answered SERVICE_STOPPING and the
         // connection closed (an uncommitted ingest session is abandoned with it).
-        let Some(_in_flight) = lifecycle.enter() else {
+        let Some(_in_flight) = conn.lifecycle.enter() else {
             let _ = write_control(&mut writer, &refused(SERVICE_STOPPING));
             let _ = writer.flush();
             return;
@@ -998,6 +1078,31 @@ impl Conn<'_> {
             return Next::Close(generic());
         };
         match v.as_obj().and_then(|m| m.get("op")).and_then(Value::as_str) {
+            Some("effect.request") => {
+                let Some(dispatch) = &self.dispatch else {
+                    return Next::Close(generic());
+                };
+                let Some(proposal) = op_members(v, &["proposal"]).and_then(|m| m.get("proposal"))
+                else {
+                    return Next::Close(generic());
+                };
+                if self.ingest.is_some() {
+                    return Next::Close(generic());
+                }
+                if self.runner_identity.is_none() {
+                    self.runner_identity =
+                        seal::ConnectionIdentity::new(self.peer.uid, binding).ok();
+                }
+                let Some(identity) = &self.runner_identity else {
+                    return Next::Close(generic());
+                };
+                Next::Continue(Some(dispatch.request(
+                    self.lifecycle,
+                    identity,
+                    proposal.clone(),
+                    Duration::from_secs(self.service.config.limits.request_seconds),
+                )))
+            }
             Some("snapshot.ingest.begin") => {
                 if op_members(v, &[]).is_none() || self.ingest.is_some() {
                     return Next::Close(generic());

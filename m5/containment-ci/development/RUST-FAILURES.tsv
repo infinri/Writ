@@ -1,0 +1,111 @@
+source	test	line	observed_environment_blocker
+approval-server/tests/server_entry.rs	a_port_in_use_exits_non_zero	20	TCP loopback socket unavailable
+approval-server/tests/server_entry.rs	a_valid_configuration_serves_the_loopback_page	20	TCP loopback socket unavailable
+approval-server/tests/server_entry.rs	an_unusable_ledger_exits_non_zero_before_binding	20	TCP loopback socket unavailable
+approval-server/tests/server_entry.rs	missing_or_invalid_configuration_exits_non_zero_before_binding	20	TCP loopback socket unavailable
+approval-server/tests/shutdown.rs	a_second_signal_exits_at_once_non_zero	20	TCP loopback socket unavailable
+approval-server/tests/shutdown.rs	sigterm_when_idle_releases_ownership_and_exits_zero	20	TCP loopback socket unavailable
+approval-server/tests/shutdown.rs	while_draining_new_requests_answer_503_and_the_port_stays_held	20	TCP loopback socket unavailable
+approval/tests/listener.rs	a_cookie_planted_from_another_port_is_refused	617	TCP loopback socket unavailable
+approval/tests/listener.rs	a_refused_begin_answers_one_generic_refusal	617	TCP loopback socket unavailable
+approval/tests/listener.rs	a_session_and_csrf_token_alone_never_change_state	617	TCP loopback socket unavailable
+approval/tests/listener.rs	a_session_with_a_pending_ceremony_is_never_evicted	617	TCP loopback socket unavailable
+approval/tests/listener.rs	a_stale_display_never_starts_a_ceremony	617	TCP loopback socket unavailable
+approval/tests/listener.rs	a_verifier_outage_keeps_the_pending_ceremony	617	TCP loopback socket unavailable
+approval/tests/listener.rs	an_inherited_socket_must_be_loopback_on_the_configured_port	2612	TCP loopback socket unavailable
+approval/tests/listener.rs	bodies_headers_connections_and_time_are_bounded	617	TCP loopback socket unavailable
+approval/tests/listener.rs	enrollment_registers_in_the_operator_session_then_enrolls_through_that_operator	617	TCP loopback socket unavailable
+approval/tests/listener.rs	host_and_origin_must_be_exact	617	TCP loopback socket unavailable
+approval/tests/listener.rs	low3_operator_forms_need_the_live_permission	617	TCP loopback socket unavailable
+approval/tests/listener.rs	m1_a_refused_login_begin_is_indistinguishable_from_a_real_one	617	TCP loopback socket unavailable
+approval/tests/listener.rs	m1_decoy_ids_take_enrolled_credential_lengths	617	TCP loopback socket unavailable
+approval/tests/listener.rs	m1_every_login_answer_is_held_to_the_latency_floor	617	TCP loopback socket unavailable
+approval/tests/listener.rs	m1_outage_answers_503_for_every_subject_and_too_many_credentials_fail_closed	617	TCP loopback socket unavailable
+approval/tests/listener.rs	m2_a_login_flood_never_locks_out_an_approver	617	TCP loopback socket unavailable
+approval/tests/listener.rs	m2_failed_logins_free_their_slot_and_the_bound_evicts_the_oldest	617	TCP loopback socket unavailable
+approval/tests/listener.rs	only_the_listed_methods_and_paths_exist	617	TCP loopback socket unavailable
+approval/tests/listener.rs	outstanding_challenges_are_capped_across_sessions	617	TCP loopback socket unavailable
+approval/tests/listener.rs	prepared_pages_are_read_only_protected_and_never_stale	617	TCP loopback socket unavailable
+approval/tests/listener.rs	sessions_expire	617	TCP loopback socket unavailable
+approval/tests/listener.rs	stopping_refuses_new_requests_with_503_and_lets_in_flight_requests_finish	617	TCP loopback socket unavailable
+approval/tests/listener.rs	the_page_renders_only_the_stored_context_escaped_with_a_strict_policy	617	TCP loopback socket unavailable
+approval/tests/listener.rs	the_revoke_page_covers_every_target_kind	617	TCP loopback socket unavailable
+approval/tests/listener.rs	the_role_page_grants_or_revokes_one_assignment	617	TCP loopback socket unavailable
+approval/tests/listener.rs	the_signoff_page_displays_the_complete_stored_context_and_confirms_it	617	TCP loopback socket unavailable
+approval/tests/listener.rs	z1_z2_a_login_binds_subject_and_credential_to_the_page_session_and_rotates_the_token	617	TCP loopback socket unavailable
+approval/tests/listener.rs	z3_anonymous_guessed_out_of_scope_revoked_and_expired_reads_are_refused_identically	617	TCP loopback socket unavailable
+approval/tests/listener.rs	z3_every_mutation_is_begun_for_the_signed_in_subject_and_never_by_the_login	617	TCP loopback socket unavailable
+approval/tests/listener.rs	z4_the_landing_page_offers_login_only	617	TCP loopback socket unavailable
+containment/src/client/tests.rs	client::tests::a_cancel_without_a_result_stays_uncertain	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::a_cancelled_result_this_side_did_not_ask_for_is_an_io_failure	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::a_finished_job_maps_to_output_with_the_request_derived_from_the_run_directory	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::guarantees_only_while_readiness_is_verified	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::hello_that_differs_withdraws_readiness_and_sends_nothing	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::lost_connection_after_the_request_is_uncertain	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::no_launcher_is_not_run	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::only_materialized_run_directories_become_requests	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::reasons_map_to_job_failures	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::refusals_are_definitive	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::result_digest_mismatch_or_nonempty_cgroup_withdraws_readiness	197	pathname Unix bind EPERM
+containment/src/client/tests.rs	client::tests::the_termination_token_cancels_a_running_job_through_the_launcher	197	pathname Unix bind EPERM
+containment/src/launcher.rs	launcher::tests::bytes_before_hello_are_detected	1216	Unix socketpair write EPERM
+containment/src/launcher.rs	launcher::tests::request_reading_is_bounded_and_control_only	1189	Unix socketpair write EPERM
+containment/src/session/tests.rs	session::tests::cancel_eof_and_data_during_run	80	Unix socketpair write EPERM
+containment/src/session/tests.rs	session::tests::child_exit_and_output_forwarding	162	Unix socketpair write unavailable (connection lost)
+containment/src/session/tests.rs	session::tests::start_reports_child_pid_and_holds_early_output	105	Unix socketpair write unavailable (missing frames)
+containment/src/session/tests.rs	session::tests::writ_eof_cancel_or_data_frame_during_start	142	Unix socketpair shutdown EPERM
+fs-effects/src/test_support.rs	adapter_tests::a_dropped_adapter_releases_its_staging_lock_while_other_threads_spawn	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::a_journal_io_error_marks_the_root_file_first_and_refuses_until_reboot	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::a_mark_that_cannot_be_written_refuses_every_operation_and_every_reopen	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::a_non_regular_target_is_recorded_with_its_type	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::a_statx_without_birth_time_records_nothing_and_an_st_dev_change_concludes_nothing	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::ambiguous_commits_in_both_durable_states_never_lose_or_invent_progress	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::an_existing_mark_file_is_rewritten_with_the_current_boot_id	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::an_external_change_after_an_applied_write_taints_the_target_r11	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::an_fsync_error_marks_the_root_even_when_the_journal_refuses_the_mark	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::create_only_applies_once_with_identity_evidence_and_replays	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::equal_bytes_from_a_foreign_writer_yield_unknown_never_completed	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::gc_removes_only_recorded_identities_of_applied_or_failed_untainted_ops	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::malformed_or_unknown_root_requests_are_refused_before_anything_is_reserved	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::no_adapter_descriptor_reaches_a_spawned_child	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::one_unreadable_root_does_not_block_reconciliation_of_ruled_out_receipts	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::open_refuses_unsafe_layouts_overlaps_second_owners_and_foreign_bindings	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::path_races_between_recheck_and_rename_never_produce_false_evidence	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::permission_failures_and_simulated_enospc_resolve_or_stay_unknown_by_the_table	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::preconditions_are_consumed_failed_results_not_refusals	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::recovery_with_a_missing_parent_directory_never_invents_progress	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::release_refuses_while_an_op_on_the_target_is_unresolved	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::release_requires_resolved_ops_and_worker_gone_evidence_and_is_idempotent	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::repeated_identical_content_and_later_writes_are_evidenced_by_identity	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::replace_if_exchanges_and_removes_only_the_displaced_identity_after_commit	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	adapter_tests::the_state_directory_boot_scope_is_recorded	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	prop_tests::co_prop_01_fs_write_model_matches_under_faults_crashes_and_concurrency	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	prop_tests::mutant_content_equality_as_completion_is_rejected	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	prop_tests::mutant_gc_tainted_is_rejected	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	prop_tests::mutant_release_block_early_is_rejected	118	missing /dev/disk/by-uuid
+fs-effects/src/test_support.rs	prop_tests::mutant_skip_fsync_mark_is_rejected	118	missing /dev/disk/by-uuid
+hostsys/src/deny.rs	deny::tests::peercred_admission	1033	pathname Unix bind EPERM
+hostsys/src/probes.rs	probes::tests::job_scripts_uncontained_report_absence	2456	abstract Unix bind EPERM
+hostsys/src/sock.rs	sock::tests::inherited_descriptors_are_duplicated_through_the_own_pidfd	450	pathname Unix bind EPERM
+hostsys/src/sock.rs	sock::tests::peer_credentials_report_this_process	309	Unix SO_PEERCRED EPERM
+hostsys/src/sock.rs	sock::tests::plain_bytes_are_received	318	Unix socketpair write EPERM
+hostsys/tests/fs_probes.rs	rename_noreplace_is_observed_with_a_discriminating_control	39	overlay filesystem outside journaled ext4 or XFS allowlist
+keys/src/tests.rs	tests::acls_are_refused	684	ACL named UID is unmapped and returns EINVAL
+rpc/src/frame.rs	frame::deadline_tests::a_prompt_frame_and_an_idle_close_behave_as_before	495	Unix socketpair SO_RCVTIMEO EPERM (missing prompt frame)
+rpc/src/frame.rs	frame::deadline_tests::a_slow_drip_frame_is_cut_off_at_the_request_deadline	468	Unix socketpair SO_RCVTIMEO EPERM
+service/src/lib.rs	tests::a_received_socket_with_another_group_is_refused	1282	pathname Unix bind EPERM
+service/tests/service_rpc.rs	a_slow_drip_peer_cannot_hold_its_cap_slot	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	an_admitted_agent_ingests_a_snapshot_and_admin_sock_refuses_it_unread	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	keys_revoke_over_admin_sock_records_os_peer_provenance_and_refuses_the_key_at_next_load	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	one_owner_at_a_time	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	the_binary_refuses_to_run_outside_the_exact_service_identity	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	the_per_uid_cap_closes_extra_connections_unread	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	transport_violations_answer_the_generic_error_and_close	62	no test base with secure ownership ancestry
+service/tests/service_rpc.rs	unlisted_uids_are_refused_on_host_sock_and_admin_answers_readiness_without_material	62	no test base with secure ownership ancestry
+service/tests/shutdown.rs	a_second_signal_exits_at_once_non_zero	64	no test base with secure ownership ancestry
+service/tests/shutdown.rs	after_the_drain_period_owned_jobs_are_terminated_through_the_token	64	no test base with secure ownership ancestry
+service/tests/shutdown.rs	inherited_sockets_are_taken_over_verified_and_never_bound	64	no test base with secure ownership ancestry
+service/tests/shutdown.rs	sigterm_or_sigint_when_idle_releases_ownership_and_exits_zero	64	no test base with secure ownership ancestry
+service/tests/shutdown.rs	the_hard_deadline_exits_non_zero_while_a_store_handle_is_held	64	no test base with secure ownership ancestry
+service/tests/shutdown.rs	while_draining_new_work_is_refused_and_the_sockets_stay_held	64	no test base with secure ownership ancestry
+service/tests/shutdown.rs	wrong_or_missing_inherited_sockets_refuse_to_start	64	no test base with secure ownership ancestry

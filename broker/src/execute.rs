@@ -13,6 +13,8 @@
 //!    its deadline); `require_approval` without a grant is
 //!    `APPROVAL_REQUIRED`. Then the per-key lock is taken and held until the
 //!    operation returns.
+//!    [`Broker::execute_from_ledger`] takes the workflow lock before the
+//!    owner-fenced revision read and keeps it through effect observation.
 //! 2. **T-reserve** ([`crate::store::GrantLedger::reserve`]): refusal, replay,
 //!    `RECONCILIATION_REQUIRED` for a `dispatched` or `unknown_reconcile`
 //!    receipt, resume of a `reserved` one, or a new reservation.
@@ -203,11 +205,68 @@ use crate::ingress::VerifiedRequest;
 use crate::keys::{KeyId, KeyRevocations, KeySource, MaterialDigest, PermitKey};
 use crate::permit::{Permit, PermitId, PermitIssueError};
 use crate::policy::{ActivePolicy, SharedPolicy};
-use crate::refusal::Refusal;
-use crate::store::{ExecuteLedger, LedgerStore, StoreError, TxFailure, TxStage};
-use writ_kernel::contracts::StateRevision;
+use crate::refusal::{ConflictStage, Refusal};
+use crate::store::{
+    ExecuteLedger, ExecutionStateLedger, LedgerStore, StoreError, TxFailure, TxStage,
+};
+use crate::workflow::{workflow_lock_name, WorkflowKey};
+use writ_kernel::contracts::{
+    ActionRequest, DecisionStatus, KernelCode, ReasonCode, StateRevision,
+};
+use writ_kernel::ids::is_name;
 use writ_kernel::json::Value;
 use writ_kernel::time::Timestamp;
+use writ_kernel::transition::workflow_id;
+
+type ReadRevision<L> = fn(&L, &WorkflowKey, &SharedPolicy<'_>) -> Result<Option<i64>, StoreError>;
+
+enum RevisionSource<L: ?Sized> {
+    Supplied(StateRevision),
+    Ledger(ReadRevision<L>),
+}
+
+fn execution_workflow(verified: &VerifiedRequest) -> Result<Option<WorkflowKey>, Refusal> {
+    let request = ActionRequest::from_value(verified.request()).map_err(|_| Refusal::Decision {
+        status: DecisionStatus::Invalid,
+        reason: ReasonCode::Kernel(KernelCode::RequestSchemaInvalid),
+    })?;
+    let attribute = request
+        .action
+        .attributes
+        .as_ref()
+        .and_then(|attrs| attrs.get("workflow_id"));
+    let named = attribute
+        .map(|id| {
+            id.as_str()
+                .filter(|s| is_name(s))
+                .ok_or(Refusal::RequestScopeMismatch)
+        })
+        .transpose()?;
+    let target = request
+        .action
+        .resource
+        .canonical_resource_id
+        .as_deref()
+        .filter(|id| id.starts_with("workflow:"))
+        .map(|id| {
+            workflow_id(id, &request.tenant_id, &request.project_id)
+                .ok_or(Refusal::RequestScopeMismatch)
+        })
+        .transpose()?;
+    if named
+        .zip(target.as_deref())
+        .is_some_and(|(named, target)| named != target)
+    {
+        return Err(Refusal::RequestScopeMismatch);
+    }
+    Ok(target
+        .or_else(|| named.map(str::to_owned))
+        .map(|workflow_id| WorkflowKey {
+            tenant_id: request.tenant_id,
+            project_id: request.project_id,
+            workflow_id,
+        }))
+}
 
 /// The adapter a request is routed to ([`EffectRoute`]).
 enum Routed<'a, A: ?Sized> {
@@ -871,9 +930,37 @@ where
         state_revision: StateRevision,
         grant: Option<&GrantLabel>,
     ) -> Execution {
+        self.execute_with_revision(verified, RevisionSource::Supplied(state_revision), grant)
+    }
+
+    /// Execute against the ledger's authoritative workflow revision. The
+    /// signed request may assert an expected revision, which the use-time
+    /// decision compares with the stored one. A request without a workflow
+    /// uses revision zero.
+    pub fn execute_from_ledger(
+        &self,
+        verified: &VerifiedRequest,
+        grant: Option<&GrantLabel>,
+    ) -> Execution
+    where
+        L: ExecutionStateLedger,
+    {
+        self.execute_with_revision(
+            verified,
+            RevisionSource::Ledger(L::execution_revision),
+            grant,
+        )
+    }
+
+    fn execute_with_revision(
+        &self,
+        verified: &VerifiedRequest,
+        revision: RevisionSource<L>,
+        grant: Option<&GrantLabel>,
+    ) -> Execution {
         let mut evidence = Evidence::default();
         let mut permit = None;
-        let result = self.execute_held(verified, state_revision, grant, &mut evidence, &mut permit);
+        let result = self.execute_held(verified, revision, grant, &mut evidence, &mut permit);
         let result = match (result, evidence.failure_record()) {
             (Err(refusal), Some(record)) => {
                 // Audited with its failure record; an audit failure does not
@@ -895,13 +982,32 @@ where
     fn execute_held(
         &self,
         verified: &VerifiedRequest,
-        state_revision: StateRevision,
+        revision: RevisionSource<L>,
         grant: Option<&GrantLabel>,
         evidence: &mut Evidence,
         permit: &mut Option<Permit>,
     ) -> Result<Executed, Refusal> {
         let shared = self.grants.active.shared();
         let observed = self.grants.observe()?;
+        let (state_revision, held_workflow) = match revision {
+            RevisionSource::Supplied(revision) => (revision, None),
+            RevisionSource::Ledger(read) => {
+                let key = execution_workflow(verified)?;
+                let guard = key.as_ref().map(|key| {
+                    self.workflow_locks
+                        .lock(&key.tenant_id, &workflow_lock_name(key))
+                });
+                let revision = match key {
+                    Some(key) => read(self.grants.ledger, &key, &shared)
+                        .map_err(Refusal::LedgerUnavailable)?
+                        .ok_or(Refusal::WorkflowUnknown)?,
+                    None => 0,
+                };
+                let revision = StateRevision::new(revision)
+                    .ok_or(Refusal::RevisionConflict(ConflictStage::StoredRevision))?;
+                (revision, guard)
+            }
+        };
         let inputs = shared.trusted_inputs(state_revision);
         let authorized = authorize(verified, &inputs, &observed)?;
         let request = match ReserveRequest::new(&authorized, observed, grant) {
@@ -919,14 +1025,16 @@ where
         if self.route(verified.request()).is_none() {
             return Err(Refusal::RequestScopeMismatch);
         }
-        // A request naming a workflow holds the workflow lock from its
-        // prerequisite check in T-reserve until the effect is observed, so no
-        // promotion can change the workflow in between (D-036); administrative
-        // changes wait for the shared gate.
+        // Ledger-backed execution already holds this lock. The caller-supplied
+        // revision path takes it here, before prerequisite checks in T-reserve.
+        // The lock excludes promotions until observation; administrative changes
+        // wait for the shared gate.
         let effect = request.effect();
-        let _workflow = effect.workflow_id.map(|w| {
-            self.workflow_locks
-                .lock(request.tenant_id(), &format!("{}/{w}", effect.project_id))
+        let _workflow = held_workflow.or_else(|| {
+            effect.workflow_id.map(|w| {
+                self.workflow_locks
+                    .lock(request.tenant_id(), &format!("{}/{w}", effect.project_id))
+            })
         });
         let _key = self
             .grants

@@ -34,9 +34,12 @@ jobs:
         run: cargo --version && rustc --version | grep -q '^rustc 1.99.1 '
       - name: Proposed model adapter fixtures
         run: |
-          rustfmt --edition 2021 --check m5/model-contracts/lib.rs
-          rustc --edition 2021 -D warnings --test m5/model-contracts/lib.rs -o "$RUNNER_TEMP/writ-model-contract-tests"
-          "$RUNNER_TEMP/writ-model-contract-tests"
+          model_manifest=m5/model-contracts/Cargo.toml
+          model_target="$RUNNER_TEMP/writ-adapter-check/model"
+          cargo fmt --manifest-path "$model_manifest" --all --check
+          cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings
+          cargo test --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
+          cargo build --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
       - name: Host normalizers and kernel model boundary
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
@@ -47,12 +50,14 @@ jobs:
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
             --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" -o "$check_dir/host-tests"
           "$check_dir/host-tests"
-          rustc --edition 2021 -D warnings --crate-name writ_model_contracts --crate-type rlib \
-            m5/model-contracts/lib.rs -o "$check_dir/libwrit_model_contracts.rlib"
+          model_debug="$check_dir/model/debug"
           rustc --edition 2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
-            -L "dependency=$check_dir/debug/deps" \
+            -L "dependency=$check_dir/debug/deps" -L "dependency=$model_debug/deps" \
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
-            --extern "writ_model_contracts=$check_dir/libwrit_model_contracts.rlib" -o "$check_dir/model-boundary-tests"
+            --extern "writ_model_contract=$model_debug/libwrit_model_contract.rlib" \
+            --extern "writ_agent_runner_stub=$model_debug/libwrit_agent_runner_stub.rlib" \
+            --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
+            -o "$check_dir/model-boundary-tests"
           "$check_dir/model-boundary-tests"
       - name: MCP lifecycle candidate fixtures
         run: |

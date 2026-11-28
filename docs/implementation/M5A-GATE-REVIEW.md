@@ -24,7 +24,8 @@ Status: **PREPARED; NOT READY FOR A GATE DECISION.** Every M5a component is impl
 | M5a-09 fs.write adapter | IMPLEMENTED (user space); service composition with M5b-03 | E-084 |
 | M5a-10 CO-PROP-01 for fs.write | IMPLEMENTED (single worker) | E-086 |
 | M5a-11 graceful shutdown | IMPLEMENTED (user space); CO-M4X-05 closed for user space | E-085 |
-| M5a-12 containment CI runner | BLOCKED (external) | |
+| M5a-07a trusted runner composition (D-049, from M5b-03) | IN PROGRESS; production broker-death evidence pending | |
+| M5a-12 containment CI runner | OPEN; depends on M5a-07 and M5a-07a | |
 | M5a-13 independent security review | DONE: no CRITICAL; H1, M1..M7 and lows fixed or dispositioned | E-087 |
 | M5a-14 this package | PREPARED | |
 

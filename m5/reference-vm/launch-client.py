@@ -11,6 +11,7 @@ no-request, cancel-after-started.
 """
 import argparse
 import array
+import hashlib
 import json
 import socket
 import struct
@@ -76,6 +77,9 @@ def main():
             raise EOFError
         out["hello"] = "1"
         out["instance"] = hello.get("instance", "")
+        out["hello_build"] = hello.get("build", "")
+        out["hello_launcher_digest"] = hello.get("launcher_digest", "")
+        out["hello_exec_digest"] = hello.get("exec_digest", "")
         if a.mode == "no-request":
             pass
         elif a.mode == "oversized":
@@ -107,13 +111,24 @@ def main():
                 out["outcome"] = "refused:" + msg["code"]
                 break
             if c == "writ-launch-started/1":
+                if (kind != CONTROL or out["started"] != "0"
+                        or msg.get("job_id") != request["job_id"]):
+                    break
                 out["started"] = "1"
                 if a.mode == "cancel-after-started":
                     s.sendall(frame(CONTROL, canonical({"contract": "writ-launch-cancel/1", "job_id": request["job_id"]})))
             if c == "writ-launch-result/1":
+                if msg.get("job_id") != request["job_id"]:
+                    break
+                if a.mode in ("normal", "cancel-after-started"):
+                    digest = "sha256:" + hashlib.sha256(canonical(request)).hexdigest()
+                    if msg.get("request_digest") != digest:
+                        break
                 out["outcome"] = "finished"
                 out["result_reason"] = msg["reason"]
                 out["result_exit_status"] = "" if msg["exit_status"] is None else str(msg["exit_status"])
+                out["result_signal"] = "" if msg["signal"] is None else str(msg["signal"])
+                out["result_cgroup_kill_used"] = "true" if msg["kill"]["used"] is True else "false"
                 out["result_populated_zero"] = "true" if msg["kill"]["populated_zero"] else "false"
                 out["result_request_digest"] = msg["request_digest"]
                 break

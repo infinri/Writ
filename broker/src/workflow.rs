@@ -1231,7 +1231,7 @@ where
         {
             SnapshotCheck::Matches => {}
             SnapshotCheck::Differs | SnapshotCheck::Unknown => {
-                return Err(acceptance(ArtifactIntegrityViolation))
+                return Err(acceptance(ArtifactIntegrityViolation));
             }
         }
         Ok((record, attestations))
@@ -1319,7 +1319,7 @@ where
                     && writ_kernel::ids::is_name(&key.workflow_id)
                     && writ_kernel::ids::is_id(task_id)
                     && writ_kernel::ids::is_name(initial_state)
-                    && writ_kernel::ids::is_id(artifact_snapshot_id)
+                    && writ_kernel::ids::is_snapshot_id(artifact_snapshot_id)
                     && writ_kernel::ids::is_digest(artifact_digest);
                 if !valid {
                     return Err(Refusal::AdminRequestInvalid);
@@ -1348,7 +1348,7 @@ where
                 artifact_snapshot_id,
                 artifact_digest,
             } => {
-                if !writ_kernel::ids::is_id(artifact_snapshot_id)
+                if !writ_kernel::ids::is_snapshot_id(artifact_snapshot_id)
                     || !writ_kernel::ids::is_digest(artifact_digest)
                 {
                     return Err(Refusal::AdminRequestInvalid);

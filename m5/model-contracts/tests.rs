@@ -1,4 +1,10 @@
-use super::*;
+use writ_agent_runner_stub::{AgentRunner, Run};
+use writ_model_contract::{
+    Capability, Egress, ModelAdapter, Proposal, ProviderBinding, ProviderError, Request, Residency,
+    RoutingPolicy, Scope, Task,
+};
+use writ_model_stub_a::LocalText;
+use writ_model_stub_b::HostedTools;
 
 const SCOPE: Scope<'static> = Scope {
     tenant: "fixture-tenant",
@@ -69,7 +75,7 @@ fn coding_research_and_review_produce_inert_proposals() {
         let request = Request { task, ..REQUEST };
         assert_eq!(
             runner.managed(SCOPE, &request),
-            Run::Proposed(Proposal::Text(text))
+            Run::Proposed(Proposal::Text(text.into()))
         );
         let tools_request = Request {
             capability: Capability::StructuredTools,
@@ -78,11 +84,66 @@ fn coding_research_and_review_produce_inert_proposals() {
         assert_eq!(
             runner.managed(SCOPE, &tools_request),
             Run::Proposed(Proposal::Tool {
-                name: tool,
-                arguments
+                name: tool.into(),
+                arguments: arguments.into(),
             })
         );
     }
+}
+
+#[test]
+fn generated_proposals_outlive_the_request() {
+    struct GeneratedOutput;
+
+    impl ModelAdapter for GeneratedOutput {
+        fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError> {
+            let text = format!("Draft for {}", request.prompt);
+            Ok(match request.capability {
+                Capability::Text => Proposal::Text(text.into()),
+                Capability::StructuredTools => Proposal::Tool {
+                    name: format!("inspect_{}", request.prompt).into(),
+                    arguments: text.into(),
+                },
+            })
+        }
+    }
+
+    let providers = [ProviderBinding {
+        capabilities: &[Capability::Text, Capability::StructuredTools],
+        ..local("generated", &GeneratedOutput)
+    }];
+    let runner = AgentRunner {
+        policies: &[policy(&["generated"])],
+        providers: &providers,
+    };
+    let (text, tool) = {
+        let prompt = String::from("synthetic");
+        let request = Request {
+            prompt: &prompt,
+            ..REQUEST
+        };
+        (
+            runner.managed(SCOPE, &request),
+            runner.managed(
+                SCOPE,
+                &Request {
+                    capability: Capability::StructuredTools,
+                    ..request
+                },
+            ),
+        )
+    };
+    assert_eq!(
+        text,
+        Run::Proposed(Proposal::Text("Draft for synthetic".into()))
+    );
+    assert_eq!(
+        tool,
+        Run::Proposed(Proposal::Tool {
+            name: "inspect_synthetic".into(),
+            arguments: "Draft for synthetic".into(),
+        })
+    );
 }
 
 struct MustNotReceivePrompt;
@@ -135,7 +196,7 @@ fn each_ineligible_binding_is_excluded_before_provider_call() {
             ..runner
         })
         .managed(SCOPE, &REQUEST),
-        Run::Proposed(Proposal::Text("Summarize the review findings"))
+        Run::Proposed(Proposal::Text("Summarize the review findings".into()))
     );
     assert_eq!(
         (AgentRunner {
@@ -191,8 +252,8 @@ fn mismatched_proposal_is_ignored_and_fallback_stays_eligible() {
     impl ModelAdapter for WrongShape {
         fn propose(&self, _request: &Request<'_>) -> Result<Proposal, ProviderError> {
             Ok(Proposal::Tool {
-                name: "fixture",
-                arguments: "",
+                name: "fixture".into(),
+                arguments: "".into(),
             })
         }
     }
@@ -211,7 +272,7 @@ fn mismatched_proposal_is_ignored_and_fallback_stays_eligible() {
             ..runner
         })
         .managed(SCOPE, &REQUEST),
-        Run::Proposed(Proposal::Text("Summarize the review findings"))
+        Run::Proposed(Proposal::Text("Summarize the review findings".into()))
     );
 }
 
@@ -257,5 +318,83 @@ fn duplicate_provider_id_is_rejected_before_any_adapter_call() {
     assert_eq!(
         runner.managed(SCOPE, &REQUEST),
         Run::RoutingConfigurationInvalid
+    );
+}
+
+#[test]
+fn incomplete_scope_cannot_send_a_prompt_even_with_a_matching_policy() {
+    let providers = [local("provider", &MustNotReceivePrompt)];
+    for scope in [
+        Scope {
+            tenant: "",
+            ..SCOPE
+        },
+        Scope {
+            project: "",
+            ..SCOPE
+        },
+    ] {
+        let rules = [RoutingPolicy {
+            scope,
+            ..policy(&["provider"])
+        }];
+        let runner = AgentRunner {
+            policies: &rules,
+            providers: &providers,
+        };
+        assert_eq!(
+            runner.managed(scope, &REQUEST),
+            Run::RoutingPolicyUnavailable
+        );
+    }
+}
+
+#[test]
+fn hosted_fallback_requires_exact_endpoint_and_matching_residency() {
+    let approved = policy(&["offline", "near-match", "wrong-residency", "backup"]);
+    let online = HostedTools { offline: false };
+    let offline = HostedTools { offline: true };
+    let hosted = ProviderBinding {
+        id: "backup",
+        residency: Residency::HostedEu,
+        egress: Egress::Endpoint(ENDPOINT),
+        capabilities: &[Capability::StructuredTools],
+        adapter: &online,
+    };
+    let providers = [
+        ProviderBinding {
+            id: "offline",
+            adapter: &offline,
+            ..hosted
+        },
+        ProviderBinding {
+            id: "near-match",
+            egress: Egress::Endpoint("https://provider.example.invalid/"),
+            adapter: &MustNotReceivePrompt,
+            ..hosted
+        },
+        ProviderBinding {
+            id: "wrong-residency",
+            residency: Residency::Local,
+            adapter: &MustNotReceivePrompt,
+            ..hosted
+        },
+        hosted,
+    ];
+    let rules = [approved];
+    let runner = AgentRunner {
+        policies: &rules,
+        providers: &providers,
+    };
+    let request = Request {
+        capability: Capability::StructuredTools,
+        ..REQUEST
+    };
+    assert_eq!(
+        runner.managed(SCOPE, &request),
+        Run::Proposed(Proposal::Tool {
+            name: "inspect_diff".into(),
+            arguments: "pending changes".into(),
+        }),
     );
 }
