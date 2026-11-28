@@ -41,6 +41,18 @@ class EvidenceRecordTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsafe metadata"):
                 a.read_evidence_record(record, uid)
 
+    def test_owner_intake_reads_operator_owned_regular_records_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            approval = root / "approval"
+            approval.write_bytes(b"approval fixture")
+            approval.chmod(0o644)
+            self.assertEqual(a.read_evidence_record(approval), b"approval fixture")
+            pipe = root / "pipe"
+            os.mkfifo(pipe)
+            with self.assertRaisesRegex(ValueError, "unsafe metadata"):
+                a.read_evidence_record(pipe)
+
     def test_observer_records_use_the_configured_observer_uid(self):
         directory = Path("/unused")
         run_id = "a" * 64

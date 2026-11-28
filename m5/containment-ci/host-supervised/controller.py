@@ -139,7 +139,9 @@ def main():
             if args.operation == "issue":
                 print(authority.issue(db, facts).decode("ascii"), end="")
             else:
-                print(consume_owner_approval(db, bounded(args.approval), args.signature, facts))
+                approval = authority.read_evidence_record(args.approval)
+                signature = authority.read_evidence_record(args.signature)
+                print(consume_owner_approval(db, approval, signature, facts))
     finally:
         db.close()
 

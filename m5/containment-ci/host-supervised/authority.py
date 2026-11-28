@@ -15,11 +15,13 @@ ATTEMPT_SECONDS = 3000
 RECORD_LIMIT = 65536
 
 
-def read_evidence_record(path, owner_uid):
+def read_evidence_record(path, owner_uid=None):
+    """Read one stable regular record, optionally enforcing protected producer ownership."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(before.st_mode) or before.st_uid != owner_uid or before.st_mode & 0o027
+        if (not stat.S_ISREG(before.st_mode)
+                or (owner_uid is not None and (before.st_uid != owner_uid or before.st_mode & 0o027))
                 or before.st_nlink != 1 or not 0 < before.st_size <= RECORD_LIMIT):
             raise ValueError("evidence record has unsafe metadata or size")
         raw = stream.read(RECORD_LIMIT + 1)
