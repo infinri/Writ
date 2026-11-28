@@ -192,6 +192,35 @@ class EntryValidation(unittest.TestCase):
         other = {"steps": [{"code": "DEFAULT_DENY", "result": "refused"}], "final": {"refusals": 1}}
         self.assertTrue(self.problems(dict(DEFER_C, actual=other)))
 
+    def test_no_entry_may_carry_an_m4_observation(self):
+        # D-043 item 1 removed the temporary pending-owner interpretation: a deferral whose first
+        # differing step is not the human refusal is a problem, with or without the old member,
+        # and no kind accepts it.
+        committed = {"steps": [{"result": "committed"}], "final": {"refusals": 0}}
+        note = "measured under M4: step 0 commits; owner decision requested"
+        observed = dict(DEFER_C, decision="D-037 item 4; D-038 item 6", actual=committed, final_members=[],
+                        m4_observation=note)
+        self.assertTrue(self.problems(observed))
+        plain = dict(observed)
+        del plain["m4_observation"]
+        self.assertTrue(self.problems(plain))
+        self.assertTrue(self.problems(dict(DEFER_C, m4_observation=note)))
+        self.assertTrue(self.problems(dict(DIFF_B, m4_observation=note)))
+        self.assertTrue(self.problems(dict(ADAPT_A, m4_observation=note)))
+        logs = dict(NONE, c=["seeded-preconditions"])
+        r = run({"a": OK_STEP, "b": REFUSED, "c": committed}, [observed], logs)
+        self.assertFalse(r["ok"])
+        # The same measured output is accepted only as an exact approved difference.
+        diff = {"set": "s", "case": "c", "kind": "difference", "decision": "D-043 item 1",
+                "reason": "commits", "adaptations": ["seeded-preconditions"], "steps": [0],
+                "final_members": [], "actual": committed}
+        r = run({"a": OK_STEP, "b": REFUSED, "c": committed}, [diff], logs)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(cases_of(r, "matched_difference"), ["c"])
+        r = run({"a": OK_STEP, "b": REFUSED, "c": REFUSED}, [diff], logs)
+        self.assertFalse(r["ok"])
+        self.assertEqual(cases_of(r, "exception_mismatch"), ["c"])
+
     def test_adapted_entry_needs_labels_and_no_actual(self):
         self.assertTrue(self.problems(dict(ADAPT_A, adaptations=[])))
         self.assertTrue(self.problems(dict(ADAPT_A, adaptations=["allow-all"])))

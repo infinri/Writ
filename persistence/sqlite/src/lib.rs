@@ -13,7 +13,7 @@
 //!
 //! **Single-owner coordination:** the ownership lock is an exclusive OS lock
 //! (`File::try_lock`) on `<canonical path>.owner`, acquired and released under the
-//! exclusive guard of the process lifecycle gate ([`writ_broker::process::OwnerLock`];
+//! exclusive guard of the process lifecycle gate ([`writ_broker::lifecycle::OwnerLock`];
 //! no child spawn of this process overlaps it, and it is unlocked before close so a
 //! child's inherited duplicate never keeps it alive, E-066), held for the lifetime of the
 //! [`SqliteLedger`]; a second instance (broker or reconciler) fails closed with
@@ -110,6 +110,11 @@
 //! and ownership rules; the ledger reads the runner needs are `RunnerState` for
 //! [`SqliteLedger`].
 //!
+//! **Immutable snapshots (M5a-06):** the content-addressed snapshot store
+//! [`SqliteSnapshotStore`] (module `snapshots`, schema `writ-snapshots-1`) is a separate file
+//! bound to this ledger's [`LedgerId`] and fenced by its own owner epoch; it implements both
+//! broker snapshot interfaces and the byte-stream ingest API of M5-INTERFACES J-4.
+//!
 //! **Trusted time (since schema `writ-ledger-2`):** `time_floor` holds the high-water mark `H`
 //! (at most one row, raised only, in the fenced `time_floor` transaction, which returns the
 //! stored maximum); `clock_events` holds startup, drift and acknowledgement records (fenced
@@ -138,18 +143,35 @@ use writ_broker::grants::{
     GrantCheck, GrantInsert, NewGrant, ReceiptStatus, ReserveOutcome, ReserveRequest, Revalidation,
     StoredGrant, StoredProvenance, StoredReceipt,
 };
+use writ_broker::lifecycle::{OwnerLock, OwnerLockError};
 use writ_broker::policy::ExclusiveHold;
-use writ_broker::process::{OwnerLock, OwnerLockError};
 use writ_broker::refusal::Refusal;
 use writ_broker::store::Timestamp;
 pub use writ_broker::store::{ExecuteLedger, GrantLedger, LedgerStore, StoreError};
 
 mod approval_store;
 mod effects;
+mod fs_journal;
+mod keys;
 mod runner_store;
+mod snapshots;
 mod workflow;
+pub use approval_store::BootstrapSession;
 pub use effects::{SqliteEffectStore, EFFECTS_SCHEMA, EFFECTS_SCHEMA_VERSION};
+pub use fs_journal::{
+    DispositionRow, FaultCode, FaultStage, FsEnd, FsJournal, FsTx, FsTxError, JournalBinding,
+    JournalFault, OpRow, OpState, OutcomeRow, OwnerRecord, TargetRow, FS_JOURNAL_SCHEMA,
+    FS_JOURNAL_SCHEMA_VERSION,
+};
+pub use keys::{
+    OsActor, RevocationRow, RevocationScope, RevokeRefusal, MAX_REVOCATION_REASON_BYTES,
+};
 pub use runner_store::{SqliteRunnerStore, RUNNER_SCHEMA, RUNNER_SCHEMA_VERSION};
+pub use snapshots::{
+    snapshot_id_for, Committed, DeploymentProof, IngestSession, SnapshotError, SnapshotLimits,
+    SnapshotRefusal, SqliteSnapshotStore, VerifiedSnapshot, SNAPSHOTS_SCHEMA,
+    SNAPSHOTS_SCHEMA_VERSION,
+};
 use writ_broker::store::{TxFailure, TxStage};
 
 /// The exact `writ-ledger-3` schema (the base objects of every ledger).
@@ -219,6 +241,9 @@ pub struct SqliteLedger {
     inner: Mutex<Inner>,
     epoch: u64,
     id: LedgerId,
+    /// The approval channel configured once for approval service (M1); none: every
+    /// ceremony and registration is refused.
+    channel: std::sync::OnceLock<writ_broker::human::ApprovalChannel>,
     _lock: Option<OwnerLock>,
 }
 
@@ -531,6 +556,7 @@ fn finish(mut conn: Connection, lock: OwnerLock) -> Result<SqliteLedger, StoreEr
         }),
         epoch,
         id,
+        channel: std::sync::OnceLock::new(),
         _lock: Some(lock),
     })
 }
@@ -691,6 +717,35 @@ impl SqliteLedger {
         finish(conn, lock)
     }
 
+    /// Configure the approval channel this owned ledger serves (verifier, RP id, origin
+    /// and channel identity; M1, D-040 O-2), once, before the ledger is shared: the call
+    /// consumes the ledger, so a holder of a shared reference cannot change it, and a
+    /// second configuration is refused (`approval_channel`; the ledger is dropped and its
+    /// ownership released). Without a configured channel every ceremony and registration
+    /// is refused. Code that links this crate and opens the ledger is inside the trust
+    /// boundary (docs/implementation/M4-INTERFACES.md, "Configured approval channel").
+    pub fn with_approval_channel(
+        self,
+        channel: writ_broker::human::ApprovalChannel,
+    ) -> Result<SqliteLedger, StoreError> {
+        if self.channel.set(channel).is_err() {
+            return Err(unavailable("configure", "approval_channel"));
+        }
+        Ok(self)
+    }
+
+    /// The configured approval channel, if any.
+    pub(crate) fn approval_channel(&self) -> Option<&writ_broker::human::ApprovalChannel> {
+        self.channel.get()
+    }
+
+    /// Unit tests only: configure `channel` on a ledger a test world already shares, when
+    /// it has none yet (production code has only [`SqliteLedger::with_approval_channel`]).
+    #[cfg(test)]
+    pub(crate) fn approval_channel_for_tests(&self, channel: writ_broker::human::ApprovalChannel) {
+        let _ = self.channel.set(channel);
+    }
+
     /// Explicit operator upgrade of an existing `writ-ledger-3`, `writ-ledger-4` or
     /// `writ-ledger-5` ledger at `path` to the current schema, then take ownership of it
     /// (D-035 item 5, D-036, D-040 O-14).
@@ -828,6 +883,25 @@ impl SqliteLedger {
         u64::try_from(n).map_err(|_| unavailable("read", "schema"))
     }
 
+    /// The status of receipt `(tenant_id, idempotency_key)`, if any (`status.receipt`,
+    /// J-2: the service derives the key from the connection's OS principal and binding, so
+    /// a caller only reaches its own receipts).
+    pub fn receipt_status(
+        &self,
+        tenant_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.lock("read")?
+            .conn
+            .query_row(
+                "SELECT status FROM receipts WHERE tenant_id = ?1 AND idempotency_key = ?2",
+                (tenant_id, idempotency_key),
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| unavailable("read", code_name(&e)))
+    }
+
     /// The linked SQLite engine version (D-023 check).
     pub fn engine_version(&self) -> Result<String, StoreError> {
         self.lock("read")?
@@ -939,20 +1013,16 @@ impl LedgerStore for SqliteLedger {
 }
 
 impl GrantLedger for SqliteLedger {
+    /// D-042 X1 (finding S1): `writ-ledger-6` (the only schema this ledger opens) mints
+    /// executable grants only inside its own approval ceremony
+    /// (`ApprovalLedger::finish_ceremony`), so this path refuses every grant, whatever its
+    /// provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) or
+    /// label (`approval/` is reserved for the ceremony). The fenced transaction still runs, so
+    /// ownership and fault semantics are unchanged; it writes nothing.
     fn insert_grant(&self, grant: &NewGrant) -> Result<GrantInsert, StoreError> {
-        self.transact("approve", |tx| {
-            let exists: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM grants WHERE label = ?1)",
-                [grant.label().as_str()],
-                |r| r.get(0),
-            )?;
-            if exists {
-                return Ok(End::Rollback(GrantInsert::LabelInUse));
-            }
-            insert_grant_rows(tx, grant)?;
-            Ok(End::Commit(GrantInsert::Inserted))
-        })
-        .map_err(StoreError::from)
+        let _ = grant;
+        self.transact("approve", |_tx| Ok(End::Rollback(GrantInsert::Refused)))
+            .map_err(StoreError::from)
     }
 
     fn reserve(
@@ -961,6 +1031,13 @@ impl GrantLedger for SqliteLedger {
     ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure> {
         let key = (request.tenant_id(), request.idempotency_key());
         self.transact("reserve", |tx| {
+            // J-3: the seal key of the consumed request is looked up inside T-reserve (no
+            // cache); a revoked id or material refuses before anything is read or written.
+            if let Some((id, digest)) = request.seal_key() {
+                if keys::revoked_in(tx, id, digest)? {
+                    return Ok(End::Rollback(Err(Refusal::IngressUnauthenticated)));
+                }
+            }
             let found: Option<(String, Option<String>, String)> = tx
                 .query_row(
                     "SELECT fingerprint, grant_label, status FROM receipts \
@@ -1025,41 +1102,6 @@ impl GrantLedger for SqliteLedger {
     }
 }
 
-/// Insert `grant` with `uses` 0 and its provenance (the label must be free).
-pub(crate) fn insert_grant_rows(tx: &Transaction<'_>, grant: &NewGrant) -> rusqlite::Result<()> {
-    let expires = grant.expires_at();
-    tx.execute(
-        "INSERT INTO grants (label, binding, expires_s, expires_ns, max_uses, uses) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-        (
-            grant.label().as_str(),
-            grant.binding(),
-            expires.unix_seconds(),
-            i64::from(expires.subsec_nanos()),
-            i64::from(grant.max_uses()),
-        ),
-    )?;
-    let p = grant.provenance();
-    tx.execute(
-        "INSERT INTO grant_provenance (label, version, approver_id, approver_issuer, \
-         channel, approved_at, verdict, auth_evidence_ref, request_fingerprint, \
-         policy_bundle_sha) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        rusqlite::params![
-            grant.label().as_str(),
-            p.version(),
-            p.approver_id(),
-            p.issuer(),
-            p.channel(),
-            p.approved_at().to_string(),
-            p.verdict().as_str(),
-            p.evidence_ref(),
-            p.request_fingerprint(),
-            p.policy_bundle_sha(),
-        ],
-    )?;
-    Ok(())
-}
-
 /// The grant `label` with its provenance as read inside a transaction (`None`: no such
 /// grant). An unrepresentable stored expiry is an integrity failure.
 fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, BodyError> {
@@ -1094,11 +1136,15 @@ fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, Bod
             },
         )
         .optional()?;
-    let legacy: bool = tx.query_row(
+    let marked: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM legacy_grants WHERE label = ?1)",
         [label],
         |r| r.get(0),
     )?;
+    // D-042 X1, X2: executable only with the link the ledger's own ceremony wrote, re-read
+    // inside this transaction (with the approved request's agent).
+    let approval = approval_store::approval_link(tx, label, &binding)?;
+    let legacy = marked || approval.is_none();
     let revoked = approval_store::grant_revoked(tx, label)?;
     Ok(Some(StoredGrant {
         binding,
@@ -1111,6 +1157,7 @@ fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, Bod
         provenance,
         legacy,
         revoked,
+        approval,
     }))
 }
 
@@ -1121,6 +1168,12 @@ impl ExecuteLedger for SqliteLedger {
     ) -> Result<Result<Dispatched, Refusal>, TxFailure> {
         let key = (intent.tenant_id(), intent.idempotency_key());
         self.transact("dispatch", |tx| {
+            // J-3: and again inside T-dispatch; the receipt stays `reserved`.
+            if let Some((id, digest)) = intent.seal_key() {
+                if keys::revoked_in(tx, id, digest)? {
+                    return Ok(End::Rollback(Err(Refusal::IngressUnauthenticated)));
+                }
+            }
             let receipt: Option<(String, Option<String>, String)> = tx
                 .query_row(
                     "SELECT fingerprint, grant_label, status FROM receipts \
@@ -1423,6 +1476,24 @@ mod runner_tests;
 
 #[cfg(test)]
 mod m4_approval_tests;
+
+#[cfg(test)]
+mod m4_signoff_tests;
+
+#[cfg(test)]
+mod d044_tests;
+
+#[cfg(test)]
+mod m4_support;
+
+#[cfg(test)]
+mod d042_tests;
+
+#[cfg(test)]
+mod snapshot_tests;
+
+#[cfg(test)]
+mod key_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

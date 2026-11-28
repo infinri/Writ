@@ -16,8 +16,8 @@ jobs:
         run: python3 -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
       - name: Check docs, HTML, schemas, packs and task fixtures
         run: python3 scripts/check-v2-docs.py
-      - name: Proposed M3-06 acceptance contracts (schema-level positive and negative tests, D-033)
-        run: python3 docs/contracts/proposed/test_proposed_contracts.py
+      - name: Proposed acceptance and host adapter contracts
+        run: python3 -m unittest discover -s docs/contracts/proposed
   m2-kernel:
     name: Production Rust workspace (writ-kernel, writ-broker, writ-ledger-sqlite)
     runs-on: ubuntu-latest
@@ -32,6 +32,33 @@ jobs:
           { echo "SQLITE3_INCLUDE_DIR=$d/include"; echo "SQLITE3_LIB_DIR=$d/lib"; echo "SQLITE3_STATIC=1"; echo "PKG_CONFIG_LIBDIR=$d/lib/pkgconfig"; } >> "$GITHUB_ENV"
       - name: Toolchain is the pinned one
         run: cargo --version && rustc --version | grep -q '^rustc 1.99.1 '
+      - name: Proposed model adapter fixtures
+        run: |
+          rustfmt --edition 2021 --check m5/model-contracts/lib.rs
+          rustc --edition 2021 -D warnings --test m5/model-contracts/lib.rs -o "$RUNNER_TEMP/writ-model-contract-tests"
+          "$RUNNER_TEMP/writ-model-contract-tests"
+      - name: Host normalizers and kernel model boundary
+        run: |
+          check_dir="$RUNNER_TEMP/writ-adapter-check"
+          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc
+          rustfmt --edition 2021 --check m5/host-contracts/lib.rs m5/model-contracts/kernel_boundary.rs
+          rustc --edition 2021 -D warnings --test m5/host-contracts/lib.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" -o "$check_dir/host-tests"
+          "$check_dir/host-tests"
+          rustc --edition 2021 -D warnings --crate-name writ_model_contracts --crate-type rlib \
+            m5/model-contracts/lib.rs -o "$check_dir/libwrit_model_contracts.rlib"
+          rustc --edition 2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "writ_model_contracts=$check_dir/libwrit_model_contracts.rlib" -o "$check_dir/model-boundary-tests"
+          "$check_dir/model-boundary-tests"
+      - name: MCP lifecycle candidate fixtures
+        run: |
+          rustfmt --edition 2021 --check m5/mcp-contracts/lib.rs
+          rustc --edition 2021 -D warnings --test m5/mcp-contracts/lib.rs -o "$RUNNER_TEMP/writ-mcp-contract-tests"
+          "$RUNNER_TEMP/writ-mcp-contract-tests"
       - name: Format, lint, build and test (locked)
         run: |
           cargo fmt --all --check
@@ -42,6 +69,10 @@ jobs:
           m3/tools/run-with-clean-fds.sh cargo test --workspace --locked
       - name: Process-kill crash tests (M3-04), run alone and single-threaded
         run: m3/tools/run-with-clean-fds.sh cargo test -p writ-ledger-sqlite --locked --lib kill_tests -- --ignored --test-threads=1
+      - name: fs.write adapter SIGKILL recovery at every J-7 boundary (M5a-09), run alone and single-threaded
+        run: m3/tools/run-with-clean-fds.sh cargo test -p writ-fs-effects --locked --lib kill_tests -- --ignored --test-threads=1
+      - name: CO-PROP-01 fs.write property under real SIGKILL (M5a-10; the in-process property and its mutants run in the workspace tests above), run alone and single-threaded
+        run: m3/tools/run-with-clean-fds.sh cargo test -p writ-fs-effects --locked --lib prop_tests::sigkill_property -- --ignored --test-threads=1
       - name: M3-08 oracle-only broker property gate against the production adapter (seeded CI profile)
         run: |
           cargo build --release --locked -p writ-ledger-sqlite --example m3_line_adapter
@@ -64,6 +95,37 @@ jobs:
           python -m pip install --disable-pip-version-check -r m0/requirements.txt -r requirements-v2-docs.txt
           python kernel/tools/decision_schema_check.py --kernel "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter"
           python kernel/tools/m0_compare.py --kernel "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter"
+      # D-044 item 2: the complete approval browser suite is a step of this required job (a new
+      # job would not be a required check without a branch-protection change). It reuses the
+      # pinned Rust and SQLite installed above. No continue-on-error and no reduced selection:
+      # in CI mode run.mjs refuses --only, checks Node and Chrome against
+      # approval/browser-tests/ci-manifest.json and fails unless every flow ran and passed.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.3'
+      - name: Browser suite tooling (Node 22.22.3 from actions/setup-node; Google Chrome of the runner image), versions recorded
+        run: |
+          set -euo pipefail
+          node --version
+          node --version | grep -q '^v22\.'
+          command -v google-chrome
+          google-chrome --version
+          { echo "NODE=$(command -v node)"; echo "CHROME=$(command -v google-chrome)"; } >> "$GITHUB_ENV"
+      - name: Browser suite sanitizer self-test (known secret shapes are redacted)
+        run: node approval/browser-tests/sanitize-selftest.mjs
+      - name: Approval browser suite, complete (real server binary, HTTP routes and WebAuthn verifier; CDP virtual authenticator, user verification SIMULATED)
+        env:
+          WRIT_BROWSER_CI: '1'
+          TMPDIR: /tmp
+        run: approval/browser-tests/run.sh --results "$GITHUB_WORKSPACE/browser-suite-results.json" --diagnostics "$GITHUB_WORKSPACE/browser-suite-diagnostics.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: approval-browser-suite-results
+          path: |
+            browser-suite-results.json
+            browser-suite-diagnostics.log
+          if-no-files-found: warn
       - name: Dependency gate (allow-list, licences, OSV advisories) and SBOM
         run: |
           python3 -m unittest discover -s kernel/tools -v

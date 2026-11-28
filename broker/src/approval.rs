@@ -28,9 +28,12 @@
 //! human subject (`SERVICE_NOT_PERMITTED`), active (`SUBJECT_REVOKED`),
 //! the operation's permission in the challenge's scope at the acceptance
 //! time (`PERMISSION_MISSING`), and for decisions and signoffs separation
-//! (`SEPARATION_VIOLATED`). Each also has a `from_stored` constructor that
-//! requires a [`LedgerCapability`] and revalidates the record's invariants
-//! when a stored row is read back.
+//! (`SEPARATION_VIOLATED`). Signoffs, revocations and challenges also have a
+//! `from_stored` constructor that requires a [`LedgerCapability`] and
+//! revalidates the record's invariants when a stored row is read back; an
+//! [`ApprovalDecision`] has none outside unit tests (S2: a decision exists
+//! only from [`decide`], so no public chain turns a stored or forged row into
+//! a grant).
 //!
 //! **Displayed context** (R6): the approval and signoff pages render only a
 //! [`DisplayedContext`], whose fingerprint is the D-006 digest of exactly
@@ -48,7 +51,7 @@ use writ_kernel::time::Timestamp;
 use crate::grants::Verdict;
 use crate::human::{
     approval_separation, check_actor, signoff_separation, AcceptedAssertion, ActiveCredentials,
-    Actor, CeremonyState, HumanVerifier, LedgerCapability, Parties, Permission, SubjectId,
+    Actor, ApprovalChannel, CeremonyState, LedgerCapability, Parties, Permission, SubjectId,
     VerifiedAssertion, VerifierError,
 };
 
@@ -61,6 +64,9 @@ pub const CHALLENGE_TTL_SECONDS: i64 = 120;
 pub const APPROVAL_CONTEXT: &str = "writ.approval-request-context.v1";
 /// Context member naming a signoff context (domain separation).
 pub const SIGNOFF_CONTEXT: &str = "writ.signoff-context.v1";
+/// Maximum signoff lifetime in seconds (D-043 item 2, Y1): the default and
+/// the maximum; a trusted deadline or the caller may only shorten it.
+pub const SIGNOFF_MAX_LIFETIME_SECONDS: i64 = 600;
 
 /// I-6 internal codes. Agents receive only the kernel's generic refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +107,13 @@ pub enum ApprovalCode {
     SignoffExpired,
     /// The signoff was already consumed.
     SignoffConsumed,
+    /// `SIGNOFF_EXPIRED`, diagnostic `exceeds maximum lifetime`: a stored
+    /// signoff whose lifetime exceeds [`SIGNOFF_MAX_LIFETIME_SECONDS`] (Y1;
+    /// refused at use, never rewritten).
+    SignoffLifetimeExceeded,
+    /// `SIGNOFF_MISMATCH`, diagnostic `invalid interval`: a caller-requested
+    /// signoff expiry not after trusted time (Y1).
+    SignoffIntervalInvalid,
 }
 
 impl ApprovalCode {
@@ -124,16 +137,20 @@ impl ApprovalCode {
             SignoffUnknown => "SIGNOFF_UNKNOWN",
             SignoffRevoked => "SIGNOFF_REVOKED",
             SignoffMismatch => "SIGNOFF_MISMATCH",
-            SignoffExpired => "SIGNOFF_EXPIRED",
+            SignoffExpired | SignoffLifetimeExceeded => "SIGNOFF_EXPIRED",
             SignoffConsumed => "SIGNOFF_CONSUMED",
+            SignoffIntervalInvalid => "SIGNOFF_MISMATCH",
         }
     }
 
-    /// Operator diagnostic (challenge and assertion refusals only).
+    /// Operator diagnostic (challenge and assertion refusals, and the two
+    /// signoff interval refusals of Y1).
     pub fn diagnostic(self) -> Option<&'static str> {
         match self {
             ApprovalCode::ChallengeInvalid(r) => Some(r.diagnostic()),
             ApprovalCode::AssertionInvalid(e) => Some(e.category()),
+            ApprovalCode::SignoffLifetimeExceeded => Some("signoff: exceeds maximum lifetime"),
+            ApprovalCode::SignoffIntervalInvalid => Some("signoff: invalid interval"),
             _ => None,
         }
     }
@@ -180,6 +197,13 @@ pub enum ChallengeRefusal {
     IdempotencyMismatch,
     /// An empty or inconsistent field.
     Malformed,
+    /// A retry on a consumed challenge differs from the committed ceremony in
+    /// subject, credential, operation, verdict, target or context fingerprint
+    /// (X3): never the earlier result.
+    BindingMismatch,
+    /// The ledger's configured approval channel has another RP id or origin
+    /// than the one the challenge was issued for (M1).
+    ChannelMismatch,
 }
 
 impl ChallengeRefusal {
@@ -203,6 +227,8 @@ impl ChallengeRefusal {
             CeremonyMismatch => "challenge: ceremony mismatch",
             IdempotencyMismatch => "challenge: idempotency key mismatch",
             Malformed => "challenge: malformed",
+            BindingMismatch => "challenge: binding mismatch",
+            ChannelMismatch => "challenge: approval channel mismatch",
         }
     }
 }
@@ -271,10 +297,10 @@ pub struct NewApprovalRequest {
     pub project_id: String,
     /// Requester principal.
     pub requester: SubjectId,
-    /// Agent, if any.
+    /// Agent, if any. (There is no delegation chain field: M3 sealed ingress
+    /// stores no trusted chain, and the stored context records
+    /// `delegation_chain: "unavailable"`, G4.)
     pub agent: Option<SubjectId>,
-    /// Trusted delegation chain.
-    pub delegation_chain: Vec<SubjectId>,
     /// Action kind.
     pub action_kind: String,
     /// Canonical resource id.
@@ -317,8 +343,7 @@ pub struct ApprovalRequest {
 
 impl ApprovalRequest {
     /// Validate and freeze. Capabilities are sorted and deduplicated. The
-    /// requester, the agent and every delegation-chain member must be
-    /// well-formed subjects (R7).
+    /// requester and the agent must be well-formed subjects (R7).
     pub fn new(mut fields: NewApprovalRequest) -> Result<ApprovalRequest, RequestInvalid> {
         if fields.required_approvers != 1 {
             return Err(RequestInvalid::QuorumUnsupported);
@@ -334,11 +359,7 @@ impl ApprovalRequest {
             &fields.request_fingerprint,
         ];
         let subjects_ok = fields.requester.is_well_formed()
-            && fields.agent.as_ref().is_none_or(SubjectId::is_well_formed)
-            && fields
-                .delegation_chain
-                .iter()
-                .all(SubjectId::is_well_formed);
+            && fields.agent.as_ref().is_none_or(SubjectId::is_well_formed);
         if !nonempty(&texts)
             || !subjects_ok
             || !matches!(fields.action, Value::Obj(_))
@@ -374,7 +395,6 @@ impl ApprovalRequest {
         Parties {
             requester: &self.fields.requester,
             agent: self.fields.agent.as_ref(),
-            delegation_chain: &self.fields.delegation_chain,
         }
     }
 
@@ -391,10 +411,9 @@ impl ApprovalRequest {
             ),
             ("context", json::s(APPROVAL_CONTEXT)),
             ("created_at", ts(r.created_at)),
-            (
-                "delegation_chain",
-                Value::Arr(r.delegation_chain.iter().map(subject_value).collect()),
-            ),
+            // G4, L4: no trusted chain is stored; never an empty list that
+            // reads as "no delegation".
+            ("delegation_chain", json::s(DELEGATION_CHAIN_UNAVAILABLE)),
             ("expires_at", ts(r.expires_at)),
             ("policy_bundle_sha", json::s(&r.policy_bundle_sha)),
             ("project_id", json::s(&r.project_id)),
@@ -539,15 +558,29 @@ pub struct DecisionFields {
 ///     ApprovalDecision { fields: f }
 /// }
 /// ```
+///
+/// Nor from a stored or forged row (D-042 X1, finding S2: the former public
+/// `from_stored` exists only in unit tests):
+///
+/// ```compile_fail
+/// use writ_broker::approval::{ApprovalDecision, DecisionFields};
+/// use writ_broker::human::LedgerCapability;
+/// fn forge(f: DecisionFields) -> ApprovalDecision {
+///     ApprovalDecision::from_stored(&LedgerCapability::for_ledger_implementation(), f).unwrap()
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalDecision {
     fields: DecisionFields,
 }
 
 impl ApprovalDecision {
-    /// Reconstruct a stored row (the ledger only, [`LedgerCapability`]):
-    /// revalidates non-empty identifiers and the provenance version.
-    pub fn from_stored(
+    /// Reconstruct a stored row: revalidates non-empty identifiers and the
+    /// provenance version. Unit tests only (S2, X1): a decision outside
+    /// [`decide`] is never public API, so no stored or forged decision can be
+    /// turned into a [`crate::grants::NewGrant`].
+    #[cfg(test)]
+    pub(crate) fn from_stored(
         _capability: &LedgerCapability,
         fields: DecisionFields,
     ) -> Result<ApprovalDecision, InvalidRecord> {
@@ -639,6 +672,13 @@ pub enum ChallengeOperation {
     Enroll,
     /// Change a role assignment.
     RoleChange,
+    /// Start a normal (`enroll`) registration row (D-043 Y2): an authenticated
+    /// operator ceremony that creates the operator- and session-bound row.
+    RegistrationStart,
+    /// Open an authenticated read session (D-044 item 3, Z1): purpose `read`,
+    /// never accepted for any mutating operation, and no mutating challenge is
+    /// accepted for it (the operation is part of every binding).
+    ReadSession,
 }
 
 impl ChallengeOperation {
@@ -651,15 +691,26 @@ impl ChallengeOperation {
             ChallengeOperation::Signoff => "signoff",
             ChallengeOperation::Enroll => "enroll",
             ChallengeOperation::RoleChange => "role_change",
+            ChallengeOperation::RegistrationStart => "registration_start",
+            ChallengeOperation::ReadSession => "read_session",
         }
     }
 
     /// Parse the stored text.
     pub fn parse(text: &str) -> Option<ChallengeOperation> {
         use ChallengeOperation::*;
-        [Approve, Deny, Revoke, Signoff, Enroll, RoleChange]
-            .into_iter()
-            .find(|o| o.as_str() == text)
+        [
+            Approve,
+            Deny,
+            Revoke,
+            Signoff,
+            Enroll,
+            RoleChange,
+            RegistrationStart,
+            ReadSession,
+        ]
+        .into_iter()
+        .find(|o| o.as_str() == text)
     }
 
     /// The closed verdict text of the operation (R5; clarification 4).
@@ -671,6 +722,8 @@ impl ChallengeOperation {
             ChallengeOperation::Signoff => "signed_off",
             ChallengeOperation::Enroll => "enrolled",
             ChallengeOperation::RoleChange => "role_changed",
+            ChallengeOperation::RegistrationStart => "start",
+            ChallengeOperation::ReadSession => "read",
         }
     }
 
@@ -694,6 +747,9 @@ pub enum ChallengeStatus {
     Consumed,
     /// Expired.
     Expired,
+    /// Burned by a terminal refusal of its identified ceremony (X4): never
+    /// usable again; a retry is `CHALLENGE_INVALID` (consumed).
+    Refused,
 }
 
 /// What a challenge is bound to, and what a decision presents (recomputed
@@ -949,13 +1005,13 @@ impl Challenge {
         self.status
     }
 
-    /// Finish this challenge's ceremony with `verifier`: always with this
+    /// Finish this challenge's ceremony with the configured `channel`: always with this
     /// challenge's own ceremony state, and only over credentials of its
     /// subject. The answer is still untrusted until
     /// [`VerifiedAssertion::check`].
-    pub fn finish<V: HumanVerifier + ?Sized>(
+    pub fn finish(
         &self,
-        verifier: &V,
+        channel: &ApprovalChannel,
         response: &[u8],
         credentials: &ActiveCredentials,
     ) -> Result<VerifiedAssertion, ApprovalCode> {
@@ -964,7 +1020,7 @@ impl Challenge {
                 ChallengeRefusal::SubjectMismatch,
             ));
         }
-        verifier
+        channel
             .finish(&self.ceremony_state, response, credentials)
             .map_err(ApprovalCode::AssertionInvalid)
     }
@@ -984,7 +1040,7 @@ impl Challenge {
     ) -> Result<(), ChallengeRefusal> {
         use ChallengeRefusal::*;
         match self.status {
-            ChallengeStatus::Consumed => return Err(Consumed),
+            ChallengeStatus::Consumed | ChallengeStatus::Refused => return Err(Consumed),
             ChallengeStatus::Expired => return Err(Expired),
             ChallengeStatus::Issued => {}
         }
@@ -1027,7 +1083,7 @@ impl Challenge {
                 status: ChallengeStatus::Consumed,
                 ..self.clone()
             }),
-            ChallengeStatus::Consumed => Err(ChallengeRefusal::Consumed),
+            ChallengeStatus::Consumed | ChallengeStatus::Refused => Err(ChallengeRefusal::Consumed),
             ChallengeStatus::Expired => Err(ChallengeRefusal::Expired),
         }
     }
@@ -1208,8 +1264,38 @@ pub struct NewSignoff {
     pub acceptance_policy_bundle_sha: String,
     /// Workflow state revision.
     pub state_revision: i64,
-    /// Expiry.
-    pub expires_at: Timestamp,
+}
+
+/// The effective expiry of a signoff (D-043 item 2, Y1), computed by the
+/// ledger at ceremony begin on trusted time `now`: the earliest of
+/// `now + SIGNOFF_MAX_LIFETIME_SECONDS`, the trusted deadline (the stored
+/// promotion contexts' deadline: record expiry, criterion freshness and the
+/// sealed request's `deadline_at`; the acceptance policy has no lifetime
+/// field, so no policy maximum applies) and the caller-requested expiry, if
+/// any. Caller input never extends it. A trusted deadline at or before `now`
+/// is `SIGNOFF_EXPIRED`; a requested expiry at or before `now` is
+/// `SIGNOFF_MISMATCH` (`invalid interval`).
+pub fn signoff_expiry(
+    now: Timestamp,
+    trusted_deadline: Option<Timestamp>,
+    requested: Option<Timestamp>,
+) -> Result<Timestamp, ApprovalCode> {
+    let cap = now.plus_seconds(SIGNOFF_MAX_LIFETIME_SECONDS);
+    let trusted = trusted_deadline.map_or(cap, |d| d.min(cap));
+    if trusted <= now {
+        return Err(ApprovalCode::SignoffExpired);
+    }
+    match requested {
+        Some(r) if r <= now => Err(ApprovalCode::SignoffIntervalInvalid),
+        Some(r) => Ok(r.min(trusted)),
+        None => Ok(trusted),
+    }
+}
+
+/// The stored lifetime of a signoff is within [`SIGNOFF_MAX_LIFETIME_SECONDS`]
+/// (Y1): `issued_at < expires_at <= issued_at + 600 s`.
+pub fn signoff_lifetime_within_maximum(issued_at: Timestamp, expires_at: Timestamp) -> bool {
+    issued_at < expires_at && expires_at <= issued_at.plus_seconds(SIGNOFF_MAX_LIFETIME_SECONDS)
 }
 
 impl NewSignoff {
@@ -1233,8 +1319,9 @@ impl NewSignoff {
     }
 
     /// The signed context as displayed: every binding member, including the
-    /// signoff id (the challenge target).
-    pub fn context(&self) -> Value {
+    /// signoff id (the challenge target), and the effective `expires_at` the
+    /// ledger fixed at begin (Y1).
+    pub fn context(&self, expires_at: Timestamp) -> Value {
         json::obj([
             (
                 "acceptance_policy_bundle_sha",
@@ -1250,7 +1337,7 @@ impl NewSignoff {
             ("artifact_snapshot_id", json::s(&self.artifact_snapshot_id)),
             ("context", json::s(SIGNOFF_CONTEXT)),
             ("criterion_id", json::s(&self.criterion_id)),
-            ("expires_at", ts(self.expires_at)),
+            ("expires_at", ts(expires_at)),
             ("project_id", json::s(&self.project_id)),
             ("signoff_id", json::s(&self.signoff_id)),
             ("state_revision", Value::Int(self.state_revision)),
@@ -1267,23 +1354,161 @@ impl NewSignoff {
         ])
     }
 
-    /// What the signoff page renders (R6).
-    pub fn displayed(&self) -> Result<DisplayedContext, CanonicalError> {
-        DisplayedContext::of(self.context())
+    /// The complete signed context as displayed (R6, X7): [`NewSignoff::context`]
+    /// plus the member `excluded` ([`SignoffExclusions::context`]). The
+    /// signoff page renders only this; the challenge binds its fingerprint.
+    pub fn context_with(&self, excluded: &SignoffExclusions, expires_at: Timestamp) -> Value {
+        let mut context = self.context(expires_at);
+        if let Value::Obj(m) = &mut context {
+            m.insert("excluded".into(), excluded.context());
+        }
+        context
+    }
+
+    /// What the signoff page renders (R6, X7): [`NewSignoff::context_with`].
+    pub fn displayed(
+        &self,
+        excluded: &SignoffExclusions,
+        expires_at: Timestamp,
+    ) -> Result<DisplayedContext, CanonicalError> {
+        DisplayedContext::of(self.context_with(excluded, expires_at))
     }
 }
 
-/// Who may never sign off a criterion (O-7): the request's parties and the
-/// subjects who changed the artifact or the acceptance policy for the
-/// revision being accepted. Supplied by the caller from the ledger.
-#[derive(Clone, Copy, Debug)]
-pub struct SignoffExclusions<'a> {
-    /// Requester, agent and delegation chain.
-    pub parties: Parties<'a>,
-    /// Subjects who changed the artifact for this revision.
-    pub artifact_changers: &'a [SubjectId],
-    /// Subjects who changed the acceptance policy for this revision.
-    pub policy_changers: &'a [SubjectId],
+/// Text recorded for the delegation chain in every signoff context and every
+/// approval-request context (G4, X7, L4):
+/// M3 sealed ingress stores no trusted delegation chain, so approval and signoff
+/// separation covers requester, agent and linked identities only and never
+/// claims delegation-chain separation.
+pub const DELEGATION_CHAIN_UNAVAILABLE: &str = "unavailable";
+
+/// Who may never sign off a criterion (O-7, X7), read by the ledger from
+/// authoritative state inside the signing (and promotion) transaction, never
+/// from caller input (C2): the requesters and agents of the stored promotion
+/// contexts naming the signoff; the enrolled human subjects whose enrollment
+/// links name one of them; the subjects who changed the workflow's artifact
+/// and who activated the project's acceptance policy (durable administrative
+/// events; every such change, a superset of the exact revision, fail closed);
+/// and `added`, exclusions supplied by the caller, which can only add. The
+/// delegation chain is recorded as [`DELEGATION_CHAIN_UNAVAILABLE`] (G4).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignoffExclusions {
+    /// Requester principals of the stored promotion contexts.
+    pub requesters: Vec<SubjectId>,
+    /// Agents of the stored promotion contexts.
+    pub agents: Vec<SubjectId>,
+    /// Enrolled human subjects linked to a requester or agent (R1).
+    pub linked_subjects: Vec<SubjectId>,
+    /// Subjects who changed the artifact.
+    pub artifact_changers: Vec<SubjectId>,
+    /// Subjects who changed the acceptance policy.
+    pub policy_changers: Vec<SubjectId>,
+    /// Caller-supplied additional exclusions (they only add).
+    pub added: Vec<SubjectId>,
+}
+
+fn subjects_value(list: &[SubjectId]) -> Value {
+    Value::Arr(list.iter().map(subject_value).collect())
+}
+
+impl SignoffExclusions {
+    /// Every list sorted and without duplicates (the stored and displayed form).
+    pub fn normalized(mut self) -> SignoffExclusions {
+        for list in [
+            &mut self.requesters,
+            &mut self.agents,
+            &mut self.linked_subjects,
+            &mut self.artifact_changers,
+            &mut self.policy_changers,
+            &mut self.added,
+        ] {
+            list.sort();
+            list.dedup();
+        }
+        self
+    }
+
+    /// Every excluded subject.
+    pub fn all(&self) -> Vec<SubjectId> {
+        let mut out: Vec<SubjectId> = self
+            .requesters
+            .iter()
+            .chain(&self.agents)
+            .chain(&self.linked_subjects)
+            .chain(&self.artifact_changers)
+            .chain(&self.policy_changers)
+            .chain(&self.added)
+            .cloned()
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The union with `other` (normalized).
+    pub fn union(&self, other: &SignoffExclusions) -> SignoffExclusions {
+        let join = |a: &[SubjectId], b: &[SubjectId]| a.iter().chain(b).cloned().collect();
+        SignoffExclusions {
+            requesters: join(&self.requesters, &other.requesters),
+            agents: join(&self.agents, &other.agents),
+            linked_subjects: join(&self.linked_subjects, &other.linked_subjects),
+            artifact_changers: join(&self.artifact_changers, &other.artifact_changers),
+            policy_changers: join(&self.policy_changers, &other.policy_changers),
+            added: join(&self.added, &other.added),
+        }
+        .normalized()
+    }
+
+    /// Every identity well formed.
+    pub fn well_formed(&self) -> bool {
+        self.all().iter().all(SubjectId::is_well_formed)
+    }
+
+    /// The displayed and fingerprinted form (normalized lists), with
+    /// `delegation_chain: "unavailable"` (G4).
+    pub fn context(&self) -> Value {
+        let n = self.clone().normalized();
+        json::obj([
+            ("added", subjects_value(&n.added)),
+            ("agents", subjects_value(&n.agents)),
+            ("artifact_changers", subjects_value(&n.artifact_changers)),
+            ("delegation_chain", json::s(DELEGATION_CHAIN_UNAVAILABLE)),
+            ("linked_subjects", subjects_value(&n.linked_subjects)),
+            ("policy_changers", subjects_value(&n.policy_changers)),
+            ("requesters", subjects_value(&n.requesters)),
+        ])
+    }
+
+    /// Parse [`SignoffExclusions::context`] (a stored row); only the
+    /// normalized, well-formed form.
+    pub fn from_context(v: &Value) -> Option<SignoffExclusions> {
+        let list = |k: &str| -> Option<Vec<SubjectId>> {
+            v.get(k)?
+                .as_arr()?
+                .iter()
+                .map(|s| {
+                    Some(SubjectId::new(
+                        s.get("issuer")?.as_str()?,
+                        s.get("subject")?.as_str()?,
+                    ))
+                })
+                .collect()
+        };
+        if v.get("delegation_chain").and_then(Value::as_str) != Some(DELEGATION_CHAIN_UNAVAILABLE)
+            || v.as_obj().map(|m| m.len()) != Some(7)
+        {
+            return None;
+        }
+        let parsed = SignoffExclusions {
+            requesters: list("requesters")?,
+            agents: list("agents")?,
+            linked_subjects: list("linked_subjects")?,
+            artifact_changers: list("artifact_changers")?,
+            policy_changers: list("policy_changers")?,
+            added: list("added")?,
+        };
+        (parsed.clone().normalized() == parsed && parsed.well_formed()).then_some(parsed)
+    }
 }
 
 /// The fields of a stored signoff.
@@ -1291,6 +1516,11 @@ pub struct SignoffExclusions<'a> {
 pub struct SignoffFields {
     /// The signed binding.
     pub binding: NewSignoff,
+    /// The effective expiry the ledger fixed at ceremony begin (Y1).
+    pub expires_at: Timestamp,
+    /// The exclusions read from the ledger at signing, displayed and
+    /// fingerprinted with the binding (X7).
+    pub exclusions: SignoffExclusions,
     /// Issue time.
     pub issued_at: Timestamp,
     /// The signing subject.
@@ -1312,25 +1542,27 @@ pub struct Signoff {
 
 impl Signoff {
     /// Sign `binding` from an accepted `Signoff` challenge that targets its
-    /// signoff id in its scope with its displayed fingerprint
-    /// (`CHALLENGE_INVALID` otherwise). The signer must be the accepted
+    /// signoff id in its scope with the fingerprint of its complete displayed
+    /// context ([`NewSignoff::displayed`] with `excluded`;
+    /// `CHALLENGE_INVALID` otherwise). The signer must be the accepted
     /// subject, human, active and hold [`Permission::SignoffAuthority`] for
     /// the scope at the signing time ([`check_actor`]), and pass
     /// [`signoff_separation`] with its own enrollment record against every
-    /// party and changer in `excluded`. The I-5 use-time checks repeat
-    /// eligibility at promotion.
+    /// subject in `excluded` (X7: read by the ledger inside the transaction).
+    /// The I-5 use-time checks repeat eligibility at promotion.
     pub fn sign(
         binding: NewSignoff,
+        expires_at: Timestamp,
         accepted: &AcceptedAssertion,
         signer: &Actor<'_>,
-        excluded: &SignoffExclusions<'_>,
+        excluded: &SignoffExclusions,
     ) -> Result<Signoff, ApprovalCode> {
         let b = accepted.binding();
         let refuse = |c| Err(ApprovalCode::ChallengeInvalid(c));
         if accepted.operation() != ChallengeOperation::Signoff {
             return refuse(ChallengeRefusal::OperationMismatch);
         }
-        if !binding.well_formed() {
+        if !binding.well_formed() || !excluded.well_formed() {
             return refuse(ChallengeRefusal::Malformed);
         }
         if b.target_id != binding.signoff_id {
@@ -1342,29 +1574,24 @@ impl Signoff {
         if b.project_id != binding.project_id {
             return refuse(ChallengeRefusal::ProjectMismatch);
         }
-        match binding.displayed() {
+        let excluded = excluded.clone().normalized();
+        match binding.displayed(&excluded, expires_at) {
             Ok(d) if d.fingerprint() == &b.context_fingerprint => {}
             _ => return refuse(ChallengeRefusal::ContextMismatch),
         }
-        if binding.expires_at <= accepted.accepted_at() {
+        if expires_at <= accepted.accepted_at() {
             return refuse(ChallengeRefusal::Expired);
         }
+        if !signoff_lifetime_within_maximum(accepted.accepted_at(), expires_at) {
+            return Err(ApprovalCode::SignoffLifetimeExceeded);
+        }
         check_actor(signer, accepted, Permission::SignoffAuthority)?;
-        let changers: Vec<SubjectId> = excluded
-            .artifact_changers
-            .iter()
-            .chain(excluded.policy_changers)
-            .cloned()
-            .collect();
-        signoff_separation(
-            accepted.subject(),
-            signer.enrollment,
-            &excluded.parties,
-            &changers,
-        )?;
+        signoff_separation(accepted.subject(), signer.enrollment, &excluded.all())?;
         Ok(Signoff {
             fields: SignoffFields {
                 binding,
+                expires_at,
+                exclusions: excluded,
                 issued_at: accepted.accepted_at(),
                 subject: accepted.subject().clone(),
                 credential_id: accepted.credential_id().to_string(),
@@ -1376,18 +1603,21 @@ impl Signoff {
 
     /// Reconstruct a stored row (the ledger only, [`LedgerCapability`]),
     /// revalidating identifiers, `issued_at < expires_at` and the provenance
-    /// version.
+    /// version. A lifetime above [`SIGNOFF_MAX_LIFETIME_SECONDS`] is kept as
+    /// stored (never rewritten) and refused at use (Y1).
     pub fn from_stored(
         _capability: &LedgerCapability,
         fields: SignoffFields,
     ) -> Result<Signoff, InvalidRecord> {
         if !fields.binding.well_formed()
+            || !fields.exclusions.well_formed()
+            || fields.exclusions.clone().normalized() != fields.exclusions
             || !fields.subject.is_well_formed()
             || !nonempty(&[&fields.credential_id, &fields.challenge_id])
         {
             return Err(InvalidRecord("signoff: empty field"));
         }
-        if fields.binding.expires_at <= fields.issued_at {
+        if fields.expires_at <= fields.issued_at {
             return Err(InvalidRecord("signoff: expiry not after issue"));
         }
         if fields.provenance_version != PROVENANCE_VERSION_2 {
@@ -1401,9 +1631,12 @@ impl Signoff {
         &self.fields
     }
 
-    /// The signed context as displayed ([`NewSignoff::context`]).
+    /// The signed context as displayed ([`NewSignoff::context_with`] its
+    /// stored exclusions).
     pub fn context(&self) -> Value {
-        self.fields.binding.context()
+        self.fields
+            .binding
+            .context_with(&self.fields.exclusions, self.fields.expires_at)
     }
 
     /// [`context_fingerprint`] of [`Signoff::context`].
@@ -1417,9 +1650,9 @@ impl Signoff {
 mod tests {
     use super::*;
     use crate::human::{
-        CeremonyStart, CredentialStatus, CredentialUpdate, EnrollmentRecord, PrincipalKind,
-        RoleAssignment, StoredCredential, SubjectRecord, SubjectStatus, VerifierCapability,
-        WEBAUTHN_PASSKEY,
+        CeremonyStart, CredentialStatus, CredentialUpdate, EnrollmentRecord, HumanVerifier,
+        PrincipalKind, RoleAssignment, StoredCredential, SubjectRecord, SubjectStatus,
+        VerifierCapability, WEBAUTHN_PASSKEY,
     };
 
     fn vcap() -> VerifierCapability {
@@ -1504,7 +1737,6 @@ mod tests {
             project_id: "p1".into(),
             requester: SubjectId::new("adapter", "alice"),
             agent: Some(SubjectId::new("agent-realm", "agent-7")),
-            delegation_chain: vec![SubjectId::new("agent-realm", "parent-1")],
             action_kind: "file.write".into(),
             canonical_resource_id: "file:t1/p1/src/a.rs".into(),
             action_digest: sha('a'),
@@ -1627,6 +1859,10 @@ mod tests {
     struct TestVerifier;
 
     impl HumanVerifier for TestVerifier {
+        fn relying_party(&self) -> crate::human::RelyingParty {
+            crate::human::RegistrationVerifier::relying_party(self)
+        }
+
         fn begin(
             &self,
             subject: &SubjectId,
@@ -1643,6 +1879,7 @@ mod tests {
 
         fn finish(
             &self,
+            capability: &VerifierCapability,
             state: &CeremonyState,
             _response: &[u8],
             credentials: &ActiveCredentials,
@@ -1656,7 +1893,7 @@ mod tests {
                 .first()
                 .ok_or(VerifierError::CredentialUnknown)?;
             Ok(VerifiedAssertion::new(
-                &vcap(),
+                capability,
                 credentials.subject().clone(),
                 &cred.credential_id,
                 true,
@@ -1665,6 +1902,38 @@ mod tests {
                 None,
             ))
         }
+    }
+
+    impl crate::human::RegistrationVerifier for TestVerifier {
+        fn relying_party(&self) -> crate::human::RelyingParty {
+            crate::human::RelyingParty {
+                rp_id: "localhost".into(),
+                origin: "http://localhost:8443".into(),
+            }
+        }
+
+        fn begin_registration(
+            &self,
+            _subject: &SubjectId,
+        ) -> Result<crate::human::RegistrationStart, VerifierError> {
+            Err(VerifierError::Unavailable)
+        }
+
+        fn finish_registration(
+            &self,
+            _capability: &VerifierCapability,
+            _binding: &crate::human::RegistrationBinding,
+            _state: &CeremonyState,
+            _response: &[u8],
+        ) -> Result<crate::human::VerifiedRegistration, VerifierError> {
+            Err(VerifierError::Unavailable)
+        }
+    }
+
+    /// The test verifier as a configured approval channel.
+    fn test_channel() -> ApprovalChannel {
+        let v = std::sync::Arc::new(TestVerifier);
+        ApprovalChannel::new(v.clone(), v, "approval-listener").unwrap()
     }
 
     #[test]
@@ -1692,7 +1961,6 @@ mod tests {
             |n| n.requester.subject.clear(),
             |n| n.requester.issuer.clear(),
             |n| n.agent = Some(SubjectId::new("agent-realm", "")),
-            |n| n.delegation_chain.push(SubjectId::new("", "parent-2")),
         ];
         for (i, change) in malformed.into_iter().enumerate() {
             let mut n = new_request();
@@ -1798,6 +2066,8 @@ mod tests {
             ChallengeOperation::Signoff,
             ChallengeOperation::Enroll,
             ChallengeOperation::RoleChange,
+            ChallengeOperation::RegistrationStart,
+            ChallengeOperation::ReadSession,
         ] {
             assert_eq!(ChallengeOperation::parse(op.as_str()), Some(op));
         }
@@ -1939,6 +2209,14 @@ mod tests {
         let Value::Obj(members) = shown.context() else {
             panic!("context is an object")
         };
+        // L4: the request context never stores an empty chain that reads as "no delegation".
+        assert_eq!(
+            shown
+                .context()
+                .get("delegation_chain")
+                .and_then(Value::as_str),
+            Some(DELEGATION_CHAIN_UNAVAILABLE)
+        );
         let keys: Vec<&str> = members.keys().map(String::as_str).collect();
         assert_eq!(
             keys,
@@ -1968,7 +2246,6 @@ mod tests {
             |n| n.project_id = "p2".into(),
             |n| n.requester.subject = "mallory".into(),
             |n| n.agent = None,
-            |n| n.delegation_chain.clear(),
             |n| n.action_kind = "file.delete".into(),
             |n| n.canonical_resource_id = "file:t1/p1/src/b.rs".into(),
             |n| n.action_digest = format!("sha256:{}", "b".repeat(64)),
@@ -2054,7 +2331,7 @@ mod tests {
         let a = Challenge::issue(new_challenge("ch-a", binding(), b"state-a")).unwrap();
         let b = Challenge::issue(new_challenge("ch-b", binding(), b"state-b")).unwrap();
         // Ceremony A finished with A's own state verifies against A only.
-        let from_a = a.finish(&TestVerifier, b"response", &creds).unwrap();
+        let from_a = a.finish(&test_channel(), b"response", &creds).unwrap();
         assert!(from_a
             .clone()
             .check(&a, &binding(), "idem-1", now())
@@ -2070,7 +2347,7 @@ mod tests {
         n.subject = SubjectId::new("writ-local", "carol");
         let carol = Challenge::issue(n).unwrap();
         assert_eq!(
-            carol.finish(&TestVerifier, b"response", &creds),
+            carol.finish(&test_channel(), b"response", &creds),
             Err(ApprovalCode::ChallengeInvalid(
                 ChallengeRefusal::SubjectMismatch
             ))
@@ -2281,56 +2558,72 @@ mod tests {
             acceptance_policy_version: "3".into(),
             acceptance_policy_bundle_sha: sha('c'),
             state_revision: 7,
-            expires_at: t("2026-11-07T11:00:00Z"),
         }
     }
 
-    fn signoff_binding() -> ChallengeBinding {
-        ChallengeBinding {
-            operation: ChallengeOperation::Signoff,
-            tenant_id: "t1".into(),
-            project_id: "p1".into(),
-            target_id: "so-1".into(),
-            context_fingerprint: new_signoff().displayed().unwrap().fingerprint().clone(),
-            policy_bundle_sha: sha('c'),
-            revision: 7,
-        }
+    /// The effective expiry the ledger would fix at begin (`now` + 600 s, Y1).
+    fn expiry() -> Timestamp {
+        t("2026-11-07T10:11:00Z")
     }
 
     fn requester() -> SubjectId {
         SubjectId::new("adapter", "alice")
     }
 
-    fn exclusions<'a>(
-        artifact_changers: &'a [SubjectId],
-        policy_changers: &'a [SubjectId],
-    ) -> SignoffExclusions<'a> {
+    /// The exclusions the ledger would read: the stored requester plus the
+    /// given changers.
+    fn exclusions(
+        artifact_changers: &[SubjectId],
+        policy_changers: &[SubjectId],
+    ) -> SignoffExclusions {
         SignoffExclusions {
-            parties: Parties {
-                requester: &REQUESTER,
-                agent: None,
-                delegation_chain: &[],
-            },
-            artifact_changers,
-            policy_changers,
+            requesters: vec![requester()],
+            artifact_changers: artifact_changers.to_vec(),
+            policy_changers: policy_changers.to_vec(),
+            ..SignoffExclusions::default()
+        }
+        .normalized()
+    }
+
+    fn signoff_binding_for(excluded: &SignoffExclusions) -> ChallengeBinding {
+        ChallengeBinding {
+            operation: ChallengeOperation::Signoff,
+            tenant_id: "t1".into(),
+            project_id: "p1".into(),
+            target_id: "so-1".into(),
+            context_fingerprint: new_signoff()
+                .displayed(excluded, expiry())
+                .unwrap()
+                .fingerprint()
+                .clone(),
+            policy_bundle_sha: sha('c'),
+            revision: 7,
         }
     }
 
-    static REQUESTER: std::sync::LazyLock<SubjectId> = std::sync::LazyLock::new(requester);
+    fn signoff_binding() -> ChallengeBinding {
+        signoff_binding_for(&exclusions(&[], &[]))
+    }
 
     /// Sign `binding` as `signer` through an accepted signoff challenge for
-    /// the signer's subject.
+    /// the signer's subject, bound to the displayed context with these
+    /// exclusions.
     fn sign(
         binding: NewSignoff,
         signer: &Who,
         artifact_changers: &[SubjectId],
         policy_changers: &[SubjectId],
     ) -> Result<Signoff, ApprovalCode> {
+        let excluded = exclusions(artifact_changers, policy_changers);
         Signoff::sign(
             binding,
-            &accept_as(signer.record.subject.clone(), signoff_binding()),
+            expiry(),
+            &accept_as(
+                signer.record.subject.clone(),
+                signoff_binding_for(&excluded),
+            ),
             &signer.actor(),
-            &exclusions(artifact_changers, policy_changers),
+            &excluded,
         )
     }
 
@@ -2431,6 +2724,7 @@ mod tests {
         assert_eq!(
             Signoff::sign(
                 new_signoff(),
+                expiry(),
                 &accepted,
                 &who(dave, &authority).actor(),
                 &exclusions(&[], &[])
@@ -2510,12 +2804,18 @@ mod tests {
             |s| s.acceptance_policy_version = "4".into(),
             |s| s.acceptance_policy_bundle_sha = format!("sha256:{}", "e".repeat(64)),
             |s| s.state_revision = 8,
-            |s| s.expires_at = s.expires_at.plus_seconds(1),
         ];
         for (i, change) in changes.into_iter().enumerate() {
             let mut other = new_signoff();
             change(&mut other);
-            assert_ne!(other.displayed().unwrap().fingerprint(), &fp, "change {i}");
+            assert_ne!(
+                other
+                    .displayed(&exclusions(&[], &[]), expiry())
+                    .unwrap()
+                    .fingerprint(),
+                &fp,
+                "change {i}"
+            );
             // A changed binding cannot be signed with the original challenge.
             assert!(sign(other, &signer, &[], &[]).is_err(), "change {i}");
         }
@@ -2523,6 +2823,7 @@ mod tests {
         assert_eq!(
             Signoff::sign(
                 new_signoff(),
+                expiry(),
                 &accept(binding()),
                 &signer.actor(),
                 &exclusions(&[], &[])
@@ -2540,8 +2841,205 @@ mod tests {
         bad.provenance_version = "writ-provenance-1".into();
         assert!(Signoff::from_stored(&lcap(), bad).is_err());
         let mut bad = s.fields().clone();
-        bad.issued_at = bad.binding.expires_at;
+        bad.issued_at = bad.expires_at;
         assert!(Signoff::from_stored(&lcap(), bad).is_err());
+    }
+
+    /// D-043 item 2 (Y1): the effective expiry is computed from trusted time,
+    /// bounded by 600 s and the trusted deadline; a caller-requested expiry
+    /// only shortens it; expired or invalid intervals are refused.
+    #[test]
+    fn signoff_expiry_is_server_computed_bounded_and_never_extended() {
+        let now = now();
+        let cap = now.plus_seconds(SIGNOFF_MAX_LIFETIME_SECONDS);
+        // Default and maximum: 600 s.
+        assert_eq!(signoff_expiry(now, None, None), Ok(cap));
+        // An excessive requested lifetime is clamped to the cap, never extends it.
+        assert_eq!(
+            signoff_expiry(now, None, Some(now.plus_seconds(3600))),
+            Ok(cap)
+        );
+        // A later trusted deadline does not extend it either.
+        assert_eq!(
+            signoff_expiry(now, Some(now.plus_seconds(7200)), None),
+            Ok(cap)
+        );
+        // An earlier trusted deadline or request shortens it.
+        assert_eq!(
+            signoff_expiry(now, Some(now.plus_seconds(30)), Some(now.plus_seconds(300))),
+            Ok(now.plus_seconds(30))
+        );
+        assert_eq!(
+            signoff_expiry(now, Some(now.plus_seconds(300)), Some(now.plus_seconds(30))),
+            Ok(now.plus_seconds(30))
+        );
+        // An already passed trusted deadline: SIGNOFF_EXPIRED; exactly now counts as passed.
+        for d in [now, now.plus_seconds(-1)] {
+            assert_eq!(
+                signoff_expiry(now, Some(d), None),
+                Err(ApprovalCode::SignoffExpired)
+            );
+        }
+        // A requested expiry not after now: SIGNOFF_MISMATCH, invalid interval.
+        for r in [now, now.plus_seconds(-60)] {
+            let refused = signoff_expiry(now, None, Some(r));
+            assert_eq!(refused, Err(ApprovalCode::SignoffIntervalInvalid));
+            let code = refused.unwrap_err();
+            assert_eq!(code.code(), "SIGNOFF_MISMATCH");
+            assert_eq!(code.diagnostic(), Some("signoff: invalid interval"));
+        }
+        assert_eq!(
+            ApprovalCode::SignoffLifetimeExceeded.code(),
+            "SIGNOFF_EXPIRED"
+        );
+        assert_eq!(
+            ApprovalCode::SignoffLifetimeExceeded.diagnostic(),
+            Some("signoff: exceeds maximum lifetime")
+        );
+        assert!(signoff_lifetime_within_maximum(now, cap));
+        assert!(!signoff_lifetime_within_maximum(now, cap.plus_seconds(1)));
+        assert!(!signoff_lifetime_within_maximum(now, now));
+    }
+
+    /// The effective expiry is displayed and fingerprinted (Y1): a challenge
+    /// bound to one expiry never signs another, and signing refuses a
+    /// lifetime above 600 s from the accepted time.
+    #[test]
+    fn signoff_expiry_is_displayed_fingerprinted_and_capped_at_signing() {
+        let signer = who(bob(), &[Permission::SignoffAuthority]);
+        let excluded = exclusions(&[], &[]);
+        let shown = new_signoff().context_with(&excluded, expiry());
+        assert_eq!(
+            shown.get("expires_at").and_then(Value::as_str),
+            Some("2026-11-07T10:11:00Z")
+        );
+        assert_ne!(
+            new_signoff()
+                .displayed(&excluded, expiry())
+                .unwrap()
+                .fingerprint(),
+            new_signoff()
+                .displayed(&excluded, expiry().plus_seconds(1))
+                .unwrap()
+                .fingerprint()
+        );
+        let accepted = accept_as(bob(), signoff_binding());
+        // Another expiry than the challenge bound (a later one in particular): context mismatch.
+        for other in [expiry().plus_seconds(1), expiry().plus_seconds(-1)] {
+            assert_eq!(
+                Signoff::sign(new_signoff(), other, &accepted, &signer.actor(), &excluded),
+                Err(ApprovalCode::ChallengeInvalid(
+                    ChallengeRefusal::ContextMismatch
+                ))
+            );
+        }
+        let s = Signoff::sign(
+            new_signoff(),
+            expiry(),
+            &accepted,
+            &signer.actor(),
+            &excluded,
+        )
+        .unwrap();
+        assert_eq!(s.fields().expires_at, expiry());
+        assert_eq!(
+            s.context().get("expires_at").and_then(Value::as_str),
+            Some("2026-11-07T10:11:00Z")
+        );
+        // A challenge bound to a lifetime above 600 s from the accepted time never signs.
+        let long = expiry().plus_seconds(1);
+        let mut b = signoff_binding();
+        b.context_fingerprint = new_signoff()
+            .displayed(&excluded, long)
+            .unwrap()
+            .fingerprint()
+            .clone();
+        let accepted = accept_as(bob(), b);
+        assert_eq!(
+            Signoff::sign(new_signoff(), long, &accepted, &signer.actor(), &excluded),
+            Err(ApprovalCode::SignoffLifetimeExceeded)
+        );
+        // A stored row above the cap is kept as stored (refused at use, never rewritten).
+        let mut stored = s.fields().clone();
+        stored.expires_at = stored.issued_at.plus_seconds(3600);
+        assert_eq!(
+            Signoff::from_stored(&lcap(), stored.clone())
+                .unwrap()
+                .fields()
+                .expires_at,
+            stored.expires_at
+        );
+    }
+
+    /// X7 (S3): the exclusions are part of the displayed context and its
+    /// fingerprint; a challenge bound to fewer exclusions than the ledger
+    /// reads at finish never signs; the delegation chain is recorded as
+    /// unavailable, never as an empty chain.
+    #[test]
+    fn signoff_exclusions_are_displayed_fingerprinted_and_only_add() {
+        let signer = who(bob(), &[Permission::SignoffAuthority]);
+        let none = SignoffExclusions::default();
+        let some = exclusions(&[], &[]);
+        let context = new_signoff().context_with(&some, expiry());
+        let shown = context.get("excluded").unwrap();
+        assert_eq!(
+            shown.get("delegation_chain").and_then(Value::as_str),
+            Some(DELEGATION_CHAIN_UNAVAILABLE)
+        );
+        assert_eq!(SignoffExclusions::from_context(shown), Some(some.clone()));
+        assert_ne!(
+            new_signoff()
+                .displayed(&none, expiry())
+                .unwrap()
+                .fingerprint(),
+            new_signoff()
+                .displayed(&some, expiry())
+                .unwrap()
+                .fingerprint()
+        );
+        // A challenge bound to an empty exclusion set does not sign when the
+        // ledger reads a requester at finish (the old S3 path: caller parties).
+        let accepted = accept_as(bob(), signoff_binding_for(&none));
+        assert_eq!(
+            Signoff::sign(new_signoff(), expiry(), &accepted, &signer.actor(), &some),
+            Err(ApprovalCode::ChallengeInvalid(
+                ChallengeRefusal::ContextMismatch
+            ))
+        );
+        // The requester read from the ledger is excluded whatever a caller adds.
+        let alice = who(
+            SubjectId::new("writ-local", "alice"),
+            &[Permission::SignoffAuthority],
+        );
+        assert_eq!(
+            sign(new_signoff(), &alice, &[], &[]),
+            Err(ApprovalCode::SeparationViolated)
+        );
+        // Added exclusions add: an added subject is refused.
+        let mut added = some.clone();
+        added.added = vec![bob()];
+        let accepted = accept_as(bob(), signoff_binding_for(&added));
+        assert_eq!(
+            Signoff::sign(new_signoff(), expiry(), &accepted, &signer.actor(), &added),
+            Err(ApprovalCode::SeparationViolated)
+        );
+        // The union only grows.
+        let u = some.union(&added);
+        assert!(some.all().iter().all(|s| u.all().contains(s)));
+        assert!(u.all().contains(&bob()));
+        // Stored exclusions are revalidated: unnormalized or ill-formed lists refuse.
+        let s = sign(new_signoff(), &signer, &[], &[]).unwrap();
+        assert_eq!(s.fields().exclusions, some);
+        let mut bad = s.fields().clone();
+        bad.exclusions.requesters = vec![requester(), requester()];
+        assert!(Signoff::from_stored(&lcap(), bad).is_err());
+        let mut bad = s.fields().clone();
+        bad.exclusions.agents = vec![SubjectId::new("", "x")];
+        assert!(Signoff::from_stored(&lcap(), bad).is_err());
+        assert_eq!(
+            SignoffExclusions::from_context(&json::obj([("delegation_chain", json::s("[]"))])),
+            None
+        );
     }
 
     #[test]

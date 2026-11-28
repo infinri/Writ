@@ -55,6 +55,9 @@ LABELS = frozenset({
     "C6-controlled-effect-failure", "C7-protocol-unknown-op", "C8-protocol-input-validation",
     "seeded-preconditions", "harness-authorization-bundle", "test-authenticated-evidence",
     "sealed-execute-effect", "production-difference", "client-permit-dropped", "adapter-sealed",
+    # M4-11: signoff issued on the production approval-ledger ceremony through the
+    # non-shipping test verifier (persistence/sqlite/examples/m3_line_adapter/signoff.rs)
+    "M4-test-verifier-signoff",
 })
 HUMAN_CODE = "ACCEPTANCE_HUMAN_UNAVAILABLE"
 COMMON_KEYS = {"set", "case", "kind", "decision", "reason", "adaptations"}
@@ -145,7 +148,8 @@ def validate_entries(sets: dict, entries: list) -> tuple[dict, list]:
         if kind not in KIND_KEYS:
             problems.append(f"{where}: unknown kind {kind!r}")
             continue
-        if set(e) != KIND_KEYS[kind]:
+        allowed = KIND_KEYS[kind]
+        if set(e) != allowed:
             problems.append(f"{where}: members {sorted(set(e) ^ KIND_KEYS[kind])} wrong for kind {kind}")
             continue
         if not isinstance(e["case"], str) or not CASE_ID.match(e["case"]):

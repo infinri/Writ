@@ -8,34 +8,35 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Barrier;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Barrier};
 use std::thread;
 
-use writ_broker::approval::{
-    ApprovalCode, ApprovalStatus, ChallengeRefusal, NewSignoff, RevocationTarget,
-};
+use writ_broker::approval::{ApprovalCode, ApprovalStatus, ChallengeRefusal, RevocationTarget};
 use writ_broker::approval_store::{
     ApprovalLedger, BootstrapEnrollment, CeremonyBegin, CeremonyFinish, CeremonyOp,
-    CeremonyOutcome, CeremonyResult, IssuedChallenge, NewCredential, NewEnrollment, NewRole,
-    SignoffParties, UseState,
+    CeremonyOutcome, CeremonyResult, IssuedChallenge, NewEnrollment, NewRole, OperatorSession,
+    RegistrationBegin, RegistrationFinish, RegistrationLedger, UseState, REGISTRATION_TTL_SECONDS,
 };
 use writ_broker::clock::{observe, ObservedTime};
 use writ_broker::execute::{Executed, Execution};
 use writ_broker::grants::{approval_grant_label, GrantLabel, Replay, ReserveOutcome};
 use writ_broker::human::{
-    ActiveCredentials, CeremonyStart, CeremonyState, CredentialUpdate, HumanVerifier, Permission,
-    PrincipalKind, SubjectId, VerifiedAssertion, VerifierCapability, VerifierError,
-    WEBAUTHN_PASSKEY,
+    Permission, PrincipalKind, RegistrationBinding, RegistrationVerifier, SubjectId,
+    VerifiedRegistration, VerifierError, ES256,
 };
 use writ_broker::refusal::Refusal;
 use writ_broker::store::{ExecuteLedger, StoreError, TxStage};
-use writ_broker::writ_kernel::json::{self, Digest, Value};
+use writ_broker::writ_kernel::json::{self, Value};
 
-use super::approval_store::consume_signoff;
 use super::execute_tests::World;
-use super::grant_tests::{approve, now, publish, revision, set, uses, verify};
-use super::{fault, End, SqliteLedger, SCHEMA_V5, SCHEMA_VERSION_V5};
+use super::grant_tests::{approve, label, now, publish, revision, set, uses, verify};
+use super::m4_support::{
+    bootstrap_root_at, channel_of, enroll_op, forged_registration, operator_register,
+    operator_session, registered, session_register, start_op, start_registration, TestVerifier,
+    ORIGIN, TEST_SESSION,
+};
+use super::{fault, BootstrapSession, SqliteLedger, SCHEMA_V5, SCHEMA_VERSION_V5};
 
 const T: &str = "fixture-tenant";
 const P: &str = "fixture-project";
@@ -43,85 +44,13 @@ const ADAPTER: &str = "writ-host-adapter:fixture";
 const REQUESTER: &str = "agent:claude-session-1";
 
 // ---------------------------------------------------------------------------
-// Test verifier (test code only).
-
-/// Responses are `<mode>:<credential id>`: `ok`, `nouv` (no user verification), `other`
-/// (an assertion from another ceremony), `update` (with a credential update); anything else
-/// is a forged signature. `fixed` makes every ceremony reuse one challenge (C1 test).
-#[derive(Default)]
-struct TestVerifier {
-    next: AtomicU64,
-    fixed: AtomicBool,
-}
-
-impl HumanVerifier for TestVerifier {
-    fn begin(
-        &self,
-        _subject: &SubjectId,
-        _credentials: &ActiveCredentials,
-    ) -> Result<CeremonyStart, VerifierError> {
-        let n = self.next.fetch_add(1, Ordering::SeqCst);
-        let state = if self.fixed.load(Ordering::SeqCst) {
-            b"fixed-nonce".to_vec()
-        } else {
-            format!("nonce-{n}").into_bytes()
-        };
-        Ok(CeremonyStart {
-            client_options: b"options".to_vec(),
-            challenge_digest: Digest::of_bytes(&state),
-            state: CeremonyState::from_bytes(state),
-        })
-    }
-
-    fn finish(
-        &self,
-        state: &CeremonyState,
-        response: &[u8],
-        credentials: &ActiveCredentials,
-    ) -> Result<VerifiedAssertion, VerifierError> {
-        let text = std::str::from_utf8(response).map_err(|_| VerifierError::Malformed)?;
-        let (mode, credential) = text.split_once(':').ok_or(VerifierError::Malformed)?;
-        if !credentials.ids().iter().any(|c| c == credential) {
-            return Err(VerifierError::CredentialUnknown);
-        }
-        let cap = VerifierCapability::for_verifier_implementation();
-        let digest = Digest::of_bytes(state.as_bytes());
-        let make = |uv: bool, digest: Digest, update: Option<CredentialUpdate>| {
-            VerifiedAssertion::new(
-                &cap,
-                credentials.subject().clone(),
-                credential,
-                uv,
-                WEBAUTHN_PASSKEY,
-                digest,
-                update,
-            )
-        };
-        match mode {
-            "ok" => Ok(make(true, digest, None)),
-            "nouv" => Ok(make(false, digest, None)),
-            "other" => Ok(make(true, Digest::of_bytes(b"another ceremony"), None)),
-            "update" => Ok(make(
-                true,
-                digest,
-                Some(CredentialUpdate {
-                    credential_id: credential.to_string(),
-                    public_material: b"material-2".to_vec(),
-                }),
-            )),
-            _ => Err(VerifierError::SignatureInvalid),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // World.
 
-fn human(s: &str) -> SubjectId {
+pub(crate) fn human(s: &str) -> SubjectId {
     SubjectId::new("writ-local", s)
 }
 
-fn root() -> SubjectId {
+pub(crate) fn root() -> SubjectId {
     human("root")
 }
 
@@ -129,22 +58,25 @@ fn requester() -> SubjectId {
     SubjectId::new(ADAPTER, REQUESTER)
 }
 
-fn cred(s: &SubjectId) -> String {
+pub(crate) fn cred(s: &SubjectId) -> String {
     format!("cred-{}", s.subject)
 }
 
-fn ok(s: &SubjectId) -> String {
+pub(crate) fn ok(s: &SubjectId) -> String {
     format!("ok:{}", cred(s))
 }
 
-fn person(name: &str, roles: &[(Permission, &str, &str)], linked: Vec<SubjectId>) -> NewEnrollment {
+/// A human enrollment without its credential yet: [`M4::registered`] (and [`M4::enroll`])
+/// add one through the ledger's registration ceremony (S5, X8).
+pub(crate) fn person(
+    name: &str,
+    roles: &[(Permission, &str, &str)],
+    linked: Vec<SubjectId>,
+) -> NewEnrollment {
     NewEnrollment {
         subject: human(name),
         kind: PrincipalKind::Human,
-        credential: Some(NewCredential {
-            credential_id: format!("cred-{name}"),
-            public_material: format!("pk-{name}").into_bytes(),
-        }),
+        credential: None,
         linked_identities: linked,
         roles: roles
             .iter()
@@ -158,7 +90,7 @@ fn person(name: &str, roles: &[(Permission, &str, &str)], linked: Vec<SubjectId>
 }
 
 /// `repository.publish` (require_approval) with a distinct action digest per `n`.
-fn action(idem: &str, n: u32) -> Value {
+pub(crate) fn action(idem: &str, n: u32) -> Value {
     set(
         &publish(idem),
         &["action", "action_digest"],
@@ -166,46 +98,48 @@ fn action(idem: &str, n: u32) -> Value {
     )
 }
 
-fn digest_text(n: u32) -> String {
+pub(crate) fn digest_text(n: u32) -> String {
     format!("sha256:{n:064x}")
 }
 
-fn ap(code: ApprovalCode) -> Refusal {
+pub(crate) fn ap(code: ApprovalCode) -> Refusal {
     Refusal::Approval(code)
 }
 
-fn challenge(r: ChallengeRefusal) -> Refusal {
+pub(crate) fn challenge(r: ChallengeRefusal) -> Refusal {
     ap(ApprovalCode::ChallengeInvalid(r))
 }
 
-struct M4 {
-    w: World,
-    v: TestVerifier,
+static REOPENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) struct M4 {
+    pub(crate) w: World,
+    pub(crate) v: Arc<TestVerifier>,
 }
 
 impl M4 {
     /// A fresh ledger with the bootstrap administrator `root`, approver `alice` and
     /// revoker `carol` in (fixture-tenant, fixture-project).
-    fn new(name: &str) -> M4 {
-        let m = M4 {
-            w: World::new(&format!("m4-{name}")),
-            v: TestVerifier::default(),
-        };
-        let seq =
-            m.w.ledger
-                .bootstrap_administrator(
-                    &BootstrapEnrollment {
-                        subject: root(),
-                        credential: NewCredential {
-                            credential_id: "cred-root".into(),
-                            public_material: b"pk-root".to_vec(),
-                        },
-                        linked_identities: vec![],
-                    },
-                    m.now(),
-                )
-                .unwrap();
-        assert_eq!(seq, Ok(1));
+    pub(crate) fn new(name: &str) -> M4 {
+        let mut w = World::new(&format!("m4-{name}"));
+        let v = Arc::new(TestVerifier::default());
+        // The bootstrap runs through its own entry point, which owns the ledger file
+        // exclusively: release the world's ownership for it, then take it back.
+        let path = w.dir.join("ledger.db");
+        let held = std::mem::replace(
+            &mut w.ledger,
+            SqliteLedger::create(&w.dir.join("placeholder.db")).unwrap(),
+        );
+        drop(held);
+        assert_eq!(bootstrap_root_at(&path, &w.clock, &v, &root()), Ok(1));
+        drop(std::mem::replace(
+            &mut w.ledger,
+            SqliteLedger::open(&path)
+                .unwrap()
+                .with_approval_channel(channel_of(&v))
+                .unwrap(),
+        ));
+        let m = M4 { w, v };
         m.enroll(person("alice", &[(Permission::Approver, T, P)], vec![]))
             .unwrap();
         m.enroll(person("carol", &[(Permission::Revoker, T, P)], vec![]))
@@ -213,16 +147,51 @@ impl M4 {
         m
     }
 
-    fn l(&self) -> &SqliteLedger {
+    pub(crate) fn l(&self) -> &SqliteLedger {
         &self.w.ledger
     }
 
-    fn now(&self) -> ObservedTime {
+    /// Close the ledger and open it again with `v` as its approval channel (a restart
+    /// with another configured channel, M1). Returns the previous verifier.
+    pub(crate) fn reopen_with(&mut self, v: &Arc<TestVerifier>) -> Arc<TestVerifier> {
+        let path = self.w.dir.join("ledger.db");
+        let n = REOPENS.fetch_add(1, Ordering::SeqCst);
+        drop(std::mem::replace(
+            &mut self.w.ledger,
+            SqliteLedger::create(&self.w.dir.join(format!("placeholder-{n}.db"))).unwrap(),
+        ));
+        drop(std::mem::replace(
+            &mut self.w.ledger,
+            SqliteLedger::open(&path)
+                .unwrap()
+                .with_approval_channel(channel_of(v))
+                .unwrap(),
+        ));
+        std::mem::replace(&mut self.v, v.clone())
+    }
+
+    /// Finish the registration row `id` with `response`.
+    pub(crate) fn finish_registration(
+        &self,
+        id: &str,
+        response: &str,
+    ) -> Result<VerifiedRegistration, Refusal> {
+        self.l()
+            .finish_registration(&RegistrationFinish {
+                registration_id: id,
+                response: response.as_bytes(),
+                operator: Some(&operator_session(&root())),
+                now: self.now(),
+            })
+            .expect("store")
+    }
+
+    pub(crate) fn now(&self) -> ObservedTime {
         let mut l: &SqliteLedger = &self.w.ledger;
         observe(&self.w.clock, &mut l).unwrap()
     }
 
-    fn begin(
+    pub(crate) fn begin(
         &self,
         who: &SubjectId,
         op: &CeremonyOp,
@@ -233,13 +202,12 @@ impl M4 {
                 op,
                 subject: who,
                 idempotency_key: key,
-                verifier: &self.v,
                 now: self.now(),
             })
             .expect("store")
     }
 
-    fn finish(
+    pub(crate) fn finish(
         &self,
         op: &CeremonyOp,
         challenge_id: &str,
@@ -252,14 +220,12 @@ impl M4 {
                 challenge_id,
                 response: response.as_bytes(),
                 idempotency_key: key,
-                channel: "approval-listener",
-                verifier: &self.v,
                 now: self.now(),
             })
             .expect("store")
     }
 
-    fn ceremony(
+    pub(crate) fn ceremony(
         &self,
         who: &SubjectId,
         op: &CeremonyOp,
@@ -269,17 +235,32 @@ impl M4 {
         self.finish(op, &c.challenge_id, &ok(who), key)
     }
 
-    fn enroll(&self, e: NewEnrollment) -> Result<CeremonyOutcome, Refusal> {
-        let key = format!("enroll-{}", e.subject.subject);
-        self.ceremony(&root(), &CeremonyOp::Enroll { enrollment: e }, &key)
+    /// A credential for `subject` from the serving ledger's `enroll` registration ceremony.
+    pub(crate) fn register(
+        &self,
+        subject: &SubjectId,
+        response: &str,
+    ) -> Result<VerifiedRegistration, Refusal> {
+        operator_register(self.l(), &|| self.now(), subject, response, &root())
     }
 
-    fn exec(&self, req: &Value, grant: Option<&GrantLabel>) -> Execution {
+    /// `e` with a registered credential `cred-<name>` when it is a human without one.
+    pub(crate) fn registered(&self, e: NewEnrollment) -> NewEnrollment {
+        registered(self.l(), &|| self.now(), &root(), e)
+    }
+
+    pub(crate) fn enroll(&self, e: NewEnrollment) -> Result<CeremonyOutcome, Refusal> {
+        let e = self.registered(e);
+        let key = format!("enroll-{}", e.subject.subject);
+        self.ceremony(&root(), &enroll_op(e), &key)
+    }
+
+    pub(crate) fn exec(&self, req: &Value, grant: Option<&GrantLabel>) -> Execution {
         self.w.broker().execute(&verify(req), revision(), grant)
     }
 
     /// Ask for action `n` (APPROVAL_REQUIRED) and return the stored request id.
-    fn ask(&self, idem: &str, n: u32) -> String {
+    pub(crate) fn ask(&self, idem: &str, n: u32) -> String {
         let e = self.exec(&action(idem, n), None);
         assert_eq!(e.result, Err(Refusal::ApprovalRequired));
         assert!(
@@ -294,7 +275,7 @@ impl M4 {
     }
 
     /// Ask for action `n` and have `alice` approve it; returns (request id, grant).
-    fn approved(&self, idem: &str, n: u32) -> (String, GrantLabel) {
+    pub(crate) fn approved(&self, idem: &str, n: u32) -> (String, GrantLabel) {
         let id = self.ask(idem, n);
         let op = CeremonyOp::Approve {
             request_id: id.clone(),
@@ -312,7 +293,7 @@ impl M4 {
         (id, grant)
     }
 
-    fn revoke(
+    pub(crate) fn revoke(
         &self,
         who: &SubjectId,
         target: RevocationTarget,
@@ -325,19 +306,29 @@ impl M4 {
         self.ceremony(who, &op, key)
     }
 
-    fn count(&self, sql: &str) -> i64 {
+    pub(crate) fn count(&self, sql: &str) -> i64 {
         self.l().db().conn.query_row(sql, [], |r| r.get(0)).unwrap()
     }
 
-    fn text(&self, sql: &str, arg: &str) -> Option<String> {
+    pub(crate) fn text(&self, sql: &str, arg: &str) -> Option<String> {
         self.l().db().conn.query_row(sql, [arg], |r| r.get(0)).ok()
     }
 
-    fn status(&self, request_id: &str) -> ApprovalStatus {
+    pub(crate) fn status(&self, request_id: &str) -> ApprovalStatus {
         self.l().approval_request(request_id).unwrap().unwrap().1
     }
 
-    fn receipt(&self, idem: &str) -> Option<String> {
+    /// `<status> <refusal code>` of a stored challenge (the code empty unless refused).
+    pub(crate) fn challenge_status(&self, challenge_id: &str) -> String {
+        self.text(
+            "SELECT status || ' ' || coalesce(refusal_code, '') FROM challenges \
+             WHERE challenge_id = ?1",
+            challenge_id,
+        )
+        .unwrap()
+    }
+
+    pub(crate) fn receipt(&self, idem: &str) -> Option<String> {
         self.text(
             "SELECT status FROM receipts WHERE idempotency_key = ?1",
             idem,
@@ -500,33 +491,48 @@ fn swapped_decisions_and_swapped_targets_are_refused() {
     let approve_a = CeremonyOp::Approve {
         request_id: a.clone(),
     };
-    let c = m.begin(&alice, &approve_a, "x1").unwrap();
     // The verdict comes from the challenge: a deny presented on an approve challenge.
     let deny_a = CeremonyOp::Deny {
         request_id: a.clone(),
     };
+    let c = m.begin(&alice, &approve_a, "x1").unwrap();
     assert_eq!(
         m.finish(&deny_a, &c.challenge_id, &ok(&alice), "x1"),
         Err(challenge(ChallengeRefusal::OperationMismatch))
+    );
+    // X4: that refusal burned the challenge; its own decision cannot use it any more.
+    assert_eq!(
+        m.challenge_status(&c.challenge_id),
+        "refused CHALLENGE_INVALID"
+    );
+    assert_eq!(
+        m.finish(&approve_a, &c.challenge_id, &ok(&alice), "x1"),
+        Err(challenge(ChallengeRefusal::Consumed))
     );
     // Another request presented on request a's challenge.
     let approve_b = CeremonyOp::Approve {
         request_id: b.clone(),
     };
+    let c = m.begin(&alice, &approve_a, "x2").unwrap();
     assert_eq!(
-        m.finish(&approve_b, &c.challenge_id, &ok(&alice), "x1"),
+        m.finish(&approve_b, &c.challenge_id, &ok(&alice), "x2"),
         Err(challenge(ChallengeRefusal::TargetMismatch))
     );
-    // Nothing changed and the challenge is still usable for exactly its own decision.
+    assert_eq!(
+        m.challenge_status(&c.challenge_id),
+        "refused CHALLENGE_INVALID"
+    );
+    // Nothing changed; a fresh challenge decides exactly its own request.
     assert_eq!(m.status(&a), ApprovalStatus::Pending);
     assert_eq!(m.status(&b), ApprovalStatus::Pending);
+    let c = m.begin(&alice, &approve_a, "x3").unwrap();
     assert!(m
-        .finish(&approve_a, &c.challenge_id, &ok(&alice), "x1")
+        .finish(&approve_a, &c.challenge_id, &ok(&alice), "x3")
         .is_ok());
     assert_eq!(m.status(&b), ApprovalStatus::Pending);
     assert_eq!(
         m.count("SELECT count(*) FROM audit_refusals WHERE code = 'CHALLENGE_INVALID'"),
-        2
+        3
     );
 }
 
@@ -538,47 +544,74 @@ fn replayed_consumed_forged_and_mismatched_assertions_never_decide_twice() {
     let op = CeremonyOp::Approve {
         request_id: id.clone(),
     };
-    let c = m.begin(&alice, &op, "key-1").unwrap();
-    // Before the decision: verifier refusals and binding mismatches.
-    assert_eq!(
-        m.finish(&op, &c.challenge_id, "forged", "key-1"),
-        Err(ap(ApprovalCode::AssertionInvalid(VerifierError::Malformed)))
-    );
-    assert_eq!(
-        m.finish(&op, &c.challenge_id, "bad:cred-alice", "key-1"),
-        Err(ap(ApprovalCode::AssertionInvalid(
-            VerifierError::SignatureInvalid
-        )))
-    );
-    assert_eq!(
-        m.finish(&op, &c.challenge_id, "nouv:cred-alice", "key-1"),
-        Err(ap(ApprovalCode::AssertionInvalid(
-            VerifierError::UserNotVerified
-        )))
-    );
-    assert_eq!(
-        m.finish(&op, &c.challenge_id, "other:cred-alice", "key-1"),
-        Err(challenge(ChallengeRefusal::CeremonyMismatch))
-    );
-    assert_eq!(
-        m.finish(&op, &c.challenge_id, &ok(&alice), "key-2"),
-        Err(challenge(ChallengeRefusal::IdempotencyMismatch))
-    );
+    // Before the decision: verifier refusals and binding mismatches, each on its own
+    // challenge (X4: every one of these terminal refusals burns the challenge it named).
+    m.enroll(person("dave", &[(Permission::Approver, T, P)], vec![]))
+        .unwrap();
+    let cases: [(&str, &str, Refusal); 6] = [
+        (
+            "forged",
+            "key-1",
+            ap(ApprovalCode::AssertionInvalid(VerifierError::Malformed)),
+        ),
+        (
+            "bad:cred-alice",
+            "key-1",
+            ap(ApprovalCode::AssertionInvalid(
+                VerifierError::SignatureInvalid,
+            )),
+        ),
+        (
+            "nouv:cred-alice",
+            "key-1",
+            ap(ApprovalCode::AssertionInvalid(
+                VerifierError::UserNotVerified,
+            )),
+        ),
+        (
+            "other:cred-alice",
+            "key-1",
+            challenge(ChallengeRefusal::CeremonyMismatch),
+        ),
+        (
+            "ok:cred-alice",
+            "key-2",
+            challenge(ChallengeRefusal::IdempotencyMismatch),
+        ),
+        // Another approver cannot answer alice's challenge.
+        (
+            "ok:cred-dave",
+            "key-1",
+            ap(ApprovalCode::AssertionInvalid(
+                VerifierError::CredentialUnknown,
+            )),
+        ),
+    ];
+    for (response, key, want) in cases {
+        let c = m.begin(&alice, &op, "key-1").unwrap();
+        assert_eq!(
+            m.finish(&op, &c.challenge_id, response, key),
+            Err(want.clone())
+        );
+        assert_eq!(
+            m.challenge_status(&c.challenge_id),
+            format!("refused {}", want.code()),
+            "{response}"
+        );
+        // A retry on the burned challenge, even a valid one, is consumed.
+        assert_eq!(
+            m.finish(&op, &c.challenge_id, &ok(&alice), "key-1"),
+            Err(challenge(ChallengeRefusal::Consumed)),
+            "{response}"
+        );
+    }
     assert_eq!(
         m.finish(&op, "chl-unknown", &ok(&alice), "key-1"),
         Err(challenge(ChallengeRefusal::Unknown))
     );
-    // Another approver cannot answer alice's challenge.
-    m.enroll(person("dave", &[(Permission::Approver, T, P)], vec![]))
-        .unwrap();
-    assert_eq!(
-        m.finish(&op, &c.challenge_id, &ok(&human("dave")), "key-1"),
-        Err(ap(ApprovalCode::AssertionInvalid(
-            VerifierError::CredentialUnknown
-        )))
-    );
     assert_eq!(m.status(&id), ApprovalStatus::Pending);
     // The decision, with a credential update persisted atomically.
+    let c = m.begin(&alice, &op, "key-1").unwrap();
     let first = m
         .finish(&op, &c.challenge_id, "update:cred-alice", "key-1")
         .unwrap();
@@ -604,18 +637,20 @@ fn replayed_consumed_forged_and_mismatched_assertions_never_decide_twice() {
         (again.result.clone(), again.ledger_seq),
         (first.result.clone(), first.ledger_seq)
     );
-    // Anything else on the consumed challenge is refused.
+    // X3 (S4): anything else on the consumed challenge is a binding mismatch, never the
+    // earlier result, and never burns or changes the committed decision.
     assert_eq!(
         m.finish(&op, &c.challenge_id, &ok(&alice), "key-3"),
-        Err(challenge(ChallengeRefusal::Consumed))
+        Err(challenge(ChallengeRefusal::BindingMismatch))
     );
     let deny = CeremonyOp::Deny {
         request_id: id.clone(),
     };
     assert_eq!(
         m.finish(&deny, &c.challenge_id, &ok(&alice), "key-1"),
-        Err(challenge(ChallengeRefusal::Consumed))
+        Err(challenge(ChallengeRefusal::BindingMismatch))
     );
+    assert_eq!(m.challenge_status(&c.challenge_id), "consumed ");
     assert_eq!(m.count("SELECT count(*) FROM grants"), 1);
     assert_eq!(m.count("SELECT count(*) FROM approval_decisions"), 1);
     assert_eq!(
@@ -827,59 +862,84 @@ fn approval_by_the_requester_agent_unenrolled_service_or_unscoped_subject_is_ref
 #[test]
 fn enrollment_happens_only_through_the_documented_ceremony() {
     let m = M4::new("enroll");
-    let now = m.now();
-    // One bootstrap per ledger.
-    let again = BootstrapEnrollment {
-        subject: human("mallory"),
-        credential: NewCredential {
-            credential_id: "cred-mallory".into(),
-            public_material: b"pk".to_vec(),
-        },
-        linked_identities: vec![],
-    };
-    assert_eq!(
-        m.l().bootstrap_administrator(&again, now).unwrap(),
-        Err(ap(ApprovalCode::EnrollmentUnsupported))
-    );
     let unsupported = Some(ap(ApprovalCode::EnrollmentUnsupported));
-    let enroll = |e: NewEnrollment| CeremonyOp::Enroll { enrollment: e };
-    // Existing subject (no recovery, no additional credentials).
-    let mut again = person("alice", &[], vec![]);
-    again.credential.as_mut().unwrap().credential_id = "cred-alice-2".into();
-    assert_eq!(m.begin(&root(), &enroll(again), "e1").err(), unsupported);
-    // A human without a credential; a service with a credential or a human-only role.
-    let mut bare = person("frank", &[], vec![]);
-    bare.credential = None;
-    assert_eq!(m.begin(&root(), &enroll(bare), "e2").err(), unsupported);
+    let enroll = enroll_op;
+    // Existing subject (no recovery, no additional credentials): no registration at all.
+    assert_eq!(
+        m.register(&human("alice"), "ok|cred-alice-2|pk").err(),
+        unsupported
+    );
+    // A human without a credential; a service with a human-only role.
+    assert_eq!(
+        m.begin(&root(), &enroll(person("frank", &[], vec![])), "e2")
+            .err(),
+        unsupported
+    );
     let mut svc = person("svc-x", &[(Permission::Approver, T, P)], vec![]);
     svc.kind = PrincipalKind::Service;
-    svc.credential = None;
     assert_eq!(m.begin(&root(), &enroll(svc), "e3").err(), unsupported);
-    // A credential id already stored.
-    let mut dup = person("gina", &[], vec![]);
-    dup.credential.as_mut().unwrap().credential_id = "cred-alice".into();
-    assert_eq!(m.begin(&root(), &enroll(dup), "e4").err(), unsupported);
+    // A service with a credential.
+    let mut svc = m.registered(person("svc-y", &[(Permission::Operator, T, P)], vec![]));
+    svc.kind = PrincipalKind::Service;
+    assert_eq!(m.begin(&root(), &enroll(svc), "e3b").err(), unsupported);
+    // A credential id already stored never registers (and the row is burnt).
+    assert_eq!(
+        m.register(&human("gina"), "ok|cred-alice|pk-gina").err(),
+        unsupported
+    );
     // Only an operator in the global scope enrolls; nobody enrolls itself.
     assert_eq!(
-        m.begin(&human("alice"), &enroll(person("hank", &[], vec![])), "e5")
-            .err(),
+        m.begin(
+            &human("alice"),
+            &enroll(m.registered(person("hank", &[], vec![]))),
+            "e5"
+        )
+        .err(),
         Some(ap(ApprovalCode::PermissionMissing))
     );
     let mut me = person("root", &[(Permission::Approver, T, P)], vec![]);
     me.subject = SubjectId::new("other-realm", "ROOT");
-    me.credential.as_mut().unwrap().credential_id = "cred-root-2".into();
+    // D-043 Y2: an operator never begins a registration row for itself.
+    assert_eq!(
+        m.register(&me.subject, "ok|cred-me|pk-me").err(),
+        Some(ap(ApprovalCode::SeparationViolated))
+    );
+    // A linked identity equal to the operator is refused at the ceremony.
+    let mut me = m.registered(person(
+        "root-alias",
+        &[(Permission::Approver, T, P)],
+        vec![],
+    ));
+    me.linked_identities = vec![SubjectId::new("other-realm", "ROOT")];
     assert_eq!(
         m.ceremony(&root(), &enroll(me), "e6"),
         Err(ap(ApprovalCode::SeparationViolated))
     );
-    // A changed enrollment cannot reuse the displayed one's challenge.
-    let shown = enroll(person("ivy", &[(Permission::Approver, T, P)], vec![]));
+    // Enrollment escalation: a changed enrollment cannot reuse the displayed one's challenge.
+    let ivy = m.registered(person("ivy", &[(Permission::Approver, T, P)], vec![]));
+    let shown = enroll(ivy.clone());
+    let mut more = ivy.clone();
+    more.roles = vec![NewRole {
+        permission: Permission::Operator,
+        tenant_id: "*".into(),
+        project_id: "*".into(),
+    }];
+    let mut linked = ivy.clone();
+    linked.linked_identities = vec![SubjectId::new("adapter", "someone")];
+    for (i, escalated) in [more, linked].into_iter().enumerate() {
+        let key = format!("e7-{i}");
+        let c = m.begin(&root(), &shown, &key).unwrap();
+        assert_eq!(
+            m.finish(&enroll(escalated), &c.challenge_id, &ok(&root()), &key),
+            Err(challenge(ChallengeRefusal::ContextMismatch))
+        );
+        // X4: the refusal burned that challenge.
+        assert_eq!(
+            m.finish(&shown, &c.challenge_id, &ok(&root()), &key),
+            Err(challenge(ChallengeRefusal::Consumed))
+        );
+    }
     let c = m.begin(&root(), &shown, "e7").unwrap();
-    let escalated = enroll(person("ivy", &[(Permission::Operator, "*", "*")], vec![]));
-    assert_eq!(
-        m.finish(&escalated, &c.challenge_id, &ok(&root()), "e7"),
-        Err(challenge(ChallengeRefusal::ContextMismatch))
-    );
     let out = m
         .finish(&shown, &c.challenge_id, &ok(&root()), "e7")
         .unwrap();
@@ -901,6 +961,322 @@ fn enrollment_happens_only_through_the_documented_ceremony() {
         m.count("SELECT count(*) FROM enrollments WHERE enrolled_by_issuer = 'writ-local' AND enrolled_by = 'bootstrap'"),
         1
     );
+    // The credential is the registration row's, which is consumed (single use).
+    assert_eq!(
+        m.count("SELECT count(*) FROM credentials c JOIN registrations r ON r.credential_id = c.credential_id WHERE c.subject = 'ivy' AND c.public_material = r.public_material AND r.status = 'enrolled' AND r.consumed_by IS NOT NULL"),
+        1
+    );
+    assert_eq!(
+        m.count("SELECT count(*) FROM registrations WHERE status = 'enrolled' AND operation = 'bootstrap' AND consumed_by = 'bootstrap'"),
+        1
+    );
+}
+
+#[test]
+fn enrollment_refuses_raw_or_foreign_public_material() {
+    let m = M4::new("enroll-raw");
+    let unsupported = Some(ap(ApprovalCode::EnrollmentUnsupported));
+    let enroll = enroll_op;
+    let binding = |id: &str, subject: &SubjectId, operation| RegistrationBinding {
+        registration_id: id.into(),
+        operation,
+        subject: subject.clone(),
+        relying_party: m.v.relying_party(),
+    };
+    let with = |name: &str, reg: VerifiedRegistration| {
+        let mut e = person(name, &[(Permission::Approver, T, P)], vec![]);
+        e.credential = Some(reg);
+        enroll(e)
+    };
+    let enroll_op = writ_broker::human::RegistrationOperation::Enroll;
+    // Raw public material: a registration result that no ledger row recorded.
+    let raw = forged_registration(
+        &binding("reg-made-up", &human("kim"), enroll_op),
+        "cred-kim",
+        b"pk-kim".to_vec(),
+        ES256,
+        true,
+    );
+    assert_eq!(m.begin(&root(), &with("kim", raw), "r1").err(), unsupported);
+    // A real row, but other material, another credential id, algorithm or UV flag.
+    let real = m.register(&human("kim"), "ok|cred-kim|pk-kim").unwrap();
+    let b = real.binding().clone();
+    for (cred, material, alg, uv) in [
+        ("cred-kim", b"pk-other".to_vec(), ES256, true),
+        ("cred-kim-2", b"pk-kim".to_vec(), ES256, true),
+        ("cred-kim", b"pk-kim".to_vec(), "RS256", true),
+        ("cred-kim", b"pk-kim".to_vec(), ES256, false),
+    ] {
+        let forged = forged_registration(&b, cred, material, alg, uv);
+        assert_eq!(
+            m.begin(&root(), &with("kim", forged), "r2").err(),
+            unsupported
+        );
+    }
+    // The real row for another subject, or claimed as a bootstrap registration.
+    assert_eq!(
+        m.begin(&root(), &with("lea", real.clone()), "r3").err(),
+        unsupported
+    );
+    let as_bootstrap = forged_registration(
+        &RegistrationBinding {
+            operation: writ_broker::human::RegistrationOperation::Bootstrap,
+            ..b.clone()
+        },
+        "cred-kim",
+        b"pk-kim".to_vec(),
+        ES256,
+        true,
+    );
+    assert_eq!(
+        m.begin(&root(), &with("kim", as_bootstrap), "r4").err(),
+        unsupported
+    );
+    // The real one enrolls once; its row is then used up.
+    assert!(m
+        .ceremony(&root(), &with("kim", real.clone()), "r5")
+        .is_ok());
+    let mut again = person("kim", &[], vec![]);
+    again.subject = human("kim2");
+    again.credential = Some(real);
+    assert_eq!(m.begin(&root(), &enroll(again), "r6").err(), unsupported);
+    // An expired registration never enrolls.
+    let late = m.register(&human("max"), "ok|cred-max|pk-max").unwrap();
+    let op = with("max", late);
+    m.w.clock.set(now().plus_seconds(590));
+    let c = m.begin(&root(), &op, "r7").unwrap();
+    m.w.clock.set(now().plus_seconds(600));
+    assert_eq!(
+        m.finish(&op, &c.challenge_id, &ok(&root()), "r7"),
+        Err(ap(ApprovalCode::EnrollmentUnsupported))
+    );
+    assert_eq!(
+        m.count("SELECT count(*) FROM subjects WHERE subject IN ('lea', 'kim2', 'max')"),
+        0
+    );
+}
+
+#[test]
+fn registration_is_verified_bound_and_single_use() {
+    let mut m = M4::new("registration");
+    let assertion = |e| Err(ap(ApprovalCode::AssertionInvalid(e)));
+    let unsupported = Err(ap(ApprovalCode::EnrollmentUnsupported));
+    // Verifier refusals and unaccepted answers burn the row.
+    for (name, response, expected) in [
+        (
+            "n1",
+            "forged|cred-n1|pk",
+            assertion(VerifierError::SignatureInvalid),
+        ),
+        (
+            "n2",
+            "nouv|cred-n2|pk",
+            assertion(VerifierError::UserNotVerified),
+        ),
+        ("n3", "other|cred-n3|pk", assertion(VerifierError::Rejected)),
+        ("n4", "rs256|cred-n4|pk", unsupported.clone()),
+        ("n5", "garbage", assertion(VerifierError::Malformed)),
+    ] {
+        let issued =
+            start_registration(m.l(), &|| m.now(), &human(name), &root(), TEST_SESSION).unwrap();
+        let finish = |response: &str| {
+            m.l()
+                .finish_registration(&RegistrationFinish {
+                    registration_id: &issued.registration_id,
+                    response: response.as_bytes(),
+                    operator: Some(&operator_session(&root())),
+                    now: m.now(),
+                })
+                .unwrap()
+        };
+        assert_eq!(finish(response), expected, "{name}");
+        // Burnt: even a valid answer is refused afterwards.
+        let valid = format!("ok|cred-{name}|pk");
+        assert_eq!(
+            finish(&valid),
+            Err(challenge(ChallengeRefusal::Consumed)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        m.count("SELECT count(*) FROM registrations WHERE status = 'refused' AND length(ceremony_state) = 0 AND credential_id IS NULL"),
+        5
+    );
+    // L6: a verifier that reports itself unavailable does not burn the row; it stays
+    // issued and a later valid answer registers.
+    let issued =
+        start_registration(m.l(), &|| m.now(), &human("d1"), &root(), TEST_SESSION).unwrap();
+    let finish = |response: &str| {
+        m.l()
+            .finish_registration(&RegistrationFinish {
+                registration_id: &issued.registration_id,
+                response: response.as_bytes(),
+                operator: Some(&operator_session(&root())),
+                now: m.now(),
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        finish("down|cred-d1|pk"),
+        assertion(VerifierError::Unavailable)
+    );
+    assert_eq!(
+        m.text(
+            "SELECT status FROM registrations WHERE registration_id = ?1",
+            &issued.registration_id
+        )
+        .as_deref(),
+        Some("issued")
+    );
+    assert!(finish("ok|cred-d1|pk").is_ok());
+    // M1: a row issued under one approval channel cannot be finished by a ledger
+    // configured with another relying party (origin); the row is burnt.
+    let issued =
+        start_registration(m.l(), &|| m.now(), &human("o1"), &root(), TEST_SESSION).unwrap();
+    let other = Arc::new(TestVerifier::default());
+    other.other_origin.store(true, Ordering::SeqCst);
+    let original = m.reopen_with(&other);
+    assert_eq!(
+        m.finish_registration(&issued.registration_id, "ok|cred-o1|pk"),
+        unsupported
+    );
+    m.reopen_with(&original);
+    assert_eq!(
+        m.finish_registration(&issued.registration_id, "ok|cred-o1|pk"),
+        Err(challenge(ChallengeRefusal::Consumed))
+    );
+    // A finished row is single use; an unknown row is refused.
+    let reg = m.register(&human("p1"), "ok|cred-p1|pk").unwrap();
+    assert_eq!(reg.subject(), &human("p1"));
+    assert_eq!(reg.binding().relying_party.origin, ORIGIN);
+    let again = m
+        .l()
+        .finish_registration(&RegistrationFinish {
+            registration_id: reg.registration_id(),
+            response: b"ok|cred-p1b|pk",
+            operator: Some(&operator_session(&root())),
+            now: m.now(),
+        })
+        .unwrap();
+    assert_eq!(again, Err(challenge(ChallengeRefusal::Consumed)));
+    let unknown = m
+        .l()
+        .finish_registration(&RegistrationFinish {
+            registration_id: "reg-unknown",
+            response: b"ok|cred-x|pk",
+            operator: Some(&operator_session(&root())),
+            now: m.now(),
+        })
+        .unwrap();
+    assert_eq!(unknown, Err(challenge(ChallengeRefusal::Unknown)));
+    // The registered credential id is taken for every later registration.
+    assert_eq!(
+        m.register(&human("p2"), "ok|cred-p1|pk").err(),
+        unsupported.err()
+    );
+    // An expired row cannot finish.
+    let issued =
+        start_registration(m.l(), &|| m.now(), &human("q1"), &root(), TEST_SESSION).unwrap();
+    m.w.clock.set(now().plus_seconds(600));
+    let expired = m
+        .l()
+        .finish_registration(&RegistrationFinish {
+            registration_id: &issued.registration_id,
+            response: b"ok|cred-q1|pk",
+            operator: Some(&operator_session(&root())),
+            now: m.now(),
+        })
+        .unwrap();
+    assert_eq!(expired, Err(challenge(ChallengeRefusal::Expired)));
+    // The serving ledger never issues bootstrap registrations: its rows are all `enroll`
+    // except the bootstrap's own.
+    assert_eq!(
+        m.count("SELECT count(*) FROM registrations WHERE operation = 'bootstrap'"),
+        1
+    );
+}
+
+#[test]
+fn bootstrap_is_exclusive_against_service_and_happens_once() {
+    let dir = std::env::temp_dir().join(format!(
+        "writ-m4-bootstrap-{}-{}",
+        std::process::id(),
+        now().to_string().replace(':', "")
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ledger.db");
+    let clock = super::grant_tests::TestClock::at(now());
+    let v = Arc::new(TestVerifier::default());
+    // While the service owns the ledger, no bootstrap session opens (no separate lock, no
+    // fencing bypass): the same sidecar ownership lock refuses it.
+    let service = SqliteLedger::create(&path)
+        .unwrap()
+        .with_approval_channel(channel_of(&v))
+        .unwrap();
+    assert!(matches!(
+        BootstrapSession::open(&path),
+        Err(StoreError::OwnedElsewhere)
+    ));
+    // The serving ledger never registers for a bootstrap or before one.
+    let early = session_register(
+        &service,
+        &|| {
+            let mut l: &SqliteLedger = &service;
+            observe(&clock, &mut l).unwrap()
+        },
+        &root(),
+        "ok|cred-root|pk-root",
+    );
+    assert_eq!(early, Err(ap(ApprovalCode::EnrollmentUnsupported)));
+    drop(service);
+    // While a bootstrap session owns it, the service cannot open it.
+    let session = match BootstrapSession::open(&path) {
+        Ok(Ok(s)) => s.with_approval_channel(channel_of(&v)).unwrap(),
+        _ => panic!("bootstrap session"),
+    };
+    assert!(matches!(
+        SqliteLedger::open(&path),
+        Err(StoreError::OwnedElsewhere)
+    ));
+    // A bootstrap enrollment needs this session's registration of the same subject.
+    let reg = session_register(
+        &session,
+        &|| session.observe(&clock).unwrap(),
+        &human("someone-else"),
+        "ok|cred-else|pk",
+    )
+    .unwrap();
+    let now1 = session.observe(&clock).unwrap();
+    let wrong = BootstrapEnrollment {
+        subject: root(),
+        credential: reg,
+        linked_identities: vec![],
+    };
+    assert_eq!(
+        session.bootstrap(&wrong, now1).unwrap(),
+        Err(ap(ApprovalCode::EnrollmentUnsupported))
+    );
+    // (The refused bootstrap consumed the session; ownership is released.)
+    assert_eq!(bootstrap_root_at(&path, &clock, &v, &root()), Ok(1));
+    // Bootstrap twice: refused at open, whatever happens to the first administrator.
+    assert!(matches!(
+        BootstrapSession::open(&path),
+        Ok(Err(Refusal::Approval(ApprovalCode::EnrollmentUnsupported)))
+    ));
+    let l = SqliteLedger::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { l.db().conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(count("SELECT count(*) FROM subjects"), 1);
+    assert_eq!(
+        count("SELECT count(*) FROM role_assignments WHERE permission IN ('operator', 'revoker') AND tenant_id = '*' AND project_id = '*'"),
+        2
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM approval_events WHERE kind = 'bootstrap'"),
+        1
+    );
+    drop(l);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,15 +1462,32 @@ fn only_a_scoped_revoker_or_the_approver_of_an_unused_grant_revokes_it() {
     let m = M4::new("revoke-who");
     let (_, g1) = m.approved("k1", 1);
     let target = || RevocationTarget::Grant(g1.as_str().into());
-    // The global administrator is not a revoker for the request's scope.
-    assert_eq!(
-        m.begin(
+    // X5 (S7): the bootstrap administrator's explicitly granted revoker scope (*, *) contains
+    // the request's scope, so a challenge is issued; a revoker of another tenant is not.
+    assert!(m
+        .begin(
             &root(),
             &CeremonyOp::Revoke {
                 target: target(),
                 reason: "x".into()
             },
             "r0"
+        )
+        .is_ok());
+    m.enroll(person(
+        "olga",
+        &[(Permission::Revoker, "other-tenant", "*")],
+        vec![],
+    ))
+    .unwrap();
+    assert_eq!(
+        m.begin(
+            &human("olga"),
+            &CeremonyOp::Revoke {
+                target: target(),
+                reason: "x".into()
+            },
+            "r0b"
         )
         .err(),
         Some(ap(ApprovalCode::PermissionMissing))
@@ -1341,8 +1734,6 @@ fn an_unknown_commit_is_recovered_by_an_identical_retry_without_a_second_grant()
             challenge_id: &c.challenge_id,
             response: ok(&alice).as_bytes(),
             idempotency_key: "key",
-            channel: "approval-listener",
-            verifier: &m.v,
             now: m.now(),
         })
     };
@@ -1382,8 +1773,6 @@ fn an_unknown_commit_is_recovered_by_an_identical_retry_without_a_second_grant()
                 challenge_id: &rc.challenge_id,
                 response: ok(&human("carol")).as_bytes(),
                 idempotency_key: "rkey",
-                channel: "approval-listener",
-                verifier: &m.v,
                 now: m.now(),
             })
             .unwrap_err()
@@ -1397,9 +1786,7 @@ fn an_unknown_commit_is_recovered_by_an_identical_retry_without_a_second_grant()
         .unwrap();
     assert!(!r1.replayed && r2.replayed);
     assert_eq!(m.count("SELECT count(*) FROM revocations"), 1);
-    let enroll = CeremonyOp::Enroll {
-        enrollment: person("zed", &[(Permission::Approver, T, P)], vec![]),
-    };
+    let enroll = enroll_op(m.registered(person("zed", &[(Permission::Approver, T, P)], vec![])));
     let ec = m.begin(&root(), &enroll, "ekey").unwrap();
     let e1 = m
         .finish(&enroll, &ec.challenge_id, &ok(&root()), "ekey")
@@ -1442,7 +1829,6 @@ fn unavailable_storage_fails_closed_without_partial_state() {
             op: &op,
             subject: &alice,
             idempotency_key: "key",
-            verifier: &m.v,
             now: m.now(),
         };
         let f = m.l().begin_ceremony(&begin).unwrap_err();
@@ -1463,8 +1849,6 @@ fn unavailable_storage_fails_closed_without_partial_state() {
                 challenge_id: &c.challenge_id,
                 response: ok(&alice).as_bytes(),
                 idempotency_key: "key",
-                channel: "approval-listener",
-                verifier: &m.v,
                 now: m.now(),
             })
             .unwrap_err();
@@ -1537,180 +1921,6 @@ fn unavailable_storage_fails_closed_without_partial_state() {
 }
 
 // ---------------------------------------------------------------------------
-// Signoff storage (consumption at promotion is M4-06; the store primitive is tested here).
-
-fn signoff_world(m: &M4) -> NewSignoff {
-    m.l()
-        .db()
-        .conn
-        .execute_batch(&format!(
-            "INSERT INTO workflows (tenant_id, project_id, workflow_id, task_id, state, revision, artifact_snapshot_id, artifact_digest)
-               VALUES ('{T}', '{P}', 'wf-1', 'task-1', 'verifying', 1, 'snap-1', 'sha256:bb');
-             INSERT INTO acceptance_policies (tenant_id, project_id, requirements, bundle_sha)
-               VALUES ('{T}', '{P}', '{{\"acceptance_policy_bundle_sha\":\"sha256:cc\",\"acceptance_policy_id\":\"accept\",\"acceptance_policy_version\":\"3\"}}', 'sha256:cc');
-             INSERT INTO admin_events (operation, tenant_id, project_id, target, operator_id, operator_issuer, channel, evidence_ref, at)
-               VALUES ('update_artifact', '{T}', '{P}', 'wf-1', 'sam', 'writ-local', 'ops', 'ev-1', '2026-11-05T11:00:00Z');"
-        ))
-        .unwrap();
-    NewSignoff {
-        signoff_id: "so-1".into(),
-        tenant_id: T.into(),
-        project_id: P.into(),
-        task_id: "task-1".into(),
-        workflow_id: "wf-1".into(),
-        from_state: "verifying".into(),
-        to_state: "accepted".into(),
-        acceptance_record_id: "acc-1".into(),
-        criterion_id: "signoff".into(),
-        artifact_snapshot_id: "snap-1".into(),
-        artifact_digest: "sha256:bb".into(),
-        acceptance_policy_id: "accept".into(),
-        acceptance_policy_version: "3".into(),
-        acceptance_policy_bundle_sha: "sha256:cc".into(),
-        state_revision: 1,
-        expires_at: now().plus_seconds(3600),
-    }
-}
-
-fn signoff_op(binding: NewSignoff) -> CeremonyOp {
-    CeremonyOp::Signoff {
-        binding: Box::new(binding),
-        parties: SignoffParties {
-            requester: requester(),
-            agent: None,
-            delegation_chain: vec![],
-        },
-    }
-}
-
-fn consume(m: &M4, id: &str, key: &str) -> Result<(), ApprovalCode> {
-    m.l()
-        .transact("promote", |tx| {
-            Ok(match consume_signoff(tx, id, T, key)? {
-                Ok(()) => End::Commit(Ok(())),
-                Err(code) => End::Rollback(Err(code)),
-            })
-        })
-        .unwrap()
-}
-
-#[test]
-fn a_signoff_is_bound_to_current_state_separated_and_consumed_once() {
-    let m = M4::new("signoff");
-    let binding = signoff_world(&m);
-    m.enroll(person(
-        "sara",
-        &[(Permission::SignoffAuthority, T, P)],
-        vec![],
-    ))
-    .unwrap();
-    m.enroll(person(
-        "sam",
-        &[(Permission::SignoffAuthority, T, P)],
-        vec![],
-    ))
-    .unwrap();
-    // The subject who changed the artifact never signs off (O-7; durable admin events, C2).
-    assert_eq!(
-        m.ceremony(&human("sam"), &signoff_op(binding.clone()), "s0"),
-        Err(ap(ApprovalCode::SeparationViolated))
-    );
-    // A binding that is not the current state is refused.
-    let mut stale = binding.clone();
-    stale.state_revision = 0;
-    assert_eq!(
-        m.begin(&human("sara"), &signoff_op(stale), "s1").err(),
-        Some(ap(ApprovalCode::SignoffMismatch))
-    );
-    // Only the signoff authority.
-    assert_eq!(
-        m.begin(&human("alice"), &signoff_op(binding.clone()), "s2")
-            .err(),
-        Some(ap(ApprovalCode::PermissionMissing))
-    );
-    let out = m
-        .ceremony(&human("sara"), &signoff_op(binding.clone()), "s3")
-        .unwrap();
-    assert_eq!(
-        out.result,
-        CeremonyResult::SignedOff {
-            signoff_id: "so-1".into()
-        }
-    );
-    let state = m.l().signoff("so-1").unwrap().unwrap();
-    assert_eq!(state.signoff.fields().binding, binding);
-    assert_eq!(
-        state.signoff.fields().provenance_version,
-        "writ-provenance-2"
-    );
-    assert!(!state.revoked && !state.consumed);
-    // The signoff id is single: no second signoff under it.
-    assert_eq!(
-        m.begin(&human("sara"), &signoff_op(binding.clone()), "s4")
-            .err(),
-        Some(ap(ApprovalCode::SignoffMismatch))
-    );
-    assert_eq!(
-        consume(&m, "so-unknown", "p1"),
-        Err(ApprovalCode::SignoffUnknown)
-    );
-    assert_eq!(consume(&m, "so-1", "p1"), Ok(()));
-    assert_eq!(
-        consume(&m, "so-1", "p2"),
-        Err(ApprovalCode::SignoffConsumed)
-    );
-    assert!(m.l().signoff("so-1").unwrap().unwrap().consumed);
-    // Revoking a consumed signoff undoes nothing and is recorded as after use.
-    let out = m
-        .revoke(
-            &human("carol"),
-            RevocationTarget::Signoff("so-1".into()),
-            "r1",
-        )
-        .unwrap();
-    assert_eq!(
-        out.result,
-        CeremonyResult::Revoked {
-            use_state: UseState::Consumed
-        }
-    );
-    assert!(m.l().signoff("so-1").unwrap().unwrap().revoked);
-}
-
-#[test]
-fn a_revoked_signoff_or_signer_is_never_consumed() {
-    let m = M4::new("signoff-revoked");
-    let binding = signoff_world(&m);
-    m.enroll(person(
-        "sara",
-        &[(Permission::SignoffAuthority, T, P)],
-        vec![],
-    ))
-    .unwrap();
-    m.ceremony(&human("sara"), &signoff_op(binding.clone()), "s1")
-        .unwrap();
-    m.revoke(
-        &human("carol"),
-        RevocationTarget::Signoff("so-1".into()),
-        "r1",
-    )
-    .unwrap();
-    assert_eq!(consume(&m, "so-1", "p1"), Err(ApprovalCode::SignoffRevoked));
-    let mut second = binding;
-    second.signoff_id = "so-2".into();
-    m.ceremony(&human("sara"), &signoff_op(second), "s2")
-        .unwrap();
-    m.revoke(
-        &root(),
-        RevocationTarget::Credential("cred-sara".into()),
-        "r2",
-    )
-    .unwrap();
-    assert_eq!(consume(&m, "so-2", "p2"), Err(ApprovalCode::SignoffRevoked));
-    assert_eq!(m.count("SELECT count(*) FROM consumed_signoffs"), 0);
-}
-
-// ---------------------------------------------------------------------------
 // M4-10 / O-14: migration from writ-ledger-5.
 
 #[test]
@@ -1718,28 +1928,32 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     let w = World::new("m4-upgrade-v5");
     let path = w.dir.join("ledger.db");
     let b = w.broker();
-    // Pre-M4 grants (writ-provenance-1) in every receipt state.
-    for (g, idem) in [
-        ("g-unused", "k1"),
-        ("g-reserved", "k2"),
-        ("g-done", "k3"),
-        ("g-dispatched", "k4"),
-    ] {
-        approve(b.grants(), &publish(idem), g).unwrap();
+    // Grants in every receipt state. writ-ledger-6 mints grants only in its ceremony (D-042
+    // X1), so they are issued there (distinct actions, one approval request each) and then
+    // rewritten below, behind the ledger's back, into a writ-ledger-5 ledger whose grants
+    // carry M3 `writ-provenance-1` rows.
+    let grants = [
+        ("g-unused", "k1", 1),
+        ("g-reserved", "k2", 2),
+        ("g-done", "k3", 3),
+        ("g-dispatched", "k4", 4),
+    ];
+    for (g, idem, n) in grants {
+        approve(b.grants(), &action(idem, n), g).unwrap();
     }
     assert_eq!(
         b.grants().reserve(
-            &verify(&publish("k2")),
+            &verify(&action("k2", 2)),
             revision(),
-            Some(&GrantLabel::new("g-reserved").unwrap())
+            Some(&label("g-reserved"))
         ),
         Ok(ReserveOutcome::Reserved)
     );
     assert_eq!(
         b.execute(
-            &verify(&publish("k3")),
+            &verify(&action("k3", 3)),
             revision(),
-            Some(&GrantLabel::new("g-done").unwrap())
+            Some(&label("g-done"))
         )
         .result,
         Ok(Executed::EffectCompleted)
@@ -1748,13 +1962,22 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
         .inject("observe", fault::Stage::Begin, rusqlite::ffi::SQLITE_IOERR);
     assert!(b
         .execute(
-            &verify(&publish("k4")),
+            &verify(&action("k4", 4)),
             revision(),
-            Some(&GrantLabel::new("g-dispatched").unwrap())
+            Some(&label("g-dispatched"))
         )
         .result
         .is_err());
     drop(b);
+    w.ledger
+        .db()
+        .conn
+        .execute(
+            "UPDATE grant_provenance SET version = 'writ-provenance-1', \
+             auth_evidence_ref = 'authn-event:pre-m4'",
+            [],
+        )
+        .unwrap();
     let tables = [
         "grants",
         "grant_provenance",
@@ -1792,8 +2015,11 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     // Turn it into an exact writ-ledger-5 ledger (drop the writ-ledger-6 tables).
     let c = rusqlite::Connection::open(&path).unwrap();
     for t in [
+        "key_revocations",
+        "key_registry",
         "approval_events",
         "consumed_signoffs",
+        "signoff_requests",
         "signoffs",
         "revocations",
         "legacy_grants",
@@ -1802,6 +2028,7 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
         "challenges",
         "approval_requests",
         "role_assignments",
+        "registrations",
         "enrollment_links",
         "enrollments",
         "credentials",
@@ -1810,6 +2037,24 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     ] {
         c.execute_batch(&format!("DROP TABLE {t};")).unwrap();
     }
+    // writ-ledger-6 rebuilds failure_records (stage `effect`); restore the writ-ledger-5
+    // definition with every row kept.
+    let v5_failure_records: String = {
+        let mem = rusqlite::Connection::open_in_memory().unwrap();
+        mem.execute_batch(SCHEMA_V5).unwrap();
+        mem.query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'failure_records'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    c.execute_batch(&format!(
+        "ALTER TABLE failure_records RENAME TO failure_records_v6; {v5_failure_records}; \
+         INSERT INTO failure_records SELECT * FROM failure_records_v6; \
+         DROP TABLE failure_records_v6;"
+    ))
+    .unwrap();
     c.execute(
         "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
         [SCHEMA_VERSION_V5],
@@ -1844,6 +2089,11 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     let ledger = SqliteLedger::upgrade(&path).unwrap();
     assert_eq!(ledger.ledger_id(), &id);
     assert_eq!(counts(&ledger), before, "no row rewritten or deleted");
+    let mut marked: Vec<String> = grants
+        .iter()
+        .map(|(g, _, _)| format!("{}/writ-ledger-5", label(g).as_str()))
+        .collect();
+    marked.sort();
     assert_eq!(
         ledger
             .db()
@@ -1854,7 +2104,7 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
                 |r| r.get::<_, String>(0)
             )
             .unwrap(),
-        "g-dispatched/writ-ledger-5,g-done/writ-ledger-5,g-reserved/writ-ledger-5,g-unused/writ-ledger-5"
+        marked.join(",")
     );
     let provenance_v1: i64 = ledger
         .db()
@@ -1876,12 +2126,9 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
         })
     };
     let run = |idem: &str, g: &str| {
-        b.execute(
-            &verify(&publish(idem)),
-            revision(),
-            Some(&GrantLabel::new(g).unwrap()),
-        )
-        .result
+        let n = grants.iter().find(|x| x.1 == idem).unwrap().2;
+        b.execute(&verify(&action(idem, n)), revision(), Some(&label(g)))
+            .result
     };
     // Unused: never consumed.
     assert_eq!(
@@ -1924,4 +2171,488 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     drop(ledger);
     assert!(SqliteLedger::upgrade(&path).is_err(), "one-way");
     assert!(SqliteLedger::open(&path).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// D-043 Y2: registration rows bound to the initiating operator session.
+
+/// A registration row for `subject` begun in `session` (no finish).
+fn begin_row(
+    m: &M4,
+    subject: &SubjectId,
+    session: Option<&OperatorSession>,
+) -> Result<String, Refusal> {
+    match session {
+        // D-043 Y2: the only way the serving ledger creates a row.
+        Some(o) => start_registration(m.l(), &|| m.now(), subject, &o.operator, &o.session_id)
+            .map(|i| i.registration_id),
+        // Without a start ceremony (refused).
+        None => m
+            .l()
+            .begin_registration(&RegistrationBegin {
+                subject,
+                operator: None,
+                now: m.now(),
+            })
+            .expect("store")
+            .map(|i| i.registration_id),
+    }
+}
+
+/// Finish row `id` for `subject` (credential `cred-<subject>`) in `session`.
+fn finish_row(
+    m: &M4,
+    id: &str,
+    subject: &SubjectId,
+    session: Option<&OperatorSession>,
+) -> Result<VerifiedRegistration, Refusal> {
+    let response = format!("ok|cred-{0}|pk-{0}", subject.subject);
+    m.l()
+        .finish_registration(&RegistrationFinish {
+            registration_id: id,
+            response: response.as_bytes(),
+            operator: session,
+            now: m.now(),
+        })
+        .expect("store")
+}
+
+fn in_session(operator: &SubjectId, id: &str) -> OperatorSession {
+    OperatorSession {
+        operator: operator.clone(),
+        session_id: id.into(),
+    }
+}
+
+fn enroll_in(e: NewEnrollment, session: &str) -> CeremonyOp {
+    CeremonyOp::Enroll {
+        enrollment: e,
+        operator_session: session.into(),
+    }
+}
+
+/// `name` (approver in the fixture scope) with `reg` as its credential.
+fn with_credential(name: &str, reg: VerifiedRegistration) -> NewEnrollment {
+    let mut e = person(name, &[(Permission::Approver, T, P)], vec![]);
+    e.credential = Some(reg);
+    e
+}
+
+#[test]
+fn y2_registration_rows_are_bound_to_the_initiating_operator_session() {
+    let mut m = M4::new("y2-binding");
+    let unsupported = Some(ap(ApprovalCode::EnrollmentUnsupported));
+    // A second global operator.
+    m.enroll(person("olga", &[(Permission::Operator, "*", "*")], vec![]))
+        .unwrap();
+    let olga = human("olga");
+    let s1 = in_session(&root(), "s1");
+
+    // Happy path: begun, finished and enrolled by root in s1; the row records the operator,
+    // the page session and the relying party, and is consumed by the enrollment.
+    let id = begin_row(&m, &human("kay"), Some(&s1)).unwrap();
+    assert_eq!(
+        m.count(&format!(
+            "SELECT count(*) FROM registrations WHERE registration_id = '{id}' \
+             AND operation = 'enroll' AND operator_issuer = 'writ-local' \
+             AND operator_subject = 'root' AND operator_session = 's1' \
+             AND rp_id = 'localhost' AND origin = '{ORIGIN}'"
+        )),
+        1
+    );
+    let reg = finish_row(&m, &id, &human("kay"), Some(&s1)).unwrap();
+    let op = enroll_in(with_credential("kay", reg), "s1");
+    let out = m.ceremony(&root(), &op, "y2-ok").unwrap();
+    assert_eq!(
+        out.result,
+        CeremonyResult::Enrolled {
+            subject: human("kay")
+        }
+    );
+    assert_eq!(
+        m.text(
+            "SELECT status FROM registrations WHERE registration_id = ?1",
+            &id
+        )
+        .as_deref(),
+        Some("enrolled")
+    );
+
+    // No operator session: the serving ledger never creates an unbound row.
+    assert_eq!(begin_row(&m, &human("lou"), None).err(), unsupported);
+    // An operator session of someone who is not an active global operator.
+    assert_eq!(
+        begin_row(&m, &human("lou"), Some(&in_session(&human("alice"), "s1"))).err(),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    assert_eq!(
+        begin_row(&m, &human("lou"), Some(&in_session(&human("nobody"), "s1"))).err(),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    // An empty session id.
+    assert_eq!(
+        begin_row(&m, &human("lou"), Some(&in_session(&root(), ""))).err(),
+        unsupported
+    );
+    assert_eq!(
+        m.count("SELECT count(*) FROM registrations WHERE subject = 'lou'"),
+        0
+    );
+
+    // A finish by another operator, in another session or without one burns the row.
+    for (n, wrong) in [
+        Some(in_session(&olga, "s1")),
+        Some(in_session(&root(), "s2")),
+        None,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let who = human(&format!("fin-{n}"));
+        let id = begin_row(&m, &who, Some(&s1)).unwrap();
+        assert_eq!(
+            finish_row(&m, &id, &who, wrong.as_ref()).err(),
+            unsupported,
+            "{n}"
+        );
+        assert_eq!(
+            finish_row(&m, &id, &who, Some(&s1)).err(),
+            Some(challenge(ChallengeRefusal::Consumed)),
+            "{n}"
+        );
+    }
+
+    // The Enroll ceremony by another operator, or in another session, is refused at begin.
+    let id = begin_row(&m, &human("mia"), Some(&s1)).unwrap();
+    let reg = finish_row(&m, &id, &human("mia"), Some(&s1)).unwrap();
+    let mia = with_credential("mia", reg);
+    assert_eq!(
+        m.begin(&olga, &enroll_in(mia.clone(), "s1"), "y2-o").err(),
+        unsupported
+    );
+    assert_eq!(
+        m.begin(&root(), &enroll_in(mia.clone(), "s2"), "y2-s")
+            .err(),
+        unsupported
+    );
+    // ... and at finish (a session changed after the begin burns the challenge).
+    let c = m
+        .begin(&root(), &enroll_in(mia.clone(), "s1"), "y2-f")
+        .unwrap();
+    assert_eq!(
+        m.finish(
+            &enroll_in(mia.clone(), "s2"),
+            &c.challenge_id,
+            &ok(&root()),
+            "y2-f"
+        )
+        .err(),
+        unsupported
+    );
+    assert_eq!(
+        m.finish(
+            &enroll_in(mia.clone(), "s1"),
+            &c.challenge_id,
+            &ok(&root()),
+            "y2-f"
+        )
+        .err(),
+        Some(challenge(ChallengeRefusal::Consumed))
+    );
+    // Another subject's registration never enrolls a different subject.
+    let mut other = mia.clone();
+    other.subject = human("ned");
+    assert_eq!(
+        m.begin(&root(), &enroll_in(other, "s1"), "y2-n").err(),
+        unsupported
+    );
+    // The right operator, session and subject still enroll it.
+    assert!(m.ceremony(&root(), &enroll_in(mia, "s1"), "y2-m").is_ok());
+
+    // A row of olga's session enrolls only through olga.
+    let so = in_session(&olga, "so");
+    let id = begin_row(&m, &human("pia"), Some(&so)).unwrap();
+    let reg = finish_row(&m, &id, &human("pia"), Some(&so)).unwrap();
+    let pia = enroll_in(with_credential("pia", reg), "so");
+    assert_eq!(m.begin(&root(), &pia, "y2-p1").err(), unsupported);
+    let c = m.begin(&olga, &pia, "y2-p2").unwrap();
+    assert!(m.finish(&pia, &c.challenge_id, &ok(&olga), "y2-p2").is_ok());
+
+    // Another relying party (origin): a ledger reopened with another channel does not
+    // enroll a row registered under the original one.
+    let id = begin_row(&m, &human("quinn"), Some(&s1)).unwrap();
+    let reg = finish_row(&m, &id, &human("quinn"), Some(&s1)).unwrap();
+    let quinn = enroll_in(with_credential("quinn", reg), "s1");
+    let other_rp = Arc::new(TestVerifier::default());
+    other_rp.other_origin.store(true, Ordering::SeqCst);
+    let original = m.reopen_with(&other_rp);
+    assert_eq!(m.begin(&root(), &quinn, "y2-rp").err(), unsupported);
+    m.reopen_with(&original);
+
+    // Expired: the enrollment must commit within the row's lifetime.
+    let c = m.begin(&root(), &quinn, "y2-exp").unwrap();
+    m.w.clock.set(now().plus_seconds(REGISTRATION_TTL_SECONDS));
+    assert!(m
+        .finish(&quinn, &c.challenge_id, &ok(&root()), "y2-exp")
+        .is_err());
+    assert_eq!(
+        m.count("SELECT count(*) FROM subjects WHERE subject = 'quinn'"),
+        0
+    );
+}
+
+#[test]
+fn y2_the_bootstrap_registration_stays_one_shot_and_unbound() {
+    let m = M4::new("y2-bootstrap");
+    // The bootstrap row carries no operator session.
+    assert_eq!(
+        m.count(
+            "SELECT count(*) FROM registrations WHERE operation = 'bootstrap' \
+             AND operator_issuer IS NULL AND operator_subject IS NULL \
+             AND operator_session IS NULL"
+        ),
+        1
+    );
+    // The schema refuses an `enroll` row without an operator session and a `bootstrap` row
+    // with one.
+    for sql in [
+        "INSERT INTO registrations (registration_id, operation, issuer, subject, rp_id, origin, \
+         ceremony_state, issued_at, expires_at, status) VALUES ('r-x', 'enroll', 'i', 's', \
+         'localhost', 'o', x'00', 't', 't', 'issued')",
+        "INSERT INTO registrations (registration_id, operation, issuer, subject, rp_id, origin, \
+         ceremony_state, issued_at, expires_at, status, operator_issuer, operator_subject, \
+         operator_session) VALUES ('r-y', 'bootstrap', 'i', 's', 'localhost', 'o', x'00', 't', \
+         't', 'issued', 'i', 'root', 's1')",
+    ] {
+        assert!(m.l().db().conn.execute(sql, []).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn y2_the_page_context_is_the_bound_context() {
+    // R6: what `ceremony_context` returns for each operation is exactly the context whose
+    // fingerprint a begin binds.
+    let m = M4::new("y2-context");
+    let id = begin_row(&m, &human("ray"), Some(&in_session(&root(), "s1"))).unwrap();
+    let reg = finish_row(&m, &id, &human("ray"), Some(&in_session(&root(), "s1"))).unwrap();
+    let ops = [
+        enroll_in(with_credential("ray", reg), "s1"),
+        CeremonyOp::Revoke {
+            target: RevocationTarget::Subject(human("alice")),
+            reason: "<left>".into(),
+        },
+        CeremonyOp::RoleChange {
+            change: writ_broker::approval_store::RoleChange::Grant {
+                subject: human("alice"),
+                permission: Permission::SignoffAuthority,
+                tenant_id: T.into(),
+                project_id: P.into(),
+            },
+        },
+    ];
+    for (n, op) in ops.iter().enumerate() {
+        let shown = m
+            .l()
+            .ceremony_context_for_tests(op, m.now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            writ_broker::approval::context_fingerprint(&shown.context).unwrap(),
+            shown.binding.context_fingerprint,
+            "{n}"
+        );
+        let c = m.begin(&root(), op, &format!("ctx-{n}")).unwrap();
+        let stored = m
+            .text(
+                "SELECT context_fingerprint FROM challenges WHERE challenge_id = ?1",
+                &c.challenge_id,
+            )
+            .unwrap();
+        assert_eq!(stored, shown.binding.context_fingerprint.as_str(), "{n}");
+    }
+    // An unknown target is refused, as at begin.
+    let unknown = CeremonyOp::Revoke {
+        target: RevocationTarget::Credential("cred-none".into()),
+        reason: "x".into(),
+    };
+    assert!(m
+        .l()
+        .ceremony_context_for_tests(&unknown, m.now())
+        .unwrap()
+        .is_err());
+    // No stored promotion context names this signoff id.
+    assert_eq!(m.l().pending_signoff_for_tests("so-none").unwrap(), None);
+}
+
+#[test]
+fn y2_a_registration_row_is_created_only_by_an_authenticated_operator_start_ceremony() {
+    let m = M4::new("y2-start");
+    let unsupported = Some(ap(ApprovalCode::EnrollmentUnsupported));
+    let rows = |sql: &str| m.count(&format!("SELECT count(*) FROM registrations WHERE {sql}"));
+    // Unauthenticated row creation: the serving ledger's registration begin refuses with or
+    // without an operator session.
+    for session in [None, Some(operator_session(&root()))] {
+        let r = m
+            .l()
+            .begin_registration(&RegistrationBegin {
+                subject: &human("una"),
+                operator: session.as_ref(),
+                now: m.now(),
+            })
+            .unwrap();
+        assert_eq!(r.err(), unsupported);
+    }
+    assert_eq!(rows("subject = 'una'"), 0);
+
+    // Refused starts: a non-operator, an unknown subject, a service operator, self
+    // registration, an actor other than the operator the operation names.
+    m.enroll(person("olga", &[(Permission::Operator, "*", "*")], vec![]))
+        .unwrap();
+    let mut svc = person("svc-op", &[(Permission::Operator, "*", "*")], vec![]);
+    svc.kind = PrincipalKind::Service;
+    m.enroll(svc).unwrap();
+    let start = |who: &str, op_by: &str, subject: &str| {
+        m.begin(
+            &human(who),
+            &start_op(&human(subject), &human(op_by), "s1"),
+            &format!("st-{who}-{subject}"),
+        )
+        .err()
+    };
+    assert_eq!(
+        start("alice", "alice", "una"),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    assert_eq!(
+        start("nobody", "nobody", "una"),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    assert!(start("svc-op", "svc-op", "una").is_some());
+    assert_eq!(
+        start("root", "root", "root"),
+        unsupported,
+        "self: an existing subject"
+    );
+    assert_eq!(
+        m.begin(
+            &root(),
+            &start_op(&SubjectId::new("other-realm", "ROOT"), &root(), "s1"),
+            "st-alias"
+        )
+        .err(),
+        Some(ap(ApprovalCode::SeparationViolated))
+    );
+    assert_eq!(start("olga", "root", "una"), unsupported);
+    assert_eq!(
+        start("root", "root", "alice"),
+        unsupported,
+        "existing subject"
+    );
+    assert_eq!(
+        m.begin(&root(), &start_op(&human("una"), &root(), ""), "st-empty")
+            .err(),
+        unsupported
+    );
+    assert_eq!(rows("subject = 'una'"), 0);
+
+    // The displayed context names the operator, the subject, the operation, the relying
+    // party and the row lifetime; it is what the challenge binds.
+    let op = start_op(&human("una"), &root(), "s1");
+    let shown = m
+        .l()
+        .ceremony_context_for_tests(&op, m.now())
+        .unwrap()
+        .unwrap();
+    for member in [
+        "operator",
+        "subject",
+        "rp_id",
+        "origin",
+        "registration_lifetime_seconds",
+    ] {
+        assert!(shown.context.get(member).is_some(), "{member}");
+    }
+    assert_eq!(
+        shown.context.get("origin").and_then(Value::as_str),
+        Some(ORIGIN)
+    );
+
+    // A forged assertion is a terminal refusal: the challenge is burnt, no row.
+    let c = m.begin(&root(), &op, "st-burn").unwrap();
+    assert_eq!(
+        m.finish(&op, &c.challenge_id, "bad:cred-root", "st-burn")
+            .err(),
+        Some(ap(ApprovalCode::AssertionInvalid(
+            VerifierError::SignatureInvalid
+        )))
+    );
+    assert_eq!(
+        m.finish(&op, &c.challenge_id, &ok(&root()), "st-burn")
+            .err(),
+        Some(challenge(ChallengeRefusal::Consumed))
+    );
+    // L6: an unavailable verifier burns nothing; the same challenge then succeeds.
+    let c = m.begin(&root(), &op, "st-ok").unwrap();
+    assert_eq!(
+        m.finish(&op, &c.challenge_id, "down:cred-root", "st-ok")
+            .err(),
+        Some(ap(ApprovalCode::AssertionInvalid(
+            VerifierError::Unavailable
+        )))
+    );
+    let first = m
+        .finish(&op, &c.challenge_id, &ok(&root()), "st-ok")
+        .unwrap();
+    let CeremonyResult::RegistrationStarted { registration } = &first.result else {
+        panic!("{first:?}");
+    };
+    assert!(!first.replayed);
+    assert_eq!(
+        rows(&format!(
+            "registration_id = '{}' AND started_by = '{}' AND operator_subject = 'root' \
+             AND operator_session = 's1' AND subject = 'una' AND status = 'issued'",
+            registration.registration_id, c.challenge_id
+        )),
+        1
+    );
+    assert_eq!(
+        m.count(&format!(
+            "SELECT count(*) FROM approval_events e JOIN ledger_sequence q ON q.seq = e.ledger_seq \
+             WHERE e.kind = 'registration_started' AND e.challenge_id = '{}' \
+             AND q.reference = '{}'",
+            c.challenge_id, c.challenge_id
+        )),
+        1
+    );
+    // X3: an identical retry replays the same row; a changed operation does not.
+    let again = m
+        .finish(&op, &c.challenge_id, &ok(&root()), "st-ok")
+        .unwrap();
+    assert!(again.replayed);
+    assert_eq!(again.result, first.result);
+    assert_eq!(again.ledger_seq, first.ledger_seq);
+    let other = start_op(&human("una"), &root(), "s2");
+    assert_eq!(
+        m.finish(&other, &c.challenge_id, &ok(&root()), "st-ok")
+            .err(),
+        Some(challenge(ChallengeRefusal::BindingMismatch)),
+        "a retry from another page session never receives the row"
+    );
+    let changed = start_op(&human("vic"), &root(), "s1");
+    assert_eq!(
+        m.finish(&changed, &c.challenge_id, &ok(&root()), "st-ok")
+            .err(),
+        Some(challenge(ChallengeRefusal::BindingMismatch))
+    );
+    assert_eq!(rows("subject = 'una'"), 1);
+    // The started row then registers and enrolls through the same operator session.
+    let s1 = in_session(&root(), "s1");
+    let reg = finish_row(&m, &registration.registration_id, &human("una"), Some(&s1)).unwrap();
+    assert!(m
+        .ceremony(
+            &root(),
+            &enroll_in(with_credential("una", reg), "s1"),
+            "st-en"
+        )
+        .is_ok());
 }

@@ -1,0 +1,43 @@
+# HostAdapter draft fixtures (M5b-01 and M5b-04)
+
+The proposed schemas cover [advisory host observations](../../docs/contracts/proposed/host-event.schema.json), [coverage evidence](../../docs/contracts/proposed/host-coverage.schema.json) and [decision mapping](../../docs/contracts/proposed/host-outcome.schema.json). D-045 M5-D7/M5-D9/M5-D10 and M5-INTERFACES J-2/J-6 govern the boundary. These synthetic contract fixtures establish portability for the declared cases. Live host coverage remains open.
+
+## Observation and effect paths
+
+The service derives the mode from the operation. A `host.event` is advisory. The registered protected effect path is a separate `effect.request` operation. Its typed inputs must be normalized service-side and checked through the broker. The observation schema cannot be used for effect ingress. Event IDs correlate observations and carry no session or request authority.
+
+Before parsing, enforce the J-2 64 KiB control frame limit, measured in bytes. Use the kernel's strict JSON parser, then schema and operation-specific validation. The schema's character lengths are structural bounds. For identity labels enforce the service's 256-byte limit. Diagnostic input is untrusted data. A registered handler explicitly reads and validates the fields it needs. It never passes the input object through as an ActionRequest, grant or approval. Invalid framing may result in a generic error and a closed connection before an outcome exists.
+
+Before sending any request, clients verify the configured service UID with J-2 peer credentials. Keep connected descriptors private to the client. The service obtains scope, principal, role and adapter identity from the configured connection binding. It generates a connection session ID and keeps authoritative agent and parent session IDs null until trusted delegation exists. Copy host claims only into `host_asserted`, with the event's host version and tool name recorded there as diagnostic values. The closed ActionRequest 2.0 contract currently keeps these labels alongside the sealed request with their digest. A change to request or proof encoding needs versioned review.
+
+Clients may display advisory outcomes only as observations. The label for an unregistered tool is `ungoverned`. For an effect request, registration misses deny with no dispatch. Malformed and oversized inputs and unavailable hosts also fail closed. `continue_in_broker` denotes that only the broker may continue its protected execution, including its use-time checks. A native permission prompt or host approval never satisfies Writ's authenticated approval. Workflow transitions continue to require the dedicated transition path and current acceptance evidence. A claimed identity never selects a grant, establishes delegation or satisfies separation-dependent checks.
+
+## Coverage and portability
+
+A coverage row is scoped to the host version and environment of its test. Record what the interceptor actually observed or prevented, and include intermittent, unsupported and bypassed cases. Report duplicate observations or conflicting rows during review. Coverage rows never participate in operation routing or permission decisions. Promote fixture rows to observed evidence only after the pinned-host trial verifies them.
+
+The portability matrix is a set of independent adapter acceptance cases. Feed the same operation through each adapter and compare the ActionRequest and Decision under the same test-owned connection, clock, state and kernel policy. Record host diagnostics separately. Preserve Unicode path bytes and use the adapter's approved descriptor-based target resolution for real filesystem checks. No adapter attempts a side effect to establish equivalence.
+
+Run the focused contract checks with `python3 -m unittest discover -s docs/contracts/proposed -p test_host_adapter_contract.py`.
+
+## Nonprivileged normalization
+
+The standalone Rust test interface has separate Claude Code and generic CLI modules. The advisory functions consume bounded raw JSON and project the event phase and path for matched write observations. Claude-shaped fixtures use the documented hook field layout. The generic CLI shape is local to these fixtures. Write contents, native approval choices and identity assertions do not enter the projection. [Claude Code hooks reference](https://code.claude.com/docs/en/hooks#pretooluse-input)
+
+The protected functions recognize separate synthetic `writ_fs_create` and `create-file` inputs. They produce inert create-only proposals with an exact target path, source path, snapshot ID, manifest digest and content digest. They share the existing strict parser and input cap but map fields and validate target paths independently. The Claude module takes a trusted configured path prefix. Both enforce J-7 lexical target limits. Source paths use the storage syntax for printable ASCII and snapshot IDs use `snap-` followed by a lowercase digest in hex. The service must still apply its configured limits and verify snapshot scope and membership. Target resolution remains the protected adapter's job.
+
+Run the Rust checks from the Writ root with the pinned toolchain.
+
+```bash
+source m1/tools/env.sh
+host_check=$(mktemp -d)
+cargo build --locked --target-dir "$host_check" -p writ-kernel -p writ-rpc
+rustc --edition=2021 -D warnings --test m5/host-contracts/lib.rs \
+  -L "dependency=$host_check/debug/deps" \
+  --extern "writ_kernel=$host_check/debug/libwrit_kernel.rlib" \
+  --extern "writ_rpc=$host_check/debug/libwrit_rpc.rlib" \
+  -o "$host_check/host-contract-tests"
+"$host_check/host-contract-tests"
+```
+
+The paired kernel tests feed each normalizer's proposal through the same test-owned scope, snapshot fixture, clock, state revision and policy. They compare canonical ActionRequests and complete kernel Decisions for the covered cases. A callback counts allowed test dispatches. Intake refusals, mismatched snapshot fields, policy denial, approval requirements and policy unavailability leave both counters at zero. Protected tool registration, service sealing, effect dispatch and live host coverage remain open.

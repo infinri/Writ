@@ -48,7 +48,7 @@ use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 use writ_broker::effects::{EffectAdapter, EffectEvidence, EffectResult, Verify};
-use writ_broker::process::OwnerLock;
+use writ_broker::lifecycle::OwnerLock;
 use writ_broker::refusal::Refusal;
 use writ_broker::store::{StoreError, TxFailure};
 
@@ -174,6 +174,7 @@ fn evidence_of(tx: &Transaction<'_>, permit_id: &str) -> Result<Option<EffectEvi
         idempotency_key,
         request_fingerprint,
         result,
+        reason: None,
     }))
 }
 

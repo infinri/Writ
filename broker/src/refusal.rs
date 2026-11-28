@@ -76,6 +76,10 @@ pub enum Refusal {
     GrantUnknown,
     /// The grant's binding differs from the request and its use-time decision.
     GrantMismatch,
+    /// The grant was approved for another agent of the same principal
+    /// (D-042 X2): externally and internally `GRANT_MISMATCH`; the variant
+    /// is the operator diagnostic.
+    GrantAgentMismatch,
     /// The trusted time is at or after the grant's expiry.
     GrantExpired,
     /// The grant has no use left.
@@ -128,6 +132,16 @@ pub enum Refusal {
     /// Effect prerequisite: the promotion's artifact or policies are no
     /// longer current.
     PromotionStale,
+    /// An operator disposition (`fs_target_release`, `run_abandon`; D-046
+    /// Q-3, M5-INTERFACES J-11.9): the context recomputed at finish differs
+    /// from the one decided, or the state digest differs at the journal step.
+    DispositionStale,
+    /// An operator disposition: worker-gone evidence is missing or an op on
+    /// the target is unresolved, or the root is marked unrecoverable (J-11.9).
+    DispositionPrecondition,
+    /// An operator disposition for a target that is neither blocked nor
+    /// tainted, or for an unknown target (J-11.9).
+    DispositionNotApplicable,
     /// An M4 approval, challenge, revocation or signoff refusal (I-6). The
     /// [`ApprovalCode`] is the internal code; externally always the kernel's
     /// generic refusal.
@@ -152,7 +166,7 @@ impl Refusal {
             Refusal::SelfApprovalForbidden => "SELF_APPROVAL_FORBIDDEN",
             Refusal::GrantRefInUse => "GRANT_REF_IN_USE",
             Refusal::GrantUnknown => "GRANT_UNKNOWN",
-            Refusal::GrantMismatch => "GRANT_MISMATCH",
+            Refusal::GrantMismatch | Refusal::GrantAgentMismatch => "GRANT_MISMATCH",
             Refusal::GrantExpired => "GRANT_EXPIRED",
             Refusal::GrantExhausted => "GRANT_EXHAUSTED",
             Refusal::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
@@ -175,6 +189,9 @@ impl Refusal {
             Refusal::EffectPrerequisiteUnmet => "EFFECT_PREREQUISITE_UNMET",
             Refusal::EffectArtifactMismatch => "EFFECT_ARTIFACT_MISMATCH",
             Refusal::PromotionStale => "PROMOTION_STALE",
+            Refusal::DispositionStale => "DISPOSITION_STALE",
+            Refusal::DispositionPrecondition => "DISPOSITION_PRECONDITION",
+            Refusal::DispositionNotApplicable => "DISPOSITION_NOT_APPLICABLE",
             Refusal::Approval(code) => code.code(),
         }
     }
@@ -193,6 +210,9 @@ impl Refusal {
                 Some("revision conflict: stored revision not representable")
             }
             Refusal::Approval(code) => code.diagnostic(),
+            Refusal::GrantAgentMismatch => {
+                Some("grant mismatch: approved for another agent of the same principal")
+            }
             _ => None,
         }
     }
@@ -381,6 +401,26 @@ mod tests {
     }
 
     #[test]
+    fn disposition_codes_use_the_kernel_generic_mapping() {
+        // M5a-09, J-11.9: internal codes, generic external mapping (INV-44, O-6).
+        for (refusal, code) in [
+            (Refusal::DispositionStale, "DISPOSITION_STALE"),
+            (Refusal::DispositionPrecondition, "DISPOSITION_PRECONDITION"),
+            (
+                Refusal::DispositionNotApplicable,
+                "DISPOSITION_NOT_APPLICABLE",
+            ),
+        ] {
+            assert_eq!(refusal.code(), code);
+            assert!(!writ_kernel::refusal::PASS_THROUGH.contains(&code));
+            assert_eq!(
+                refusal.external_code(),
+                writ_kernel::refusal::PROMOTION_REFUSED
+            );
+        }
+    }
+
+    #[test]
     fn time_unavailable_uses_the_kernel_generic_mapping() {
         assert!(!writ_kernel::refusal::PASS_THROUGH.contains(&"TIME_UNAVAILABLE"));
         assert_eq!(
@@ -440,6 +480,27 @@ mod tests {
             seen.push(internal);
         }
         assert_eq!(seen.len(), 18);
+        // D-043 Y1: two diagnostic variants of existing codes, generic externally.
+        for (code, internal, diagnostic) in [
+            (
+                ApprovalCode::SignoffLifetimeExceeded,
+                "SIGNOFF_EXPIRED",
+                "signoff: exceeds maximum lifetime",
+            ),
+            (
+                ApprovalCode::SignoffIntervalInvalid,
+                "SIGNOFF_MISMATCH",
+                "signoff: invalid interval",
+            ),
+        ] {
+            let refusal = Refusal::Approval(code);
+            assert_eq!(refusal.code(), internal);
+            assert_eq!(refusal.diagnostic(), Some(diagnostic));
+            assert_eq!(
+                refusal.external_code(),
+                writ_kernel::refusal::PROMOTION_REFUSED
+            );
+        }
         // Diagnostics stay internal: challenge and assertion only.
         let challenge = Refusal::Approval(ApprovalCode::ChallengeInvalid(
             ChallengeRefusal::ContextMismatch,

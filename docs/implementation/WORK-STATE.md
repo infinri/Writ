@@ -1,19 +1,13 @@
 # Writ V2 work state
 
-**Last updated:** 2026-11-13 (M3 ACCEPTED under D-039; M4 AUTHORIZED under D-040, implementation starting) · **Branch:** v2/architecture-rebuild · **Milestone:** M3 accepted (scoped); M4 next, awaiting owner decisions. Release and production NO-GO. Recovery entry point: [SESSION-HANDOFF](SESSION-HANDOFF.md) section "Current recovery state".
+**Last updated:** 2026-11-17 (fixture-backed desktop collectors; M3 and M4 accepted for scoped development) · **Branch:** v2/architecture-rebuild · **Milestone:** M5 in progress. Release and production NO-GO. Recovery entry point: [SESSION-HANDOFF](SESSION-HANDOFF.md) section "Current recovery state".
 
 ## Current
 
-- **Accepted M3 code:** `b60bf33` (D-039), required CI run [43518287362](https://github.com/infinri/Writ/actions/runs/43518287362), 6/6, closure gate GATE PASS with report verification. Earlier: D-038 `5ac6675` run 43498619705; D-037 `dd11ed1` run 43484993389; M3-07 `146260e` run 43475168083. The separate website workflow fails at the Pages deploy (environment protection); not required CI and protections are not to be changed.
-- **Production crates:** `writ-kernel` (M2, accepted, unchanged since), `writ-broker` and `writ-ledger-sqlite` (M3-00..M3-05 and D-035: ingress, use-time authorization, policy gate, trusted time, approvals with provenance, grants, execute lifecycle with revalidation, owned and ledger-bound effect store, evidence-based reconciliation, transition service with authenticated records, administration and effect prerequisites; evidence E-058..E-068). Schemas: ledger `writ-ledger-5`, effects `writ-effects-2`. M1 prototypes frozen as comparison material.
-- **Language:** **Rust** selected (ADR-0002 ACCEPTED 2026-11-12, D-030). Go prototype kept as comparison material only.
-- **Decisions:** D-035..D-040 approved; D-039 conditions met (E-074); D-040 authorizes M4; none to be requested again. ADR-0008 APPROVED IN PRINCIPLE.
-- **M3-07 implemented (E-069):** runner, process lifecycle gate, unlock-before-close ownership locks; production configuration refuses every job until a contained sandbox exists (M5). Exact-SHA CI: `146260e` run 43475168083, 6/6 (after the E-071 CI-host fix).
-- **M3-08 DONE (E-072..E-074):** scoped closure gate: exact 17, adapted 64, approved differences 21, deferred to M4 25 (carried, not passes), unexplained 0, unclassified 0; companions 33/33; required CI step with corrected report verification. Not 127/127 exact parity; not production enforcement.
-- **M3 status:** ACCEPTED for its documented development scope (D-039). Carried obligations CO-M4-01..CO-HR-01 in TASKS (assigned to M4..M10 gates); M4 plan [M4-START-PLAN](M4-START-PLAN.md) awaits owner decisions O-1..O-14.
-- **Next task:** M4 under D-040; SESSION-HANDOFF section 6.
-- **Enterprise direction:** [readiness plan](../security/ENTERPRISE-READINESS.md), ENT-OWNER-01 and ENT-00..ENT-08. PostgreSQL targets enterprise operational state, SQLite remains local/offline; durable multi-worker coordination requires separate future acceptance. Controls, SOC 2 scope and any examination remain planned, not implemented or attested.
-- **Historical benchmarks (M1, complete):** three official M1-06 run sets plus the process-concurrency correction (E-046, E-052, E-054) and real-edit M1-07 build timings (E-053); bundles in `m1/bench/evidence/`.
+- P-AGENT-DESKTOP has a test-only evaluator (E-092) and fixture-backed local account, agent credential and desktop socket inventory collection with before/after reconciliation (E-093). See the [desktop obligation map](../../m5/reference-vm/DESKTOP-PROBE.md). Guest collection and source provenance, other target classes, active observations, control execution and report integration remain open.
+- M5b-01/04 synthetic portability passed in E-091. Production adapter integration and live host coverage remain open.
+- M5a remains implemented in user space with its gate open. Full VM verification and isolated containment CI remain required. Local tooling/designated guest, separate CI infrastructure, later live-model credential and later real hardware are separate prerequisites.
+- D-048 covers only locked-but-unbuilt Chrono 0.4.45. MCP adoption remains blocked on the built dependency and concrete lifecycle integration. Governed integration requires verified foundations. M5 remains in progress, ADR-0008 APPROVED IN PRINCIPLE, release and production NO-GO.
 
 ## Security findings
 
@@ -42,13 +36,16 @@ SANDBOX PREPARED / LIVE VERIFICATION NOT EXECUTED; sandbox **torn down** 2026-11
 
 ## Known blockers
 
+- M5a needs the owner-designated Ubuntu 24.04 reference guest, the full VM checklist, and a verified isolated containment CI runner (M5a-12).
 - Gates G1-G3 remain release obligations; D-014 accepted development-only deferral. This plan does not waive them.
 - Pages deploy blocked by repository environment protection (pre-existing).
 
 ## Last verification
 
-Local (2026-11-13, `b60bf33`, E-074): workspace tests 394 passed (4 ignored), kill tests 4/4 alone, closure self-tests 40, property self-tests 31, closure gate PASS and report verifies, property gate 18,430 checks 0 failed, parity 320/320, dependency gate 0 problems, docs OK. CI run 43518287362, 6/6.
+The starting baseline `631985902c1cde5b31e87ec48300fbc09727ca90` passed all six jobs in [required CI run 44197547123](https://github.com/infinri/Writ/actions/runs/44197547123). E-093 records the collector checks. Verify the current batch's published head and exact-SHA CI as directed in the handoff.
+
+Earlier local evidence (2026-11-13, `b60bf33`, E-074): workspace tests 394 passed (4 ignored), kill tests 4/4 alone, closure self-tests 40, property self-tests 31, closure gate PASS and report verifies, property gate 18,430 checks 0 failed, parity 320/320, dependency gate 0 problems, docs OK. CI run 43518287362, 6/6.
 
 ## Next exact action
 
-Owner review of [M4-START-PLAN](M4-START-PLAN.md) (decisions O-1..O-14). Historical instructions (M1-08, M3-07 design, D-037..D-039 implementation) are complete.
+Start a fresh chat from [SESSION-HANDOFF](SESSION-HANDOFF.md#current-recovery-state), verify local and remote state and exact-SHA CI, then implement the guest process and socket ownership source.

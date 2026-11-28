@@ -39,11 +39,22 @@
 //! **Capabilities** ([`VerifierCapability`], [`LedgerCapability`]): every
 //! constructor that yields a value without the intended path (a verifier
 //! answer, an enrollment record, a stored row read back) takes a capability
-//! token whose constructor names the trust it asserts. Rust cannot restrict
-//! callers across crates, so `broker/tests/trusted_constructors.rs` scans the
-//! workspace and fails when a capability constructor is called outside its
-//! allow-list (the `writ-approval` crate for the verifier capability, the
-//! SQLite ledger for the ledger capability, and test code).
+//! token. A [`VerifierCapability`] has no public constructor: it exists only
+//! for the duration of a verifier call made by an [`ApprovalChannel`] (lent
+//! by reference to [`HumanVerifier::finish`] and
+//! [`RegistrationVerifier::finish_registration`]) and in this crate's unit
+//! tests. The ledger capability's constructor stays public because the
+//! SQLite ledger is another crate and Rust cannot restrict callers across
+//! crates without a feature; `broker/tests/trusted_constructors.rs` confines
+//! it to the SQLite ledger and test code, and nothing built with it is ever
+//! accepted by a ledger as authority (the ledger reads its own rows, D-042 X1).
+//!
+//! **Approval channel** ([`ApprovalChannel`]): the verifier, its relying
+//! party (RP id and exact origin) and the channel identity are configured
+//! once on the ledger that serves approvals; ceremony and registration calls
+//! never take a verifier. Code linking these crates in process is inside the
+//! trust boundary (docs/implementation/M4-INTERFACES.md, "Configured approval
+//! channel").
 //!
 //! **Unicode** (review finding, LOW): subject text is compared after
 //! `to_lowercase` only; no Unicode normalization (NFC/NFKC) or confusable
@@ -52,6 +63,7 @@
 //! normalization would add a Unicode-data dependency to the broker.
 
 use std::fmt;
+use std::sync::Arc;
 
 use writ_kernel::json::Digest;
 use writ_kernel::time::Timestamp;
@@ -63,20 +75,28 @@ use crate::approval::{
 /// The only authentication method of the local profile (D-040 O-1).
 pub const WEBAUTHN_PASSKEY: &str = "webauthn-passkey";
 
-/// Capability to build a [`VerifiedAssertion`]. Allowed only in the
-/// `writ-approval` crate's verifier implementation and in test code;
-/// enforced by `broker/tests/trusted_constructors.rs`. Not `Clone`.
+/// Capability to build a [`VerifiedAssertion`] or a
+/// [`VerifiedRegistration`]. No public constructor: an [`ApprovalChannel`]
+/// lends one, by reference, to its verifier for the duration of
+/// [`HumanVerifier::finish`] or [`RegistrationVerifier::finish_registration`].
+/// Not `Clone`, not `Copy`.
 ///
 /// ```compile_fail
 /// use writ_broker::human::VerifierCapability;
 /// let forged = VerifierCapability(());
 /// ```
+///
+/// ```compile_fail
+/// use writ_broker::human::VerifierCapability;
+/// let forged = VerifierCapability::for_verifier_implementation();
+/// ```
 #[derive(Debug)]
 pub struct VerifierCapability(());
 
 impl VerifierCapability {
-    /// For the `writ-approval` verifier implementation (and test code) only.
-    pub fn for_verifier_implementation() -> VerifierCapability {
+    /// This crate's unit tests only.
+    #[cfg(test)]
+    pub(crate) fn for_verifier_implementation() -> VerifierCapability {
         VerifierCapability(())
     }
 }
@@ -269,6 +289,30 @@ impl ActiveCredentials {
         })
     }
 
+    /// The active credentials of `subject` among `stored` for a read-session
+    /// login (D-044 item 3, Z1): the subject is human (`SERVICE_NOT_PERMITTED`)
+    /// and active at `now` (`SUBJECT_REVOKED`); no permission is needed to
+    /// authenticate, because every protected read checks the scoped
+    /// permission of its target. The result may be empty.
+    pub fn select_for_read_session(
+        subject: &SubjectRecord,
+        stored: impl IntoIterator<Item = StoredCredential>,
+        now: Timestamp,
+    ) -> Result<ActiveCredentials, ApprovalCode> {
+        if subject.kind != PrincipalKind::Human {
+            return Err(ApprovalCode::ServiceNotPermitted);
+        }
+        subject.check_active(now)?;
+        let credentials = stored
+            .into_iter()
+            .filter(|c| c.status == CredentialStatus::Active && c.subject == subject.subject)
+            .collect();
+        Ok(ActiveCredentials {
+            subject: subject.subject.clone(),
+            credentials,
+        })
+    }
+
     /// The subject.
     pub fn subject(&self) -> &SubjectId {
         &self.subject
@@ -340,7 +384,7 @@ pub struct CredentialUpdate {
 
 /// A verifier's answer: **untrusted** until [`VerifiedAssertion::check`]
 /// accepts it against the stored challenge (R3). Constructible only with a
-/// [`VerifierCapability`] (the `writ-approval` verifier and test code);
+/// [`VerifierCapability`], which an [`ApprovalChannel`] lends to its verifier;
 /// nothing consumes it except that check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedAssertion {
@@ -544,6 +588,11 @@ impl VerifierError {
 /// [`ActiveCredentials`] are passed in (R4); its output is never trusted
 /// without [`VerifiedAssertion::check`].
 pub trait HumanVerifier {
+    /// The relying party this verifier checks assertions against (RP id and
+    /// exact origin); an [`ApprovalChannel`] requires it to equal its
+    /// registration verifier's.
+    fn relying_party(&self) -> RelyingParty;
+
     /// Start a ceremony for `subject` over its active `credentials`.
     fn begin(
         &self,
@@ -551,13 +600,294 @@ pub trait HumanVerifier {
         credentials: &ActiveCredentials,
     ) -> Result<CeremonyStart, VerifierError>;
 
-    /// Finish a ceremony from the ledger-held `state` and the client `response`.
+    /// Finish a ceremony from the ledger-held `state` and the client
+    /// `response`. `capability` is lent by the [`ApprovalChannel`] for this
+    /// call only (the only way to build a [`VerifiedAssertion`]).
     fn finish(
         &self,
+        capability: &VerifierCapability,
         state: &CeremonyState,
         response: &[u8],
         credentials: &ActiveCredentials,
     ) -> Result<VerifiedAssertion, VerifierError>;
+}
+
+/// The only credential algorithm enrollment accepts (D-041 DR-3 compensating
+/// restriction: COSE ES256, ECDSA P-256 with SHA-256).
+pub const ES256: &str = "ES256";
+
+/// The relying party a verifier is configured for: the WebAuthn RP id and
+/// the exact origin (scheme, host and port) of the approval listener.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelyingParty {
+    /// RP id (for the local profile, `localhost`).
+    pub rp_id: String,
+    /// Exact origin (for the local profile, `http://localhost:<port>`).
+    pub origin: String,
+}
+
+/// What a registration ceremony is for (S5, X8): the bootstrap of the first
+/// administrator, or an enrollment through the administrative ceremony.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RegistrationOperation {
+    /// [`crate::approval_store::BootstrapEnrollment`], only on an exclusively
+    /// owned ledger without subjects.
+    Bootstrap,
+    /// [`crate::approval_store::NewEnrollment`] through an `Enroll` ceremony.
+    Enroll,
+}
+
+impl RegistrationOperation {
+    /// The stored text.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RegistrationOperation::Bootstrap => "bootstrap",
+            RegistrationOperation::Enroll => "enroll",
+        }
+    }
+
+    /// Parse the stored text.
+    pub fn parse(text: &str) -> Option<RegistrationOperation> {
+        [
+            RegistrationOperation::Bootstrap,
+            RegistrationOperation::Enroll,
+        ]
+        .into_iter()
+        .find(|o| o.as_str() == text)
+    }
+}
+
+/// The server-held registration ceremony a verifier finishes: built by the
+/// ledger from its registration row (never from client input) and copied
+/// into the [`VerifiedRegistration`] the verifier returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationBinding {
+    /// The registration row's id.
+    pub registration_id: String,
+    /// What it is for.
+    pub operation: RegistrationOperation,
+    /// The subject being registered.
+    pub subject: SubjectId,
+    /// The relying party the row was issued for.
+    pub relying_party: RelyingParty,
+}
+
+/// The start of a registration ceremony.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistrationStart {
+    /// Creation options sent to the page.
+    pub client_options: Vec<u8>,
+    /// Opaque state, persisted only in the ledger's registration row.
+    pub state: CeremonyState,
+}
+
+/// A verifier's registration result (S5, X8): **untrusted** until the
+/// ledger accepts it against its registration row (bound to subject, RP id,
+/// origin, operation and expiry, single use). Constructible only with a
+/// [`VerifierCapability`] (lent by an [`ApprovalChannel`] to its
+/// registration verifier); an enrollment accepts only this type and
+/// only when the ledger's row recorded it, so raw public material is never
+/// enrolled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedRegistration {
+    binding: RegistrationBinding,
+    credential_id: String,
+    public_material: Vec<u8>,
+    algorithm: String,
+    user_verified: bool,
+}
+
+impl VerifiedRegistration {
+    /// A verifier's registration result for the ceremony `binding`: the new
+    /// credential's id, its library-serialized public material, its COSE
+    /// algorithm name (as verified by the library) and the user-verification
+    /// flag.
+    pub fn new(
+        _capability: &VerifierCapability,
+        binding: &RegistrationBinding,
+        credential_id: &str,
+        public_material: Vec<u8>,
+        algorithm: &str,
+        user_verified: bool,
+    ) -> VerifiedRegistration {
+        VerifiedRegistration {
+            binding: binding.clone(),
+            credential_id: credential_id.to_string(),
+            public_material,
+            algorithm: algorithm.to_string(),
+            user_verified,
+        }
+    }
+
+    /// The registration ceremony it claims to finish.
+    pub fn binding(&self) -> &RegistrationBinding {
+        &self.binding
+    }
+
+    /// The registration row's id.
+    pub fn registration_id(&self) -> &str {
+        &self.binding.registration_id
+    }
+
+    /// The registered subject.
+    pub fn subject(&self) -> &SubjectId {
+        &self.binding.subject
+    }
+
+    /// The new credential's id.
+    pub fn credential_id(&self) -> &str {
+        &self.credential_id
+    }
+
+    /// The library-serialized public material (never a secret).
+    pub fn public_material(&self) -> &[u8] {
+        &self.public_material
+    }
+
+    /// The credential's COSE algorithm name.
+    pub fn algorithm(&self) -> &str {
+        &self.algorithm
+    }
+
+    /// The authenticator verified the user during registration.
+    pub fn user_verified(&self) -> bool {
+        self.user_verified
+    }
+}
+
+/// The registration side of the verifier boundary (S5, X8; implemented in
+/// `writ-approval`). Its output is never trusted without the ledger's
+/// registration row.
+pub trait RegistrationVerifier {
+    /// The relying party this verifier checks (RP id and exact origin).
+    fn relying_party(&self) -> RelyingParty;
+
+    /// Start a registration ceremony for the new `subject` (user
+    /// verification required).
+    fn begin_registration(&self, subject: &SubjectId) -> Result<RegistrationStart, VerifierError>;
+
+    /// Finish the ceremony `binding` from the ledger-held `state` and the
+    /// client `response` (user verification required). `capability` is lent
+    /// by the [`ApprovalChannel`] for this call only.
+    fn finish_registration(
+        &self,
+        capability: &VerifierCapability,
+        binding: &RegistrationBinding,
+        state: &CeremonyState,
+        response: &[u8],
+    ) -> Result<VerifiedRegistration, VerifierError>;
+}
+
+/// The approval channel a ledger serves (D-040 O-2): the verifier, its
+/// relying party (RP id and exact origin, read once from the registration
+/// verifier when the channel is built) and the channel identity recorded on
+/// decisions. Configured once on the ledger when it is opened for approval
+/// service and immutable afterwards; ceremony and registration calls never
+/// take a verifier. Challenges and registration rows record the RP id and
+/// origin they were issued for, and a finish under a channel with another RP
+/// id or origin is refused.
+///
+/// This does not authenticate the verifier: whoever builds the channel
+/// chooses it. Code that links these crates in process and opens the ledger
+/// is inside the trust boundary, equivalent to access to the ledger file
+/// (docs/implementation/M4-INTERFACES.md, "Configured approval channel").
+#[derive(Clone)]
+pub struct ApprovalChannel {
+    human: Arc<dyn HumanVerifier + Send + Sync>,
+    registration: Arc<dyn RegistrationVerifier + Send + Sync>,
+    relying_party: RelyingParty,
+    channel: String,
+}
+
+impl ApprovalChannel {
+    /// The channel of `human` and `registration` (in production one
+    /// `writ-approval` passkey verifier for both, configured for the same
+    /// relying party) under the channel identity `channel`. `None` when the
+    /// two verifiers report different relying parties (assertions would be
+    /// verified for one origin while challenges record another), or when the
+    /// RP id, the origin or the channel identity is empty.
+    pub fn new(
+        human: Arc<dyn HumanVerifier + Send + Sync>,
+        registration: Arc<dyn RegistrationVerifier + Send + Sync>,
+        channel: &str,
+    ) -> Option<ApprovalChannel> {
+        let relying_party = registration.relying_party();
+        if human.relying_party() != relying_party
+            || relying_party.rp_id.is_empty()
+            || relying_party.origin.is_empty()
+            || channel.is_empty()
+        {
+            return None;
+        }
+        Some(ApprovalChannel {
+            human,
+            registration,
+            relying_party,
+            channel: channel.to_string(),
+        })
+    }
+
+    /// The relying party fixed when the channel was built.
+    pub fn relying_party(&self) -> &RelyingParty {
+        &self.relying_party
+    }
+
+    /// The channel identity recorded on decisions.
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    /// [`HumanVerifier::begin`] of the channel's verifier.
+    pub fn begin(
+        &self,
+        subject: &SubjectId,
+        credentials: &ActiveCredentials,
+    ) -> Result<CeremonyStart, VerifierError> {
+        self.human.begin(subject, credentials)
+    }
+
+    /// [`HumanVerifier::finish`] of the channel's verifier, with the
+    /// capability lent for this call. The answer stays untrusted until
+    /// [`VerifiedAssertion::check`].
+    pub fn finish(
+        &self,
+        state: &CeremonyState,
+        response: &[u8],
+        credentials: &ActiveCredentials,
+    ) -> Result<VerifiedAssertion, VerifierError> {
+        self.human
+            .finish(&VerifierCapability(()), state, response, credentials)
+    }
+
+    /// [`RegistrationVerifier::begin_registration`] of the channel's verifier.
+    pub fn begin_registration(
+        &self,
+        subject: &SubjectId,
+    ) -> Result<RegistrationStart, VerifierError> {
+        self.registration.begin_registration(subject)
+    }
+
+    /// [`RegistrationVerifier::finish_registration`] of the channel's
+    /// verifier, with the capability lent for this call. The answer stays
+    /// untrusted until the ledger accepts it against its registration row.
+    pub fn finish_registration(
+        &self,
+        binding: &RegistrationBinding,
+        state: &CeremonyState,
+        response: &[u8],
+    ) -> Result<VerifiedRegistration, VerifierError> {
+        self.registration
+            .finish_registration(&VerifierCapability(()), binding, state, response)
+    }
+}
+
+impl fmt::Debug for ApprovalChannel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ApprovalChannel")
+            .field("relying_party", &self.relying_party)
+            .field("channel", &self.channel)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A human subject's enrollment (R1), written only by the M4-08
@@ -650,28 +980,29 @@ fn check_separation<'a>(
     Ok(())
 }
 
-/// The parties of a request that may never approve or sign off for it.
+/// The parties of a request that may never approve or sign off for it: the
+/// requester and the agent. M3 sealed ingress stores no trusted delegation
+/// chain (G4), so there is none to exclude; the stored request context
+/// records `delegation_chain: "unavailable"` and nothing claims
+/// delegation-chain separation.
 #[derive(Clone, Copy, Debug)]
 pub struct Parties<'a> {
     /// Requester principal.
     pub requester: &'a SubjectId,
     /// Agent, if any.
     pub agent: Option<&'a SubjectId>,
-    /// Every member of the trusted delegation chain.
-    pub delegation_chain: &'a [SubjectId],
 }
 
 impl<'a> Parties<'a> {
     fn all(&self) -> impl Iterator<Item = &'a SubjectId> {
-        std::iter::once(self.requester)
-            .chain(self.agent)
-            .chain(self.delegation_chain.iter())
+        std::iter::once(self.requester).chain(self.agent)
     }
 }
 
 /// Approval separation (O-7, R1): the approver's own enrollment record is
 /// required; neither the approver nor a linked identity may be the
-/// requester, agent or a delegation-chain member.
+/// requester or the agent. Delegation chains are not stored (G4): this
+/// separation covers requester, agent and linked identities only.
 pub fn approval_separation(
     approver: &SubjectId,
     enrollment: Option<&EnrollmentRecord>,
@@ -680,15 +1011,20 @@ pub fn approval_separation(
     check_separation(approver, enrollment, parties.all())
 }
 
-/// Signoff separation (O-7, R1): as approval, and not a subject who changed
-/// the artifact or the acceptance policy for the revision being accepted.
+/// Signoff separation (O-7, R1, X7): the signer's own enrollment record is
+/// required; neither the signer nor a linked identity may be any of
+/// `excluded` (the stored promotion requesters and agents, the enrolled
+/// subjects linked to them, the artifact and policy changers and any added
+/// exclusion, read from the ledger by the caller; see
+/// [`crate::approval::SignoffExclusions`]). Delegation chains are not stored
+/// (G4): this separation covers requester, agent and linked identities, not a
+/// delegation chain.
 pub fn signoff_separation(
     signer: &SubjectId,
     enrollment: Option<&EnrollmentRecord>,
-    parties: &Parties<'_>,
-    changers: &[SubjectId],
+    excluded: &[SubjectId],
 ) -> Result<(), ApprovalCode> {
-    check_separation(signer, enrollment, parties.all().chain(changers.iter()))
+    check_separation(signer, enrollment, excluded.iter())
 }
 
 /// O-8: services hold only [`Permission::Operator`].
@@ -702,10 +1038,33 @@ pub fn check_service_permission(
     Ok(())
 }
 
+/// The wildcard of an explicitly granted role scope (X5).
+pub const SCOPE_WILDCARD: &str = "*";
+
+/// Scope containment of a role assignment (M4-INTERFACES X5): an assignment
+/// for (`*`, `*`) contains every scope; (`t`, `*`) contains every project of
+/// tenant `t` (and (`t`, `*`) itself); (`t`, `p`) contains only itself. A
+/// `*` is honoured only where explicitly granted: containment is never
+/// inferred across tenants, an assignment with tenant `*` and a concrete
+/// project contains only that exact scope, and a `*` in the target is never
+/// matched by a narrower assignment.
+pub fn scope_contains(
+    assigned_tenant: &str,
+    assigned_project: &str,
+    tenant_id: &str,
+    project_id: &str,
+) -> bool {
+    let w = SCOPE_WILDCARD;
+    (assigned_tenant == w && assigned_project == w)
+        || (assigned_tenant == tenant_id
+            && (assigned_project == project_id || (assigned_project == w && assigned_tenant != w)))
+}
+
 /// The subject holds `permission` for (tenant, project) at `now`: the
 /// service rule first (`SERVICE_NOT_PERMITTED`), then an active assignment of
-/// the same subject, kind, permission and exact scope (`PERMISSION_MISSING`).
-/// An assignment that breaks the service rule never counts.
+/// the same subject, kind and permission whose scope contains (tenant,
+/// project) ([`scope_contains`]; `PERMISSION_MISSING`). An assignment that
+/// breaks the service rule never counts.
 pub fn check_permission(
     assignments: &[RoleAssignment],
     subject: &SubjectId,
@@ -720,8 +1079,7 @@ pub fn check_permission(
         &a.subject == subject
             && a.kind == kind
             && a.permission == permission
-            && a.tenant_id == tenant_id
-            && a.project_id == project_id
+            && scope_contains(&a.tenant_id, &a.project_id, tenant_id, project_id)
             && a.active_at(now)
             && check_service_permission(a.kind, a.permission).is_ok()
     });
@@ -842,6 +1200,75 @@ mod tests {
         }
     }
 
+    /// A verifier for one origin (assertions and registrations both refuse).
+    struct For(&'static str);
+
+    impl HumanVerifier for For {
+        fn relying_party(&self) -> RelyingParty {
+            RelyingParty {
+                rp_id: "localhost".into(),
+                origin: self.0.into(),
+            }
+        }
+
+        fn begin(
+            &self,
+            _subject: &SubjectId,
+            _credentials: &ActiveCredentials,
+        ) -> Result<CeremonyStart, VerifierError> {
+            Err(VerifierError::Unavailable)
+        }
+
+        fn finish(
+            &self,
+            _capability: &VerifierCapability,
+            _state: &CeremonyState,
+            _response: &[u8],
+            _credentials: &ActiveCredentials,
+        ) -> Result<VerifiedAssertion, VerifierError> {
+            Err(VerifierError::Unavailable)
+        }
+    }
+
+    impl RegistrationVerifier for For {
+        fn relying_party(&self) -> RelyingParty {
+            HumanVerifier::relying_party(self)
+        }
+
+        fn begin_registration(
+            &self,
+            _subject: &SubjectId,
+        ) -> Result<RegistrationStart, VerifierError> {
+            Err(VerifierError::Unavailable)
+        }
+
+        fn finish_registration(
+            &self,
+            _capability: &VerifierCapability,
+            _binding: &RegistrationBinding,
+            _state: &CeremonyState,
+            _response: &[u8],
+        ) -> Result<VerifiedRegistration, VerifierError> {
+            Err(VerifierError::Unavailable)
+        }
+    }
+
+    /// N1: a channel whose assertion verifier and registration verifier
+    /// check different relying parties is never built (it would record one
+    /// origin on challenges while assertions verify against the other).
+    #[test]
+    fn a_channel_refuses_verifiers_for_different_relying_parties() {
+        let a = Arc::new(For("http://localhost:8443"));
+        let b = Arc::new(For("http://localhost:9999"));
+        assert!(ApprovalChannel::new(a.clone(), b.clone(), "listener").is_none());
+        assert!(ApprovalChannel::new(b.clone(), a.clone(), "listener").is_none());
+        let same =
+            ApprovalChannel::new(a.clone(), Arc::new(For("http://localhost:8443")), "l").unwrap();
+        assert_eq!(same.relying_party().origin, "http://localhost:8443");
+        assert!(ApprovalChannel::new(a.clone(), a.clone(), "").is_none());
+        assert!(ApprovalChannel::new(Arc::new(For("")), Arc::new(For("")), "l").is_none());
+    }
+
     #[test]
     fn ceremony_state_debug_never_prints_contents() {
         let state = CeremonyState::from_bytes(b"secret-nonce-bytes".to_vec());
@@ -856,26 +1283,21 @@ mod tests {
     }
 
     #[test]
-    fn separation_covers_requester_agent_and_every_delegation_member() {
+    fn separation_covers_requester_and_agent() {
         let requester = sid("adapter-claude", "alice");
         let agent = sid("agent-realm", "agent-7");
-        let chain = [
-            sid("agent-realm", "parent-1"),
-            sid("agent-realm", "parent-2"),
-        ];
         let parties = Parties {
             requester: &requester,
             agent: Some(&agent),
-            delegation_chain: &chain,
         };
-        for bad in [&requester, &agent, &chain[0], &chain[1]] {
+        for bad in [&requester, &agent] {
             assert_eq!(
                 approval_separation(bad, Some(&enrolled(bad, &[])), &parties),
                 Err(ApprovalCode::SeparationViolated)
             );
         }
         // The same subject text under the human realm is still the requester (fail closed).
-        for text in ["alice", "parent-2"] {
+        for text in ["alice", "agent-7"] {
             let s = sid("writ-local", text);
             assert_eq!(
                 approval_separation(&s, Some(&enrolled(&s, &[])), &parties),
@@ -890,7 +1312,6 @@ mod tests {
         let no_agent = Parties {
             requester: &requester,
             agent: None,
-            delegation_chain: &[],
         };
         assert_eq!(
             approval_separation(&bob, Some(&enrolled(&bob, &[])), &no_agent),
@@ -904,7 +1325,6 @@ mod tests {
         let parties = Parties {
             requester: &requester,
             agent: None,
-            delegation_chain: &[],
         };
         let bob = sid("writ-local", "bob");
         assert_eq!(
@@ -912,7 +1332,7 @@ mod tests {
             Err(ApprovalCode::SeparationViolated)
         );
         assert_eq!(
-            signoff_separation(&bob, None, &parties, &[]),
+            signoff_separation(&bob, None, std::slice::from_ref(&requester)),
             Err(ApprovalCode::SeparationViolated)
         );
         // Another subject's record does not count.
@@ -931,17 +1351,20 @@ mod tests {
         let parties = Parties {
             requester: &requester,
             agent: Some(&agent),
-            delegation_chain: &chain,
         };
         let bob = sid("writ-local", "bob");
-        for linked in [&requester, &agent, &chain[0]] {
+        for linked in [&requester, &agent] {
             let e = enrolled(&bob, &[sid("other-adapter", "x"), linked.clone()]);
             assert_eq!(
                 approval_separation(&bob, Some(&e), &parties),
                 Err(ApprovalCode::SeparationViolated)
             );
             assert_eq!(
-                signoff_separation(&bob, Some(&e), &parties, &[]),
+                signoff_separation(
+                    &bob,
+                    Some(&e),
+                    &[requester.clone(), agent.clone(), chain[0].clone()]
+                ),
                 Err(ApprovalCode::SeparationViolated)
             );
         }
@@ -958,7 +1381,6 @@ mod tests {
         let parties = Parties {
             requester: &requester,
             agent: None,
-            delegation_chain: &[],
         };
         for text in ["Alice", "ALICE", "aLiCe"] {
             let s = sid("writ-local", text);
@@ -1008,17 +1430,22 @@ mod tests {
         let parties = Parties {
             requester: &requester,
             agent: None,
-            delegation_chain: &chain,
         };
         let changers = [sid("writ-local", "carol"), sid("writ-local", "dave")];
+        let excluded = [
+            requester.clone(),
+            chain[0].clone(),
+            changers[0].clone(),
+            changers[1].clone(),
+        ];
         let bob = sid("writ-local", "bob");
         assert_eq!(
-            signoff_separation(&bob, Some(&enrolled(&bob, &[])), &parties, &changers),
+            signoff_separation(&bob, Some(&enrolled(&bob, &[])), &excluded),
             Ok(())
         );
         for bad in [&changers[0], &changers[1], &chain[0], &requester] {
             assert_eq!(
-                signoff_separation(bad, Some(&enrolled(bad, &[])), &parties, &changers),
+                signoff_separation(bad, Some(&enrolled(bad, &[])), &excluded),
                 Err(ApprovalCode::SeparationViolated)
             );
         }
@@ -1259,5 +1686,66 @@ mod tests {
         r.revoked_at = None;
         r.granted_at = now.plus_seconds(1);
         assert_eq!(check(&[r], Permission::Approver, "t1", "p1"), missing);
+    }
+
+    #[test]
+    fn wildcard_scopes_contain_only_what_was_explicitly_granted() {
+        // X5 (S7): (*, *) everything; (t, *) every project of t; (t, p) itself.
+        let yes = [
+            ("*", "*", "t1", "p1"),
+            ("*", "*", "*", "*"),
+            ("*", "*", "t1", "*"),
+            ("t1", "*", "t1", "p1"),
+            ("t1", "*", "t1", "*"),
+            ("t1", "p1", "t1", "p1"),
+            ("*", "p1", "*", "p1"),
+        ];
+        let no = [
+            ("t1", "*", "t2", "p1"),
+            ("t1", "*", "*", "*"),
+            ("t1", "p1", "t1", "p2"),
+            ("t1", "p1", "t1", "*"),
+            ("t1", "p1", "*", "*"),
+            ("*", "p1", "t1", "p1"),
+            ("*", "p1", "*", "*"),
+            ("*", "p1", "*", "p2"),
+        ];
+        for (at, ap, t, p) in yes {
+            assert!(
+                scope_contains(at, ap, t, p),
+                "({at},{ap}) contains ({t},{p})"
+            );
+        }
+        for (at, ap, t, p) in no {
+            assert!(
+                !scope_contains(at, ap, t, p),
+                "({at},{ap}) excludes ({t},{p})"
+            );
+        }
+        // The rule is applied to every permission check.
+        let now = t("2026-11-07T00:00:00Z");
+        let alice = sid("writ-local", "alice");
+        let mut r = role(alice.clone(), PrincipalKind::Human, Permission::Revoker);
+        r.tenant_id = "*".into();
+        r.project_id = "*".into();
+        let check = |roles: &[RoleAssignment], tenant, project| {
+            check_permission(
+                roles,
+                &alice,
+                PrincipalKind::Human,
+                Permission::Revoker,
+                tenant,
+                project,
+                now,
+            )
+        };
+        assert_eq!(check(&[r.clone()], "t9", "p9"), Ok(()));
+        r.tenant_id = "t1".into();
+        assert_eq!(check(&[r.clone()], "t1", "p9"), Ok(()));
+        assert_eq!(
+            check(&[r.clone()], "t2", "p9"),
+            Err(ApprovalCode::PermissionMissing)
+        );
+        assert_eq!(check(&[r], "*", "*"), Err(ApprovalCode::PermissionMissing));
     }
 }
