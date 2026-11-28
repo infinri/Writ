@@ -48,3 +48,16 @@ checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         without_checksum = self.lockfile[:self.lockfile.index(b"checksum")]
         with self.assertRaisesRegex(ValueError, "no checksum"):
             cargo_input_bom(**self.coordinates(without_checksum))
+
+    def test_source_kind_and_lockfile_version_are_validated(self):
+        for old, new in (
+            (b"version = 4", b"version = 4.0"),
+            (b"registry+https://example.invalid", b"unknown-source"),
+            (b"registry+https://example.invalid", b"git+https://example.invalid"),
+        ):
+            raw = self.lockfile.replace(old, new)
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                cargo_input_bom(**self.coordinates(raw))
+        pinned = self.lockfile.replace(b"registry+https://example.invalid",
+                                       b"git+https://example.invalid#" + b"b" * 40)
+        self.assertIn(b"git+", cargo_input_bom(**self.coordinates(pinned)))

@@ -22,7 +22,8 @@ def cargo_input_bom(candidate, lockfile, *, expected_lock_sha256, toolchain, tar
 
     lock = tomllib.loads(lockfile.decode("utf-8"))
     packages = lock.get("package")
-    if lock.get("version") != 4 or type(packages) is not list or not packages:
+    version = lock.get("version")
+    if type(version) is not int or version != 4 or type(packages) is not list or not packages:
         raise ValueError("expected a nonempty Cargo lockfile v4")
     entries = {}
     for package in packages:
@@ -36,8 +37,15 @@ def cargo_input_bom(candidate, lockfile, *, expected_lock_sha256, toolchain, tar
         checksum = package.get("checksum")
         if checksum is not None and (type(checksum) is not str or not re.fullmatch(r"[0-9a-f]{64}", checksum)):
             raise ValueError("invalid Cargo package checksum")
-        if source.startswith("registry+") and checksum is None:
-            raise ValueError("registry package has no checksum")
+        if source.startswith(("registry+", "sparse+")):
+            if checksum is None:
+                raise ValueError("registry package has no checksum")
+        elif source.startswith("git+"):
+            url, separator, commit = source[4:].rpartition("#")
+            if not url or not separator or not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise ValueError("git package requires a pinned source commit")
+        elif source:
+            raise ValueError("unknown Cargo source kind")
         key = (name, version, source)
         if key in entries:
             raise ValueError("duplicate Cargo package identity")
