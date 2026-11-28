@@ -11,10 +11,21 @@ revision supersedes its predecessor immediately. Expiry of the newer revision
 never revives the previous revision. Imports are atomic and replayable for
 identical records. A tombstone prevents deleted content from reappearing.
 
+The per-scope retention sweep permanently removes expired revision text and
+edges that touch those revisions. It retains consent bindings, content digests
+and revision numbers to reject conflicting replays and accept valid successors.
+Exact replay of expired memory rows leaves them expired. Edges with purged
+endpoints are refused. Deleting a lineage also removes its consent bindings and
+revocations and retains its lineage and used consent identifiers as tombstones.
+The per-scope sweep time cannot move backwards.
+
 Edges pin both endpoint revisions and their own evidence reference. The
 deterministic traversal limits depth, returned nodes and inspected edges.
 Contradiction is an explicit relation. The model supplies provenance and
-observations for development fixtures. Production identity, catalog digest
+observations for development fixtures. The typed read port passes exact scope
+and traversal budgets into the backend. On a reported backend outage, the
+advisory caller receives an explicit unavailable status with no results or
+cached fallback. Production identity, catalog digest
 resolution, Neo4j isolation, durable deletion and independent evidence
 verification require their milestone integration gates.
 

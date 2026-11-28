@@ -2,7 +2,10 @@ from dataclasses import replace
 from hashlib import sha256
 from unittest import TestCase
 
-from recall_fixture import Consent, Edge, Memory, Provenance, RecallFixture, Scope
+from recall_fixture import (
+    Consent, Edge, GraphUnavailable, Memory, Provenance, RecallFixture,
+    RetentionReport, Scope, Walk, advisory_walk,
+)
 
 
 SCOPE = Scope("tenant", "project")
@@ -124,3 +127,50 @@ class RecallFixtureTest(TestCase):
             self.recall.reconcile([memory("beta", 2)])
         with self.assertRaisesRegex(ValueError, "exact revisions"):
             self.recall.reconcile(edges=[edge("alpha", "beta")])
+
+    def test_retention_sweep_is_scoped_idempotent_and_preserves_revision_continuity(self):
+        alpha = memory("alpha", retained=6)
+        beta = memory("beta", retained=6)
+        other = memory("alpha", retained=6, scope=OTHER_PROJECT)
+        link = edge("alpha", "beta")
+        self.recall.reconcile([alpha, beta, other], [link, edge("beta", "alpha")])
+        self.assertEqual(self.recall.purge_expired(SCOPE, 5), RetentionReport(0, 0))
+        self.assertEqual(self.walk().edges[0], link)
+        self.assertEqual(self.recall.purge_expired(SCOPE, 6), RetentionReport(2, 2))
+        self.assertEqual(self.recall.purge_expired(SCOPE, 6), RetentionReport(0, 0))
+        self.assertEqual(self.walk(), Walk((), (), False))
+        self.assertEqual(self.recall.get(OTHER_PROJECT, "alpha", 5), other)
+        self.recall.reconcile([alpha, beta])
+        self.assertEqual(self.walk(), Walk((), (), False))
+        with self.assertRaisesRegex(ValueError, "move backwards"):
+            self.recall.purge_expired(SCOPE, 5)
+        with self.assertRaisesRegex(ValueError, "conflicting expired"):
+            self.recall.reconcile([replace(alpha, retained_until=7)])
+        with self.assertRaisesRegex(ValueError, "past its retention deadline"):
+            self.recall.reconcile([memory("gamma", retained=6)])
+        with self.assertRaisesRegex(ValueError, "exact revisions"):
+            self.recall.reconcile(edges=[link])
+        current = memory("alpha", 2, observed=7)
+        self.recall.reconcile([current, alpha])
+        self.assertEqual(self.walk(at=7).memories, (current,))
+        self.recall.delete(SCOPE, "beta")
+        with self.assertRaisesRegex(ValueError, "deleted"):
+            self.recall.reconcile([memory("beta", 2, observed=7)])
+
+    def test_outage_is_distinct_from_an_empty_advisory_walk(self):
+        class InterruptedGraph:
+            def walk(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
+                self.query = (scope, origin, at, max_depth, max_nodes, max_edges)
+                raise GraphUnavailable("synthetic outage")
+
+        graph = InterruptedGraph()
+        budget = dict(max_depth=2, max_nodes=3, max_edges=4)
+        outage = advisory_walk(graph, SCOPE, "alpha", 5, **budget)
+        self.assertFalse(outage.available)
+        self.assertEqual(outage.result, Walk((), (), False))
+        self.assertEqual(graph.query, (SCOPE, "alpha", 5, 2, 3, 4))
+        self.assertTrue(advisory_walk(self.recall, SCOPE, "alpha", 5, **budget).available)
+        self.recall.reconcile([memory("alpha")])
+        self.assertEqual(advisory_walk(self.recall, SCOPE, "alpha", 5, **budget).result, self.walk())
+        with self.assertRaisesRegex(ValueError, "exact tenant and project"):
+            advisory_walk(self.recall, None, "alpha", 5, **budget)

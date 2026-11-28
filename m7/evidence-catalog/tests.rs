@@ -202,3 +202,138 @@ fn malformed_scope_observation_and_oversized_input_are_refused() {
     );
     assert!(catalog.tenants.is_empty());
 }
+
+#[test]
+fn generation_changes_are_scoped_atomic_and_monotonic() {
+    let mut catalog = Catalog::new(100);
+    let first = catalog
+        .record(SCOPE, b"first release".to_vec(), observe("first"))
+        .unwrap();
+    let second = catalog
+        .record(SCOPE, b"second release".to_vec(), observe("second"))
+        .unwrap();
+    let outside = catalog
+        .record(OTHER_PROJECT, b"other release".to_vec(), observe("other"))
+        .unwrap();
+    assert_eq!(
+        catalog.retrieve_active(SCOPE, "release", 3, 100),
+        Err(GenerationError::UnknownRevision)
+    );
+    let initial = catalog
+        .refresh_generation(SCOPE, None, &[first.as_str()])
+        .unwrap();
+    assert_eq!(initial, 1);
+    let (revision, matches) = catalog.retrieve_active(SCOPE, "release", 3, 100).unwrap();
+    assert_eq!(revision, initial);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].evidence.digest(), &first);
+    assert_eq!(catalog.active_revision(OTHER_PROJECT), Ok(None));
+
+    assert_eq!(
+        catalog.refresh_generation(SCOPE, Some(initial), &[first.as_str(), outside.as_str()]),
+        Err(GenerationError::Catalog(CatalogError::Unavailable))
+    );
+    assert_eq!(
+        catalog.refresh_generation(SCOPE, Some(initial), &[first.as_str(), first.as_str()]),
+        Err(GenerationError::DuplicateDigest)
+    );
+    assert_eq!(catalog.active_revision(SCOPE), Ok(Some(initial)));
+
+    let refreshed = catalog
+        .refresh_generation(SCOPE, Some(initial), &[])
+        .unwrap();
+    assert_eq!(
+        catalog.retrieve_active(SCOPE, "release", 3, 100),
+        Ok((refreshed, vec![]))
+    );
+    let rolled_back = catalog
+        .rollback_generation(SCOPE, refreshed, initial)
+        .unwrap();
+    assert_eq!(rolled_back, 3);
+    assert_eq!(
+        catalog.manifest(SCOPE, rolled_back),
+        catalog.manifest(SCOPE, initial)
+    );
+    assert_eq!(
+        catalog.refresh_generation(SCOPE, Some(initial), &[second.as_str()]),
+        Err(GenerationError::StaleActiveRevision)
+    );
+    assert_eq!(
+        catalog.retire_generation(SCOPE, rolled_back, rolled_back),
+        Err(GenerationError::ActiveRevision)
+    );
+    catalog
+        .retire_generation(SCOPE, rolled_back, initial)
+        .unwrap();
+    assert_eq!(
+        catalog.rollback_generation(SCOPE, rolled_back, initial),
+        Err(GenerationError::UnknownRevision)
+    );
+    assert_eq!(
+        catalog
+            .resolve_all(SCOPE, &[first.as_str(), second.as_str()])
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn corruption_blocks_generation_reads_and_rollback_atomically() {
+    let mut catalog = Catalog::new(100);
+    let old = catalog
+        .record(SCOPE, b"old bytes".to_vec(), observe("old"))
+        .unwrap();
+    let first = catalog
+        .refresh_generation(SCOPE, None, &[old.as_str()])
+        .unwrap();
+    let second = catalog.refresh_generation(SCOPE, Some(first), &[]).unwrap();
+    catalog
+        .tenants
+        .get_mut(SCOPE.tenant)
+        .unwrap()
+        .get_mut(SCOPE.project)
+        .unwrap()
+        .get_mut(old.as_str())
+        .unwrap()
+        .payload
+        .push(0);
+    assert_eq!(
+        catalog.rollback_generation(SCOPE, second, first),
+        Err(GenerationError::Catalog(CatalogError::Integrity))
+    );
+    assert_eq!(
+        catalog.retrieve_active(SCOPE, "old", 1, 100),
+        Ok((second, vec![]))
+    );
+    let same_scope = catalog.refresh_generation(SCOPE, Some(second), &[old.as_str()]);
+    assert_eq!(
+        same_scope,
+        Err(GenerationError::Catalog(CatalogError::Integrity))
+    );
+
+    let other = catalog
+        .record(OTHER_PROJECT, b"outside".to_vec(), observe("other"))
+        .unwrap();
+    let other_revision = catalog
+        .refresh_generation(OTHER_PROJECT, None, &[other.as_str()])
+        .unwrap();
+    catalog
+        .tenants
+        .get_mut(OTHER_PROJECT.tenant)
+        .unwrap()
+        .get_mut(OTHER_PROJECT.project)
+        .unwrap()
+        .get_mut(other.as_str())
+        .unwrap()
+        .payload
+        .push(0);
+    assert_eq!(
+        catalog.retrieve_active(OTHER_PROJECT, "no matches", 0, 0),
+        Err(GenerationError::Catalog(CatalogError::Integrity))
+    );
+    assert_eq!(
+        catalog.active_revision(OTHER_PROJECT),
+        Ok(Some(other_revision))
+    );
+}

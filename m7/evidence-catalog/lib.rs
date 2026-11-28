@@ -6,6 +6,9 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use writ_kernel::{ids, json::Digest};
 
+mod generations;
+pub use generations::GenerationError;
+
 pub const CONTRACT: &str = "writ-evidence-catalog-fixture/1";
 
 const MAX_QUERY_BYTES: usize = 256;
@@ -78,6 +81,7 @@ type TenantCatalog = BTreeMap<String, ProjectCatalog>;
 pub struct Catalog {
     tenants: BTreeMap<String, TenantCatalog>,
     max_evidence_bytes: usize,
+    generations: generations::Generations,
 }
 
 impl Catalog {
@@ -85,6 +89,7 @@ impl Catalog {
         Self {
             tenants: BTreeMap::new(),
             max_evidence_bytes,
+            generations: generations::Generations::default(),
         }
     }
 
@@ -177,54 +182,68 @@ impl Catalog {
         context_bytes: usize,
     ) -> Result<Vec<AdvisoryMatch<'_>>, CatalogError> {
         let project = self.project(scope)?;
-        if query.len() > MAX_QUERY_BYTES {
-            return Err(CatalogError::InvalidQuery);
-        }
-        if max_matches == 0 || context_bytes == 0 {
-            return Ok(Vec::new());
-        }
-        let query_terms = terms(query);
-        let Some(project) = project.filter(|_| !query_terms.is_empty()) else {
-            return Ok(Vec::new());
-        };
-        let mut matches = Vec::new();
-        for evidence in project
-            .values()
-            .filter(|entry| entry.payload.len() <= context_bytes)
-        {
-            let Ok(text) = std::str::from_utf8(&evidence.payload) else {
-                continue;
-            };
-            let count = query_terms.intersection(&terms(text)).count();
-            if count != 0 {
-                if !evidence.has_valid_payload() {
-                    return Err(CatalogError::Integrity);
-                }
-                matches.push(AdvisoryMatch {
-                    evidence,
-                    matched_terms: count,
-                });
-            }
-        }
-        matches.sort_by(|first, second| {
-            second
-                .matched_terms
-                .cmp(&first.matched_terms)
-                .then_with(|| first.evidence.digest.cmp(&second.evidence.digest))
-        });
-        let mut remaining = context_bytes;
-        Ok(matches
-            .into_iter()
-            .filter(|candidate| {
-                let Some(after) = remaining.checked_sub(candidate.evidence.payload.len()) else {
-                    return false;
-                };
-                remaining = after;
-                true
-            })
-            .take(max_matches)
-            .collect())
+        rank(
+            project.into_iter().flat_map(BTreeMap::values),
+            query,
+            max_matches,
+            context_bytes,
+        )
     }
+}
+
+fn rank<'a>(
+    entries: impl IntoIterator<Item = &'a Evidence>,
+    query: &str,
+    max_matches: usize,
+    context_bytes: usize,
+) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
+    if query.len() > MAX_QUERY_BYTES {
+        return Err(CatalogError::InvalidQuery);
+    }
+    if max_matches == 0 || context_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let query_terms = terms(query);
+    if query_terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut matches = Vec::new();
+    for evidence in entries
+        .into_iter()
+        .filter(|entry| entry.payload.len() <= context_bytes)
+    {
+        let Ok(text) = std::str::from_utf8(&evidence.payload) else {
+            continue;
+        };
+        let count = query_terms.intersection(&terms(text)).count();
+        if count != 0 {
+            if !evidence.has_valid_payload() {
+                return Err(CatalogError::Integrity);
+            }
+            matches.push(AdvisoryMatch {
+                evidence,
+                matched_terms: count,
+            });
+        }
+    }
+    matches.sort_by(|first, second| {
+        second
+            .matched_terms
+            .cmp(&first.matched_terms)
+            .then_with(|| first.evidence.digest.cmp(&second.evidence.digest))
+    });
+    let mut remaining = context_bytes;
+    Ok(matches
+        .into_iter()
+        .filter(|candidate| {
+            let Some(after) = remaining.checked_sub(candidate.evidence.payload.len()) else {
+                return false;
+            };
+            remaining = after;
+            true
+        })
+        .take(max_matches)
+        .collect())
 }
 
 fn terms(text: &str) -> BTreeSet<String> {
