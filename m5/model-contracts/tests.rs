@@ -455,3 +455,54 @@ fn fixture_diagnostics_report_eligible_fallback_attempts_in_order() {
     );
     assert!(attempts.is_empty());
 }
+
+#[test]
+fn rejects_malformed_structured_payloads_before_fallback() {
+    use writ_agent_runner_stub::AttemptOutcome;
+
+    struct Provider(Proposal);
+    impl ModelAdapter for Provider {
+        fn propose(&self, _: &Request<'_>) -> Result<Proposal, ProviderError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    for (name, arguments) in [
+        ("", "fixture".to_owned()),
+        ("path/with/slash", "fixture".to_owned()),
+        ("inspect", "   ".to_owned()),
+        ("inspect", "\x1b[31m".to_owned()),
+        ("inspect", "x".repeat(64 * 1024 + 1)),
+    ] {
+        let provider = Provider(Proposal::Tool {
+            name: name.into(),
+            arguments: arguments.into(),
+        });
+        let safe = HostedTools { offline: false };
+        let binding = |id, adapter| ProviderBinding {
+            id,
+            residency: Residency::HostedEu,
+            egress: Egress::Endpoint(ENDPOINT),
+            capabilities: &[Capability::StructuredTools],
+            adapter,
+        };
+        let providers = [binding("bad", &provider), binding("safe", &safe)];
+        let runner = AgentRunner {
+            policies: &[policy(&["bad", "safe"])],
+            providers: &providers,
+        };
+        let mut outcomes = Vec::new();
+        let request = Request {
+            capability: Capability::StructuredTools,
+            ..REQUEST
+        };
+        assert!(matches!(
+            runner.managed_with_observer(SCOPE, &request, |attempt| outcomes.push(attempt.outcome)),
+            Run::Proposed(Proposal::Tool { name, .. }) if name == "inspect_diff"
+        ));
+        assert_eq!(
+            outcomes,
+            [AttemptOutcome::InvalidProposal, AttemptOutcome::Proposed]
+        );
+    }
+}

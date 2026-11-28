@@ -30,3 +30,10 @@ The fixture runner also exposes a caller-local attempt observer for diagnostic
 projections. It reports the configured provider ID and outcome for each
 eligible provider actually consulted, including fallback after provider failure
 or incompatible output. It omits prompt text, endpoint and proposal payload.
+
+The fixture checks proposal type and bounds before reporting success. It
+requires a tool name of up to 64 ASCII letters, digits, underscores or
+hyphens and a nonempty payload of up to 64 KiB. Both text and tool payloads
+reject control characters other than tabs and newlines. Invalid output can
+fall back only to another eligible provider. The production transport still
+requires registered per-tool argument schemas.
