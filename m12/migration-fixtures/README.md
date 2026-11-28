@@ -1,0 +1,24 @@
+# M12 V1 migration dry-run fixtures
+
+This pure fixture applies the verified V1-to-V2 migration contract to a narrow synthetic JSON projection of the reviewed export. The caller provides an expected V1 commit, export SHA-256 and explicit tenant/project. The fixture classifies doctrine as advisory, enforcement metadata as quarantined, approval phrases as archival, and prior decisions as requiring review. It rejects unexpected fields, duplicate identities and unresolved edges. Relationships touching held material require review. Output contains source binding, scope, dispositions and lineage identifiers. [Migration contract](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/migration/v1-to-v2.md) · [Data model and import requirements](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/architecture/data-model.md)
+
+Run from the workspace root.
+
+```sh
+python3 -B -m unittest discover -s m12/migration-fixtures -v
+```
+
+The fixture processes synthetic bytes and has no storage writer, Cypher executor, effect, approval or deployment API. Actual export review, scoped import receipts, dual comparison, signed release provenance, rehearsal, owner sign-off and rollback qualification remain separate M12 work.
+
+## Release evidence inventory
+
+The release-evidence fixture binds the delivery-governance artifact categories
+to an exact source commit, build digest and deployment profile. Each category
+has one nonempty byte stream in this fixture. Verification compares canonical
+manifest bytes and content digests against a separate expected candidate
+and manifest digest. [Master plan and delivery governance](../../docs/implementation/MASTER-IMPLEMENTATION-PLAN.md#13-delivery-governance)
+
+An inventory pass establishes fixture byte integrity and completeness of the
+listed categories. Artifact meaning, actual rollback rehearsal, signed owner
+sign-off, independent findings, and production eligibility require the
+existing release gates. The fixture has no signing or deployment API.

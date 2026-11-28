@@ -1,0 +1,238 @@
+//! Isolated M7 content-addressed evidence and advisory retrieval.
+
+#![forbid(unsafe_code)]
+
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use writ_kernel::{ids, json::Digest};
+
+pub const CONTRACT: &str = "writ-evidence-catalog-fixture/1";
+
+const MAX_QUERY_BYTES: usize = 256;
+const MAX_SOURCE_REF_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scope<'a> {
+    pub tenant: &'a str,
+    pub project: &'a str,
+}
+
+impl Scope<'_> {
+    fn is_valid(self) -> bool {
+        ids::is_id(self.tenant) && ids::is_id(self.project)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Observation {
+    pub source_ref: String,
+    pub observed_at_unix_secs: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Evidence {
+    digest: Digest,
+    payload: Vec<u8>,
+    observations: BTreeSet<Observation>,
+}
+
+impl Evidence {
+    pub fn digest(&self) -> &Digest {
+        &self.digest
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    pub fn observations(&self) -> &BTreeSet<Observation> {
+        &self.observations
+    }
+
+    fn has_valid_payload(&self) -> bool {
+        Digest::of_bytes(self.payload()) == self.digest
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CatalogError {
+    InvalidScope,
+    InvalidObservation,
+    InvalidDigest,
+    InvalidQuery,
+    SizeLimit,
+    Unavailable,
+    Integrity,
+}
+
+/// Ranked evidence for context only. Scores confer no authority.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AdvisoryMatch<'a> {
+    pub evidence: &'a Evidence,
+    pub matched_terms: usize,
+}
+
+type ProjectCatalog = BTreeMap<String, Evidence>;
+type TenantCatalog = BTreeMap<String, ProjectCatalog>;
+
+pub struct Catalog {
+    tenants: BTreeMap<String, TenantCatalog>,
+    max_evidence_bytes: usize,
+}
+
+impl Catalog {
+    pub fn new(max_evidence_bytes: usize) -> Self {
+        Self {
+            tenants: BTreeMap::new(),
+            max_evidence_bytes,
+        }
+    }
+
+    pub fn record(
+        &mut self,
+        scope: Scope<'_>,
+        payload: Vec<u8>,
+        observation: Observation,
+    ) -> Result<Digest, CatalogError> {
+        if !scope.is_valid() {
+            return Err(CatalogError::InvalidScope);
+        }
+        if observation.source_ref.trim().is_empty()
+            || observation.source_ref.len() > MAX_SOURCE_REF_BYTES
+        {
+            return Err(CatalogError::InvalidObservation);
+        }
+        if payload.len() > self.max_evidence_bytes {
+            return Err(CatalogError::SizeLimit);
+        }
+
+        let digest = Digest::of_bytes(&payload);
+        let state = self
+            .tenants
+            .entry(scope.tenant.to_owned())
+            .or_default()
+            .entry(scope.project.to_owned())
+            .or_default()
+            .entry(digest.as_str().to_owned());
+        match state {
+            Entry::Vacant(entry) => {
+                entry.insert(Evidence {
+                    digest: digest.clone(),
+                    payload,
+                    observations: BTreeSet::from([observation]),
+                });
+            }
+            Entry::Occupied(entry) => {
+                let evidence = entry.into_mut();
+                if evidence.payload != payload || evidence.digest != digest {
+                    return Err(CatalogError::Integrity);
+                }
+                evidence.observations.insert(observation);
+            }
+        }
+        Ok(digest)
+    }
+
+    fn project(&self, scope: Scope<'_>) -> Result<Option<&ProjectCatalog>, CatalogError> {
+        if !scope.is_valid() {
+            return Err(CatalogError::InvalidScope);
+        }
+        Ok(self
+            .tenants
+            .get(scope.tenant)
+            .and_then(|tenant| tenant.get(scope.project)))
+    }
+
+    /// Resolve every digest within the caller's supplied scope or refuse the set.
+    pub fn resolve_all(
+        &self,
+        scope: Scope<'_>,
+        digests: &[&str],
+    ) -> Result<Vec<&Evidence>, CatalogError> {
+        let project = self.project(scope)?;
+        digests
+            .iter()
+            .map(|expected| {
+                if !ids::is_digest(expected) {
+                    return Err(CatalogError::InvalidDigest);
+                }
+                let evidence = project
+                    .and_then(|entries| entries.get(*expected))
+                    .ok_or(CatalogError::Unavailable)?;
+                if evidence.digest.as_str() != *expected || !evidence.has_valid_payload() {
+                    return Err(CatalogError::Integrity);
+                }
+                Ok(evidence)
+            })
+            .collect()
+    }
+
+    /// Rank UTF-8 evidence in one project. An empty result supplies no context.
+    /// The budget counts the original evidence bytes retained in the result.
+    pub fn retrieve(
+        &self,
+        scope: Scope<'_>,
+        query: &str,
+        max_matches: usize,
+        context_bytes: usize,
+    ) -> Result<Vec<AdvisoryMatch<'_>>, CatalogError> {
+        let project = self.project(scope)?;
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(CatalogError::InvalidQuery);
+        }
+        if max_matches == 0 || context_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let query_terms = terms(query);
+        let Some(project) = project.filter(|_| !query_terms.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let mut matches = Vec::new();
+        for evidence in project
+            .values()
+            .filter(|entry| entry.payload.len() <= context_bytes)
+        {
+            let Ok(text) = std::str::from_utf8(&evidence.payload) else {
+                continue;
+            };
+            let count = query_terms.intersection(&terms(text)).count();
+            if count != 0 {
+                if !evidence.has_valid_payload() {
+                    return Err(CatalogError::Integrity);
+                }
+                matches.push(AdvisoryMatch {
+                    evidence,
+                    matched_terms: count,
+                });
+            }
+        }
+        matches.sort_by(|first, second| {
+            second
+                .matched_terms
+                .cmp(&first.matched_terms)
+                .then_with(|| first.evidence.digest.cmp(&second.evidence.digest))
+        });
+        let mut remaining = context_bytes;
+        Ok(matches
+            .into_iter()
+            .filter(|candidate| {
+                let Some(after) = remaining.checked_sub(candidate.evidence.payload.len()) else {
+                    return false;
+                };
+                remaining = after;
+                true
+            })
+            .take(max_matches)
+            .collect())
+    }
+}
+
+fn terms(text: &str) -> BTreeSet<String> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

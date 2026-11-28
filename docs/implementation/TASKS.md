@@ -265,6 +265,13 @@ carry-over task criteria continue to apply.
 | M11 | Optional orchestration and plugins | Deferred pending documented workload and separate owner approval | Record workload and proposed test scope before seeking approval |
 | M12 | Synthetic migration fixtures | Identify applicable contracts | Deterministic lineage and migration, idempotence, interruption and rollback with no effect dispatch |
 
+Initial isolated implementations under D-051 are available for conventional review.
+
+- M6 validates a typed policy manifest against explicit evaluator, enforcement point and fixture registrations. The fixture tests deterministic compilation and conflict handling. [Registry fixture](../../m6/rule-registry/README.md)
+- M7 resolves scoped evidence by exact digest and provides budgeted deterministic advisory retrieval. M8 uses the same canonical digest and scope identifiers for in-memory provenance, consent and bounded graph traversal. Golden-query parity and authenticated integration remain pending. [Catalog](../../m7/evidence-catalog/README.md) · [Recall](../../m8/README.md)
+- M9 verifies offline backup data and plans install, update and rollback against exact synthetic release and checkpoint identities. Authoritative store restore and Control Center integration remain pending. [Local operations fixtures](../../m9/README.md)
+- M10 uses the reviewed ledger transaction contracts for an in-memory concurrency fixture. M12 uses the reviewed export and release dossier contracts for migration and evidence fixtures. PostgreSQL, actual migration and release operations remain behind their respective gates. [Storage fixtures](../../m10/storage-fixtures/README.md) · [Migration and release fixtures](../../m12/migration-fixtures/README.md)
+
 ## M3 carried obligations (D-039; owned by later gates, independent of M3 row status)
 
 These do not close when M3 rows change status; each closes only at its gate with its own evidence. Plan for M4: [M4-START-PLAN](M4-START-PLAN.md).
