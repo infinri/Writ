@@ -255,12 +255,16 @@ jobs:
         id: m6-dependency
         if: always() && steps.m6-publication-example.outcome == 'success'
         run: |
-          log="$RUNNER_TEMP/writ-m6-dependencies.log"
-          if python3 m6/publication/check_dependencies.py > "$log" 2>&1; then
+          report="$RUNNER_TEMP/writ-m6-dependency-review"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source-id"
+          log="$report/gate.log"
+          if python3 m6/publication/check_dependencies.py --osv-receipt "$report/osv" > "$log" 2>&1; then
             cat "$log"
           else
             cat "$log"
             python3 - "$log" <<'PY'
+          import ast
           import re
           from pathlib import Path
           import sys
@@ -270,8 +274,10 @@ jobs:
           if changed:
               print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
           elif match := re.search(r"(?m)^D-051 dependency advisories: (.+)$", text):
-              ids = sorted(set(re.findall(r"\b(?:RUSTSEC-\d{4}-\d+|GHSA-[a-z0-9-]+|CVE-\d{4}-\d+)\b", match.group(1))))
-              print("::error title=M6 dependency advisories::" + (", ".join(ids) or "Review the isolated advisory report."))
+              for (crate, version), ids in sorted(ast.literal_eval(match.group(1)).items()):
+                  if re.fullmatch(r"[A-Za-z0-9_.+-]+", crate) and re.fullmatch(r"[A-Za-z0-9_.+-]+", version):
+                      advisory_ids = [item for item in ids if re.fullmatch(r"[A-Za-z0-9-]+", item)]
+                      print(f"::error title=M6 dependency advisories::{crate} {version} {', '.join(advisory_ids)}")
           else:
               print("::error title=M6 dependency check unavailable::Review the isolated dependency log.")
           PY
@@ -281,7 +287,7 @@ jobs:
         if: always() && steps.m6-dependency.outcome != 'skipped'
         with:
           name: writ-m6-dependency-report
-          path: ${{ runner.temp }}/writ-m6-dependencies.log
+          path: ${{ runner.temp }}/writ-m6-dependency-review/
           if-no-files-found: ignore
       - name: Record exact MCP dependency review inputs
         if: always() && steps.locked-workspace.outcome == 'success'

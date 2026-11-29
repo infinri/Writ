@@ -1,10 +1,14 @@
 """Check the reviewed, isolated D-051 Cargo graph and query OSV without exceptions."""
 
+import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "kernel/tools"))
@@ -40,13 +44,28 @@ def graph_sha256():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--osv-receipt", type=Path)
+    args = parser.parse_args()
     lock = HERE / "Cargo.lock"
     lock_hash = hashlib.sha256(lock.read_bytes()).hexdigest()
     graph_hash = graph_sha256()
     if (lock_hash, graph_hash) != (LOCK_SHA256, GRAPH_SHA256):
         sys.exit(f"D-051 dependency review required (lock {lock_hash}, graph {graph_hash})")
     packages = locked(lock)
-    findings = osv(packages)
+    receipt = args.osv_receipt
+    findings = osv(packages, receipt=receipt)
+    if receipt is not None:
+        (receipt / "lock-sha256.txt").write_text(lock_hash + "\n")
+        (receipt / "graph-sha256.txt").write_text(graph_hash + "\n")
+        for advisory in sorted({item for ids in findings.values() for item in ids}):
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,80}", advisory):
+                continue
+            try:
+                with urllib.request.urlopen(f"https://api.osv.dev/v1/vulns/{advisory}", timeout=30) as response:
+                    (receipt / f"{advisory}.json").write_bytes(response.read())
+            except (urllib.error.URLError, TimeoutError) as error:
+                print(f"OSV advisory detail unavailable for {advisory}: {error}", file=sys.stderr)
     if findings:
         sys.exit(f"D-051 dependency advisories: {findings}")
     print(f"D-051: exact lock and all-target features verified, {len(packages)} registry packages, no OSV advisories")
