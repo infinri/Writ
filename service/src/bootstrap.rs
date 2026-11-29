@@ -1,0 +1,134 @@
+//! Trusted, offline bootstrap coordinator for an operator-owned service ledger.
+//!
+//! The caller runs in the ledger's trust boundary while the service is stopped.
+//! It presents the creation options to the human in a separately reviewed
+//! browser ceremony at the configured approval origin.
+
+use writ_approval::listener::Limits;
+use writ_broker::approval_store::{
+    BootstrapEnrollment, IssuedRegistration, RegistrationBegin, RegistrationFinish,
+    RegistrationLedger,
+};
+use writ_broker::clock::ClockError;
+use writ_broker::human::SubjectId;
+use writ_broker::refusal::Refusal;
+use writ_broker::store::{StoreError, TxFailure};
+use writ_ledger_sqlite::BootstrapSession;
+
+use crate::config::ServiceConfig;
+use crate::{approval_channel, Clock};
+
+/// Failure before or during the bootstrap ceremony.
+#[derive(Debug)]
+pub enum BootstrapError {
+    /// No approval listener configuration is present.
+    ApprovalDisabled,
+    /// The configured approval channel cannot be constructed.
+    ApprovalConfiguration,
+    /// Exclusive ownership or ledger configuration failed.
+    Store(StoreError),
+    /// The persisted host clock is unavailable.
+    Clock(ClockError),
+    /// A registration or bootstrap policy check refused the operation.
+    Refused(Refusal),
+    /// The browser response is empty or exceeds the approval channel's limit.
+    ResponseSize,
+    /// A ledger transaction failed. Interpret its outcome before retrying.
+    Transaction(TxFailure),
+}
+
+/// A single pending first-administrator ceremony. Dropping it releases
+/// exclusive ledger ownership. The browser can supply only the registration
+/// response for the subject, RP, origin and row bound by the service.
+pub struct PendingBootstrap {
+    session: BootstrapSession,
+    clock: Clock,
+    subject: SubjectId,
+    linked_identities: Vec<SubjectId>,
+    registration: IssuedRegistration,
+}
+
+impl PendingBootstrap {
+    /// Issue one browser registration against the configured service ledger
+    /// using the production passkey verifier and persisted host clock.
+    pub fn begin(
+        config: &ServiceConfig,
+        subject: &str,
+        linked_identities: Vec<SubjectId>,
+    ) -> Result<Self, BootstrapError> {
+        let approval = config
+            .approval
+            .as_ref()
+            .ok_or(BootstrapError::ApprovalDisabled)?;
+        let channel =
+            approval_channel(approval).map_err(|_| BootstrapError::ApprovalConfiguration)?;
+        let session = BootstrapSession::open(&config.ledger)
+            .map_err(BootstrapError::Store)?
+            .map_err(BootstrapError::Refused)?
+            .with_approval_channel(channel)
+            .map_err(BootstrapError::Store)?;
+        let subject = SubjectId::new(&approval.subject_issuer, subject);
+        let clock = session.start_host_clock().map_err(BootstrapError::Clock)?;
+        let now = session.observe(&clock).map_err(BootstrapError::Clock)?;
+        let registration = session
+            .begin_registration(&RegistrationBegin {
+                subject: &subject,
+                operator: None,
+                now,
+            })
+            .map_err(BootstrapError::Transaction)?
+            .map_err(BootstrapError::Refused)?;
+        Ok(Self {
+            session,
+            clock,
+            subject,
+            linked_identities,
+            registration,
+        })
+    }
+
+    /// WebAuthn creation options to present to the human under the
+    /// configured approval origin.
+    pub fn client_options(&self) -> &[u8] {
+        &self.registration.client_options
+    }
+
+    /// Verify the browser's registration response, then use the stored,
+    /// verified credential to enroll the first operator and revoker. Returns
+    /// the audited bootstrap sequence. Success and failure both release
+    /// ledger ownership.
+    pub fn finish(self, response: &[u8]) -> Result<i64, BootstrapError> {
+        if response.is_empty() || response.len() > Limits::default().max_body_bytes {
+            return Err(BootstrapError::ResponseSize);
+        }
+        let now = self
+            .session
+            .observe(&self.clock)
+            .map_err(BootstrapError::Clock)?;
+        let credential = self
+            .session
+            .finish_registration(&RegistrationFinish {
+                registration_id: &self.registration.registration_id,
+                response,
+                operator: None,
+                now,
+            })
+            .map_err(BootstrapError::Transaction)?
+            .map_err(BootstrapError::Refused)?;
+        let now = self
+            .session
+            .observe(&self.clock)
+            .map_err(BootstrapError::Clock)?;
+        self.session
+            .bootstrap(
+                &BootstrapEnrollment {
+                    subject: self.subject,
+                    credential,
+                    linked_identities: self.linked_identities,
+                },
+                now,
+            )
+            .map_err(BootstrapError::Transaction)?
+            .map_err(BootstrapError::Refused)
+    }
+}

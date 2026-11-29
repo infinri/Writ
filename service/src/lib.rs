@@ -54,6 +54,7 @@
 //! launcher-backed broker and reconciles before the socket acceptors start.
 //! The broker checks the workflow revision from the ledger under its execution fence.
 
+pub mod bootstrap;
 pub mod config;
 pub mod daemon;
 mod launcher_runner;
@@ -100,7 +101,7 @@ use writ_rpc::admission::{AdmissionTable, Endpoint, PeerCred};
 use writ_rpc::frame::{read_frame_timed, write_control, Frame, FrameError, FrameLimits, TimedRead};
 use writ_rpc::ConnectionCaps;
 
-use crate::config::{HostBinding, ServiceConfig};
+use crate::config::{ApprovalConfig, HostBinding, ServiceConfig};
 use crate::sweep::SweepReport;
 
 /// The generic refusal answered while stopping (J-8; external mapping: the request was not
@@ -180,6 +181,14 @@ pub struct Service {
     ledger: Arc<SqliteLedger>,
 }
 
+fn approval_channel(config: &ApprovalConfig) -> Result<ApprovalChannel, String> {
+    let origin = format!("http://localhost:{}", config.port);
+    let verifier =
+        Arc::new(PasskeyVerifier::new(RP_ID, &origin).map_err(|e| format!("verifier: {e:?}"))?);
+    ApprovalChannel::new(verifier.clone(), verifier, &config.channel)
+        .ok_or_else(|| "channel refused".into())
+}
+
 impl Service {
     /// Operator initialization (before the first start, as the service user): create a new
     /// ledger and a new snapshot store bound to it. Both paths must not exist.
@@ -213,13 +222,7 @@ impl Service {
         };
         let mut ledger = SqliteLedger::open(&config.ledger).map_err(StartError::Ledger)?;
         if let Some(a) = &config.approval {
-            let origin = format!("http://localhost:{}", a.port);
-            let verifier = Arc::new(
-                PasskeyVerifier::new(RP_ID, &origin)
-                    .map_err(|e| StartError::Approval(format!("verifier: {e:?}")))?,
-            );
-            let channel = ApprovalChannel::new(verifier.clone(), verifier, &a.channel)
-                .ok_or_else(|| StartError::Approval("channel refused".into()))?;
+            let channel = approval_channel(a).map_err(StartError::Approval)?;
             ledger = ledger
                 .with_approval_channel(channel)
                 .map_err(StartError::Ledger)?;

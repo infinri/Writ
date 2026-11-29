@@ -527,3 +527,55 @@ fn the_binary_refuses_to_run_outside_the_exact_service_identity() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
+    use writ_ledger_sqlite::SqliteLedger;
+    use writ_service::bootstrap::{BootstrapError, PendingBootstrap};
+    use writ_service::config::ApprovalConfig;
+
+    let env = Env::new("passkey-bootstrap");
+    let mut config = env.config(OTHER_UID, me(), 2);
+    assert!(matches!(
+        PendingBootstrap::begin(&config, "trial-owner", Vec::new()),
+        Err(BootstrapError::ApprovalDisabled)
+    ));
+    config.approval = Some(ApprovalConfig {
+        port: 8844,
+        channel: "trial-approval".into(),
+        subject_issuer: "writ-local".into(),
+    });
+
+    let serving_ledger = SqliteLedger::create(&config.ledger).unwrap();
+    assert!(matches!(
+        PendingBootstrap::begin(&config, "trial-owner", Vec::new()),
+        Err(BootstrapError::Store(
+            writ_broker::store::StoreError::OwnedElsewhere
+        ))
+    ));
+    drop(serving_ledger);
+
+    let pending = PendingBootstrap::begin(&config, "trial-owner", Vec::new()).unwrap();
+    let options = json::parse(pending.client_options()).unwrap();
+    let public_key = options.get("publicKey").unwrap();
+    assert_eq!(
+        public_key.get("rp").unwrap().get("id").unwrap().as_str(),
+        Some("localhost")
+    );
+    assert!(matches!(
+        SqliteLedger::open(&config.ledger),
+        Err(writ_broker::store::StoreError::OwnedElsewhere)
+    ));
+    assert!(matches!(
+        pending.finish(b"{}"),
+        Err(BootstrapError::Refused(_))
+    ));
+    assert!(SqliteLedger::open(&config.ledger).is_ok());
+
+    let pending = PendingBootstrap::begin(&config, "trial-owner", Vec::new()).unwrap();
+    assert!(matches!(
+        pending.finish(b""),
+        Err(BootstrapError::ResponseSize)
+    ));
+    assert!(SqliteLedger::open(&config.ledger).is_ok());
+}
