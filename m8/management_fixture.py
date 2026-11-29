@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import dataclass
+from threading import RLock
 
 from projection_fixture import ViewBinding
 from recall_fixture import RecallFixture, RetentionReport, Scope, identifier, timestamp
@@ -53,45 +54,53 @@ class RecallManagement:
         self._scope = scope
         self._store_id = store_id
         self._graph = RecallFixture()
+        self._lock = RLock()
         self._revision = 0
         self._receipts = {}
 
     @property
     def revision(self):
-        return self._revision
+        with self._lock:
+            return self._revision
 
     def get(self, memory_id, at):
-        return self._graph.get(self._scope, memory_id, at)
+        with self._lock:
+            return self._graph.get(self._scope, memory_id, at)
 
     def read_view(self, scope, at):
         if scope != self._scope:
             raise ValueError("read view differs from the management scope")
         timestamp(at)
-        return RecallReadView(ViewBinding(self._scope, self._store_id, self._revision),
-                              at, deepcopy(self._graph))
+        with self._lock:
+            return RecallReadView(ViewBinding(self._scope, self._store_id, self._revision),
+                                  at, deepcopy(self._graph))
 
     def reconcile(self, memories=(), edges=()):
         memories, edges = tuple(memories), tuple(edges)
         if (any(memory.consent.scope != self._scope for memory in memories)
                 or any(edge.scope != self._scope for edge in edges)):
             raise ValueError("import differs from the management scope")
-        self._graph.reconcile(memories, edges)
-        self._revision += 1
+        with self._lock:
+            self._graph.reconcile(memories, edges)
+            self._revision += 1
 
     def revoke(self, consent_id, revoked_at):
         identifier(consent_id)
-        self._graph.revoke_consent(self._scope, consent_id, revoked_at)
-        self._revision += 1
+        with self._lock:
+            self._graph.revoke_consent(self._scope, consent_id, revoked_at)
+            self._revision += 1
 
     def preview_retention(self, at):
         timestamp(at)
-        report = deepcopy(self._graph).purge_expired(self._scope, at)
-        return RetentionPlan(self._scope, self._store_id, self._revision, at, report)
+        with self._lock:
+            report = deepcopy(self._graph).purge_expired(self._scope, at)
+            return RetentionPlan(self._scope, self._store_id, self._revision, at, report)
 
     def preview_deletion(self, memory_id):
         identifier(memory_id)
-        deepcopy(self._graph).delete(self._scope, memory_id)
-        return DeletionPlan(self._scope, self._store_id, self._revision, memory_id)
+        with self._lock:
+            deepcopy(self._graph).delete(self._scope, memory_id)
+            return DeletionPlan(self._scope, self._store_id, self._revision, memory_id)
 
     def apply_cleanup(self, plan):
         if (type(plan) not in (RetentionPlan, DeletionPlan) or plan.scope != self._scope
@@ -106,18 +115,19 @@ class RecallManagement:
             timestamp(plan.report.removed_edges)
         else:
             identifier(plan.memory_id)
-        if plan in self._receipts:
-            return self._receipts[plan]
-        if plan.revision != self._revision:
-            raise ValueError("cleanup preview is stale")
+        with self._lock:
+            if plan in self._receipts:
+                return self._receipts[plan]
+            if plan.revision != self._revision:
+                raise ValueError("cleanup preview is stale")
 
-        if type(plan) is RetentionPlan:
-            if plan != self.preview_retention(plan.at):
-                raise ValueError("retention impact differs from the preview")
-            self._graph.purge_expired(self._scope, plan.at)
-        else:
-            self._graph.delete(self._scope, plan.memory_id)
-        self._revision += 1
-        result = CleanupReceipt(plan, self._revision)
-        self._receipts[plan] = result
-        return result
+            if type(plan) is RetentionPlan:
+                if plan != self.preview_retention(plan.at):
+                    raise ValueError("retention impact differs from the preview")
+                self._graph.purge_expired(self._scope, plan.at)
+            else:
+                self._graph.delete(self._scope, plan.memory_id)
+            self._revision += 1
+            result = CleanupReceipt(plan, self._revision)
+            self._receipts[plan] = result
+            return result

@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import replace
+from threading import Event
 from unittest import TestCase
 
 from management_fixture import RecallManagement
@@ -90,3 +92,34 @@ class ProjectionFixtureTest(TestCase):
         result = self.walk(UnavailableAuthority())
         self.assertFalse(result.available)
         self.assertEqual(result.result, Walk((), (), False))
+
+
+    def test_authoritative_snapshot_cannot_split_revocation_and_watermark(self):
+        revoked = Event()
+        release = Event()
+        read_started = Event()
+        revoke = self.authority._graph.revoke_consent
+
+        def revoke_then_wait(*args):
+            revoke(*args)
+            revoked.set()
+            if not release.wait(2):
+                raise AssertionError("revocation did not resume")
+
+        def read_projection():
+            read_started.set()
+            return self.walk()
+
+        self.authority._graph.revoke_consent = revoke_then_wait
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            writer = workers.submit(self.authority.revoke, self.beta.consent.consent_id, 5)
+            try:
+                self.assertTrue(revoked.wait(2))
+                reader = workers.submit(read_projection)
+                self.assertTrue(read_started.wait(2))
+                with self.assertRaises(TimeoutError):
+                    reader.result(timeout=0.05)
+            finally:
+                release.set()
+            writer.result(timeout=2)
+            self.assertFalse(reader.result(timeout=2).available)

@@ -44,8 +44,8 @@ is a successful empty observation. The service may omit other results according
 to its advisory ranking and budgets. Stale queued projection work and backup
 restore must never bypass the current authority check.
 
-The offline read view model copies state in a single-threaded fixture. The
-durable adapter must pin the store identity, revision, authenticated scope and
+The offline management fixture serializes graph changes and revision advances
+with snapshot acquisition. The durable adapter must pin the store identity, revision, authenticated scope and
 visibility queries in one storage read transaction, including after reconnect
 or restore. Real authentication, projection delivery, trusted time and durable
 store identity assignment require protected integration qualification.
