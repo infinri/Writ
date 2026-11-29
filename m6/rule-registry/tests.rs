@@ -295,13 +295,19 @@ fn compile_and_diagnostics_are_invariant_under_all_three_rule_permutations() {
 fn coverage_digest_changes_when_fixture_implementation_changes() {
     let mut registrations = registrations();
     let first = compile(&[manifest("Alpha")], &registrations).unwrap();
-    let (_, digest) = coverage::report(&first).unwrap();
+    let (canonical, digest) = coverage::report(&first).unwrap();
+    assert!(coverage::verify(&first, canonical.as_bytes(), &digest).unwrap());
+    let noncanonical = format!("{canonical}\n");
+    assert!(!coverage::verify(&first, noncanonical.as_bytes(), &digest).unwrap());
+    let different_digest = Digest::of_bytes(b"different report");
+    assert!(!coverage::verify(&first, canonical.as_bytes(), &different_digest).unwrap());
     registrations
         .get_mut("write-policy")
         .unwrap()
         .implementation_digest = Digest::of_bytes(b"new evaluator");
     let second = compile(&[manifest("Alpha")], &registrations).unwrap();
     assert_ne!(digest, coverage::report(&second).unwrap().1);
+    assert!(!coverage::verify(&second, canonical.as_bytes(), &digest).unwrap());
 }
 
 fn entry(
