@@ -130,28 +130,6 @@ jobs:
         run: |
           m3/tools/run-with-clean-fds.sh cargo test --locked --manifest-path m6/publication/Cargo.toml --test lifecycle waiver_
           m3/tools/run-with-clean-fds.sh cargo test --locked -p writ-ledger-sqlite --lib waiver_
-      - name: Install the reviewed schema validator for the custom-contract lab
-        run: |
-          python3 -m venv "$RUNNER_TEMP/writ-contract-python"
-          "$RUNNER_TEMP/writ-contract-python/bin/python3" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
-      - name: M6 disposable /manage/v1 policy lifecycle, evaluator, waiver, custom-contract and pack CLI
-        run: |
-          export WRIT_CONTRACT_PYTHON="$RUNNER_TEMP/writ-contract-python/bin/python3"
-          cargo fmt --manifest-path m6/management/Cargo.toml --all --check
-          cargo clippy --manifest-path m6/management/Cargo.toml --all-targets --all-features --locked -- -D warnings
-          cargo test --manifest-path m6/management/Cargo.toml --no-default-features --locked
-          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked -- --skip complete_pack_lifecycle
-          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked --test pack_workflow complete_pack_lifecycle -- --exact --nocapture
-          cargo test --locked -p writ-broker --features disposable-waiver-fixture-ingress --doc
-          cargo build --manifest-path m6/management/Cargo.toml --features fixtures --locked --bins
-          python3 m6/management/run-publication-lab.py
-          python3 m6/management/run-retirement-lab.py
-          python3 m6/management/run-lifecycle-lab.py
-          python3 m6/management/run-isolation-lab.py
-          "$WRIT_CONTRACT_PYTHON" m6/management/run-contract-lab.py
-          WRIT_MANAGEMENT_FIXTURE_BIN="$PWD/m6/management/target/debug/writ-manage-fixture" \
-            m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle \
-              management_drafts_leave_signed_selection_grants_and_effects_unchanged -- --ignored --exact
       - name: Process-kill crash tests (M3-04), run alone and single-threaded
         run: m3/tools/run-with-clean-fds.sh cargo test -p writ-ledger-sqlite --locked --lib kill_tests -- --ignored --test-threads=1
       - name: fs.write adapter SIGKILL recovery at every J-7 boundary (M5a-09), run alone and single-threaded
@@ -180,6 +158,53 @@ jobs:
           python -m pip install --disable-pip-version-check -r m0/requirements.txt -r requirements-v2-docs.txt
           python kernel/tools/decision_schema_check.py --kernel "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter"
           python kernel/tools/m0_compare.py --kernel "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter"
+      - name: Install the reviewed schema validator for the custom-contract lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/writ-contract-python"
+          "$RUNNER_TEMP/writ-contract-python/bin/python3" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
+      - name: M6 disposable /manage/v1 policy lifecycle, evaluator, waiver, custom-contract and pack CLI
+        id: m6-management
+        shell: bash
+        run: |
+          set -E
+          log="$RUNNER_TEMP/writ-m6-management.log"
+          exec > >(tee "$log") 2>&1
+          phase=formatting
+          trap 'echo "::error title=M6 management failed::$phase"' ERR
+          export WRIT_CONTRACT_PYTHON="$RUNNER_TEMP/writ-contract-python/bin/python3"
+          cargo fmt --manifest-path m6/management/Cargo.toml --all --check
+          phase='lint'
+          cargo clippy --manifest-path m6/management/Cargo.toml --all-targets --all-features --locked -- -D warnings
+          phase='no-default-features tests'
+          cargo test --manifest-path m6/management/Cargo.toml --no-default-features --locked
+          phase='fixture tests'
+          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked -- --skip complete_pack_lifecycle
+          phase='pack lifecycle'
+          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked --test pack_workflow complete_pack_lifecycle -- --exact --nocapture
+          phase='broker ingress documentation tests'
+          cargo test --locked -p writ-broker --features disposable-waiver-fixture-ingress --doc
+          phase='fixture binary build'
+          cargo build --manifest-path m6/management/Cargo.toml --features fixtures --locked --bins
+          phase='management publication lab'
+          python3 m6/management/run-publication-lab.py
+          phase='retirement lab'
+          python3 m6/management/run-retirement-lab.py
+          phase='lifecycle lab'
+          python3 m6/management/run-lifecycle-lab.py
+          phase='isolation lab'
+          python3 m6/management/run-isolation-lab.py
+          phase='custom-contract lab'
+          "$WRIT_CONTRACT_PYTHON" m6/management/run-contract-lab.py
+          phase='publication isolation regression'
+          WRIT_MANAGEMENT_FIXTURE_BIN="$PWD/m6/management/target/debug/writ-manage-fixture" \
+            m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle \
+              management_drafts_leave_signed_selection_grants_and_effects_unchanged -- --ignored --exact
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.m6-management.outcome == 'failure'
+        with:
+          name: writ-m6-management-report
+          path: ${{ runner.temp }}/writ-m6-management.log
+          if-no-files-found: ignore
       # D-044 item 2: the complete approval browser suite is a step of this required job (a new
       # job would not be a required check without a branch-protection change). It reuses the
       # pinned Rust and SQLite installed above. No continue-on-error and no reduced selection:
@@ -214,6 +239,7 @@ jobs:
             browser-suite-diagnostics.log
           if-no-files-found: warn
       - name: Dependency gate (allow-list, licences, OSV advisories) and SBOM
+        if: always() && steps.locked-workspace.outcome == 'success'
         run: |
           python3 -m unittest discover -s kernel/tools -v
           python3 -m unittest discover -s m3/closure -v
@@ -243,8 +269,9 @@ jobs:
           changed = re.search(r"(?m)^D-051 dependency review required \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
           if changed:
               print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
-          elif "D-051 dependency advisories:" in text:
-              print("::error title=M6 dependency advisories::Review the isolated advisory report.")
+          elif match := re.search(r"(?m)^D-051 dependency advisories: (.+)$", text):
+              ids = sorted(set(re.findall(r"\b(?:RUSTSEC-\d{4}-\d+|GHSA-[a-z0-9-]+|CVE-\d{4}-\d+)\b", match.group(1))))
+              print("::error title=M6 dependency advisories::" + (", ".join(ids) or "Review the isolated advisory report."))
           else:
               print("::error title=M6 dependency check unavailable::Review the isolated dependency log.")
           PY
