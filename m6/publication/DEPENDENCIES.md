@@ -24,3 +24,39 @@ cargo tree --manifest-path m6/publication/Cargo.toml --locked --target all -e no
 python3 m6/publication/check_dependencies.py
 python3 kernel/tools/check_deps.py --osv --sbom /tmp/writ-root-sbom.json
 ```
+
+## RUSTSEC-2026-0620 disposition for review
+
+Run [46286746920](https://github.com/infinri/Writ/actions/runs/46286746920)
+reported the advisory ID. It used the live OSV API and did not retain the
+batch payload or a database revision. Follow-up
+[46293952316](https://github.com/infinri/Writ/actions/runs/46293952316)
+recorded the package and advisory response. OSV reported record modification
+time `2026-11-29T16:45:02.223195995Z` and fixed version `5.1.0`.
+The independently inspected [RustSec source at its exact Git revision](https://github.com/RustSec/advisory-db/blob/ea5dfbd1213db9152043a034f2838f9cbf7a2585/crates/curve25519-dalek/RUSTSEC-2026-0620.md)
+classifies it as a crypto failure and supplies no CVSS rating.
+
+The locked publication path is `writ-policy-publication-lab → ed25519-dalek
+2.2.0 → curve25519-dalek 4.1.3`. The M6 management lab reaches it through
+publication and directly through its optional fixture signer. Both isolated
+locks select 4.1.3. The root production lock contains neither dalek crate.
+The advisory describes incorrect elliptic-curve arithmetic limited to the
+affected backend. For the Ed25519 operation used here, it identifies a
+possible refusal of a valid signature. With 4.1.3 the affected backend
+requires a nightly compiler and compatible AVX-512 hardware. The repository
+pins stable Rust 1.99.1 for the supported build. Treat the locked finding
+as open and retain the gate while reviewing the upgrade.
+
+The [2.2.0 Ed25519 manifest](https://github.com/dalek-cryptography/curve25519-dalek/blob/8016d6d9b9cdbaa681f24147e0b9377cc8cef934/ed25519-dalek/Cargo.toml)
+requires curve25519-dalek major 4. The
+[3.0.0 Ed25519 manifest](https://github.com/dalek-cryptography/curve25519-dalek/blob/07bef73ff85998a206cd2cea7f2605c801d0d1c9/ed25519-dalek/Cargo.toml)
+requires a compatible version starting at 5.0.0. Review a coordinated
+candidate resolving to curve25519-dalek 5.1.0 or later, with the exact
+registry release, archive hashes, supported feature graph, licenses,
+SBOM and advisory results for both isolated locks. Review API and feature
+changes affecting strict verification, signer separation, zeroization
+and serialized signatures. Replay both fixed signing vectors, denial,
+quorum, rollback, restart, management and publication tests before
+approving new fingerprints. A different cryptographic library would
+require equivalent review of these same properties and two-lock
+compatibility. Preserve the stable-toolchain constraint during review.
