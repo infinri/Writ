@@ -1,0 +1,254 @@
+//! Scoped, transactional session lifecycle storage for a reviewed SQLite
+//! connection. This module does not authenticate callers or open a ledger.
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+
+use crate::delegation::lifecycle::{ReplayError, Row, Snapshot, Transition};
+use crate::delegation::{SessionBinding, SessionRef, SessionScope};
+
+const MAX_REVISIONS: u64 = 4096;
+
+const SCHEMA: &str = r#"
+CREATE TABLE delegation_scopes (
+    tenant TEXT NOT NULL,
+    project TEXT NOT NULL,
+    through INTEGER NOT NULL CHECK (through BETWEEN 1 AND 4096),
+    PRIMARY KEY (tenant, project)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE delegation_events (
+    tenant TEXT NOT NULL,
+    project TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 4096),
+    session TEXT NOT NULL CHECK (length(CAST(session AS BLOB)) BETWEEN 1 AND 256),
+    generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
+    principal TEXT CHECK (length(CAST(principal AS BLOB)) BETWEEN 1 AND 256),
+    agent TEXT CHECK (length(CAST(agent AS BLOB)) BETWEEN 1 AND 256),
+    parent TEXT CHECK (length(CAST(parent AS BLOB)) BETWEEN 1 AND 256),
+    parent_generation INTEGER CHECK (parent_generation BETWEEN 1 AND 4294967295),
+    CHECK ((parent IS NULL) = (parent_generation IS NULL)),
+    CHECK (
+        (principal IS NOT NULL AND agent IS NOT NULL) OR
+        (principal IS NULL AND agent IS NULL AND parent IS NULL)
+    ),
+    PRIMARY KEY (tenant, project, revision)
+) STRICT, WITHOUT ROWID;
+"#;
+
+#[derive(Debug)]
+pub enum StoreError {
+    Sqlite(rusqlite::Error),
+    Commit(rusqlite::Error),
+    Replay(ReplayError),
+    RevisionConflict { current: u64 },
+    InvalidRow,
+}
+
+impl StoreError {
+    /// SQLite's bounded diagnostic code for a database failure.
+    pub fn code(&self) -> Option<rusqlite::ErrorCode> {
+        match self {
+            Self::Sqlite(error) | Self::Commit(error) => error.sqlite_error_code(),
+            _ => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(value: rusqlite::Error) -> Self {
+        Self::Sqlite(value)
+    }
+}
+
+impl From<ReplayError> for StoreError {
+    fn from(value: ReplayError) -> Self {
+        Self::Replay(value)
+    }
+}
+
+/// Create the schema explicitly on a disposable store. A caller controls
+/// file ownership, journaling and durability settings on its connection.
+pub fn initialize(db: &mut Connection) -> Result<(), StoreError> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Record one lifecycle update after validating the complete ordered scope.
+/// Concurrent updates at the same expected revision can succeed only once.
+pub fn append(
+    db: &mut Connection,
+    scope: SessionScope<'_>,
+    expected_revision: u64,
+    transition: Transition<'_>,
+) -> Result<u64, StoreError> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let log = load(&tx, scope)?;
+    if log.through != expected_revision {
+        return Err(StoreError::RevisionConflict {
+            current: log.through,
+        });
+    }
+    let revision = expected_revision + 1;
+    Snapshot::replay(
+        scope,
+        revision,
+        MAX_REVISIONS,
+        log.rows(scope).chain([Row {
+            revision,
+            scope,
+            transition,
+        }]),
+    )?;
+    let stored_revision = u32::try_from(revision).map_err(|_| StoreError::InvalidRow)?;
+    let (session, principal, agent, parent) = match transition {
+        Transition::Open { binding, parent } => (
+            binding.session,
+            Some(binding.principal),
+            Some(binding.agent),
+            parent,
+        ),
+        Transition::Close(session) => (session, None, None, None),
+    };
+    tx.execute(
+        "INSERT INTO delegation_events
+         (tenant, project, revision, session, generation, principal, agent, parent, parent_generation)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            scope.tenant, scope.project, stored_revision, session.id, session.generation,
+            principal, agent, parent.map(|value| value.id), parent.map(|value| value.generation),
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO delegation_scopes (tenant, project, through) VALUES (?1, ?2, ?3)
+         ON CONFLICT (tenant, project) DO UPDATE SET through = excluded.through",
+        params![scope.tenant, scope.project, stored_revision],
+    )?;
+    tx.commit().map_err(StoreError::Commit)?;
+    Ok(revision)
+}
+
+/// Read high-water mark and all events under one read transaction. The
+/// borrowed result prevents a consumer from retaining a stale snapshot by
+/// accident. A subsequent authorization still needs its own use-time view.
+pub fn inspect<T>(
+    db: &mut Connection,
+    scope: SessionScope<'_>,
+    use_view: impl FnOnce(u64, &Snapshot<'_>) -> T,
+) -> Result<T, StoreError> {
+    let tx = db.transaction()?;
+    let log = load(&tx, scope)?;
+    let snapshot = log.snapshot(scope)?;
+    let result = use_view(log.through, &snapshot);
+    tx.commit()?;
+    Ok(result)
+}
+
+struct ScopedLog {
+    through: u64,
+    events: Vec<Event>,
+}
+
+impl ScopedLog {
+    fn rows<'a>(&'a self, scope: SessionScope<'a>) -> impl Iterator<Item = Row<'a>> {
+        self.events.iter().map(move |event| event.borrow(scope))
+    }
+
+    fn snapshot<'a>(&'a self, scope: SessionScope<'a>) -> Result<Snapshot<'a>, ReplayError> {
+        Snapshot::replay(scope, self.through, MAX_REVISIONS, self.rows(scope))
+    }
+}
+
+struct Event {
+    revision: u32,
+    session: String,
+    generation: u32,
+    opening: Option<Opening>,
+}
+
+struct Opening {
+    principal: String,
+    agent: String,
+    parent: Option<(String, u32)>,
+}
+
+impl Event {
+    fn borrow<'a>(&'a self, scope: SessionScope<'a>) -> Row<'a> {
+        let session = SessionRef {
+            id: &self.session,
+            generation: self.generation,
+        };
+        let transition = match &self.opening {
+            Some(open) => Transition::Open {
+                binding: SessionBinding {
+                    scope,
+                    session,
+                    principal: &open.principal,
+                    agent: &open.agent,
+                },
+                parent: open.parent.as_ref().map(|(id, generation)| SessionRef {
+                    id,
+                    generation: *generation,
+                }),
+            },
+            None => Transition::Close(session),
+        };
+        Row {
+            revision: u64::from(self.revision),
+            scope,
+            transition,
+        }
+    }
+}
+
+fn load(db: &Connection, scope: SessionScope<'_>) -> Result<ScopedLog, StoreError> {
+    let through = db
+        .query_row(
+            "SELECT through FROM delegation_scopes WHERE tenant = ?1 AND project = ?2",
+            params![scope.tenant, scope.project],
+            |row| row.get::<_, u32>(0),
+        )
+        .optional()?
+        .unwrap_or_default();
+    if u64::from(through) > MAX_REVISIONS {
+        return Err(ReplayError::Capacity.into());
+    }
+    let mut statement = db.prepare(
+        "SELECT revision, session, generation, principal, agent, parent, parent_generation
+         FROM delegation_events WHERE tenant = ?1 AND project = ?2 ORDER BY revision
+         LIMIT ?3",
+    )?;
+    let mut rows = statement.query(params![scope.tenant, scope.project, through + 1])?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next()? {
+        let parent = match (row.get(5)?, row.get(6)?) {
+            (Some(id), Some(generation)) => Some((id, generation)),
+            (None, None) => None,
+            _ => return Err(StoreError::InvalidRow),
+        };
+        let opening = match (row.get(3)?, row.get(4)?) {
+            (Some(principal), Some(agent)) => Some(Opening {
+                principal,
+                agent,
+                parent,
+            }),
+            (None, None) if parent.is_none() => None,
+            _ => return Err(StoreError::InvalidRow),
+        };
+        events.push(Event {
+            revision: row.get(0)?,
+            session: row.get(1)?,
+            generation: row.get(2)?,
+            opening,
+        });
+    }
+    Ok(ScopedLog {
+        through: u64::from(through),
+        events,
+    })
+}
+
+#[cfg(test)]
+#[path = "delegation_store_tests.rs"]
+mod tests;

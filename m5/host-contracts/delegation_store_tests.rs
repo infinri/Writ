@@ -1,0 +1,154 @@
+use super::*;
+use crate::delegation::{derive_delegation, Delegation, SessionSnapshot};
+
+const SCOPE: SessionScope<'static> = SessionScope {
+    tenant: "tenant",
+    project: "project",
+};
+
+fn binding(id: &'static str, generation: u32) -> SessionBinding<'static> {
+    SessionBinding {
+        scope: SCOPE,
+        session: SessionRef { id, generation },
+        principal: "operator",
+        agent: "agent",
+    }
+}
+
+fn open<'a>(binding: SessionBinding<'a>, parent: Option<SessionRef<'a>>) -> Transition<'a> {
+    Transition::Open { binding, parent }
+}
+
+#[test]
+fn durable_generation_and_scope_survive_reopen() {
+    let path = std::env::temp_dir().join(format!("writ-delegation-log-{}", std::process::id()));
+    std::fs::File::create_new(&path).unwrap();
+    let parent = binding("root", 1);
+    let child = binding("child", 1);
+    {
+        let mut db = Connection::open(&path).unwrap();
+        initialize(&mut db).unwrap();
+        assert_eq!(append(&mut db, SCOPE, 0, open(parent, None)).unwrap(), 1);
+        assert_eq!(
+            append(&mut db, SCOPE, 1, open(child, Some(parent.session))).unwrap(),
+            2
+        );
+    }
+    let mut db = Connection::open(&path).unwrap();
+    assert!(inspect(&mut db, SCOPE, |revision, snapshot| {
+        revision == 2 && matches!(derive_delegation(child, snapshot), Delegation::Available(_))
+    })
+    .unwrap());
+    assert!(matches!(
+        append(&mut db, SCOPE, 1, Transition::Close(parent.session)),
+        Err(StoreError::RevisionConflict { current: 2 })
+    ));
+    assert_eq!(
+        append(&mut db, SCOPE, 2, Transition::Close(parent.session)).unwrap(),
+        3
+    );
+    assert_eq!(
+        append(&mut db, SCOPE, 3, open(binding("root", 2), None)).unwrap(),
+        4
+    );
+    assert!(inspect(&mut db, SCOPE, |_, snapshot| {
+        matches!(derive_delegation(child, snapshot), Delegation::Unavailable)
+    })
+    .unwrap());
+    let other = SessionScope {
+        project: "other",
+        ..SCOPE
+    };
+    assert!(inspect(&mut db, other, |revision, snapshot| {
+        revision == 0 && snapshot.lookup("child").is_none()
+    })
+    .unwrap());
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn invalid_transition_and_partial_writes_leave_no_new_revision() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db).unwrap();
+    let parent = binding("root", 1);
+    let child = binding("child", 1);
+    assert_eq!(append(&mut db, SCOPE, 0, open(parent, None)).unwrap(), 1);
+    let wrong = binding("root", 2);
+    assert!(matches!(
+        append(&mut db, SCOPE, 1, open(child, Some(wrong.session))),
+        Err(StoreError::Replay(ReplayError::Parent))
+    ));
+    db.execute_batch(
+        "CREATE TRIGGER test_refusal BEFORE UPDATE ON delegation_scopes
+         BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )
+    .unwrap();
+    let error = append(&mut db, SCOPE, 1, open(child, Some(parent.session))).unwrap_err();
+    assert_eq!(error.code(), Some(rusqlite::ErrorCode::ConstraintViolation));
+    assert!(inspect(&mut db, SCOPE, |revision, snapshot| {
+        revision == 1 && snapshot.lookup("child").is_none()
+    })
+    .unwrap());
+
+    db.execute("DELETE FROM delegation_events", []).unwrap();
+    assert!(matches!(
+        inspect(&mut db, SCOPE, |_, _| panic!("view exposed after deletion")),
+        Err(StoreError::Replay(ReplayError::Revision))
+    ));
+    db.execute(
+        "INSERT INTO delegation_events (tenant, project, revision, session, generation)
+         VALUES (?1, ?2, 2, 'orphan', 1)",
+        params![SCOPE.tenant, SCOPE.project],
+    )
+    .unwrap();
+    assert!(matches!(
+        inspect(&mut db, SCOPE, |_, _| panic!(
+            "view exposed after revision substitution"
+        )),
+        Err(StoreError::Replay(ReplayError::Revision))
+    ));
+}
+
+#[test]
+fn concurrent_connections_cannot_append_at_the_same_revision() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let path = std::env::temp_dir().join(format!(
+        "writ-concurrent-delegation-log-{}",
+        std::process::id()
+    ));
+    std::fs::File::create_new(&path).unwrap();
+    let mut readback = Connection::open(&path).unwrap();
+    initialize(&mut readback).unwrap();
+    let ready = Arc::new(Barrier::new(2));
+    let submit = |name| {
+        let ready = Arc::clone(&ready);
+        let mut db = Connection::open(&path).unwrap();
+        thread::spawn(move || {
+            ready.wait();
+            append(&mut db, SCOPE, 0, open(binding(name, 1), None))
+        })
+    };
+    let one = submit("one");
+    let two = submit("two");
+    let results = [one.join().unwrap(), two.join().unwrap()];
+    assert_eq!(
+        results.iter().filter(|call| matches!(call, Ok(1))).count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|call| matches!(call, Err(StoreError::RevisionConflict { current: 1 })))
+            .count(),
+        1
+    );
+    assert!(inspect(&mut readback, SCOPE, |revision, snapshot| {
+        revision == 1 && (snapshot.lookup("one").is_some() ^ snapshot.lookup("two").is_some())
+    })
+    .unwrap());
+    drop(readback);
+    std::fs::remove_file(path).unwrap();
+}
