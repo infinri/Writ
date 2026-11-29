@@ -20,54 +20,55 @@
         "same_origin_same_profile_release_sequence": [
           {
             "release": "release-1",
-            "activation_to_view_ms": 261.61
+            "activation_to_view_ms": 291.78
           },
           {
             "release": "release-2",
-            "activation_to_view_ms": 229.83
+            "activation_to_view_ms": 252.01
           },
           {
             "release": "release-1",
-            "activation_to_view_ms": 214.54
+            "activation_to_view_ms": 265.14
           }
         ]
       },
+      "chromium_page_zoom_percent": 200,
       "shared_source_bytes": 33699,
       "mode_asset_bytes": 458,
-      "fixture_rss_bytes_median": 27000832,
-      "browser_tree_rss_bytes_median": 867540992,
+      "fixture_rss_bytes_median": 27148288,
+      "browser_tree_rss_bytes_median": 871211008,
       "samples": {
         "fixture_startup_ms": [
-          211.75,
-          156.79,
-          155.48,
-          156.77,
-          166.29
+          178.01,
+          178.23,
+          145.0,
+          208.29,
+          145.2
         ],
         "browser_startup_and_initial_render_ms": [
-          805.63,
-          809.99,
-          668.52,
-          765.48,
-          685.29
+          764.09,
+          697.12,
+          935.95,
+          841.61,
+          645.35
         ],
         "audit_navigation_ms": [
-          74.25,
-          68.96,
-          59.34,
-          47.08,
-          81.16
+          67.31,
+          70.78,
+          79.31,
+          71.01,
+          64.49
         ]
       },
       "median_ms": {
-        "fixture_startup_ms": 156.79,
-        "browser_startup_and_initial_render_ms": 765.48,
-        "audit_navigation_ms": 68.96
+        "fixture_startup_ms": 178.01,
+        "browser_startup_and_initial_render_ms": 764.09,
+        "audit_navigation_ms": 70.78
       },
       "p95_ms": {
-        "fixture_startup_ms": 211.75,
-        "browser_startup_and_initial_render_ms": 809.99,
-        "audit_navigation_ms": 81.16
+        "fixture_startup_ms": 208.29,
+        "browser_startup_and_initial_render_ms": 935.95,
+        "audit_navigation_ms": 79.31
       }
     },
     "client": {
@@ -88,54 +89,55 @@
         "same_origin_same_profile_release_sequence": [
           {
             "release": "release-1",
-            "activation_to_view_ms": 212.39
+            "activation_to_view_ms": 266.04
           },
           {
             "release": "release-2",
-            "activation_to_view_ms": 223.52
+            "activation_to_view_ms": 230.88
           },
           {
             "release": "release-1",
-            "activation_to_view_ms": 226.38
+            "activation_to_view_ms": 188.43
           }
         ]
       },
+      "chromium_page_zoom_percent": 200,
       "shared_source_bytes": 33699,
       "mode_asset_bytes": 1575,
-      "fixture_rss_bytes_median": 26992640,
-      "browser_tree_rss_bytes_median": 876032000,
+      "fixture_rss_bytes_median": 27033600,
+      "browser_tree_rss_bytes_median": 874622976,
       "samples": {
         "fixture_startup_ms": [
-          165.57,
-          144.48,
-          167.74,
-          220.32,
-          262.12
+          188.54,
+          155.65,
+          220.55,
+          157.14,
+          200.86
         ],
         "browser_startup_and_initial_render_ms": [
-          689.4,
-          606.21,
+          845.8,
           844.75,
-          957.55,
-          894.7
+          853.41,
+          698.8,
+          861.25
         ],
         "audit_navigation_ms": [
-          46.22,
-          63.33,
-          151.41,
-          88.89,
-          149.8
+          86.98,
+          104.79,
+          60.13,
+          64.93,
+          99.77
         ]
       },
       "median_ms": {
-        "fixture_startup_ms": 167.74,
-        "browser_startup_and_initial_render_ms": 844.75,
-        "audit_navigation_ms": 88.89
+        "fixture_startup_ms": 188.54,
+        "browser_startup_and_initial_render_ms": 845.8,
+        "audit_navigation_ms": 86.98
       },
       "p95_ms": {
-        "fixture_startup_ms": 262.12,
-        "browser_startup_and_initial_render_ms": 957.55,
-        "audit_navigation_ms": 151.41
+        "fixture_startup_ms": 220.55,
+        "browser_startup_and_initial_render_ms": 861.25,
+        "audit_navigation_ms": 104.79
       }
     },
     "hybrid": {
@@ -156,54 +158,55 @@
         "same_origin_same_profile_release_sequence": [
           {
             "release": "release-1",
-            "activation_to_view_ms": 534.38
+            "activation_to_view_ms": 209.55
           },
           {
             "release": "release-2",
-            "activation_to_view_ms": 408.18
+            "activation_to_view_ms": 221.93
           },
           {
             "release": "release-1",
-            "activation_to_view_ms": 318.52
+            "activation_to_view_ms": 276.21
           }
         ]
       },
+      "chromium_page_zoom_percent": 200,
       "shared_source_bytes": 33699,
       "mode_asset_bytes": 1355,
-      "fixture_rss_bytes_median": 27140096,
-      "browser_tree_rss_bytes_median": 858030080,
+      "fixture_rss_bytes_median": 27086848,
+      "browser_tree_rss_bytes_median": 872468480,
       "samples": {
         "fixture_startup_ms": [
-          256.42,
-          176.39,
-          157.03,
-          146.38,
-          178.49
+          168.4,
+          210.7,
+          156.68,
+          208.13,
+          177.54
         ],
         "browser_startup_and_initial_render_ms": [
-          953.1,
-          714.65,
-          705.73,
-          580.43,
-          664.39
+          663.58,
+          799.74,
+          619.44,
+          846.13,
+          680.86
         ],
         "audit_navigation_ms": [
-          68.05,
-          42.6,
-          33.47,
-          42.94,
-          34.34
+          36.78,
+          32.39,
+          55.65,
+          46.45,
+          36.14
         ]
       },
       "median_ms": {
-        "fixture_startup_ms": 176.39,
-        "browser_startup_and_initial_render_ms": 705.73,
-        "audit_navigation_ms": 42.6
+        "fixture_startup_ms": 177.54,
+        "browser_startup_and_initial_render_ms": 680.86,
+        "audit_navigation_ms": 36.78
       },
       "p95_ms": {
-        "fixture_startup_ms": 256.42,
-        "browser_startup_and_initial_render_ms": 953.1,
-        "audit_navigation_ms": 68.05
+        "fixture_startup_ms": 210.7,
+        "browser_startup_and_initial_render_ms": 846.13,
+        "audit_navigation_ms": 55.65
       }
     }
   }

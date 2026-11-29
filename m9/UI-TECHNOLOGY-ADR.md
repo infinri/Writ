@@ -164,12 +164,12 @@ packaging, data migration and recovery remain open.
 | --- | ---: | ---: | ---: |
 | ZIP bytes | 12,410 | 12,865 | 12,817 |
 | Installed fixture file bytes | 34,203 | 35,320 | 35,100 |
-| Fixture startup median / p95 | 156.79 / 211.75 ms | 167.74 / 262.12 ms | 176.39 / 256.42 ms |
-| Browser startup and initial render median / p95 | 765.48 / 809.99 ms | 844.75 / 957.55 ms | 705.73 / 953.10 ms |
-| Next audit page median / p95 | 68.96 / 81.16 ms | 88.89 / 151.41 ms | 42.60 / 68.05 ms |
-| Fixture host median observed RSS | 25.75 MiB | 25.74 MiB | 25.88 MiB |
-| Chromium tree median observed RSS | 827.35 MiB | 835.45 MiB | 818.28 MiB |
-| Rollback to visible prior release, one run | 214.54 ms | 226.38 ms | 318.52 ms |
+| Fixture startup median / p95 | 178.01 / 208.29 ms | 188.54 / 220.55 ms | 177.54 / 210.70 ms |
+| Browser startup and initial render median / p95 | 764.09 / 935.95 ms | 845.80 / 861.25 ms | 680.86 / 846.13 ms |
+| Next audit page median / p95 | 70.78 / 79.31 ms | 86.98 / 104.79 ms | 36.78 / 55.65 ms |
+| Fixture host median observed RSS | 25.89 MiB | 25.78 MiB | 25.83 MiB |
+| Chromium tree median observed RSS | 830.85 MiB | 834.11 MiB | 832.05 MiB |
+| Rollback to visible prior release, one run | 265.14 ms | 188.43 ms | 276.21 ms |
 
 Startup and navigation have five fresh runs per mode on Debian 13 x86-64,
 Python 3.14.10 and Chromium 156.0.8078.79. The nearest-rank p95 is the
@@ -183,6 +183,8 @@ Chromium checked install, stale audit and unavailable restore at
 resized to 200%. The original stylesheet overflowed on stale audit. Allowing
 long words to wrap resolved it and all three modes passed the rerun.
 Chromium accessibility-tree roles, keyboard restart and focus checks passed.
-Browser zoom, peak memory, axe, screen-reader and production package
-measurements remain pending. Hybrid continued to lead audit navigation and
+All modes also passed 200% Chromium browser zoom in a 720-pixel window,
+with the viewport width and device pixel ratio confirming reflow at the
+actual browser zoom level. Peak memory, axe, screen-reader and production
+package measurements remain pending. Hybrid continued to lead audit navigation and
 the framework decision remains open.

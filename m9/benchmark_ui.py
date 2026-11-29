@@ -177,6 +177,26 @@ def browser_checks(browser, origin, mode):
                 """):
                     raise RuntimeError(f"{mode}/{page} overflows after text resize in {scheme} theme")
 
+    browser.cdp("Emulation.clearDeviceMetricsOverride")
+    browser.call("/window/rect", {"width": 720, "height": 900})
+    browser.navigate(f"{origin}/install")
+    normal_width = browser.script("return innerWidth")
+    normal_ratio = browser.script("return devicePixelRatio")
+    browser.navigate("chrome://settings/appearance")
+    browser.script("chrome.settingsPrivate.setDefaultZoom(2)")
+    try:
+        for page, state in (("install", "current"), ("audit", "changed"), ("restore", "unavailable")):
+            browser.navigate(f"{origin}/{page}?state={state}")
+            assert_view(browser, page, state)
+            width, ratio, content = browser.script(
+                "return [innerWidth, devicePixelRatio, document.documentElement.scrollWidth]"
+            )
+            if ratio != 2 * normal_ratio or abs(width - normal_width / 2) > 1 or content > width:
+                raise RuntimeError(f"{mode}/{page} did not reflow at Chromium's 200% browser zoom")
+    finally:
+        browser.navigate("chrome://settings/appearance")
+        browser.script("chrome.settingsPrivate.setDefaultZoom(1)")
+
     browser.cdp("Network.enable")
     browser.cdp("Network.setBlockedURLs", urls=[f"{origin}/api/*"])
     browser.navigate(f"{origin}/restore")
@@ -287,6 +307,7 @@ def run_mode(driver, binary, mode, samples):
     return {
         "browser_version": browser.version,
         "package_lifecycle": lifecycle,
+        "chromium_page_zoom_percent": 200,
         "shared_source_bytes": sum((ROOT / name).stat().st_size for name in SHARED_SOURCES),
         "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,
         "fixture_rss_bytes_median": int(statistics.median(host_rss)),
