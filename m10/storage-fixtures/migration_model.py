@@ -6,6 +6,7 @@ import json
 import re
 
 CONTRACT = "writ-postgresql-migration-fixture/1"
+ROW_PROJECTION = "writ-postgresql-fixture-stream/1"
 AUTHORITATIVE_STREAMS = (
     "approvals", "audit", "grants", "ownership", "permits", "quota", "receipts", "trusted-time",
 )
@@ -59,6 +60,45 @@ class Inventory:
         record = {"contract": CONTRACT, **asdict(self)}
         raw = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("ascii")
         return hashlib.sha256(raw).hexdigest()
+
+
+def normalized_value(value):
+    """Require JSON data without lossy coercions or dialect-dependent floats."""
+    if type(value) is dict:
+        return all(type(key) is str and normalized_value(item) for key, item in value.items())
+    if type(value) is list:
+        return all(normalized_value(item) for item in value)
+    return value is None or type(value) in (str, bool, int)
+
+
+def inventory_from_rows(scope, schema, streams):
+    """Derive stream inventories from normalized, uniquely identified fixture rows."""
+    if (type(scope) is not tuple or len(scope) != 2
+            or any(type(value) is not str or not value for value in scope)):
+        raise ValueError("migration row export requires an exact scope")
+    if type(streams) is not dict or streams.keys() != set(AUTHORITATIVE_STREAMS):
+        raise ValueError("migration row export requires every authoritative stream")
+    expected_scope = list(scope)
+    inventory = []
+    for name in AUTHORITATIVE_STREAMS:
+        rows = streams[name]
+        if type(rows) is not list:
+            raise ValueError(f"invalid rows for {name}")
+        by_identity = {}
+        for row in rows:
+            if (type(row) is not dict or row.keys() != {"scope", "identity", "payload"}
+                    or type(row["scope"]) is not list or row["scope"] != expected_scope
+                    or type(row["identity"]) is not str or not row["identity"]
+                    or type(row["payload"]) is not dict or not normalized_value(row["payload"])):
+                raise ValueError(f"invalid normalized row in {name}")
+            identity = row["identity"]
+            if identity in by_identity:
+                raise ValueError(f"duplicate authoritative identity in {name}")
+            by_identity[identity] = row["payload"]
+        document = {"contract": ROW_PROJECTION, "scope": scope, "stream": name, "rows": by_identity}
+        raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("ascii")
+        inventory.append(Stream(name, len(rows), hashlib.sha256(raw).hexdigest()))
+    return Inventory(scope, schema, tuple(inventory))
 
 
 @dataclass(frozen=True)

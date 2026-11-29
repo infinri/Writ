@@ -50,8 +50,11 @@ done
 ```
 
 Each JSON record includes tenant and grant counts, the expected transition mix,
-elapsed time, the runtime version and a profile identifying the Python
-in-memory workload. The deterministic checks cover outcomes and permit and
+elapsed time, model setup time, process peak RSS, nearest-rank p50, p95 and
+p99 by operation and outcome, the runtime version and the Python in-memory
+profile. The workload elapsed time includes fixture bookkeeping. Operation
+buckets measure the model calls. Process peak RSS includes the interpreter
+and fixture setup. The deterministic checks cover outcomes and permit and
 receipt accounting. The measurements exclude PostgreSQL setup, I/O, real
 transaction contention, pooling and worker overhead.
 
