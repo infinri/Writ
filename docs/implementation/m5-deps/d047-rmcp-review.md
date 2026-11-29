@@ -71,3 +71,27 @@ D-049 approves the built Chrono maintenance advisory for development only throug
 - The dependency gate fingerprints the lock and the exact Cargo depth trees with names, versions, resolved features and edges. It covers Linux and all-target standalone plus all-target normal/build and all-features test workspace builds. It refuses changed fingerprints, incomplete graphs, out-of-scope Chrono or rmcp edges and the expired exception. In the ordinary scan, RUSTSEC-2026-0543 stays visible. New advisories fail, and the built candidate always fails the release check. D-048 is applied only when the Chrono package is unbuilt.
 - The release-age exception under D-032 applies here because 3.9.0 is the first release with the RUSTSEC-2026-0462 fix. The shim excludes the affected client transport. D-047 limits the Apache-2.0 package licence approval to rmcp 3.9.0. [Notices](../../../THIRD-PARTY-NOTICES.md)
 - The development executable has no live host RPC backend. The recording peer tests validate the actual handler and J-2 frame dispatch path. The service's existing refusal of `effect.request` remains in place until verified M5a foundations support governed activation. The shim supplies no approval or expiry clock. [Development shim](../../../m5/mcp-shim/README.md)
+
+## Integrated service edge awaiting disposition
+
+The `f938630` integration lock SHA-256 is
+`f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`.
+Comparing the parsed lock against the reviewed fingerprint
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`
+found 282 package entries on each side, identical registry versions and
+checksums, and one added dependency edge from `writ-service` to
+`writ-containment`. The latter supplies the existing launcher client.
+This establishes the lock delta. The resolved feature and reachability
+graphs still need replay.
+
+The owner acquisition procedure supplies the four exact missing registry
+archives and the pinned Python wheel closure with recorded hashes.
+After acquisition, regenerate the pinned Cargo standalone Linux and
+all-target shim trees and the combined normal/build and all-features
+test trees. Verify that service still excludes rmcp and Chrono, inspect
+all changes in package, feature and edge reachability, and capture the
+OSV result, third-party notices and SBOM. Submit those artifacts and the
+single-edge lock delta for a decision tied to the integrated fingerprints.
+The existing D-049 review is development-only through 2026-12-17 UTC.
+The separate release disposition also remains open.
+[Authenticated handoff procedure](../../../m5/containment-ci/development/RUST-VALIDATION.md#integration-dependency-supplement)
