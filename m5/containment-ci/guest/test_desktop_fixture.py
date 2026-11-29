@@ -39,6 +39,21 @@ class DesktopFixtureTest(unittest.TestCase):
             self.properties["Seat"] = "seat1"
             self.assertIsNone(fixture.session_for_pid(43, 1001, "tty8", "x11"))
 
+    def test_interactive_readback_requires_the_same_unit_process_and_session(self):
+        role = ("agent", SimpleNamespace(pw_uid=1002), "tty9", "tty")
+        for pids, start, session, accepted in (
+            ([43, 43], "100", "c1", True),
+            ([43, 43], "101", "c1", False),
+            ([43, 43], "100", "c2", False),
+            ([43, 44], "100", "c1", False),
+            ([44], "100", "c1", False),
+        ):
+            with (self.subTest(pids=pids, start=start, session=session),
+                  patch.object(fixture, "main_pid", side_effect=pids),
+                  patch.object(fixture, "process_start", return_value=start),
+                  patch.object(fixture, "fixture_session", return_value=session)):
+                self.assertIs(fixture.fixture_role_still_bound(role, "c1", 43, "100"), accepted)
+
     def test_unit_uses_bounded_pam_login_with_its_own_terminal(self):
         account = SimpleNamespace(pw_name="writ-human", pw_uid=1001)
         with patch.object(fixture, "command") as command:
