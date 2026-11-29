@@ -59,7 +59,26 @@ fn peak_rss_kib() -> Value {
         .map_or(Value::Null, metrics_number)
 }
 
-fn run(raw: &[u8], use_weighted_index: bool) -> Result<Value, String> {
+enum Candidate {
+    Lexical,
+    Weighted { enforce_cutoff: bool },
+}
+
+impl Candidate {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Lexical => "v2-lexical-fixture",
+            Self::Weighted {
+                enforce_cutoff: true,
+            } => "v2-weighted-coverage/1",
+            Self::Weighted {
+                enforce_cutoff: false,
+            } => "v2-weighted-coverage-no-cutoff/1",
+        }
+    }
+}
+
+fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
     let input = json::parse(raw).map_err(|error| error.to_string())?;
     let fields = object(&input)?;
     if string(fields, "contract")? != "writ-retrieval-benchmark-input/1" {
@@ -87,7 +106,7 @@ fn run(raw: &[u8], use_weighted_index: bool) -> Result<Value, String> {
                 },
             )
             .map_err(|error| format!("cannot record corpus entry: {error:?}"))?;
-        if use_weighted_index {
+        if matches!(candidate, Candidate::Weighted { .. }) {
             membership.entry(project).or_default().push(digest);
         }
     }
@@ -116,11 +135,12 @@ fn run(raw: &[u8], use_weighted_index: bool) -> Result<Value, String> {
             return Err(format!("invalid project for case {id}"));
         }
         let start = Instant::now();
-        let matches = if use_weighted_index {
+        let matches = if let Candidate::Weighted { enforce_cutoff } = candidate {
             indexes.get(scope.project).unwrap_or(&empty_index).retrieve(
                 query,
                 max_matches,
                 context_bytes,
+                enforce_cutoff,
             )
         } else {
             catalog.retrieve(scope, query, max_matches, context_bytes)
@@ -153,17 +173,7 @@ fn run(raw: &[u8], use_weighted_index: bool) -> Result<Value, String> {
             "contract".to_owned(),
             Value::Str("writ-retrieval-benchmark-run/1".to_owned()),
         ),
-        (
-            "engine".to_owned(),
-            Value::Str(
-                if use_weighted_index {
-                    "v2-weighted-coverage/1"
-                } else {
-                    "v2-lexical-fixture"
-                }
-                .to_owned(),
-            ),
-        ),
+        ("engine".to_owned(), Value::Str(candidate.name().to_owned())),
         (
             "input_digest".to_owned(),
             Value::Str(Digest::of_bytes(raw).as_str().to_owned()),
@@ -176,10 +186,19 @@ fn run(raw: &[u8], use_weighted_index: bool) -> Result<Value, String> {
 
 fn main() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let use_weighted_index = match arguments.as_slice() {
-        [] => false,
-        [argument] if argument == "--weighted-coverage" => true,
-        _ => return Err("usage: retrieval-lexical [--weighted-coverage]".to_owned()),
+    let candidate = match arguments.as_slice() {
+        [] => Candidate::Lexical,
+        [argument] if argument == "--weighted-coverage" => Candidate::Weighted {
+            enforce_cutoff: true,
+        },
+        [argument] if argument == "--weighted-no-cutoff" => Candidate::Weighted {
+            enforce_cutoff: false,
+        },
+        _ => {
+            return Err(
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff]".to_owned(),
+            );
+        }
     };
     let mut raw = Vec::new();
     io::stdin()
@@ -189,7 +208,7 @@ fn main() -> Result<(), String> {
     if raw.len() as u64 > MAX_INPUT_BYTES {
         return Err("benchmark input is too large".to_owned());
     }
-    let output = run(&raw, use_weighted_index)?;
+    let output = run(&raw, candidate)?;
     println!(
         "{}",
         json::canonical(&output).map_err(|error| error.to_string())?

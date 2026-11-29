@@ -11,6 +11,7 @@ import subprocess
 
 BASELINE = "ebdafe5450b201339f81e717ed104e6bcfd3fe3e"
 GOLDEN_DIGEST = "sha256:a9b387f2e47a4de13f6d2122c3b5fddfeeeb3f06506bb634cbbd10b9a67f2ee0"
+HELD_OUT_DIGEST = "sha256:279a1418c9a14340eb924999c0bf616d8c3df62b076afa9eb90b99f855347e58"
 INPUT_CONTRACT = "writ-retrieval-benchmark-input/1"
 RUN_CONTRACT = "writ-retrieval-benchmark-run/1"
 PROJECTION = "v1-corpus-text-projection/1"
@@ -48,6 +49,23 @@ def read_golden(raw):
     if data["baseline_commit"] != BASELINE:
         raise ValueError("unexpected V1 source pin")
     return data
+
+
+def read_held_out(golden, raw):
+    if digest(raw) != HELD_OUT_DIGEST:
+        raise ValueError("workload does not match the pinned held-out labels")
+    data = read_json(raw)
+    if data["contract"] != "writ-retrieval-held-out/1":
+        raise ValueError("unexpected held-out label contract")
+    golden_ids = {case["case_id"] for case in golden["cases"]}
+    golden_queries = {case["query"].strip().casefold() for case in golden["cases"]}
+    for case in data["cases"]:
+        query = case["query"].strip().casefold()
+        if case["case_id"] in golden_ids or query in golden_queries:
+            raise ValueError("held-out queries must have new identifiers and wording")
+        golden_ids.add(case["case_id"])
+        golden_queries.add(query)
+    return {**golden, "cases": data["cases"], "held_out_digest": HELD_OUT_DIGEST}
 
 
 def project_for(case):
@@ -97,6 +115,7 @@ def prepare(repo, golden):
         "contract": INPUT_CONTRACT,
         "baseline_commit": BASELINE,
         "golden_digest": GOLDEN_DIGEST,
+        **({"held_out_digest": golden["held_out_digest"]} if "held_out_digest" in golden else {}),
         "projection": PROJECTION,
         "tenant": "frozen-v1",
         "max_matches": 10,
@@ -109,7 +128,8 @@ def prepare(repo, golden):
 def validate_input(workload, golden):
     if (workload["contract"] != INPUT_CONTRACT or workload["golden_digest"] != GOLDEN_DIGEST
             or workload["baseline_commit"] != BASELINE or workload["projection"] != PROJECTION
-            or workload["queries"] != queries_for(golden)):
+            or workload["queries"] != queries_for(golden)
+            or workload.get("held_out_digest") != golden.get("held_out_digest")):
         raise ValueError("workload does not match the frozen query set")
     for key in ("max_matches", "context_bytes"):
         if type(workload[key]) is not int or workload[key] <= 0:
@@ -234,12 +254,25 @@ def score(workload_raw, golden, candidate, reference=None):
             (case, {metric: value - previous[metric] for metric, value in current.items()})
             for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
         )
+        report["hit_at_5_changes"] = [
+            {
+                "case_id": case["case_id"],
+                "set": case["set"],
+                "candidate_ids": candidate_results[case["case_id"]]["ids"],
+                "reference_ids": reference_results[case["case_id"]]["ids"],
+                "expected_ids": case["expected_ids"],
+                "change": current["hit@5"] - previous["hit@5"],
+            }
+            for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
+            if current.get("hit@5") != previous.get("hit@5")
+        ]
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--golden", required=True, type=Path)
+    parser.add_argument("--held-out", type=Path)
     sub = parser.add_subparsers(dest="operation", required=True)
     prepare_parser = sub.add_parser("prepare")
     prepare_parser.add_argument("--repo", required=True, type=Path)
@@ -250,6 +283,8 @@ def main():
     args = parser.parse_args()
     try:
         golden = read_golden(args.golden.read_bytes())
+        if args.held_out:
+            golden = read_held_out(golden, args.held_out.read_bytes())
         if args.operation == "prepare":
             result = prepare(args.repo, golden)
             validate_input(result, golden)

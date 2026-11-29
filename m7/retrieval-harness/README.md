@@ -99,3 +99,63 @@ costs. The candidate parameters were explored on the golden workload.
 Independent held-out queries, representative sizes and the V1 reference arm
 remain necessary to evaluate generalization and parity. The comparison
 does not select a retrieval technology.
+
+## Held-out check and cutoff ablation
+
+The 12-query held-out set uses newly authored query wording, the same pinned
+V1 corpus and labels chosen before replay. It exercises ambiguous rules,
+symptoms, documents and unrelated queries with overlapping vocabulary.
+Its size and single author limit conclusions about generalization.
+
+Use `--held-out m7/retrieval-harness/held-out.json` before the `prepare`
+and `score` subcommands to run this set. Use
+`retrieval-lexical --weighted-no-cutoff` to isolate the effect of excluding
+results below the coverage threshold while keeping the same weighting,
+tie-breaking and budgets. Paired reports include ordered IDs and expected
+IDs for each hit@5 change. Neither ablation nor held-out replay changes
+the weighted candidate's threshold.
+
+The input digest was
+`sha256:6d5fa01075a6c11f5b3e9a85854fb0b1d787d50f53c9b076d9bd09f36220b58c`.
+Three separate process runs per arm produced the same ordered results.
+Timing and peak RSS are medians of those three local runs. Setup includes
+catalog construction and any postings. Query p95 is measured after setup.
+
+| Held-out measure | Plain | Weighted | Weighted without cutoff |
+| --- | ---: | ---: | ---: |
+| Ambiguous hit@5 | 2/3 | 1/3 | 1/3 |
+| Symptom hit@5 | 1/3 | 1/3 | 1/3 |
+| Document hit@5 | 0/2 | 2/2 | 2/2 |
+| Negative abstention | 0/4 | 4/4 | 0/4 |
+| Query p95 | 84.359 ms | 0.031 ms | 0.027 ms |
+| Setup | 46.22 ms | 174.00 ms | 170.68 ms |
+| Peak RSS | 9.73 MiB | 12.39 MiB | 12.36 MiB |
+
+On the original golden set, removing the cutoff moved ambiguous hit@5 from
+10/47 to 19/47 and symptom hit@5 from 9/14 to 11/14, and reduced negative
+abstention from 15/20 to 1/20. Of the five ambiguous and symptom queries
+where plain hit@5 became a weighted miss, four recovered without the cutoff.
+The fifth golden miss and the held-out ambiguous miss remained outside the
+first five with the cutoff removed. These results point to both admission
+and ranking as regression sources.
+
+## V1 keyword reference arm
+
+With an approved Tantivy wheel installed in a dedicated benchmark
+environment, run the exact V1 `KeywordIndex` module from the pinned Git blob.
+
+```sh
+python3 -B m7/retrieval-harness/v1_keyword.py --repo "$WRIT_REPO" \
+  --golden "$golden" --input "$WRIT_TEST_DIR/retrieval-input.json" \
+  > "$WRIT_TEST_DIR/retrieval-v1-keyword.json"
+```
+
+Pass the result to `score --reference`. For the held-out set, pass the same
+`--held-out` file to the V1 adapter. Both arms receive the same exact bytes
+and apply the same scope, query-length, count and context limits. The V1
+adapter puts each projected text in the original statement field. The report
+records the exact V1 commit and Tantivy version. This arm measures V1 keyword
+ranking on the common projection. The full V1 pipeline with its production
+field mapping, vector ranking, routing and document ingestion still needs an
+authenticated parity run. The local sandbox had no Tantivy wheel and blocked
+the PyPI metadata request, so there is no V1 measured result in this replay.

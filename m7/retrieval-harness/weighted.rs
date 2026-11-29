@@ -26,6 +26,7 @@ impl<'a> WeightedIndex<'a> {
         query: &str,
         max_matches: usize,
         context_bytes: usize,
+        enforce_cutoff: bool,
     ) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
         if query.len() > 256 {
             return Err(CatalogError::InvalidQuery);
@@ -54,7 +55,7 @@ impl<'a> WeightedIndex<'a> {
         let mut ranked: Vec<_> = matches
             .into_iter()
             .filter_map(|(index, (score, matched_terms))| {
-                (score * 4 >= total_weight).then_some((
+                (!enforce_cutoff || score * 4 >= total_weight).then_some((
                     score,
                     AdvisoryMatch {
                         evidence: self.entries[index],
@@ -186,18 +187,23 @@ mod tests {
         let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
         let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap());
         for query in ["what is it", "ledger breakfast calories avocado recipe"] {
-            assert!(index.retrieve(query, 3, 1024).unwrap().is_empty());
+            assert!(index.retrieve(query, 3, 1024, true).unwrap().is_empty());
         }
 
+        let no_cutoff = index
+            .retrieve("ledger breakfast calories avocado recipe", 3, 1024, false)
+            .unwrap();
+        assert_eq!(no_cutoff.len(), 2);
+
         let query = "ledger transaction scheduler";
-        let result = index.retrieve(query, 3, 1024).unwrap();
+        let result = index.retrieve(query, 3, 1024, true).unwrap();
         assert_eq!(result[0].evidence.digest(), &digests[0]);
         assert_eq!(result[0].matched_terms, 3);
-        let result = index.retrieve(query, 3, payloads[1].len()).unwrap();
+        let result = index.retrieve(query, 3, payloads[1].len(), true).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].evidence.digest(), &digests[1]);
         assert_eq!(
-            index.retrieve(&"é".repeat(129), 3, 1024),
+            index.retrieve(&"é".repeat(129), 3, 1024, true),
             Err(CatalogError::InvalidQuery)
         );
     }
