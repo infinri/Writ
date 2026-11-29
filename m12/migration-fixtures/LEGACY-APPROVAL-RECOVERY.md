@@ -73,6 +73,17 @@ outside this historical projection and verify them separately. The returned
 comparison binds both snapshot digests and per-category counts. Tests cover
 row loss, tampering, unexpected additions, remapping and scope mismatch.
 
+Use `project_history` to build comparisons from normalized fixture reader
+exports. Each export has a contract, tenant, project, schema digest and rows.
+Each row carries its kind, ID, exact scope, full normalized content and
+references to rows in the carried projection. Duplicate identities and links,
+foreign rows and unresolved links are rejected. Independent readers may emit
+rows and references in any order. Changing a retained link changes the row
+commitment even when the referenced row still exists. Bind the source
+snapshot digest and target schema independently before comparing. The
+projection format is for rehearsals and leaves the production schema and
+export mappings subject to review.
+
 Capturing consistent durable projections and their independent provenance,
 checking complete table coverage, and recording the migration receipt
 remain dependent on the reviewed schema and staging adapter. This fixture

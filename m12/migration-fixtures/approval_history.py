@@ -4,10 +4,11 @@ from dataclasses import asdict, dataclass
 import json
 import re
 
-from migration_plan import identifier
+from migration_plan import exact_fields, identifier, unique_fields
 from release_evidence import sha256
 
 CONTRACT = "writ-legacy-approval-history-comparison-fixture/1"
+PROJECTION = "writ-legacy-approval-history-projection-fixture/1"
 KINDS = (
     "approval-request", "audit-event", "challenge", "decision", "grant",
     "grant-use", "receipt", "revocation",
@@ -58,6 +59,58 @@ class HistorySnapshot:
             "rows": [asdict(row) for row in sorted(self.rows)],
         }
         return sha256(json.dumps(projected, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
+def _reject_noninteger(token):
+    raise ValueError("normalize noninteger historical values before projection")
+
+
+def _identity(kind, row_id):
+    if type(kind) is not str or kind not in KINDS:
+        raise ValueError("unknown historical row kind")
+    return kind, identifier(row_id)
+
+
+def project_history(raw):
+    """Build a snapshot from one normalized reader export with exact history links."""
+    export = json.loads(raw, object_pairs_hook=unique_fields, parse_float=_reject_noninteger,
+                        parse_constant=_reject_noninteger)
+    exact_fields(export, {"contract", "tenant", "project", "schema_sha256", "rows"})
+    if export["contract"] != PROJECTION or type(export["rows"]) is not list:
+        raise ValueError("unsupported historical projection")
+    tenant, project = identifier(export["tenant"]), identifier(export["project"])
+    records = {}
+    for row in export["rows"]:
+        exact_fields(row, {"kind", "id", "tenant", "project", "content", "references"})
+        identity = _identity(row["kind"], row["id"])
+        if identity in records:
+            raise ValueError("duplicate historical row identity")
+        if (row["tenant"], row["project"]) != (tenant, project):
+            raise ValueError("historical row differs in scope")
+        if type(row["content"]) is not dict or not row["content"] or type(row["references"]) is not list:
+            raise ValueError("invalid historical row content or references")
+
+        links = set()
+        for reference in row["references"]:
+            exact_fields(reference, {"kind", "id"})
+            target = _identity(reference["kind"], reference["id"])
+            if target in links:
+                raise ValueError("duplicate historical row reference")
+            links.add(target)
+        records[identity] = (row["content"], links)
+
+    rows = []
+    for identity, (content, links) in records.items():
+        if not links <= records.keys():
+            raise ValueError("unresolved historical row reference")
+        identity_raw = _canonical([PROJECTION, tenant, project, *identity])
+        content_raw = _canonical({"content": content, "references": sorted(links)})
+        rows.append(HistoricalRow(identity[0], sha256(identity_raw), sha256(content_raw)))
+    return HistorySnapshot(tenant, project, export["schema_sha256"], tuple(sorted(rows)))
 
 
 @dataclass(frozen=True)
