@@ -1,0 +1,235 @@
+"""Run the three offline UI prototypes in local headless Chromium via WebDriver."""
+
+from contextlib import contextmanager
+from http.client import HTTPConnection
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+from ui_comparison import ASSETS, MODES, projection
+
+
+ROOT = Path(__file__).parent
+WAIT_SECONDS = 15
+SHARED_SOURCES = ("backup_fixture.py", "install_fixture.py", "operations_fixture.py",
+                  "restore_preview.py", "restore_workflow.py", "ui_comparison.py")
+
+
+def request(port, method, path, payload=None):
+    connection = HTTPConnection("127.0.0.1", port, timeout=WAIT_SECONDS)
+    try:
+        connection.request(method, path, json.dumps(payload) if payload is not None else None,
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        body = response.read()
+        if response.status >= 400:
+            raise RuntimeError(f"WebDriver HTTP {response.status}: {body.decode()}")
+        return json.loads(body)["value"]
+    finally:
+        connection.close()
+
+
+def wait_for(check):
+    deadline = time.monotonic() + WAIT_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            result = check()
+            if result:
+                return result
+        except OSError:
+            pass
+        time.sleep(0.01)
+    raise RuntimeError("timed out waiting for local prototype")
+
+
+@contextmanager
+def start_process(command, port_arg):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    process = subprocess.Popen([*command, port_arg.format(port)], stdout=subprocess.DEVNULL)
+    try:
+        def listening():
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return True
+
+        wait_for(listening)
+        yield process.pid, port
+    finally:
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def rss_bytes(pid):
+    """Sum resident pages across a process tree, including shared pages per process."""
+    try:
+        root = Path(f"/proc/{pid}")
+        resident = int((root / "statm").read_text().split()[1])
+        children = (root / "task" / str(pid) / "children").read_text().split()
+    except (FileNotFoundError, ProcessLookupError):
+        return 0
+    return resident * os.sysconf("SC_PAGE_SIZE") + sum(rss_bytes(child) for child in children)
+
+
+class Browser:
+    def __init__(self, driver_port, binary, profile):
+        self.port = driver_port
+        config = {"args": [
+            "--headless", "--disable-background-networking", "--disable-component-update",
+            "--disable-sync", "--no-first-run", "--no-proxy-server", f"--user-data-dir={profile}",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1",
+        ]}
+        if binary:
+            config["binary"] = binary
+        session = request(driver_port, "POST", "/session",
+                          {"capabilities": {"alwaysMatch": {"browserName": "chrome", "goog:chromeOptions": config}}})
+        self.session = session["sessionId"]
+        self.version = session["capabilities"]["browserVersion"]
+        self.pid = session["capabilities"]["goog:processID"]
+
+    def call(self, path, payload=None, method="POST"):
+        return request(self.port, method, f"/session/{self.session}{path}", payload)
+
+    def script(self, script):
+        return self.call("/execute/sync", {"script": script, "args": []})
+
+    def cdp(self, command, **params):
+        return self.call("/goog/cdp/execute", {"cmd": command, "params": params})
+
+    def navigate(self, url):
+        self.call("/url", {"url": url})
+
+    def close(self):
+        self.call("", method="DELETE")
+
+
+def assert_view(browser, page, state):
+    expected = projection(page, state)[1]
+    view = wait_for(lambda: browser.script("""
+        const status = document.querySelector("#result [role=status]");
+        if (!status) return null;
+        return {
+            status: status.textContent,
+            rows: Array.from(document.querySelectorAll("#result dt"),
+                item => [item.textContent, item.nextElementSibling.textContent])
+        };
+    """))
+    if view != {key: expected[key] for key in ("status", "rows")}:
+        raise RuntimeError(f"rendered {page}/{state} differs from shared CLI projection")
+    if browser.script("""
+        return performance.getEntriesByType('resource').some(
+            entry => new URL(entry.name).origin !== location.origin
+        );
+    """):
+        raise RuntimeError("cross-origin asset request")
+
+
+def browser_checks(browser, origin, mode):
+    for page, state in (("install", "conflict"), ("install", "rollback"), ("restore", "stale"),
+                        ("restore", "unavailable"), ("audit", "changed")):
+        browser.navigate(f"{origin}/{page}?state={state}")
+        assert_view(browser, page, state)
+    if browser.script("return document.activeElement.tagName") != "H1":
+        raise RuntimeError("audit recovery page lacks heading focus")
+    browser.call("/actions", {"actions": [{"type": "key", "id": "keyboard", "actions": [
+        {"type": "keyDown", "value": "\uE004"}, {"type": "keyUp", "value": "\uE004"},
+        {"type": "keyDown", "value": "\uE007"}, {"type": "keyUp", "value": "\uE007"},
+    ]}]})
+    wait_for(lambda: browser.script("return location.search === '?state=restart' && "
+                                    "document.querySelector('#result [role=status]')?.textContent === 'Audit snapshot'"))
+    assert_view(browser, "audit", "restart")
+    if browser.script("return document.activeElement.tagName") != "H1":
+        raise RuntimeError("audit restart lost heading focus")
+
+    browser.navigate(f"{origin}/install")
+    assert_view(browser, "install", "current")
+    for width in (360, 768, 1280):
+        browser.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
+        for scheme in ("light", "dark"):
+            browser.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+            if browser.script("return document.documentElement.scrollWidth > innerWidth"):
+                raise RuntimeError(f"{mode} overflows at width {width} in {scheme} theme")
+    nodes = browser.cdp("Accessibility.getFullAXTree")["nodes"]
+    names = {node.get("role", {}).get("value") for node in nodes if not node.get("ignored")}
+    if not {"main", "navigation", "heading", "status"} <= names:
+        raise RuntimeError(f"{mode} is missing required accessibility tree roles")
+
+    browser.cdp("Network.enable")
+    browser.cdp("Network.setBlockedURLs", urls=[f"{origin}/api/*"])
+    browser.navigate(f"{origin}/restore")
+    if mode == "client":
+        wait_for(lambda: browser.script("return document.querySelector('#result [role=status]')?.textContent "
+                                        "=== 'Management view unavailable'"))
+    else:
+        assert_view(browser, "restore", "current")
+
+
+def run_mode(driver, binary, mode, samples):
+    durations = {"fixture_startup_ms": [], "browser_startup_and_initial_render_ms": [], "audit_navigation_ms": []}
+    host_rss, browser_rss = [], []
+    for sample in range(samples):
+        start = time.perf_counter()
+        with start_process([sys.executable, "-B", str(ROOT / "ui_comparison.py"), mode], "--port={}") as (host, port):
+            durations["fixture_startup_ms"].append((time.perf_counter() - start) * 1000)
+            origin = f"http://127.0.0.1:{port}"
+            with (tempfile.TemporaryDirectory(prefix="writ-m9-browser-") as profile,
+                  start_process([driver], "--port={}") as (_, driver_port)):
+                start = time.perf_counter()
+                browser = Browser(driver_port, binary, profile)
+                try:
+                    browser.navigate(origin)
+                    assert_view(browser, "install", "current")
+                    durations["browser_startup_and_initial_render_ms"].append((time.perf_counter() - start) * 1000)
+                    browser.navigate(f"{origin}/audit")
+                    assert_view(browser, "audit", "current")
+                    start = time.perf_counter()
+                    browser.script("document.querySelector('#result a').click()")
+                    wait_for(lambda: browser.script("return location.search === '?state=next' && "
+                                                    "document.querySelector('#result dt')?.textContent.startsWith('2')"))
+                    assert_view(browser, "audit", "next")
+                    durations["audit_navigation_ms"].append((time.perf_counter() - start) * 1000)
+                    host_rss.append(rss_bytes(host))
+                    browser_rss.append(rss_bytes(browser.pid))
+                    if sample == 0:
+                        browser_checks(browser, origin, mode)
+                finally:
+                    browser.close()
+
+    return {
+        "browser_version": browser.version,
+        "shared_source_bytes": sum((ROOT / name).stat().st_size for name in SHARED_SOURCES),
+        "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,
+        "fixture_rss_bytes_median": int(statistics.median(host_rss)),
+        "browser_tree_rss_bytes_median": int(statistics.median(browser_rss)),
+        "samples": {name: [round(value, 2) for value in values] for name, values in durations.items()},
+        "median_ms": {name: round(statistics.median(values), 2) for name, values in durations.items()},
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--driver", default="chromedriver")
+    parser.add_argument("--binary")
+    parser.add_argument("--samples", type=int, default=5)
+    args = parser.parse_args()
+    if args.samples < 1:
+        parser.error("--samples must be positive")
+    print(json.dumps({"platform": platform.platform(), "python": platform.python_version(),
+                      "modes": {mode: run_mode(args.driver, args.binary, mode, args.samples) for mode in MODES}},
+                     indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -72,5 +72,5 @@ renders the static HTML candidate for the [proposed ADR](UI-TECHNOLOGY-ADR.md).
 The view exercises current, stale and unavailable states and publishes
 enumerated statuses only. Offline tests cover parity between the projection
 and HTML, a main landmark, status text, and absence of private input and asset
-dependencies. The remaining prototype comparison and keyboard, zoom, axe and
-screen-reader measurements require browser runs.
+dependencies. The three runnable prototypes and the first browser comparison
+are documented in the [UI technology ADR](UI-TECHNOLOGY-ADR.md).

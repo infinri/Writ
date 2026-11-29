@@ -1,11 +1,7 @@
 # Control Center UI technology
 
-Status is proposed for owner review. The framework decision remains open.
-
-The owner review covers the beta workflows, comparison criteria and prototype
-scope below. Record that disposition before choosing a framework. Capture any
-changes to beta scope or offline assumptions in this ADR before running the
-comparison.
+The owner approved the three-way offline prototype comparison. The framework
+decision remains open.
 
 ## Context
 
@@ -38,9 +34,14 @@ without network asset fetches in the offline profile.
 | Browse operations audit | Bounded projected audit pages with a stable snapshot, then a changed snapshot | Continue in sequence, and restart with an explicit stale-state message when the projection changes. |
 | Review a restore | Current, stale and unavailable restore preview fixtures | The same manifest, store and audit statuses appear in the UI and CLI without private data. |
 
-The static HTML restore preview and the offline install, audit and restore
-fixtures are available for this comparison. Browser, asset and alternative
-prototype measurements are pending. [Offline operations fixtures](README.md)
+The running prototypes use the same loopback fixture routes and CLI status
+projection for install, audit and restore. Server rendering delivers complete
+HTML and adds focus management. Client rendering delivers a common page
+shell and builds the workflow from local JSON in a single script. Hybrid
+rendering delivers complete HTML and enhances audit paging by fetching and
+replacing the status region. Each can browse installation status, page an
+unchanged audit or restart a stale audit, and review a current, stale, or
+unavailable restore preview. [Offline operations fixtures](README.md)
 
 ## Owner review
 
@@ -83,3 +84,58 @@ remain M9 gates.
 
 - [Control Center product requirements and management boundary](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/control-center/README.md)
 - [Control Center acceptance tests](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/control-center/acceptance-tests.md)
+
+## First Chromium comparison
+
+Five fresh fixture host and Chromium profiles per mode ran on the Debian 13
+x86-64 sandbox with Python 3.14.10 and Chromium 156.0.8078.79. Use the same
+signed Debian package version of ChromeDriver. From the repository root,
+run the following commands.
+
+```sh
+python3 -B -m unittest discover -s m9
+python3 -B m9/benchmark_ui.py --samples 5
+```
+
+| Median or installed fixture source size | Server | Client | Hybrid |
+| --- | ---: | ---: | ---: |
+| Fixture host startup | 155.17 ms | 146.51 ms | 144.50 ms |
+| Browser startup and initial install view | 748.13 ms | 582.00 ms | 577.33 ms |
+| Next audit page | 65.13 ms | 60.42 ms | 32.24 ms |
+| Fixture host RSS | 25.68 MiB | 25.68 MiB | 25.77 MiB |
+| Browser process tree RSS | 835.42 MiB | 834.37 MiB | 823.72 MiB |
+| Shared fixture source and per-mode assets | 34,130 B | 35,247 B | 35,027 B |
+
+Timing includes automation and local HTTP overhead. Startup includes
+creating the browser session and observing the first rendered status.
+Navigation measures click-to-observed continuation. RSS samples are
+snapshots after audit continuation. Browser RSS sums the process tree and
+counts shared pages in each process that maps them. Source bytes exclude
+Python, Chromium, the test harness, and system packages. Installation
+footprint for a packaged product remains to be measured. Each prototype has
+zero third-party application packages and uses the shared Python standard
+library host, same-origin assets, and a browser. Prototype sources use the
+repository's MIT license. Debian Chromium and ChromeDriver are benchmark
+tools and are not redistributed by the prototypes. The Debian package
+copyright files inventory Chromium's bundled licenses.
+
+Browser checks passed CLI/DOM parity, same-origin asset checks under a
+loopback-only resolver, keyboard activation and focus after stale-audit
+restart, expected accessibility tree roles, and width checks at 360, 768
+and 1280 px under light and dark themes. The client displayed a redacted
+message when the JSON route was blocked. Server and hybrid still displayed
+the server-projected view under that client-side API block. All three
+displayed the shared unavailable restore state when the fixture returned
+it. Tests verified the pre-update release and absent staged release in
+the rollback fixture, and verified no-store asset headers. That exercises
+the rollback view and cache policy. Package replacement and actual
+rollback under a supported deployment remain to be exercised.
+
+Hybrid navigation was faster for this fixture's audit continuation. The
+startup and memory samples were noisy, and the prototypes use minimal
+dependencies and one browser and host profile. The five-sample comparison
+does not establish differences that generalize across reference hardware
+or a production build. Remaining accessibility work includes axe (the
+sandbox denied the registry metadata request), zoom and screen-reader
+verification on supported environments. Moderated usability, authenticated
+management and operational rollout are pending. [Raw Chromium samples](UI-COMPARISON-CHROMIUM.json)
