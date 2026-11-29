@@ -4,7 +4,8 @@ import unittest
 from dataclasses import replace
 
 from reconciliation import (
-    Conflict, ImportReceipt, ProjectedRow, ScopedRelationship, plan_digest, prepare_rollback,
+    Conflict, ImportReceipt, ProjectedRow, RollbackState, ScopedRelationship, apply_rollback,
+    plan_digest, prepare_rollback,
     reconcile_export,
 )
 
@@ -91,3 +92,33 @@ class ReconciliationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing endpoint"):
             incoming = replace(created[1].lineage, key=replace(created[1].lineage.key, kind="RELATED_TO"))
             prepare((prior, *created, ProjectedRow(incoming, "later")))
+
+    def test_atomic_rollback_receipt_replay_leaves_subsequent_rows_untouched(self):
+        plan = self.reconcile()
+        imported = ImportReceipt("import-one", plan_digest(plan), plan.additions)
+        rows = tuple(ProjectedRow(row, imported.receipt_id) for row in plan.additions)
+        state = RollbackState("t", "p", rows)
+        rolled_back, receipt = apply_rollback(state, plan, imported, expected_receipt=imported.receipt_id)
+        self.assertEqual(rolled_back.rows, ())
+        self.assertEqual(receipt.removed, plan.rollback_removals)
+        self.assertEqual(rolled_back.receipts, (receipt,))
+
+        later = replace(rolled_back, rows=(replace(rows[0], created_by_receipt="import-two"),))
+        self.assertEqual(apply_rollback(later, plan, imported, expected_receipt=imported.receipt_id),
+                         (later, receipt))
+        changed = replace(later, receipts=(replace(receipt, removed=()),))
+        with self.assertRaisesRegex(ValueError, "stored rollback receipt"):
+            apply_rollback(changed, plan, imported, expected_receipt=imported.receipt_id)
+        with self.assertRaisesRegex(ValueError, "reviewed scope"):
+            apply_rollback(replace(state, project="other"), plan, imported, expected_receipt=imported.receipt_id)
+
+    def test_rollback_precondition_failure_cannot_write_a_receipt(self):
+        plan = self.reconcile(relationships=[{"type": "SUPPORTS", "source": "a", "target": "b"}])
+        imported = ImportReceipt("import-one", plan_digest(plan), plan.additions)
+        rows = tuple(ProjectedRow(row, imported.receipt_id) for row in plan.additions)
+        surviving_link = replace(plan.additions[-1], key=replace(plan.additions[-1].key, kind="RELATED_TO"))
+        state = RollbackState("t", "p", (*rows, ProjectedRow(surviving_link, "unrelated")))
+        with self.assertRaisesRegex(ValueError, "missing endpoint"):
+            apply_rollback(state, plan, imported, expected_receipt=imported.receipt_id)
+        self.assertEqual(state.rows[:3], rows)
+        self.assertEqual(state.receipts, ())

@@ -155,8 +155,7 @@ def plan_digest(plan):
     return sha256(encoded).hexdigest()
 
 
-def prepare_rollback(plan, receipt, *, expected_receipt, current):
-    """Return compare-and-remove preconditions for a disposable rollback rehearsal."""
+def validate_rollback_binding(plan, receipt, expected_receipt):
     identifier(expected_receipt)
     if (type(plan) is not Reconciliation or plan.contract != CONTRACT or plan.conflicts
             or plan.rollback_removals != plan.additions[::-1]
@@ -164,6 +163,10 @@ def prepare_rollback(plan, receipt, *, expected_receipt, current):
             or receipt.plan_sha256 != plan_digest(plan) or receipt.created != plan.additions):
         raise ValueError("import receipt differs from the reviewed reconciliation")
 
+
+def prepare_rollback(plan, receipt, *, expected_receipt, current):
+    """Return compare-and-remove preconditions for a disposable rollback rehearsal."""
+    validate_rollback_binding(plan, receipt, expected_receipt)
     current = tuple(current)
     if any(type(row) is not ProjectedRow for row in current):
         raise ValueError("expected an observed fixture row")
@@ -177,3 +180,37 @@ def prepare_rollback(plan, receipt, *, expected_receipt, current):
         del indexed[entry.key]
     index_lineage(indexed.values(), plan.tenant, plan.project)
     return tuple(owned[entry.key] for entry in plan.rollback_removals)
+
+
+@dataclass(frozen=True)
+class RollbackReceipt:
+    import_receipt: str
+    plan_sha256: str
+    removed: tuple[Lineage, ...]
+
+
+@dataclass(frozen=True)
+class RollbackState:
+    tenant: str
+    project: str
+    rows: tuple[ProjectedRow, ...]
+    receipts: tuple[RollbackReceipt, ...] = ()
+
+
+def apply_rollback(state, plan, receipt, *, expected_receipt):
+    """Model one atomic compare, removal and receipt write on scoped fixture state."""
+    if type(state) is not RollbackState or type(plan) is not Reconciliation:
+        raise ValueError("expected scoped rollback state and reviewed plan")
+    if (state.tenant, state.project) != (plan.tenant, plan.project):
+        raise ValueError("rollback state differs from reviewed scope")
+    validate_rollback_binding(plan, receipt, expected_receipt)
+    expected_result = RollbackReceipt(expected_receipt, receipt.plan_sha256, plan.rollback_removals)
+    matches = [entry for entry in state.receipts if entry.import_receipt == expected_receipt]
+    if matches:
+        if matches != [expected_result]:
+            raise ValueError("stored rollback receipt differs from the reviewed rollback")
+        return state, expected_result
+    removals = prepare_rollback(plan, receipt, expected_receipt=expected_receipt, current=state.rows)
+    removed_keys = {row.lineage.key for row in removals}
+    kept = tuple(row for row in state.rows if row.lineage.key not in removed_keys)
+    return RollbackState(state.tenant, state.project, kept, (*state.receipts, expected_result)), expected_result

@@ -40,8 +40,13 @@ before them in the inverse. `prepare_rollback` binds an independently pinned
 synthetic import receipt to the full reconciliation and checks exact creation
 receipt and lineage on every current row it would remove. Dependent rows
 created after import can block removal. The result is an ordered,
-read-only set of preconditions. The executor must recheck them atomically
-against a consistent snapshot and record the outcome in durable receipts.
+read-only set of preconditions. The immutable `apply_rollback` model rechecks those preconditions against
+one state and returns the removals and committed rollback receipt together.
+Replay identifies the exact import and reviewed comparison and preserves
+rows created by later imports. A conflicting receipt or an incoming edge
+from a later import prevents a new rollback. The durable executor still
+needs equivalent transaction and receipt-discovery behavior across
+process restart.
 
 The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
 CO-M4X-04 and the exact records that must survive a collision recovery.
