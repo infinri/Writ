@@ -1,6 +1,7 @@
 """Exercise offline input reproduction using an isolated synthetic Git repository."""
 
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -11,6 +12,8 @@ import unittest
 HERE = Path(__file__).resolve().parent
 VERIFY = runpy.run_path(str(HERE / "verify-review-inputs.py"))
 MANIFEST = VERIFY["MANIFEST_PATH"]
+
+from gate_evidence import DEPLOYMENT_INPUT_PATHS, readiness_probes  # noqa: E402
 
 
 class ReviewInputTests(unittest.TestCase):
@@ -47,9 +50,54 @@ class ReviewInputTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", self.checkout, *args])
 
-    def verify(self, changes=None, *, image=None):
+    def verify(self, changes=None, *, image=None, stopped_disk=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
-        return VERIFY["verify_inputs"](self.checkout, self.archive, binding, image)
+        return VERIFY["verify_inputs"](self.checkout, self.archive, binding, image, stopped_disk=stopped_disk)
+
+    def stopped_disk_records(self):
+        evidence = self.checkout.parent / "records"
+        evidence.mkdir()
+        manifest = json.loads((HERE.parents[2] / MANIFEST).read_bytes())
+        result = {"binding": self.binding, "results": dict.fromkeys(manifest, {"outcome": "pass", "exit_code": 0})}
+        proof = {
+            "contract": "writ-readiness/1", "governed_ready": True, "blocking": [],
+            "probes": readiness_probes(), "qualification_binding": self.binding,
+            "static_facts": {"contract": "writ-static-facts/1", "facts": {"process": "uid=100"}},
+            "protected_input_sha256": dict.fromkeys(DEPLOYMENT_INPUT_PATHS, "b" * 64),
+        }
+        observations = {"binding": self.binding, "reference": {}, "desktop": {}, "deployment": proof}
+        broker = {"binding": self.binding, "observation": {
+            "run_id": self.binding["run_id"], "source_sha": self.binding["source_sha"],
+            "original_broker_pid": 101, "restarted_broker_pid": 102, "workload_pids": [103, 104],
+            "original_permit": "permit-1", "original_receipt": "sha256:" + "c" * 64,
+            "original_outcome": "unknown_reconcile", "replay_refusal": "RECONCILIATION_REQUIRED",
+            "launcher_unit": "writ-job-launcher@fixture.service",
+            "successor_permit": "permit-2", "successor_receipt": "sha256:" + "d" * 64,
+            "successor_attestation": "att-permit-2",
+        }}
+        for filename, record in (("stopped-disk-result.json", result), ("observations.json", observations),
+                                 ("broker-crash.json", broker)):
+            (evidence / filename).write_bytes(VERIFY["encode"](record))
+        return evidence
+
+    def test_reviews_complete_stopped_disk_records_without_host_access(self):
+        evidence = self.stopped_disk_records()
+        self.verify(stopped_disk=evidence)
+        proof = evidence / "observations.json"
+        observations = json.loads(proof.read_bytes())
+        observations["deployment"]["probes"].pop()
+        proof.write_bytes(VERIFY["encode"](observations))
+        with self.assertRaisesRegex(ValueError, "invalid deployment proof"):
+            self.verify(stopped_disk=evidence)
+
+    def test_rejects_stopped_disk_summary_from_another_attempt(self):
+        evidence = self.stopped_disk_records()
+        summary = evidence / "broker-crash.json"
+        report = json.loads(summary.read_bytes())
+        report["binding"]["run_id"] = "b" * 64
+        summary.write_bytes(VERIFY["encode"](report))
+        with self.assertRaisesRegex(ValueError, "broker observation differs"):
+            self.verify(stopped_disk=evidence)
 
     def test_verifies_exact_archive_and_optional_image_without_using_worktree(self):
         (self.checkout / MANIFEST).write_text("local changes")

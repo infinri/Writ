@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify local source and image inputs against an existing M5a attempt binding."""
+"""Check local inputs and optional stopped-disk records against an M5a attempt binding."""
 
 import argparse
 import hashlib
@@ -11,7 +11,10 @@ import sys
 CONTROL_DIR = Path(__file__).resolve().parents[1] / "host-supervised"
 sys.path.insert(0, str(CONTROL_DIR))
 
-from gate_evidence import check_binding, encode, parse  # noqa: E402
+from gate_evidence import (  # noqa: E402
+    OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_broker_observation,
+    validate_deployment_proof, validate_observations,
+)
 from resolve_facts import digest, verify_archive  # noqa: E402
 
 
@@ -25,7 +28,22 @@ def git(checkout, *args):
     )
 
 
-def verify_inputs(checkout, source_archive, binding_bytes, image=None):
+def read_bounded(path, limit=65536):
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"oversized review record: {path.name}")
+    return raw
+
+
+def verify_stopped_disk_records(evidence, binding, manifest):
+    validate(read_bounded(evidence / "stopped-disk-result.json"), binding, manifest)
+    observed = validate_observations(read_bounded(evidence / "observations.json", OBSERVATION_LIMIT), binding)
+    validate_deployment_proof(observed["deployment"], binding)
+    validate_broker_observation(read_bounded(evidence / "broker-crash.json"), binding)
+
+
+def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None):
     binding = parse(binding_bytes)
     check_binding(binding)
     if binding_bytes != encode(binding):
@@ -51,6 +69,9 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None):
         raise ValueError("canonical source archive differs from the bound digest")
     if image is not None and digest(image) != binding["image_sha256"]:
         raise ValueError("image digest differs from the binding")
+    if stopped_disk is not None:
+        # Both Git revisions above carry the identical pinned manifest digest.
+        verify_stopped_disk_records(stopped_disk, binding, manifest)
 
 
 def main():
@@ -59,14 +80,19 @@ def main():
     parser.add_argument("source_archive", type=Path)
     parser.add_argument("binding", type=Path)
     parser.add_argument("--image", type=Path)
+    parser.add_argument("--stopped-disk", type=Path, metavar="REVIEW_DIRECTORY",
+                        help="check a local copy of the complete stopped-disk records")
     args = parser.parse_args()
     try:
-        with args.binding.open("rb") as stream:
-            verify_inputs(args.trusted_checkout, args.source_archive, stream.read(65537), args.image)
+        verify_inputs(args.trusted_checkout, args.source_archive, read_bounded(args.binding), args.image,
+                      stopped_disk=args.stopped_disk)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
     inputs = "Source, manifest and image" if args.image is not None else "Source and manifest"
     print(f"{inputs} match the supplied attempt binding.")
+    if args.stopped_disk is not None:
+        print("The 48-row result, 44-case cutover proof and broker summary match the attempt binding.")
+        print("Signer authenticity and independent live measurements require separate review.")
 
 
 if __name__ == "__main__":
