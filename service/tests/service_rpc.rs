@@ -226,16 +226,16 @@ fn an_admitted_agent_ingests_a_snapshot_and_admin_sock_refuses_it_unread() {
     let svc = run.service().clone();
     let read = svc.snapshots().read("acme", "web", &id).unwrap();
     assert!(read.is_some());
-    // status.receipt for an unknown client key: null (scoped to this uid and binding).
-    let r = call(
-        &mut h,
-        &json::obj([
-            ("op", json::s("status.receipt")),
-            ("idempotency_key", json::s("k1")),
-        ]),
-    );
-    assert_eq!(r.as_obj().unwrap()["status"], Value::Null);
     drop(h);
+    // Exercise the authenticated client against the service's scoped readback.
+    let receipt = writ_service::client::receipt_status(
+        connect(&env.host()),
+        me(),
+        "k1",
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(receipt, writ_service::client::ReceiptStatus::Missing);
     drop(svc);
     run.shutdown().unwrap();
 }

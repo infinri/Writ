@@ -55,6 +55,7 @@
 //! The broker checks the workflow revision from the ledger under its execution fence.
 
 pub mod bootstrap;
+pub mod client;
 pub mod config;
 pub mod daemon;
 mod launcher_runner;
