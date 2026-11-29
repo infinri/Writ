@@ -2,7 +2,7 @@
 
 This standalone Rust workspace contains the shared model contract, the agent-side runner, a local text stub and a hosted structured-tool stub. The four crates use only local dependencies. The production workspace does not depend on them. The external-host path takes no model binding. The managed path uses a locally configured tenant and project policy. Before any adapter receives a prompt, the runner checks the configured provider ID, residency, capability and exact egress endpoint. It repeats the same checks at each fallback and refuses incomplete scope, missing or ambiguous policy bindings and duplicate provider IDs. A hosted binding requires an approved endpoint. The model request carries only task, prompt and capability.
 
-Synthetic coding, research and review tasks produce text or tool proposals. Providers can return owned generated data. The deterministic stubs use borrowed literals. Proposals carry no authorization decisions, grants, permits or receipts. The tests cover incompatible output and providers that lack eligibility, including forbidden endpoint and region. The boundary test calls the actual kernel with existing golden fixtures while the model is unavailable and after it offers a tool proposal. Allow, deny, approval-required and unavailable decisions remain identical. The test uses no model SDK or network. [M5 start plan](../../docs/implementation/M5-START-PLAN.md)
+Synthetic coding, research and review tasks produce text or tool proposals. Providers can return owned generated data. The deterministic stubs use fixed values. Proposals carry no authorization decisions, grants, permits or receipts. The tests cover incompatible output and providers that lack eligibility, including forbidden endpoint and region. The boundary test calls the actual kernel with existing golden fixtures while the model is unavailable and after it offers a tool proposal. Allow, deny, approval-required and unavailable decisions remain identical. The test uses no model SDK or network. [M5 start plan](../../docs/implementation/M5-START-PLAN.md)
 
 Run the fixtures from the Writ root with the pinned Rust toolchain.
 
@@ -31,9 +31,4 @@ projections. It reports the configured provider ID and outcome for each
 eligible provider actually consulted, including fallback after provider failure
 or incompatible output. It omits prompt text, endpoint and proposal payload.
 
-The fixture checks proposal type and bounds before reporting success. It
-requires a tool name of up to 64 ASCII letters, digits, underscores or
-hyphens and a nonempty payload of up to 64 KiB. Both text and tool payloads
-reject control characters other than tabs and newlines. Invalid output can
-fall back only to another eligible provider. The production transport still
-requires registered per-tool argument schemas.
+The fixture validates the proposal before reporting success. Text proposals must contain bounded visible content. Structured tools use decoded, named string arguments and three closed schemas. `inspect_source` accepts one bounded relative `path`, `suggest_search` one bounded `query`, and `inspect_diff` one bounded `selection`. A provider response with an unknown tool, missing or repeated argument, wrong argument name, extra argument, or invalid value can fall back only to another eligible provider. Provider bindings determine fallback order. A production transport must enforce the byte limit and validate wire types before constructing the decoded proposal, preserve duplicate-key refusal at decode time, and use the production tool registry.

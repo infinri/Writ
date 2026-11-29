@@ -4,13 +4,14 @@
 
 mod claude;
 mod cli;
+pub mod delegation;
 mod outcome;
 
 use writ_kernel::json::{self, Map, Value};
 use writ_rpc::frame::MAX_CONTROL_BYTES;
 
 pub use claude::{claude_observation, claude_protected_write};
-pub use cli::{cli_observation, cli_protected_write};
+pub use cli::{cli_create_command, cli_observation, cli_protected_write, CreateCommand};
 pub use outcome::{AdapterRefusal, BrokerStatus, HostOutcome, Mode};
 
 const MAX_TARGET_BYTES: usize = 4096;

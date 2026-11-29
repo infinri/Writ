@@ -71,8 +71,15 @@ pub enum Proposal {
     Text(Cow<'static, str>),
     Tool {
         name: Cow<'static, str>,
-        arguments: Cow<'static, str>,
+        arguments: Cow<'static, [ToolArgument]>,
     },
+}
+
+/// One decoded string argument. Preserve repeated names until schema validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolArgument {
+    pub name: Cow<'static, str>,
+    pub value: Cow<'static, str>,
 }
 
 /// The fixture provider failed to produce a result.

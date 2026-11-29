@@ -1,7 +1,7 @@
 use writ_agent_runner_stub::{AgentRunner, Run};
 use writ_model_contract::{
     Capability, Egress, ModelAdapter, Proposal, ProviderBinding, ProviderError, Request, Residency,
-    RoutingPolicy, Scope, Task,
+    RoutingPolicy, Scope, Task, ToolArgument,
 };
 use writ_model_stub_a::LocalText;
 use writ_model_stub_b::HostedTools;
@@ -36,6 +36,13 @@ fn local<'a>(id: &'a str, adapter: &'a dyn ModelAdapter) -> ProviderBinding<'a> 
     }
 }
 
+fn args(name: &'static str, value: impl Into<std::borrow::Cow<'static, str>>) -> Vec<ToolArgument> {
+    vec![ToolArgument {
+        name: name.into(),
+        value: value.into(),
+    }]
+}
+
 #[test]
 fn coding_research_and_review_produce_inert_proposals() {
     let providers = [
@@ -52,23 +59,26 @@ fn coding_research_and_review_produce_inert_proposals() {
         policies: &[policy(&["local", "hosted"])],
         providers: &providers,
     };
-    for (task, text, tool, arguments) in [
+    for (task, text, tool, field, value) in [
         (
             Task::Code,
             "Draft a patch for review",
             "inspect_source",
+            "path",
             "src/lib.rs",
         ),
         (
             Task::Research,
             "Collect sources for review",
             "suggest_search",
+            "query",
             "documentation",
         ),
         (
             Task::Review,
             "Summarize the review findings",
             "inspect_diff",
+            "selection",
             "pending changes",
         ),
     ] {
@@ -85,7 +95,7 @@ fn coding_research_and_review_produce_inert_proposals() {
             runner.managed(SCOPE, &tools_request),
             Run::Proposed(Proposal::Tool {
                 name: tool.into(),
-                arguments: arguments.into(),
+                arguments: args(field, value).into(),
             })
         );
     }
@@ -101,8 +111,8 @@ fn generated_proposals_outlive_the_request() {
             Ok(match request.capability {
                 Capability::Text => Proposal::Text(text.into()),
                 Capability::StructuredTools => Proposal::Tool {
-                    name: format!("inspect_{}", request.prompt).into(),
-                    arguments: text.into(),
+                    name: "inspect_diff".into(),
+                    arguments: args("selection", text).into(),
                 },
             })
         }
@@ -140,8 +150,8 @@ fn generated_proposals_outlive_the_request() {
     assert_eq!(
         tool,
         Run::Proposed(Proposal::Tool {
-            name: "inspect_synthetic".into(),
-            arguments: "Draft for synthetic".into(),
+            name: "inspect_diff".into(),
+            arguments: args("selection", "Draft for synthetic").into(),
         })
     );
 }
@@ -253,7 +263,7 @@ fn mismatched_proposal_is_ignored_and_fallback_stays_eligible() {
         fn propose(&self, _request: &Request<'_>) -> Result<Proposal, ProviderError> {
             Ok(Proposal::Tool {
                 name: "fixture".into(),
-                arguments: "".into(),
+                arguments: Vec::new().into(),
             })
         }
     }
@@ -394,7 +404,7 @@ fn hosted_fallback_requires_exact_endpoint_and_matching_residency() {
         runner.managed(SCOPE, &request),
         Run::Proposed(Proposal::Tool {
             name: "inspect_diff".into(),
-            arguments: "pending changes".into(),
+            arguments: args("selection", "pending changes").into(),
         }),
     );
 }
@@ -408,7 +418,7 @@ fn fixture_diagnostics_report_eligible_fallback_attempts_in_order() {
         fn propose(&self, _: &Request<'_>) -> Result<Proposal, ProviderError> {
             Ok(Proposal::Tool {
                 name: "proposal".into(),
-                arguments: "fixture".into(),
+                arguments: args("selection", "fixture").into(),
             })
         }
     }
@@ -467,12 +477,23 @@ fn rejects_malformed_structured_payloads_before_fallback() {
         }
     }
 
+    let mut duplicates = args("selection", "first");
+    duplicates.extend(args("selection", "second"));
+    let mut extra = args("selection", "pending");
+    extra.extend(args("query", "unexpected"));
     for (name, arguments) in [
-        ("", "fixture".to_owned()),
-        ("path/with/slash", "fixture".to_owned()),
-        ("inspect", "   ".to_owned()),
-        ("inspect", "\x1b[31m".to_owned()),
-        ("inspect", "x".repeat(64 * 1024 + 1)),
+        ("", args("selection", "fixture")),
+        ("unregistered", args("selection", "fixture")),
+        ("inspect_diff", Vec::new()),
+        ("inspect_diff", args("path", "fixture")),
+        ("inspect_diff", duplicates),
+        ("inspect_diff", extra),
+        ("inspect_diff", args("selection", "   ")),
+        ("inspect_diff", args("selection", "\x1b[31m")),
+        ("inspect_diff", args("selection", "x".repeat(257))),
+        ("inspect_source", args("path", "/absolute.rs")),
+        ("inspect_source", args("path", "src/../other.rs")),
+        ("suggest_search", args("query", "x".repeat(4097))),
     ] {
         let provider = Provider(Proposal::Tool {
             name: name.into(),

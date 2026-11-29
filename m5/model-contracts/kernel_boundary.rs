@@ -74,7 +74,11 @@ fn real_kernel_decisions_survive_provider_outage_and_model_proposals() {
             available.managed(scope, &request),
             Run::Proposed(Proposal::Tool {
                 name: "inspect_diff".into(),
-                arguments: "pending changes".into(),
+                arguments: vec![writ_model_contract::ToolArgument {
+                    name: "selection".into(),
+                    value: "pending changes".into(),
+                }]
+                .into(),
             })
         );
         assert_eq!(
