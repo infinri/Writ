@@ -1,6 +1,11 @@
 # Control Center UI technology
 
-Status is proposed for review. The framework decision remains open.
+Status is proposed for owner review. The framework decision remains open.
+
+The owner review covers the beta workflows, comparison criteria and prototype
+scope below. Record that disposition before choosing a framework. Capture any
+changes to beta scope or offline assumptions in this ADR before running the
+comparison.
 
 ## Context
 
@@ -25,6 +30,18 @@ without network asset fetches in the offline profile.
   interactive workflows with the number of runtime dependencies, the
   offline packaging work and the accessibility verification burden.
 
+## Common prototype inputs
+
+| Workflow | Shared input | Observable result |
+| --- | --- | --- |
+| Install and update review | Exact release and staged-update fixtures | Active, staged and reconciliation-required states agree with CLI output. |
+| Browse operations audit | Bounded projected audit pages with a stable snapshot, then a changed snapshot | Continue in sequence, and restart with an explicit stale-state message when the projection changes. |
+| Review a restore | Current, stale and unavailable restore preview fixtures | The same manifest, store and audit statuses appear in the UI and CLI without private data. |
+
+The static HTML restore preview and the offline install, audit and restore
+fixtures are available for this comparison. Browser, asset and alternative
+prototype measurements are pending. [Offline operations fixtures](README.md)
+
 ## Evidence for a decision
 
 Use identical synthetic operations fixtures for each prototype. Record
@@ -39,10 +56,13 @@ the axe scan, keyboard and screen-reader runs. Check that data marked private
 or projection-only never enters fixture HTML, client logs or diagnostic
 exports.
 
-The selected stack must fit the independent management-service boundary and
-meet the documented Control Center beta requirements. Final selection depends
-on the recorded comparison and ADR review. The full accessibility study,
-live operational drills and protected management integration remain M9 gates.
+Require the offline profile, management authority boundary, no private data
+in projections, and CLI/API status parity in every prototype. Compare measured
+startup, navigation, update and rollback effort, accessibility findings and
+reviewed dependencies among candidates that meet those conditions. Record the
+comparison and rationale in this ADR for the owner selection. The moderated
+usability study, live operational drills and protected management integration
+remain M9 gates.
 
 - [Control Center product requirements and management boundary](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/control-center/README.md)
 - [Control Center acceptance tests](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/control-center/acceptance-tests.md)

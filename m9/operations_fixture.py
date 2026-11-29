@@ -5,8 +5,8 @@ from enum import Enum
 import json
 import re
 
-from backup_fixture import RestorePlan
-from install_fixture import InstallPlan, plan_recovery
+from backup_fixture import RestorePlan, sha256
+from install_fixture import InstallPlan, canonical, plan_recovery
 from restore_workflow import RestoreProgress
 
 
@@ -14,6 +14,8 @@ CONFIG_CONTRACT = "writ-m9-local-config-fixture/1"
 VIEW_CONTRACT = "writ-m9-operations-view-fixture/1"
 MAX_CONFIG_BYTES = 8192
 MAX_AUDIT_EVENTS = 256
+MAX_AUDIT_PAGE_SIZE = 64
+AUDIT_PAGE_CONTRACT = "writ-m9-audit-page-fixture/1"
 
 
 class ConfigError(ValueError):
@@ -101,6 +103,36 @@ class AuditEvent:
             raise ValueError("invalid-operations-audit-event")
 
 
+    def api_payload(self):
+        return {"sequence": self.sequence, "operation": self.operation.value, "status": self.status.value}
+
+
+@dataclass(frozen=True)
+class AuditCursor:
+    snapshot_sha256: str
+    after_sequence: int
+
+
+@dataclass(frozen=True)
+class AuditPage:
+    events: tuple[AuditEvent, ...]
+    next_cursor: AuditCursor | None
+
+    def api_payload(self):
+        cursor = self.next_cursor
+        return {
+            "contract": AUDIT_PAGE_CONTRACT,
+            "events": [event.api_payload() for event in self.events],
+            "next_cursor": None if cursor is None else {
+                "snapshot_sha256": cursor.snapshot_sha256,
+                "after_sequence": cursor.after_sequence,
+            },
+        }
+
+    def cli_json(self):
+        return canonical(self.api_payload()).decode("ascii")
+
+
 @dataclass(frozen=True)
 class OperationsView:
     config: Status
@@ -116,14 +148,11 @@ class OperationsView:
             "backup": self.backup.value,
             "recovery": self.recovery.value,
             "restore": self.restore,
-            "audit": [
-                {"sequence": event.sequence, "operation": event.operation.value, "status": event.status.value}
-                for event in self.audit
-            ],
+            "audit": [event.api_payload() for event in self.audit],
         }
 
     def cli_json(self):
-        return json.dumps(self.api_payload(), sort_keys=True, separators=(",", ":")) + "\n"
+        return canonical(self.api_payload()).decode("ascii")
 
 
 def operations_view(config, *, backup=None, recovery=None, restore=None, audit=()):
@@ -154,9 +183,39 @@ def operations_view(config, *, backup=None, recovery=None, restore=None, audit=(
             recovery_status = Status.RECONCILIATION_REQUIRED
         else:
             recovery_status = Status.PLANNED if steps else Status.COMPLETE
+    validate_audit(audit)
+    return OperationsView(Status.VERIFIED, backup_status, recovery_status, restore_status, audit)
+
+
+def validate_audit(audit):
     if (type(audit) is not tuple or len(audit) > MAX_AUDIT_EVENTS
             or any(type(event) is not AuditEvent for event in audit)):
         raise ValueError("expected fixture audit events")
     if any(first.sequence >= second.sequence for first, second in zip(audit, audit[1:])):
         raise ValueError("audit events must be in strictly increasing sequence")
-    return OperationsView(Status.VERIFIED, backup_status, recovery_status, restore_status, audit)
+
+
+def page_audit(view, *, limit, cursor=None):
+    """Page an offline audit projection, restarting when its exact contents change."""
+    if type(view) is not OperationsView:
+        raise ValueError("expected fixture operations view")
+    if type(limit) is not int or not 1 <= limit <= MAX_AUDIT_PAGE_SIZE:
+        raise ValueError("invalid-audit-page-size")
+    events = view.audit
+    validate_audit(events)
+    snapshot = sha256(canonical([event.api_payload() for event in events]))
+
+    start = 0
+    if cursor is not None:
+        if type(cursor) is not AuditCursor or type(cursor.after_sequence) is not int:
+            raise ValueError("invalid-audit-cursor")
+        if cursor.snapshot_sha256 != snapshot:
+            raise ValueError("stale-audit-cursor")
+        sequence = tuple(event.sequence for event in events)
+        if cursor.after_sequence not in sequence[:-1]:
+            raise ValueError("invalid-audit-cursor")
+        start = sequence.index(cursor.after_sequence) + 1
+
+    page = events[start:start + limit]
+    next_cursor = AuditCursor(snapshot, page[-1].sequence) if start + limit < len(events) else None
+    return AuditPage(page, next_cursor)

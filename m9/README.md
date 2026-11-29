@@ -45,8 +45,12 @@ resolution.
 `writ-m9-operations-view-fixture/1` provides the same status values and ordered
 audit projection to CLI JSON and structured API consumers. Each view emits
 only enumerated statuses and audit operation codes with sequence numbers.
-The caller supplies the scoped audit projection. It remains distinct from
-durable audit records. Conflicting recovery observations produce a
+The caller supplies the scoped audit projection. The paged CLI and API view
+uses the same event projection and emits at most 64 events per page. A
+continuation is bound to the exact projected snapshot and last sequence. If
+the snapshot changes, restart from the first page. Production scope and
+authorization belong to the authenticated management service. The projection
+remains distinct from durable audit records. Conflicting recovery observations produce a
 reconciliation-required state. [UI technology ADR draft](UI-TECHNOLOGY-ADR.md)
 
 The restore workflow binds preview and stage verification to an exact managed
