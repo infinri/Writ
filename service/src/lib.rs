@@ -700,10 +700,11 @@ impl Lifecycle {
             if self.in_flight() == 0 {
                 return true;
             }
-            if Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return false;
             }
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(5).min(left));
         }
     }
 }
@@ -721,6 +722,18 @@ impl Drop for InFlight {
 struct Open {
     thread: JoinHandle<()>,
     stream: Option<UnixStream>,
+}
+
+fn join_until(handle: JoinHandle<()>, deadline: Instant) -> bool {
+    while !handle.is_finished() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5).min(left));
+    }
+    let _ = handle.join();
+    true
 }
 
 /// A serving service. Dropping it without [`Running::shutdown`] or
@@ -803,11 +816,12 @@ impl Running {
         if let Some((control, _)) = &self.approval {
             control.exit();
         }
+        let mut joined = true;
         for t in self.threads {
-            let _ = t.join();
+            joined &= join_until(t, hard);
         }
         if let Some((_, t)) = self.approval {
-            let _ = t.join();
+            joined &= join_until(t, hard);
         }
         let open: Vec<Open> = std::mem::take(
             &mut *self
@@ -821,17 +835,10 @@ impl Running {
             }
         }
         for o in open {
-            let _ = o.thread.join();
+            joined &= join_until(o.thread, hard);
         }
         if let Some(worker) = self.runner {
-            while !worker.is_finished() && Instant::now() < hard {
-                thread::sleep(
-                    Duration::from_millis(5).min(hard.saturating_duration_since(Instant::now())),
-                );
-            }
-            if worker.is_finished() {
-                let _ = worker.join();
-            }
+            joined &= join_until(worker, hard);
         }
         if self.bound_self {
             let _ = std::fs::remove_file(&self.service.config.host_socket);
@@ -839,14 +846,18 @@ impl Running {
         }
         let mut service = self.service;
         let service = loop {
+            if !joined {
+                break None;
+            }
             match Arc::try_unwrap(service) {
                 Ok(s) => break Some(s),
-                Err(still) if Instant::now() < hard => {
-                    service = still;
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break None,
+                Err(still) => service = still,
             }
+            let left = hard.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(10).min(left));
         };
         Stopped {
             drained: unix_idle && page_idle,
@@ -1293,6 +1304,23 @@ mod tests {
     use writ_hostsys::deployment::{
         observe, static_facts_value, DeploymentConfig, FactPlan, IdentityPlan, REQUIRED_SYSCTLS,
     };
+
+    #[test]
+    fn an_unfinished_connection_wait_is_bounded_by_shutdown_deadline() {
+        let (release, pending) = std::sync::mpsc::channel();
+        let (finished, completion) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = pending.recv_timeout(Duration::from_secs(2));
+            finished.send(()).unwrap();
+        });
+
+        assert!(!join_until(worker, Instant::now()));
+        release.send(()).unwrap();
+        completion.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let worker = thread::spawn(|| {});
+        assert!(join_until(worker, Instant::now() + Duration::from_secs(2)));
+    }
 
     /// M5a-13 L10: a received Unix socket is verified for its group too.
     #[test]
