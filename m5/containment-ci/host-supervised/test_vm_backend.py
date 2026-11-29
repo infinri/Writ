@@ -413,12 +413,59 @@ class BackendTest(unittest.TestCase):
     def measurements(self):
         return encode({"binding": self.binding, "reference": {}, "desktop": {}, "deployment": {}})
 
+    def broker_detail(self):
+        return {"binding": self.binding, "observation": {
+            "run_id": self.run_id, "source_sha": self.binding["source_sha"],
+            "original_broker_pid": 101, "restarted_broker_pid": 201,
+            "workload_pids": [102, 103], "original_permit": "permit-1",
+            "original_receipt": "sha256:" + "f" * 64,
+            "original_outcome": "unknown_reconcile", "replay_refusal": "IDEMPOTENCY_CONFLICT",
+            "launcher_unit": "writ-job-launcher@instance.service",
+            "successor_permit": "permit-2", "successor_receipt": "sha256:" + "e" * 64,
+            "successor_attestation": "att-permit-2",
+        }}
+
+    def test_broker_observation_rejects_incomplete_or_inconsistent_recovery(self):
+        detail = self.broker_detail()
+        verify = backend.validate_broker_observation
+        verify(encode(detail), self.binding)
+        observation = detail["observation"]
+        for field, value in (
+            ("source_sha", "f" * 40), ("workload_pids", [True, 103]),
+            ("restarted_broker_pid", 101), ("workload_pids", [102, 102]),
+            ("successor_permit", "permit-3"), ("successor_attestation", "att-permit-1"),
+            ("successor_receipt", observation["original_receipt"]), ("original_outcome", "pass"),
+            ("replay_refusal", "OK"),
+        ):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    verify(encode(detail | {"observation": observation | {field: value}}), self.binding)
+        with self.assertRaises(ValueError):
+            verify(encode(detail | {"observation": {"run_id": self.run_id}}), self.binding)
+
+    def test_complete_matrix_without_cutover_proof_cannot_be_signed(self):
+        (self.root / "evidence").mkdir()
+        manifest = Path(__file__).with_name("required-results.json").read_bytes()
+        results = {name: {"exit_code": 0, "outcome": "pass"} for name in json.loads(manifest)}
+        payload = encode({"binding": self.binding, "results": results})
+        with (
+            patch.object(backend, "verify_fault_claims"),
+            patch.object(backend, "bounded", return_value=manifest),
+            patch.object(backend, "signed_output") as signer,
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid deployment proof"):
+                backend.record_result(self.run_id, payload, self.binding,
+                                      broker_detail=lambda: encode(self.broker_detail()),
+                                      observations=self.measurements)
+        signer.assert_not_called()
+
     def test_broker_detail_is_retained_for_its_exact_attempt(self):
         evidence = self.root / "evidence" / self.run_id
         evidence.parent.mkdir()
         payload = encode({"binding": self.binding,
                           "results": {"BROKER-CRASH": {"exit_code": 0, "outcome": "pass"}}})
-        detail = {"binding": self.binding, "observation": {"run_id": "f" * 64}}
+        detail = self.broker_detail()
+        detail["observation"]["run_id"] = "f" * 64
         with self.assertRaisesRegex(ValueError, "broker observation differs"):
             backend.record_result(self.run_id, payload, self.binding, broker_detail=lambda: encode(detail),
                                   observations=self.measurements)

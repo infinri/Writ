@@ -11,7 +11,10 @@ from broker_crash import SCENARIO, read_scenario
 from launcher_measure import service_pid
 from reference_observe import confirm_guest
 
-from gate_evidence import check_binding, encode, parse
+from gate_evidence import (
+    CASES, FAULTS, check_binding, encode, parse, readiness_probes, validate_deployment_proof,
+    validate_static_facts,
+)
 
 SERVICED = "/usr/local/libexec/writ/writ-serviced"
 ACTIVE_CONFIG = Path("/etc/writ/service.json")
@@ -21,18 +24,6 @@ BACKUP = ACTIVE_CONFIG.with_name("service.unverified.json")
 REPORT = ACTIVE_CONFIG.with_name("readiness.governed.json")
 PROVISION = ACTIVE_CONFIG.with_name("runner-provision.json")
 REGISTRY = ACTIVE_CONFIG.with_name("runner-commands.json")
-EXPECTED_PAIRS = frozenset({
-    "P-USERNS", "P-AGENT-USERNS", "P-FS", "P-NET", "P-PID", "P-CGROUP",
-    "P-KILL", "P-LIMITS", "P-FD", "P-OPENAT2", "P-RENAME", "P-FS-TYPE",
-    "P-ACL", "P-HARDLINK", "P-PEERCRED", "P-AGENT-DENY", "P-NO-SECRET",
-    "P-AGENT-DESKTOP", "P-JOB-IDENTITY", "P-JOB-DENY", "P-LAUNCHER-ADMIT",
-    "P-JOB-SERIAL",
-})
-FAULTS = frozenset({
-    "LAUNCHER-PREREQUISITE-REFUSAL", "SUPERVISOR-CRASH", "BROKER-CRASH",
-    "RUNTIME-PIN-REFUSAL",
-})
-CASES = frozenset(f"{probe}-{suffix}" for probe in EXPECTED_PAIRS for suffix in ("POSITIVE", "CONTROL"))
 
 
 def verify_cases(binding, manifest_bytes, results):
@@ -54,22 +45,13 @@ def verify_cases(binding, manifest_bytes, results):
 def build_report(binding, manifest_bytes, results, static_facts, *, protected_inputs=None):
     """Assemble a proof only after the authorization-bound probe matrix passed."""
     verify_cases(binding, manifest_bytes, results)
-    if (not isinstance(static_facts, dict) or set(static_facts) != {"contract", "facts"}
-            or static_facts["contract"] != "writ-static-facts/1"
-            or not isinstance(static_facts["facts"], dict) or not static_facts["facts"]
-            or not all(isinstance(value, str) for value in static_facts["facts"].values())):
-        raise ValueError("invalid live static facts")
+    validate_static_facts(static_facts)
 
     report = {
         "contract": "writ-readiness/1",
         "governed_ready": True,
         "blocking": [],
-        "probes": [
-            {"id": name, "status": "ok", "measured_cases": [
-                name + "-POSITIVE", name + "-CONTROL",
-            ]}
-            for name in sorted(EXPECTED_PAIRS)
-        ],
+        "probes": readiness_probes(),
         "static_facts": static_facts,
         "qualification_binding": binding,
     }
@@ -77,6 +59,7 @@ def build_report(binding, manifest_bytes, results, static_facts, *, protected_in
         report["protected_input_sha256"] = {
             str(path): hashlib.sha256(raw).hexdigest() for path, raw in protected_inputs.items()
         }
+        validate_deployment_proof(report, binding)
     return encode(report)
 
 

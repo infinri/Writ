@@ -4,7 +4,6 @@ from contextlib import closing, contextmanager
 import fcntl
 import grp
 import hashlib
-import json
 import os
 from pathlib import Path
 import pwd
@@ -28,7 +27,10 @@ from fault_publication import NAMESPACE, PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM
 from fault_result import (
     LEDGER_NAME, child_row, fault_observation, finalize_fault_report, read_bounded, record_stopped_fault_report,
 )
-from gate_evidence import OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_observations
+from gate_evidence import (
+    OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_broker_observation,
+    validate_deployment_proof, validate_observations,
+)
 from guest_command import ROOT, command
 from resolve_facts import digest
 
@@ -258,24 +260,19 @@ def record_result(run_id, raw, binding, *, broker_detail, observations, fault_re
     write_private(evidence / "stopped-disk-result.json", raw)
     fsync_directory(evidence.parent)
     measurements = observations()
-    validate_observations(measurements, binding)
+    observed = validate_observations(measurements, binding)
     write_private(evidence / "observations.json", measurements)
     result = parse(raw)
-    verify_fault_claims(result, json.loads(measurements), fault_report, fault_rows or {})
+    verify_fault_claims(result, observed, fault_report, fault_rows or {})
     if fault_report is not None:
         write_private(evidence / "fault-report.json", fault_report)
     if (isinstance(result, dict) and isinstance(result.get("results"), dict)
             and result["results"].get("BROKER-CRASH") == {"outcome": "pass", "exit_code": 0}):
         details = broker_detail()
-        observation = parse(details)
-        if (not isinstance(observation, dict) or set(observation) != {"binding", "observation"}
-                or encode(observation["binding"]) != encode(binding)
-                or not isinstance(observation["observation"], dict)
-                or observation["observation"].get("run_id") != run_id
-                or details != encode(observation)):
-            raise ValueError("broker observation differs from the admitted attempt")
+        validate_broker_observation(details, binding)
         write_private(evidence / "broker-crash.json", details)
     validate(raw, binding, bounded(MANIFEST))
+    validate_deployment_proof(observed["deployment"], binding)
     row(run_id, {"running"})
     if fault_report is None:
         raise ValueError("complete result lacks authenticated fault evidence")
