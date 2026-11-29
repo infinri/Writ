@@ -122,6 +122,64 @@ jobs:
       - name: M6 disposable publication example
         id: m6-publication-example
         run: m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
+      - name: Scan the M6 isolated dependency graph and OSV
+        id: m6-dependency
+        if: always() && steps.m6-publication-example.outcome == 'success'
+        run: |
+          report="$RUNNER_TEMP/writ-m6-dependency-review"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source-id"
+          log="$report/gate.log"
+          if python3 m6/publication/check_dependencies.py --osv-receipt "$report/osv" > "$log" 2>&1; then
+            echo "exit-code=0" >> "$GITHUB_OUTPUT"
+            cat "$log"
+          else
+            echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+            cat "$log"
+            python3 - "$log" <<'PY'
+          import ast
+          import json
+          import re
+          from pathlib import Path
+          import sys
+
+          text = Path(sys.argv[1]).read_text()
+          changed = re.search(r"(?m)^D-051 dependency review required \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
+          if changed:
+              print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
+          elif match := re.search(r"(?m)^D-051 dependency advisories: (.+)$", text):
+              for (crate, version), ids in sorted(ast.literal_eval(match.group(1)).items()):
+                  if re.fullmatch(r"[A-Za-z0-9_.+-]+", crate) and re.fullmatch(r"[A-Za-z0-9_.+-]+", version):
+                      advisory_ids = [item for item in ids if re.fullmatch(r"[A-Za-z0-9-]+", item)]
+                      print(f"::error title=M6 dependency advisories::{crate} {version} {', '.join(advisory_ids)}")
+                      for item in advisory_ids:
+                          record = Path(sys.argv[1]).parent / "osv" / f"{item}.json"
+                          if not record.is_file():
+                              continue
+                          advisory = json.loads(record.read_text())
+                          fixed = set()
+                          for affected in advisory.get("affected", []):
+                              if affected.get("package", {}).get("name") == crate:
+                                  for interval in affected.get("ranges", []):
+                                      for event in interval.get("events", []):
+                                          value = event.get("fixed", "")
+                                          if re.fullmatch(r"[A-Za-z0-9_.+-]+", value):
+                                              fixed.add(value)
+                          modified = advisory.get("modified", "")
+                          severity = advisory.get("database_specific", {}).get("severity", "")
+                          if re.fullmatch(r"[0-9T:.+Z-]+", modified) and re.fullmatch(r"[A-Z_]*", severity):
+                              fixes = ", ".join(sorted(fixed)) or "none listed"
+                              print(f"::notice title=OSV advisory revision::{item} modified {modified}, severity {severity or 'unscored'}, fixed {fixes}")
+          else:
+              print("::error title=M6 dependency check unavailable::Review the isolated dependency log.")
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.m6-dependency.outcome != 'skipped'
+        with:
+          name: writ-m6-dependency-report
+          path: ${{ runner.temp }}/writ-m6-dependency-review/
+          if-no-files-found: ignore
       - name: D-061 signed quorum, disagreement, omission, revocation and restart
         run: m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle quorum::signed_quorum_promotion_and_recovery -- --exact
       - name: M6 disposable evaluator registry, rubric and protected promotion
@@ -251,44 +309,11 @@ jobs:
           name: kernel-sbom
           path: kernel-sbom.json
           if-no-files-found: ignore
-      - name: M6 isolated dependency graph and OSV gate
-        id: m6-dependency
-        if: always() && steps.m6-publication-example.outcome == 'success'
-        run: |
-          report="$RUNNER_TEMP/writ-m6-dependency-review"
-          mkdir -p "$report"
-          git rev-parse HEAD > "$report/source-id"
-          log="$report/gate.log"
-          if python3 m6/publication/check_dependencies.py --osv-receipt "$report/osv" > "$log" 2>&1; then
-            cat "$log"
-          else
-            cat "$log"
-            python3 - "$log" <<'PY'
-          import ast
-          import re
-          from pathlib import Path
-          import sys
-
-          text = Path(sys.argv[1]).read_text()
-          changed = re.search(r"(?m)^D-051 dependency review required \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
-          if changed:
-              print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
-          elif match := re.search(r"(?m)^D-051 dependency advisories: (.+)$", text):
-              for (crate, version), ids in sorted(ast.literal_eval(match.group(1)).items()):
-                  if re.fullmatch(r"[A-Za-z0-9_.+-]+", crate) and re.fullmatch(r"[A-Za-z0-9_.+-]+", version):
-                      advisory_ids = [item for item in ids if re.fullmatch(r"[A-Za-z0-9-]+", item)]
-                      print(f"::error title=M6 dependency advisories::{crate} {version} {', '.join(advisory_ids)}")
-          else:
-              print("::error title=M6 dependency check unavailable::Review the isolated dependency log.")
-          PY
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v4
-        if: always() && steps.m6-dependency.outcome != 'skipped'
-        with:
-          name: writ-m6-dependency-report
-          path: ${{ runner.temp }}/writ-m6-dependency-review/
-          if-no-files-found: ignore
+      - name: Enforce the M6 isolated dependency verdict
+        if: always() && steps.m6-dependency.outcome == 'success'
+        env:
+          M6_SCAN_EXIT: ${{ steps.m6-dependency.outputs.exit-code }}
+        run: test "$M6_SCAN_EXIT" = 0
       - name: Record exact MCP dependency review inputs
         if: always() && steps.locked-workspace.outcome == 'success'
         env:
