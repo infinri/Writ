@@ -1,3 +1,4 @@
+mod stream;
 mod tool_event;
 
 use writ_agent_runner_stub::{AgentRunner, Run};

@@ -3,7 +3,7 @@
 use writ_kernel::json::{self, Map, Value};
 use writ_model_contract::{Capability, Proposal, ToolArgument};
 
-const MAX_EVENT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_EVENT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ToolEventError {
@@ -27,35 +27,28 @@ pub fn decode_tool_event(
     expected_request_id: &str,
     expected_sequence: i64,
 ) -> Result<ToolEvent, ToolEventError> {
-    use ToolEventError::{InvalidProposal, Malformed, Oversized, UnexpectedEvent};
+    use ToolEventError::{Malformed, Oversized};
 
     if bytes.len() > MAX_EVENT_BYTES {
         return Err(Oversized);
     }
     let event = parse_object(bytes).ok_or(Malformed)?;
-    let [Some(version), Some(kind), Some(request_id)] =
-        ["contract_version", "kind", "request_id"].map(|key| field(&event, key))
-    else {
-        return Err(Malformed);
-    };
-    let Some(Value::Int(sequence)) = event.get("sequence") else {
-        return Err(Malformed);
-    };
-    if request_id.is_empty() || *sequence < 0 {
-        return Err(Malformed);
-    }
-    if version != "2.0"
-        || kind != "tool_call_proposal"
-        || request_id != expected_request_id
-        || *sequence != expected_sequence
-    {
+    decode_tool_object(&event, expected_request_id, expected_sequence)
+}
+
+pub(crate) fn decode_tool_object(
+    event: &Map,
+    expected_request_id: &str,
+    expected_sequence: i64,
+) -> Result<ToolEvent, ToolEventError> {
+    use ToolEventError::{InvalidProposal, Malformed, UnexpectedEvent};
+
+    let (kind, event_id) = correlate(event, expected_request_id, expected_sequence)?;
+    if kind != "tool_call_proposal" {
         return Err(UnexpectedEvent);
     }
-    let event_id = field(&event, "event_id")
-        .filter(|id| !id.is_empty())
-        .ok_or(Malformed)?;
     let call = event.get("call").and_then(Value::as_obj).ok_or(Malformed)?;
-    if !valid_optional_metadata(&event) || call.len() != 3 {
+    if !valid_optional_metadata(event, &["call"]) || call.len() != 3 {
         return Err(Malformed);
     }
     let call_id = field(call, "call_id")
@@ -88,24 +81,49 @@ pub fn decode_tool_event(
     })
 }
 
-fn valid_optional_metadata(event: &Map) -> bool {
+pub(crate) fn correlate<'a>(
+    event: &'a Map,
+    expected_request_id: &str,
+    expected_sequence: i64,
+) -> Result<(&'a str, &'a str), ToolEventError> {
+    use ToolEventError::{Malformed, UnexpectedEvent};
+    let [Some(version), Some(kind), Some(request_id)] =
+        ["contract_version", "kind", "request_id"].map(|key| field(event, key))
+    else {
+        return Err(Malformed);
+    };
+    let Some(Value::Int(sequence)) = event.get("sequence") else {
+        return Err(Malformed);
+    };
+    if request_id.is_empty() || *sequence < 0 {
+        return Err(Malformed);
+    }
+    if version != "2.0" || request_id != expected_request_id || *sequence != expected_sequence {
+        return Err(UnexpectedEvent);
+    }
+    let event_id = field(event, "event_id")
+        .filter(|id| !id.is_empty())
+        .ok_or(Malformed)?;
+    Ok((kind, event_id))
+}
+
+pub(crate) fn valid_optional_metadata(event: &Map, populated: &[&str]) -> bool {
     event.iter().all(|(key, value)| match key.as_str() {
-        "contract_version" | "kind" | "request_id" | "sequence" | "event_id" | "call" => true,
-        "text" | "structured_output" | "usage" | "finish_reason" | "error_code" | "retryable" => {
-            value == &Value::Null
-        }
+        "contract_version" | "kind" | "request_id" | "sequence" | "event_id" => true,
+        "call" | "text" | "structured_output" | "usage" | "finish_reason" | "error_code"
+        | "retryable" => populated.contains(&key.as_str()) || value == &Value::Null,
         _ => false,
     })
 }
 
-fn parse_object(bytes: &[u8]) -> Option<Map> {
+pub(crate) fn parse_object(bytes: &[u8]) -> Option<Map> {
     match json::parse(bytes).ok()? {
         Value::Obj(object) => Some(object),
         _ => None,
     }
 }
 
-fn field<'a>(object: &'a Map, key: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(object: &'a Map, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
 }
 

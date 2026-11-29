@@ -1,0 +1,236 @@
+//! Offline managed-provider response validation. The caller supplies decoded
+//! transport frames, an approved request ID and the limits for one attempt.
+
+use std::collections::HashSet;
+
+use writ_kernel::json::{Map, Value};
+use writ_model_contract::{Capability, Proposal};
+
+use crate::tool_event::{
+    correlate, decode_tool_object, field, parse_object, valid_optional_metadata, ToolEventError,
+    MAX_EVENT_BYTES,
+};
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub bytes: usize,
+    pub events: u32,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Malformed,
+    Correlation,
+    Duplicate,
+    Budget,
+    Incomplete,
+    AfterTerminal,
+    Cancelled,
+    ProviderError,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Completed {
+    pub proposals: Vec<Proposal>,
+    pub usage: Usage,
+}
+
+pub struct Stream<'a> {
+    request_id: &'a str,
+    capability: Capability,
+    limits: Limits,
+    event_ids: HashSet<String>,
+    call_ids: HashSet<String>,
+    bytes: usize,
+    sequence: u32,
+    usage: Option<Usage>,
+    usage_is_current: bool,
+    proposals: Vec<Proposal>,
+    text: String,
+    completed: bool,
+    failure: Option<Failure>,
+}
+
+impl<'a> Stream<'a> {
+    pub fn new(request_id: &'a str, capability: Capability, limits: Limits) -> Self {
+        Self {
+            request_id,
+            capability,
+            limits,
+            event_ids: HashSet::new(),
+            call_ids: HashSet::new(),
+            bytes: 0,
+            sequence: 0,
+            usage: None,
+            usage_is_current: false,
+            proposals: Vec::new(),
+            text: String::new(),
+            completed: false,
+            failure: None,
+        }
+    }
+
+    /// Consume bounded JSON frames through authenticated transport EOF. A
+    /// rejected frame latches the failure and prevents release of all output.
+    pub fn push(&mut self, frame: &[u8]) -> Result<(), Failure> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        let result = self.accept(frame);
+        self.failure = result.err();
+        result
+    }
+
+    pub fn cancel(&mut self) {
+        if self.failure.is_none() {
+            self.failure = Some(Failure::Cancelled);
+        }
+    }
+
+    /// Release proposals only after valid completion, usage and transport EOF.
+    pub fn finish(self) -> Result<Completed, Failure> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        let usage = self
+            .usage
+            .filter(|_| self.completed && self.usage_is_current)
+            .ok_or(Failure::Incomplete)?;
+        let mut proposals = self.proposals;
+        if self.capability == Capability::Text {
+            let proposal = Proposal::Text(self.text.into());
+            if !proposal.conforms_to(Capability::Text) {
+                return Err(Failure::Malformed);
+            }
+            proposals.push(proposal);
+        } else if proposals.is_empty() {
+            return Err(Failure::Incomplete);
+        }
+        Ok(Completed { proposals, usage })
+    }
+
+    fn accept(&mut self, frame: &[u8]) -> Result<(), Failure> {
+        if self.completed {
+            return Err(Failure::AfterTerminal);
+        }
+        let bytes_left = self.limits.bytes.saturating_sub(self.bytes);
+        if frame.len() > MAX_EVENT_BYTES
+            || frame.len() > bytes_left
+            || self.sequence >= self.limits.events
+        {
+            return Err(Failure::Budget);
+        }
+        let event = parse_object(frame).ok_or(Failure::Malformed)?;
+        let sequence = i64::from(self.sequence);
+        let (kind, event_id) =
+            correlate(&event, self.request_id, sequence).map_err(event_failure)?;
+        if !self.event_ids.insert(event_id.to_owned()) {
+            return Err(Failure::Duplicate);
+        }
+        match kind {
+            "message_delta" if self.capability == Capability::Text => {
+                if !valid_optional_metadata(&event, &["text"]) {
+                    return Err(Failure::Malformed);
+                }
+                let text = field(&event, "text").ok_or(Failure::Malformed)?;
+                self.text.push_str(text);
+                self.usage_is_current = false;
+            }
+            "tool_call_proposal" if self.capability == Capability::StructuredTools => {
+                let event =
+                    decode_tool_object(&event, self.request_id, sequence).map_err(event_failure)?;
+                if !self.call_ids.insert(event.call_id) {
+                    return Err(Failure::Duplicate);
+                }
+                self.proposals.push(event.proposal);
+                self.usage_is_current = false;
+            }
+            "usage" => self.record_usage(&event)?,
+            "completed" => {
+                if !valid_optional_metadata(&event, &["finish_reason"])
+                    || !optional_text(&event, "finish_reason")
+                {
+                    return Err(Failure::Malformed);
+                }
+                self.completed = true;
+            }
+            "provider_error" => {
+                if !valid_optional_metadata(&event, &["error_code", "retryable"])
+                    || !optional_text(&event, "error_code")
+                    || !matches!(
+                        event.get("retryable"),
+                        None | Some(Value::Null | Value::Bool(_))
+                    )
+                {
+                    return Err(Failure::Malformed);
+                }
+                return Err(Failure::ProviderError);
+            }
+            _ => return Err(Failure::Malformed),
+        }
+        self.bytes += frame.len();
+        self.sequence += 1;
+        Ok(())
+    }
+
+    fn record_usage(&mut self, event: &Map) -> Result<(), Failure> {
+        if !valid_optional_metadata(event, &["usage"]) {
+            return Err(Failure::Malformed);
+        }
+        let usage = event
+            .get("usage")
+            .and_then(Value::as_obj)
+            .ok_or(Failure::Malformed)?;
+        let tokens = |key| match usage.get(key) {
+            Some(Value::Int(count)) => u64::try_from(*count).map_err(|_| Failure::Malformed),
+            _ => Err(Failure::Malformed),
+        };
+        // No floating point cost input is trusted in this token-budget contract.
+        if usage.keys().any(|key| match key.as_str() {
+            "input_tokens" | "output_tokens" => false,
+            "estimated_cost_usd" => usage.get(key) != Some(&Value::Null),
+            _ => true,
+        }) {
+            return Err(Failure::Malformed);
+        }
+        let input_tokens = tokens("input_tokens")?;
+        let output_tokens = tokens("output_tokens")?;
+        if input_tokens > self.limits.input_tokens || output_tokens > self.limits.output_tokens {
+            return Err(Failure::Budget);
+        }
+        let previous = self.usage.unwrap_or_default();
+        if input_tokens < previous.input_tokens || output_tokens < previous.output_tokens {
+            return Err(Failure::Malformed);
+        }
+        self.usage = Some(Usage {
+            input_tokens,
+            output_tokens,
+        });
+        self.usage_is_current = true;
+        Ok(())
+    }
+}
+
+fn optional_text(event: &Map, key: &str) -> bool {
+    matches!(event.get(key), None | Some(Value::Null | Value::Str(_)))
+}
+
+fn event_failure(error: ToolEventError) -> Failure {
+    match error {
+        ToolEventError::Oversized => Failure::Budget,
+        ToolEventError::UnexpectedEvent => Failure::Correlation,
+        ToolEventError::Malformed | ToolEventError::InvalidProposal => Failure::Malformed,
+    }
+}
+
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod tests;

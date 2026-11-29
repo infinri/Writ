@@ -1,0 +1,242 @@
+use super::*;
+
+const LIMITS: Limits = Limits {
+    bytes: 4096,
+    events: 10,
+    input_tokens: 40,
+    output_tokens: 30,
+};
+
+fn frame(sequence: u32, id: &str, kind: &str, payload: &str) -> String {
+    format!(
+        r#"{{"contract_version":"2.0","request_id":"request","event_id":"{id}","sequence":{sequence},"kind":"{kind}"{payload}}}"#
+    )
+}
+
+fn usage(sequence: u32, input: u32, output: u32) -> String {
+    frame(
+        sequence,
+        "meter",
+        "usage",
+        &format!(r#","usage":{{"input_tokens":{input},"output_tokens":{output}}}"#),
+    )
+}
+
+fn text(sequence: u32, id: &str, text: &str) -> String {
+    frame(
+        sequence,
+        id,
+        "message_delta",
+        &format!(r#","text":"{text}""#),
+    )
+}
+
+fn tool(sequence: u32, id: &str, call: &str) -> String {
+    frame(
+        sequence,
+        id,
+        "tool_call_proposal",
+        &format!(
+            r#","call":{{"call_id":"{call}","name":"inspect_diff","arguments_json":"{{\"selection\":\"pending\"}}"}}"#
+        ),
+    )
+}
+
+fn completed(sequence: u32) -> String {
+    frame(sequence, "terminal", "completed", "")
+}
+
+fn collect(
+    capability: Capability,
+    frames: &[String],
+    limits: Limits,
+) -> Result<Completed, Failure> {
+    let mut stream = Stream::new("request", capability, limits);
+    for frame in frames {
+        stream.push(frame.as_bytes())?;
+    }
+    stream.finish()
+}
+
+#[test]
+fn accumulates_text_and_checks_final_usage() {
+    let result = collect(
+        Capability::Text,
+        &[
+            text(0, "first", "read "),
+            text(1, "second", "result"),
+            usage(2, 11, 12),
+            completed(3),
+        ],
+        LIMITS,
+    )
+    .unwrap();
+    assert_eq!(result.proposals, vec![Proposal::Text("read result".into())]);
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: 11,
+            output_tokens: 12
+        }
+    );
+}
+
+#[test]
+fn accepts_multiple_independently_validated_tool_proposals() {
+    let result = collect(
+        Capability::StructuredTools,
+        &[
+            tool(0, "one", "one"),
+            tool(1, "two", "two"),
+            usage(2, 0, 0),
+            completed(3),
+        ],
+        LIMITS,
+    )
+    .unwrap();
+    assert_eq!(result.proposals.len(), 2);
+    assert!(result.proposals[0].conforms_to(Capability::StructuredTools));
+}
+
+#[test]
+fn rejects_duplicate_event_and_call_ids() {
+    for frames in [
+        [tool(0, "event", "first"), tool(1, "event", "second")],
+        [tool(0, "first", "call"), tool(1, "second", "call")],
+    ] {
+        assert_eq!(
+            collect(Capability::StructuredTools, &frames, LIMITS),
+            Err(Failure::Duplicate)
+        );
+    }
+}
+
+#[test]
+fn refuses_wrong_request_and_sequence() {
+    for frame in [
+        text(0, "one", "message").replace("request\"", "wrong\""),
+        text(1, "one", "message"),
+    ] {
+        assert_eq!(
+            collect(Capability::Text, &[frame], LIMITS),
+            Err(Failure::Correlation)
+        );
+    }
+}
+
+#[test]
+fn fails_closed_on_incomplete_trailing_and_cancelled_streams() {
+    let frames = [text(0, "one", "message"), usage(1, 0, 1), completed(2)];
+    for count in 0..frames.len() {
+        assert_eq!(
+            collect(Capability::Text, &frames[..count], LIMITS),
+            Err(Failure::Incomplete)
+        );
+    }
+    let mut stream = Stream::new("request", Capability::Text, LIMITS);
+    for frame in &frames {
+        stream.push(frame.as_bytes()).unwrap();
+    }
+    assert_eq!(
+        stream.push(completed(3).as_bytes()),
+        Err(Failure::AfterTerminal)
+    );
+    assert_eq!(stream.finish(), Err(Failure::AfterTerminal));
+
+    let mut stream = Stream::new("request", Capability::Text, LIMITS);
+    stream.push(frames[0].as_bytes()).unwrap();
+    stream.cancel();
+    assert_eq!(stream.push(frames[1].as_bytes()), Err(Failure::Cancelled));
+    assert_eq!(stream.finish(), Err(Failure::Cancelled));
+}
+
+#[test]
+fn cumulative_limits_refuse_before_more_output() {
+    let frames = [text(0, "one", "message"), usage(1, 40, 30), completed(2)];
+    let bytes = frames.iter().map(String::len).sum();
+    let exact = Limits {
+        events: 3,
+        bytes,
+        ..LIMITS
+    };
+    assert!(collect(Capability::Text, &frames, exact).is_ok());
+    for limits in [
+        Limits { events: 2, ..exact },
+        Limits {
+            bytes: bytes - 1,
+            ..exact
+        },
+        Limits {
+            input_tokens: 39,
+            ..exact
+        },
+        Limits {
+            output_tokens: 29,
+            ..exact
+        },
+    ] {
+        assert_eq!(
+            collect(Capability::Text, &frames, limits),
+            Err(Failure::Budget)
+        );
+    }
+    assert_eq!(
+        collect(
+            Capability::Text,
+            &[" ".repeat(MAX_EVENT_BYTES + 1)],
+            Limits {
+                bytes: MAX_EVENT_BYTES + 1,
+                ..LIMITS
+            }
+        ),
+        Err(Failure::Budget)
+    );
+}
+
+#[test]
+fn rejects_invalid_metadata_and_regressing_usage() {
+    for frame in [
+        text(0, "one", "message").replace(r#""text""#, r#""extra":24,"text""#),
+        text(0, "one", "message").replace(r#""text""#, r#""text":null,"text""#),
+        frame(0, "one", "completed", r#","finish_reason":false"#),
+        frame(0, "one", "provider_error", r#","retryable":"true""#),
+        frame(
+            0,
+            "one",
+            "usage",
+            r#","usage":{"input_tokens":1,"output_tokens":0,"estimated_cost_usd":1}"#,
+        ),
+    ] {
+        assert_eq!(
+            collect(Capability::Text, &[frame], LIMITS),
+            Err(Failure::Malformed)
+        );
+    }
+    let later_usage = usage(1, 1, 0).replace("meter", "second-meter");
+    assert_eq!(
+        collect(Capability::Text, &[usage(0, 2, 0), later_usage], LIMITS),
+        Err(Failure::Malformed)
+    );
+    assert_eq!(
+        collect(
+            Capability::Text,
+            &[usage(0, 2, 0), text(1, "one", "message"), completed(2)],
+            LIMITS
+        ),
+        Err(Failure::Incomplete)
+    );
+}
+
+#[test]
+fn provider_error_discards_partial_proposals() {
+    let mut stream = Stream::new("request", Capability::Text, LIMITS);
+    stream.push(text(0, "one", "partial").as_bytes()).unwrap();
+    let error = frame(
+        1,
+        "err",
+        "provider_error",
+        r#","error_code":"provider_unavailable","retryable":true"#,
+    );
+    assert_eq!(stream.push(error.as_bytes()), Err(Failure::ProviderError));
+    assert_eq!(stream.finish(), Err(Failure::ProviderError));
+}
