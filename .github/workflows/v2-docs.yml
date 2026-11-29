@@ -87,12 +87,28 @@ jobs:
           cargo clippy --manifest-path m6/compiler/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path m6/compiler/Cargo.toml --locked
       - name: M6 disposable signed publication, verified selection and direct optional-removal controls
+        id: m6-publication
         run: |
           cargo fmt --manifest-path m6/publication/Cargo.toml --all --check
           cargo clippy --manifest-path m6/publication/Cargo.toml --all-targets --locked -- -D warnings
           m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked -- --skip quorum::signed_quorum_promotion_and_recovery
           m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
           python3 m6/publication/check_dependencies.py
+      - name: Prepare review evidence for stale M6 fixture bindings
+        if: failure() && steps.m6-publication.outcome == 'failure'
+        run: |
+          if python3 m6/publication/check_fixture_inputs.py; then
+            exit 0
+          fi
+          python3 -m venv "$RUNNER_TEMP/writ-fixture-python"
+          "$RUNNER_TEMP/writ-fixture-python/bin/python" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
+          python3 m6/publication/replay_fixture_evidence.py HEAD "$RUNNER_TEMP/writ-m6-fixture-review"             --python "$RUNNER_TEMP/writ-fixture-python/bin/python"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.m6-publication.outcome == 'failure'
+        with:
+          name: m6-fixture-evidence-review
+          path: ${{ runner.temp }}/writ-m6-fixture-review/
+          if-no-files-found: ignore
       - name: D-061 signed quorum, disagreement, omission, revocation and restart
         run: m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle quorum::signed_quorum_promotion_and_recovery -- --exact
       - name: M6 disposable evaluator registry, rubric and protected promotion
