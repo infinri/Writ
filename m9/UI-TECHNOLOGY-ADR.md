@@ -89,8 +89,12 @@ remain M9 gates.
 
 Five fresh fixture host and Chromium profiles per mode ran on the Debian 13
 x86-64 sandbox with Python 3.14.10 and Chromium 156.0.8078.79. Use the same
-signed Debian package version of ChromeDriver. From the repository root,
-run the following commands.
+signed Debian package version of ChromeDriver. The harness uses Chromium's
+default process sandbox as an ordinary user, with headless mode, fresh profiles,
+background updates disabled and name resolution limited to loopback for these
+fixture routes. The Chromium flags are in [the runner](benchmark_ui.py).
+
+From the repository root, run the following commands.
 
 ```sh
 python3 -B -m unittest discover -s m9

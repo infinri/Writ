@@ -74,3 +74,20 @@ enumerated statuses only. Offline tests cover parity between the projection
 and HTML, a main landmark, status text, and absence of private input and asset
 dependencies. The three runnable prototypes and the first browser comparison
 are documented in the [UI technology ADR](UI-TECHNOLOGY-ADR.md).
+
+## Offline configuration check
+
+On the Linux offline profile, validate one configuration file with the same
+bounded parser as the management fixture.
+
+```sh
+python3 -B m9/check_config.py path/to/local-config.json
+```
+
+The command accepts a regular file up to 8,192 bytes and emits one
+`writ-m9-config-check-fixture/1` record. Exit 0 means the configuration
+passed validation. Exit 1 includes a stable diagnostic code. Output contains
+neither the source filename nor configuration values. A final symlink or a
+special file is refused. Deployment still needs the installer to resolve and
+verify the configured managed directories with production ownership and
+permissions.
