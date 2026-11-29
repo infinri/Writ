@@ -5,7 +5,10 @@ transfer. Start with a detached, clean checkout of reviewed integration
 commit `15205bf20fbe59e1fcef9079945a214981af28dd`. Resolve wheels in a Linux
 environment matching the receiving Python ABI and architecture. Record the
 exact reviewed Tantivy version for the V1 baseline before resolving that wheel
-closure. The current sandbox policy denies crates.io and PyPI requests.
+closure. The retained V1 environment freeze records `tantivy==0.27.0`.
+Use the baseline review to confirm that pin for the receiving platform.
+The current sandbox policy denies crates.io and PyPI requests.
+[Recorded V1 environment](../../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/writ-v1-freeze.txt)
 
 ## Acquire and seal
 
@@ -58,7 +61,7 @@ acquire_wheels tantivy "tantivy==${WRIT_TANTIVY_VERSION:?set to the reviewed ver
 Use a separate evaluation worktree for the
 [coordinated Dalek candidate](../../../m6/publication/DEPENDENCIES.md#candidate-sourcing-and-replay).
 Confirm an unyanked stable registry release of `curve25519-dalek` at or above
-`5.1.0` compatible with the exact Ed25519 release. If available, record the
+`5.1.0` within major 5, compatible with Ed25519 3.0.0. If available, record the
 authenticated registry records, resolve both candidate locks with the same
 reviewed releases and commit the manifests and locks on the candidate branch.
 From the acquisition shell:
