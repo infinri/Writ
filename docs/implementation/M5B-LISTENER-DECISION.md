@@ -99,9 +99,13 @@ the named descriptor through a separately reviewed local handoff and would
 check socket type, listening state, address and published inode metadata
 before starting its acceptor. The existing worker-side client UID admission
 continues before processing frames. The owner needs a narrowly scoped
-publication path and worker handoff authority. It needs no ledger, approval
-or broker keys. Review the identities and trust boundaries of both processes
-and the channel that carries the descriptor before selecting the design.
+publication path and worker handoff authority. The design must keep ledger,
+approval and broker key access with the worker. Sharing the worker UID
+requires an independently reviewed restriction on the owner's filesystem and
+process access because Unix ownership alone would grant the owner access to
+worker data. A distinct listener UID would require explicit review of its
+binding to the trusted J-2 client setting and the verified worker handoff.
+Review both identities and the descriptor channel before selecting the design.
 
 The handoff must cover graceful drain, service stop, normal worker restart
 with unchanged listener identity, owner failure, descriptor validation
