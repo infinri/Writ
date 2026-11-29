@@ -360,6 +360,37 @@ fn entry(
 }
 
 #[test]
+fn scoped_registry_history_pages_keep_a_pinned_revision() {
+    let published = entry(1, "1", "project", "first", false);
+    let unrelated = entry(2, "1", "other", "other", false);
+    let revoked = entry(3, "1", "project", "first", true);
+    let successor = entry(4, "2", "project", "successor", false);
+    let registry =
+        DraftRegistry::replay([&published, &unrelated, &revoked, &successor], time(20)).unwrap();
+    let first = registry.history_page("tenant", "project", 3, 0, 1).unwrap();
+    assert_eq!(first.through_revision, 3);
+    assert_eq!(first.entries[0].as_value(), &published);
+    assert_eq!(first.next_after_revision, Some(1));
+    let second = registry.history_page("tenant", "project", 3, 1, 1).unwrap();
+    assert_eq!(second.entries[0].as_value(), &revoked);
+    assert_eq!(second.next_after_revision, None);
+    let empty = registry.history_page("tenant", "project", 3, 3, 1).unwrap();
+    assert!(empty.entries.is_empty());
+    assert!(matches!(
+        registry.history_page("tenant", "project", 3, 2, 1),
+        Err(RegistryError::InvalidHistoryRange)
+    ));
+    assert!(matches!(
+        registry.history_page("tenant", "project", 3, 0, 65),
+        Err(RegistryError::InvalidHistoryRange)
+    ));
+    assert!(matches!(
+        registry.history_page("tenant", "project", 5, 0, 1),
+        Err(RegistryError::UnknownRevision)
+    ));
+}
+
+#[test]
 fn registry_history_enforces_scope_compare_and_set_and_terminal_revocation() {
     let mut registry = DraftRegistry::default();
     let key = EvaluatorKey {

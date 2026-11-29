@@ -22,7 +22,11 @@ reconstructs the historical view for audit and comparison. Replay uses the same
 revision and event validation as incremental updates. Proposed pack rubrics use
 the broker's existing validator against the exact current evaluator version.
 A replayed revocation prevents the old rubric from remaining eligible, even
-after a successor version is registered.
+after a successor version is registered. The scoped history reader indexes
+events by tenant and project and returns at most 64 exact records per page.
+Use the same scope and upper registry revision throughout a readback.
+A continuation has to identify an event in that scope and revision prefix.
+Publications appended during readback stay outside the pinned prefix.
 
 `writ-waiver-approval-fixture/1` consumes the existing
 `AcceptanceRequirements`, `CurrentState` and `CriterionStatus` types.

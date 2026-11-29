@@ -5,7 +5,7 @@ use writ_broker::{
     contracts::{ContractError, RegistryEntry},
     evaluator_rubric::{RubricBinding, RubricEligibility, RubricError},
 };
-use writ_kernel::{json::Value, time::Timestamp};
+use writ_kernel::{ids::is_id, json::Value, time::Timestamp};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct EvaluatorKey<'a> {
@@ -33,6 +33,7 @@ pub enum RegistryError {
     InvalidEntry(ContractError),
     RevisionConflict,
     UnknownRevision,
+    InvalidHistoryRange,
     DuplicateVersion,
     MissingVersion,
     RevokedVersion,
@@ -47,6 +48,13 @@ pub struct DraftRegistry {
     revision: u64,
     versions: BTreeMap<StoredKey, VersionHistory>,
     history: Vec<RegistryEntry>,
+    scoped_events: BTreeMap<(String, String), Vec<usize>>,
+}
+
+pub struct HistoryPage<'a> {
+    pub through_revision: u64,
+    pub entries: Vec<&'a RegistryEntry>,
+    pub next_after_revision: Option<u64>,
 }
 
 struct VersionHistory {
@@ -104,6 +112,50 @@ impl DraftRegistry {
             .map(|history| &self.history[history.publication]))
     }
 
+    /// Read one project's immutable history through a pinned global revision.
+    /// Continue with the same scope and upper revision. A continuation must
+    /// identify an event of the requested scope and stay inside that prefix.
+    pub fn history_page(
+        &self,
+        tenant: &str,
+        project: &str,
+        through_revision: u64,
+        after_revision: u64,
+        limit: usize,
+    ) -> Result<HistoryPage<'_>, RegistryError> {
+        if !is_id(tenant) || !is_id(project) || !(1..=64).contains(&limit) {
+            return Err(RegistryError::InvalidHistoryRange);
+        }
+        let through = usize::try_from(through_revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        let after = usize::try_from(after_revision)
+            .ok()
+            .filter(|count| *count <= through)
+            .ok_or(RegistryError::InvalidHistoryRange)?;
+        let events = self
+            .scoped_events
+            .get(&(tenant.into(), project.into()))
+            .map_or(&[][..], Vec::as_slice);
+        let start = if after == 0 {
+            0
+        } else {
+            events
+                .binary_search(&(after - 1))
+                .map_err(|_| RegistryError::InvalidHistoryRange)?
+                + 1
+        };
+        let end = events.partition_point(|index| *index < through);
+        let stop = end.min(start + limit);
+        let indexes = &events[start..stop];
+        Ok(HistoryPage {
+            through_revision,
+            entries: indexes.iter().map(|index| &self.history[*index]).collect(),
+            next_after_revision: (stop < end).then(|| (events[stop - 1] + 1) as u64),
+        })
+    }
+
     /// Rebuild a candidate from its ordered event documents. A gap, changed
     /// revocation binding, or other rejected event invalidates the whole replay.
     pub fn replay<'a>(
@@ -158,9 +210,11 @@ impl DraftRegistry {
             .ok_or(RegistryError::RevisionConflict)?;
 
         let scope = document.get("scope").expect("validated M3 scope");
+        let tenant = field(scope, "tenant_id");
+        let project = field(scope, "project_id");
         let key = EvaluatorKey {
-            tenant: field(scope, "tenant_id"),
-            project: field(scope, "project_id"),
+            tenant,
+            project,
             evaluator: field(document, "evaluator_id"),
             version: field(document, "evaluator_version"),
         }
@@ -200,6 +254,10 @@ impl DraftRegistry {
                 history.revocation = Some(index);
             }
         }
+        self.scoped_events
+            .entry((tenant.into(), project.into()))
+            .or_default()
+            .push(index);
         self.history.push(entry);
         self.revision = next;
         Ok(())
