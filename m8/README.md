@@ -33,3 +33,10 @@ transaction and recovery boundaries for a reviewed implementation.
 The synthetic traversal's truncation flag describes the candidate scan budget.
 Production review must account for same-scope edges withheld by consent,
 retention or revision checks before exposing a truncation signal to callers.
+
+The projection read fixture models the independently sourced visibility check.
+It compares the projection to a freshly pinned authority view after receiving
+the graph result, then checks every returned memory and edge against that
+view. Tests cover revocation during a read, a deletion hidden behind a current
+watermark, edge provenance mismatch, and authoritative outage. The fixture
+uses copied in-memory state and synthetic scope and time.

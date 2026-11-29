@@ -339,6 +339,14 @@ class RecallFixture:
                 return memory
         return None
 
+    def has_visible_edge(self, edge, at):
+        """Check a single edge against current visible endpoints and exact provenance."""
+        origin = self.get(edge.scope, edge.origin, at)
+        target = self.get(edge.scope, edge.target, at)
+        return (origin is not None and target is not None and edge.evidence.observed_at <= at
+                and edge in self._outgoing.get(origin.key, ())
+                and edge.target_revision == target.consent.revision)
+
     def walk(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
         """Return currently visible heads and edges bounded by depth, nodes and inspected edges."""
         validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)

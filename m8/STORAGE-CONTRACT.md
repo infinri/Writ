@@ -24,3 +24,28 @@ Use disposable fixtures to check interruption around import, purge and
 delete commits, concurrent revisions, revocation while a projection is stale,
 and backup restore after deletion. Physical erasure, source digest
 verification and backend isolation require the applicable integration gates.
+
+## Projection read boundary
+
+The authenticated service resolves the caller's tenant and project, checks read
+authorization, and supplies trusted time. The projection returns a bounded
+advisory walk with its exact scope, authoritative store identity and applied
+revision. The service validates the response structure and then opens a fresh,
+read-consistent authoritative snapshot in the same scope and at the same
+trusted time. The snapshot read is the visibility decision point. This order
+covers a revocation or deletion that commits while the projection is answering.
+
+A different scope is a contract error. An absent backend or a different store
+identity or applied revision yields an unavailable observation with no content.
+An exact binding still requires the origin and every returned memory to match
+the authoritative current visible head, and every returned edge to match
+the authoritative revision-bound provenance. A legitimately missing origin
+is a successful empty observation. The service may omit other results according
+to its advisory ranking and budgets. Stale queued projection work and backup
+restore must never bypass the current authority check.
+
+The offline read view model copies state in a single-threaded fixture. The
+durable adapter must pin the store identity, revision, authenticated scope and
+visibility queries in one storage read transaction, including after reconnect
+or restore. Real authentication, projection delivery, trusted time and durable
+store identity assignment require protected integration qualification.

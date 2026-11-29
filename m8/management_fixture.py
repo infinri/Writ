@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 
+from projection_fixture import ViewBinding
 from recall_fixture import RecallFixture, RetentionReport, Scope, identifier, timestamp
 
 
@@ -29,6 +30,19 @@ class CleanupReceipt:
     committed_revision: int
 
 
+@dataclass(frozen=True)
+class RecallReadView:
+    binding: ViewBinding
+    at: int
+    _graph: RecallFixture
+
+    def get(self, memory_id):
+        return self._graph.get(self.binding.scope, memory_id, self.at)
+
+    def has_edge(self, edge):
+        return edge.scope == self.binding.scope and self._graph.has_visible_edge(edge, self.at)
+
+
 class RecallManagement:
     """In-memory workflow fixture for an already selected scope."""
 
@@ -48,6 +62,13 @@ class RecallManagement:
 
     def get(self, memory_id, at):
         return self._graph.get(self._scope, memory_id, at)
+
+    def read_view(self, scope, at):
+        if scope != self._scope:
+            raise ValueError("read view differs from the management scope")
+        timestamp(at)
+        return RecallReadView(ViewBinding(self._scope, self._store_id, self._revision),
+                              at, deepcopy(self._graph))
 
     def reconcile(self, memories=(), edges=()):
         memories, edges = tuple(memories), tuple(edges)
