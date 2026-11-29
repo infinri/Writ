@@ -93,8 +93,6 @@ jobs:
           cargo fmt --manifest-path m6/publication/Cargo.toml --all --check
           cargo clippy --manifest-path m6/publication/Cargo.toml --all-targets --locked -- -D warnings
           m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked -- --skip quorum::signed_quorum_promotion_and_recovery
-          m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
-          python3 m6/publication/check_dependencies.py
       - name: Prepare review evidence for stale M6 fixture bindings
         if: failure() && steps.m6-publication.outcome == 'failure'
         run: |
@@ -121,6 +119,9 @@ jobs:
           name: m6-fixture-evidence-review
           path: ${{ runner.temp }}/writ-m6-fixture-review/
           if-no-files-found: ignore
+      - name: M6 disposable publication example
+        id: m6-publication-example
+        run: m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
       - name: D-061 signed quorum, disagreement, omission, revocation and restart
         run: m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle quorum::signed_quorum_promotion_and_recovery -- --exact
       - name: M6 disposable evaluator registry, rubric and protected promotion
@@ -223,6 +224,37 @@ jobs:
         with:
           name: kernel-sbom
           path: kernel-sbom.json
+          if-no-files-found: ignore
+      - name: M6 isolated dependency graph and OSV gate
+        id: m6-dependency
+        if: always() && steps.m6-publication-example.outcome == 'success'
+        run: |
+          log="$RUNNER_TEMP/writ-m6-dependencies.log"
+          if python3 m6/publication/check_dependencies.py > "$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            python3 - "$log" <<'PY'
+          import re
+          from pathlib import Path
+          import sys
+
+          text = Path(sys.argv[1]).read_text()
+          changed = re.search(r"(?m)^D-051 dependency review required \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
+          if changed:
+              print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
+          elif "D-051 dependency advisories:" in text:
+              print("::error title=M6 dependency advisories::Review the isolated advisory report.")
+          else:
+              print("::error title=M6 dependency check unavailable::Review the isolated dependency log.")
+          PY
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.m6-dependency.outcome != 'skipped'
+        with:
+          name: writ-m6-dependency-report
+          path: ${{ runner.temp }}/writ-m6-dependencies.log
           if-no-files-found: ignore
       - name: Record exact MCP dependency review inputs
         if: always() && steps.locked-workspace.outcome == 'success'
