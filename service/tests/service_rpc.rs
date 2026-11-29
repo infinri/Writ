@@ -579,3 +579,81 @@ fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
     ));
     assert!(SqliteLedger::open(&config.ledger).is_ok());
 }
+
+#[test]
+fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
+    use writ_broker::approval::{ApprovalRequest, ApprovalStatus, NewApprovalRequest};
+    use writ_broker::human::SubjectId;
+    use writ_broker::store::{ExecuteLedger, StoreError};
+    use writ_broker::writ_kernel::{json::Digest, time::Timestamp};
+    use writ_ledger_sqlite::SqliteLedger;
+    use writ_service::trial_readback::{ExpectedRecord, TrialReadback};
+
+    let env = Env::new("trial-readback");
+    let config = env.config(me(), OTHER_UID, 4);
+    let ledger = SqliteLedger::create(&config.ledger).unwrap();
+    let digest = Digest::of_bytes(b"trial");
+    let request = ApprovalRequest::new(NewApprovalRequest {
+        request_id: "trial-approval".into(),
+        tenant_id: "trial-tenant".into(),
+        project_id: "trial-project".into(),
+        requester: SubjectId::new("trial-issuer", "trial-requester"),
+        agent: None,
+        action_kind: "synthetic.inspect".into(),
+        canonical_resource_id: "trial".into(),
+        action_digest: digest.to_string(),
+        action: json::obj([("target", json::s("trial"))]),
+        capabilities: vec![],
+        policy_bundle_sha: digest.to_string(),
+        request_fingerprint: digest.to_string(),
+        created_at: Timestamp::parse_strict("2026-11-28T12:00:00Z").unwrap(),
+        expires_at: Timestamp::parse_strict("2026-11-28T12:05:00Z").unwrap(),
+        required_approvers: 1,
+    })
+    .unwrap();
+    ledger.record_approval_request(&request).unwrap();
+    assert!(matches!(
+        TrialReadback::open(&config.ledger),
+        Err(StoreError::OwnedElsewhere)
+    ));
+    drop(ledger);
+    let readback = TrialReadback::open(&config.ledger).unwrap();
+    let expected = || ExpectedRecord {
+        tenant: "trial-tenant",
+        project: "trial-project",
+        id: "trial-approval",
+        fingerprint: request.fingerprint(),
+    };
+    assert_eq!(
+        readback.approval(expected()).unwrap(),
+        Some(ApprovalStatus::Pending)
+    );
+    assert_eq!(
+        readback
+            .approval(ExpectedRecord {
+                project: "other",
+                ..expected()
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        readback
+            .approval(ExpectedRecord {
+                fingerprint: &digest,
+                ..expected()
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        readback
+            .approval(ExpectedRecord {
+                id: "absent",
+                ..expected()
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(readback.signoff(expected()).unwrap(), None);
+}

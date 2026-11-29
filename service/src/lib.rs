@@ -61,6 +61,7 @@ mod launcher_runner;
 mod runner_daemon;
 mod runner_inputs;
 mod runner_provision;
+pub mod trial_readback;
 pub use launcher_runner::LauncherBrokerConfig;
 pub mod seal;
 pub mod shutdown;
