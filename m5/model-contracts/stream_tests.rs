@@ -447,3 +447,31 @@ fn failed_attempt_settles_or_consumes_reservation() {
     .consume_metered_ndjson(&mut budget, broken, || false, |_| None);
     assert_eq!(refused, Err(MeteredFailure::InsufficientAllowance));
 }
+
+#[test]
+fn metered_open_refuses_a_previously_failed_stream_without_reservation() {
+    let allowance = Usage {
+        input_tokens: 60,
+        output_tokens: 60,
+    };
+    let mut budget = TokenBudget::new(allowance);
+    let mut cancelled = Stream::new("request", Capability::Text, LIMITS);
+    cancelled.cancel();
+    let mut malformed = Stream::new("request", Capability::Text, LIMITS);
+    assert_eq!(malformed.push(b"{"), Err(Failure::Malformed));
+    for (stream, failure) in [
+        (cancelled, Failure::Cancelled),
+        (malformed, Failure::Malformed),
+    ] {
+        assert_eq!(
+            stream.consume_metered_ndjson(
+                &mut budget,
+                || -> io::Result<&[u8]> { panic!("opened a failed stream") },
+                || false,
+                |_| panic!("metered without an attempt"),
+            ),
+            Err(MeteredFailure::Stream(failure))
+        );
+        assert_eq!(budget.remaining(), allowance);
+    }
+}

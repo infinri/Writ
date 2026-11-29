@@ -149,6 +149,9 @@ impl<'a> Stream<'a> {
         mut cancelled: impl FnMut() -> bool,
         independently_measure: impl FnOnce(&str) -> Option<Usage>,
     ) -> Result<Completed, MeteredFailure> {
+        if let Some(failure) = self.failure {
+            return Err(MeteredFailure::Stream(failure));
+        }
         if cancelled() {
             return Err(MeteredFailure::Stream(Failure::Cancelled));
         }
