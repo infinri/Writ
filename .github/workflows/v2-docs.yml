@@ -77,6 +77,16 @@ jobs:
             --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
             -o "$check_dir/model-boundary-tests"
           "$check_dir/model-boundary-tests"
+      - name: M6 offline rule coverage and evaluator registry fixtures
+        run: |
+          check_dir="$RUNNER_TEMP/writ-adapter-check"
+          cargo build --locked --target-dir "$check_dir" -p writ-broker
+          rustfmt --edition 2021 --check m6/rule-registry/lib.rs
+          rustc --edition 2021 -D warnings --test m6/rule-registry/lib.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "writ_broker=$check_dir/debug/libwrit_broker.rlib" -o "$check_dir/rule-registry-tests"
+          "$check_dir/rule-registry-tests"
       - name: MCP lifecycle candidate fixtures
         run: |
           rustfmt --edition 2021 --check m5/mcp-contracts/lib.rs
