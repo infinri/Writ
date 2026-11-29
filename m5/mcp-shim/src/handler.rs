@@ -336,7 +336,7 @@ impl Outcome {
             Self::Disabled => "Governed activation is unavailable.".into(),
             Self::NotSubmitted => "Writ request was not submitted.".into(),
             Self::Uncertain => {
-                "Writ submission outcome is uncertain. Check the receipt before retrying.".into()
+                "Writ submission outcome is uncertain. Check status using the original idempotency key before retrying.".into()
             }
             Self::Refused(code) => format!("Writ refused the proposal: {code}."),
             Self::Receipt(id) => {
@@ -365,6 +365,7 @@ async fn read_reply(stream: &UnixStream) -> io::Result<Outcome> {
     };
     match EffectReply::decode(&value) {
         Some(EffectReply::Receipt(id)) => Ok(Outcome::Receipt(id)),
+        Some(EffectReply::Error(code)) if code == writ_rpc::GENERIC_ERROR => Ok(Outcome::Uncertain),
         Some(EffectReply::Error(code)) => Ok(Outcome::Refused(code)),
         None => Err(invalid()),
     }

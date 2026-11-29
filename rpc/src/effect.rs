@@ -7,7 +7,8 @@ use writ_kernel::json::Value;
 /// alone does not establish that a submitted operation had no effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EffectReply {
-    /// A receipt identifier to use for a scoped status lookup.
+    /// A receipt identifier returned by the server. Scoped status lookups use
+    /// the original client idempotency key.
     Receipt(String),
     /// The bounded external protocol code reported by the peer.
     Error(String),
