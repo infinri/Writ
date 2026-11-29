@@ -3,10 +3,12 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 
 from check_fixture_inputs import HERE, PROFILES, source_digest
 
@@ -20,14 +22,28 @@ def run(output, cwd, *command):
 
 def replay(source, output, python):
     publication = source / "m6/publication"
+    passed = set()
     for profile in PROFILES:
         digest = source_digest(publication, profile)
         stem = publication / "fixtures" / profile
         record_path = stem.with_name(f"{profile}-result.json")
         record = json.loads(record_path.read_text())
+        passed.update(record["passed"])
         record["implementation_digest"] = digest
         record_path.write_text(json.dumps(record, indent=2) + "\n")
         stem.with_suffix(".seal").write_text(digest + "\n")
+
+    toolchain = tomllib.loads((source / "rust-toolchain.toml").read_text())
+    pin = toolchain["toolchain"]["channel"]
+    for tool in ("cargo", "rustc"):
+        version = subprocess.check_output([tool, "--version"], cwd=source, text=True)
+        if version.split()[1] != pin:
+            raise ValueError(f"{tool} must be pinned to {pin}, got {version.strip()}")
+    subprocess.run(
+        [python, "-c", "from importlib.metadata import version; "
+         "raise SystemExit(0 if version('jsonschema') == '4.23.0' else 1)"],
+        cwd=source, check=True,
+    )
 
     clean_fds = str(source / "m3/tools/run-with-clean-fds.sh")
     with (output / "replay.log").open("x") as log:
@@ -54,10 +70,19 @@ def replay(source, output, python):
             log, source, python, "-m", "unittest", "discover", "-v",
             "-s", "docs/contracts/proposed", "-p", "test_host_adapter_contract.py",
         )
+    verify_test_results((output / "replay.log").read_text(), passed)
     for profile in PROFILES:
         for suffix in (".seal", ".sources", "-result.json"):
             name = profile + suffix
             shutil.copyfile(publication / "fixtures" / name, output / name)
+
+
+def verify_test_results(log, required):
+    rust = re.findall(r"(?m)^test (?:\w+::)*(\w+) \.\.\. ok$", log)
+    python = re.findall(r"(?m)^(\w+) \([^\n]+\) \.\.\. ok$", log)
+    missing = required.difference(rust, python)
+    if missing:
+        raise ValueError(f"missing successful fixture tests: {', '.join(sorted(missing))}")
 
 
 def main():
@@ -77,10 +102,11 @@ def main():
     (args.output / "source-id").write_text(commit + "\n")
     with tempfile.TemporaryDirectory(prefix="writ-m6-fixture-replay-") as scratch:
         source = Path(scratch)
-        archive = source / "source.tar"
-        subprocess.run(["git", "archive", "-o", archive, commit], cwd=ROOT, check=True)
-        subprocess.run(["tar", "-xf", archive, "-C", source], check=True)
-        archive.unlink()
+        archive = ["git", "archive", commit]
+        with subprocess.Popen(archive, cwd=ROOT, stdout=subprocess.PIPE) as process:
+            subprocess.run(["tar", "-xf", "-", "-C", source], stdin=process.stdout, check=True)
+            if process.wait() != 0:
+                raise subprocess.CalledProcessError(process.returncode, archive)
         # Keep local Cargo configuration for the approved offline vendor, but direct
         # build outputs into the temporary source tree used for this exact replay.
         os.environ["CARGO_TARGET_DIR"] = str(source / "target")
