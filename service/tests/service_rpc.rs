@@ -590,8 +590,8 @@ fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
     use writ_service::trial_readback::{ExpectedRecord, TrialReadback};
 
     let env = Env::new("trial-readback");
-    let config = env.config(me(), OTHER_UID, 4);
-    let ledger = SqliteLedger::create(&config.ledger).unwrap();
+    let path = env.dir.join("ledger.db");
+    let ledger = SqliteLedger::create(&path).unwrap();
     let digest = Digest::of_bytes(b"trial");
     let request = ApprovalRequest::new(NewApprovalRequest {
         request_id: "trial-approval".into(),
@@ -613,11 +613,11 @@ fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
     .unwrap();
     ledger.record_approval_request(&request).unwrap();
     assert!(matches!(
-        TrialReadback::open(&config.ledger),
+        TrialReadback::open(&path),
         Err(StoreError::OwnedElsewhere)
     ));
     drop(ledger);
-    let readback = TrialReadback::open(&config.ledger).unwrap();
+    let readback = TrialReadback::open(&path).unwrap();
     let expected = || ExpectedRecord {
         tenant: "trial-tenant",
         project: "trial-project",
