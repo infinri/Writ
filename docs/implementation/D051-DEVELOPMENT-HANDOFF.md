@@ -76,3 +76,6 @@ under actual process, storage and network failures.
 - [Task ledger](TASKS.md)
 - [Independent M5a qualification package](M5A-SME-QUALIFICATION.md)
 - [Pinned qualification matrix and gaps](../../m5/containment-ci/guest/MATRIX-INVENTORY.md)
+
+For subsequent implementation, verification scope and remaining dependencies,
+see the [M5 continuation review](M5-CONTINUATION-REVIEW.md).

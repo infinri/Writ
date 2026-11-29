@@ -1,0 +1,113 @@
+# Writ V2 M5 continuation review
+
+The continuation is descended from the resolved integration merge
+`a01a7b0`. Its parents are launcher compatibility `4791e74` and source
+handoff `81b31de`. It retains checkpoint `c5f7f7d` and the verified
+provenance base `f3e17050858ceab69ac50559e536abec00b3c5d1`. Use the exact
+review branch commit and artifact manifest for engineering results. Use a
+separately issued attempt and the approved canonical archive for any live
+qualification. [Sequencing authority](Writ-V2-sequencing-amendment.md)
+
+## M5a
+
+The candidate contains the ordinary service-to-launcher route, key and
+snapshot stores, filesystem effect adapter and deployment tooling. The
+stopped-disk observer now verifies a complete source- and attempt-bound
+44-case deployment proof and the exact broker recovery summary before signing
+a complete result. The offline review command verifies existing attempt
+bindings against Git parents, the pinned manifest, the canonical archive and
+an optional image digest.
+
+| Remaining class | Work |
+| --- | --- |
+| Product implementation and integration | Verify the ordinary governed service-to-launcher path on the pinned environment. The production `fs.write` host ingress and broker composition follow M5b-03. Record any product defects demonstrated by ordinary artifacts separately from missing evidence. |
+| Qualification tooling | Complete the paired descriptor/status-pipe proof and producer, ordinary process-rights and paired job-denial producer, launcher admission overflow-peer and complete no-job positive predicate, and complete desktop positive predicate. These are 4 partial and 2 diagnostic-only rows. The other 42 are implementation-complete. |
+| Conventional testing | Full exact-lock build, dependency review and tests, plus the supported ext4/XFS UUID environment, filesystem crash and SIGKILL property campaigns. Separate fixture and reduced-workspace results remain engineering evidence. |
+| Live prerequisites | Reviewed disposable reference and fault images and artifacts, supported storage and cgroup setup, isolated runner and independent observer, approved console and real credential devices for desktop coverage. |
+| Independent specialist qualification | Review and complete specialist-associated comparisons, measure every ordinary/control row on the exact attempt, verify durable broker uncertainty and refusal to redispatch, independently attest destruction, and observe authenticated publication attribution and branch merge blocking. |
+
+All 48 rows await live qualification. The 44 readiness cases precede governed
+cutover and all 48 passing rows precede publication. [Row inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) · [Independent SME handoff](M5A-SME-QUALIFICATION.md)
+
+## M5b
+
+| Task | Development now available | Remaining work and prerequisite |
+| --- | --- | --- |
+| M5b-01 | Proposed HostAdapter schemas and typed mapping | Pinned JSON Schema suite and contract review. |
+| M5b-02 | Development MCP shim and lifecycle fixtures | Exact locked SDK build and stdio tests, combined graph review, protocol 2025-11-25 and D-047/D-049 requalification of the integrated dependency graph. Separate release disposition under D-048. |
+| M5b-03 | Independent Claude normalizer and development shim forwarding | Production hook client, peer-authenticated ingress, service-side sealing and governed broker effect dispatch after verified M5a-04/-05/-09. Conventional malformed, failure, timeout, concurrency, identity, and pinned-host coverage tests on the production path. |
+| M5b-04 | Generic OS-argv create-only RPC construction and independent normalization parity | Production executable, trusted transport binding, runtime error mapping and same-request/decision coverage over the installed adapter after verified M5a-04. |
+| M5b-05 | Closed tool argument schemas, bounded correlated tool proposal decoding, deterministic providers and eligible fallback | Trusted provider configuration, provider-specific translation, actual streaming and cancellation, usage/budget handling, endpoint and redirect constraints, closure and production regressions. |
+| M5b-06 | Trusted snapshot model with exact session generations at admission and each parent link | Authoritative lifecycle records and persistence, versioned authenticated proof and its grant, approval and transition bindings after M5b-03 and M5a-05. Test reissue, ordering, missing and substituted links through trusted service entry points. |
+| M5b-07/-08 | SR-06 preparation and evidence template | Executable harness on the reviewed production adapter path. Named operator, pinned host artifact, allow-listed guest and dedicated revocable model credential for independent live trials. Complete 69 priority cases and section 9. |
+| M5b-09/-10 | Real-authenticator checklist and sanitized index validation | Reviewed real-ledger enrollment bootstrap, controlled approval/signoff fixtures and trusted readback after M5a-04. Owner-operated roaming key and platform passkey trials. |
+| M5b-11/-12 and gate | Development review inputs | Independent security review and disposition, exact-SHA evidence package, M5a gate and owner acceptance. |
+
+[Authoritative task dependencies](TASKS.md) · [Live-host preparation](../../m5/live-host/README.md) · [Real-authenticator preparation](../../m5/authenticator-trials/README.md)
+
+## Build dependencies and exact-source gates
+
+The reviewed offline base has 266 of the 270 locked registry archives.
+The missing packages are `pastey 0.2.3`, `rmcp 3.9.0`,
+`schemars_derive 1.2.3` and `serde_derive_internals 0.30.0`. The runtime
+proxy reports local denies for the official crates.io distribution endpoint
+and PyPI. The approved handoff has one supplement procedure for the four
+Cargo.lock-verified archives and the hash-pinned `jsonschema==4.23.0`
+wheel closure. The service containment edge changes the D-049 lock
+fingerprint. Review the integrated graph without relaxing the existing
+fingerprint, protocol, expiry or release requirements. [Acquisition and verification](../../m5/containment-ci/development/RUST-VALIDATION.md) · [MCP disposition](m5-deps/d047-rmcp-review.md)
+
+## D-051 roadmap
+
+- M6 reconstructs evaluator history from ordered scoped records, keeps
+  historical revision lookup, and checks current exact rubric bindings and
+  revocation. Protected publication and enforcement remain gated.
+- M7 compares the unchanged lexical baseline with a weighted-coverage
+  candidate. On 265 identical queries over 864 records, abstention was
+  15/20 versus 0/20 and document hit@5 remained 8/12. Ambiguous and symptom
+  results regressed, and both arms refused nine overlength queries.
+  Candidate query p95 was 19.166 µs versus 27.086 ms. Candidate setup
+  was 168.77 ms versus 43.74 ms and peak RSS 12.91 MiB versus 10.57 MiB.
+  Parameters were explored on the golden workload. Held-out evidence and
+  actual same-input V1 results remain required. [Retrieval harness](../../m7/retrieval-harness/README.md)
+- M8 validates graph results against scope, revision, time, reachability
+  and budget. Retention and deletion previews bind exact scoped state and
+  replay their fixture receipts. Durable storage and trusted caller
+  integration remain open. [Storage contract](../../m8/STORAGE-CONTRACT.md)
+- M9 renders a framework-independent offline restore status preview with
+  stale and unavailable states and a restricted public projection. Browser
+  accessibility measurement and prototype comparison remain open.
+  [Proposed Control Center ADR](../../m9/UI-TECHNOLOGY-ADR.md)
+- M10 models fenced receipt discovery and quota recovery for an ambiguous
+  commit. A 448-transition in-memory workload took 4.210 ms. PostgreSQL
+  integration and real fault measurements remain open.
+- M12 prepares exact receipt-backed rollback and proposes additive legacy
+  approval-label recovery preserving historical grant and audit identities.
+  Durable execution, identity-schema review and release completion remain
+  open. [Legacy-label proposal](../../m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md)
+- M11 stays deferred pending workload justification and owner approval.
+
+## Fresh conventional verification
+
+The pinned Rust 1.99.1 reduced-workspace run used a disposable archive of
+`a01a7b0` with the MCP shim removed from workspace resolution. Build and
+all-target Clippy passed. The test run counted **993 passed, 31 failed,
+12 ignored**. The 30 `fs.write` failures lacked `/dev/disk/by-uuid`. The
+rename probe refused overlay storage outside its supported filesystem list.
+The historical 926/31/12 workspace count is a separate run.
+
+The reduced build also passed five SQLite process-kill tests, 320/320 kernel
+parity cases and the seeded broker campaign with 19,796 checks. With the
+continuation changes, the offline fixture driver passed 66 Rust and 82
+Python tests using the reduced primary workspace. The focused service
+rerun passed 25 unit and eight shutdown integration tests, and service
+all-target Clippy passed. The service repair bounds every thread join by
+the existing hard deadline and preserves the incomplete-release outcome
+when a thread remains. The launcher client passed all 11 tests, including
+the separate-UID case under sandbox-local sudo. The standalone MCP
+lifecycle fixture passed four tests. Full-tree Rust formatting passed.
+
+Full locked verification of the integrated workspace, SDK stdio tests,
+pinned HostAdapter schema tests and filesystem-specific crash and property
+tests remain open. None of these development results qualifies a protected
+execution or publication attempt.

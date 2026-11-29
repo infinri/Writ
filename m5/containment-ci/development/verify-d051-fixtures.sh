@@ -62,6 +62,6 @@ rustc --edition=2021 -D warnings -C opt-level=3 m7/retrieval-harness/lexical.rs 
 
 python3 -B -m unittest discover -s m5/containment-ci/development -p test_matrix_inventory.py
 python3 -B -m unittest discover -s m5/containment-ci/development -p test_verify_review_inputs.py
-for suite in m7/retrieval-harness m8 m9 m10/storage-fixtures m12/migration-fixtures; do
+for suite in m5/authenticator-trials m7/retrieval-harness m8 m9 m10/storage-fixtures m12/migration-fixtures; do
     python3 -B -m unittest discover -s "$suite"
 done

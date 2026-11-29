@@ -12,13 +12,13 @@ STATES = {
 }
 
 
-def project_restore_preview(progress=None, *, current_binding=None):
+def project_restore_preview(progress=None, *, current_state=None):
     """Project only public status values from the active restore workflow."""
     if progress is None:
         return {"contract": CONTRACT, "status": "Restore status unavailable", "checks": {}}
     if type(progress) is not RestoreProgress:
         raise ValueError("expected restore progress")
-    if current_binding != progress.binding:
+    if current_state != (progress.binding, progress.phase):
         return {"contract": CONTRACT, "status": "Restore preview is stale", "checks": {}}
     status, manifest, store, audit = STATES[progress.phase]
     return {
@@ -32,9 +32,9 @@ def project_restore_preview(progress=None, *, current_binding=None):
     }
 
 
-def render_restore_preview(progress=None, *, current_binding=None):
+def render_restore_preview(progress=None, *, current_state=None):
     """Render the static HTML candidate with no service or asset dependency."""
-    view = project_restore_preview(progress, current_binding=current_binding)
+    view = project_restore_preview(progress, current_state=current_state)
     checks = "".join(
         f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>\n"
         for label, value in view["checks"].items()

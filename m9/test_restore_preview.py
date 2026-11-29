@@ -38,8 +38,9 @@ class RestorePreviewTests(unittest.TestCase):
             (self.ready, "Ready for operator review", ["Verified", "Verified", "Verified"]),
         ):
             with self.subTest(phase=progress.phase):
-                view = project_restore_preview(progress, current_binding=progress.binding)
-                html = render_restore_preview(progress, current_binding=progress.binding)
+                current_state = (progress.binding, progress.phase)
+                view = project_restore_preview(progress, current_state=current_state)
+                html = render_restore_preview(progress, current_state=current_state)
                 self.assertEqual(view["status"], status)
                 self.assertEqual(list(view["checks"].values()), values)
                 self.assertIn(f'<p role="status">{status}</p>', html)
@@ -52,17 +53,18 @@ class RestorePreviewTests(unittest.TestCase):
 
     def test_stale_and_unavailable_hide_check_results(self):
         for progress, status in ((None, "Restore status unavailable"),
-                                 (self.ready, "Restore preview is stale")):
+                                 (self.preview, "Restore preview is stale")):
             with self.subTest(status=status):
-                view = project_restore_preview(progress, current_binding="different")
+                current_state = (self.staged.binding, self.staged.phase)
+                view = project_restore_preview(progress, current_state=current_state)
                 self.assertEqual(view["status"], status)
                 self.assertEqual(view["checks"], {})
-                document = render_restore_preview(progress, current_binding="different")
+                document = render_restore_preview(progress, current_state=current_state)
                 self.assertIn(status, document)
                 self.assertNotIn("Verified", document)
 
     def test_static_markup_has_landmark_and_text_status_with_no_runtime_assets(self):
-        document = render_restore_preview(self.ready, current_binding=self.ready.binding)
+        document = render_restore_preview(self.ready, current_state=(self.ready.binding, self.ready.phase))
         tags = Markup(document).tags
         self.assertIn(("html", {"lang": "en"}), tags)
         self.assertEqual(sum(tag == "main" for tag, _ in tags), 1)
