@@ -19,7 +19,6 @@ use crate::config::ServiceConfig;
 use crate::{approval_channel, Clock};
 
 /// Browser assets for the isolated maintenance ceremony.
-#[path = "bootstrap/browser.rs"]
 pub mod browser;
 
 /// Failure before or during the bootstrap ceremony.
