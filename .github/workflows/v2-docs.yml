@@ -103,6 +103,16 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/writ-fixture-python"
           "$RUNNER_TEMP/writ-fixture-python/bin/python" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
           python3 m6/publication/replay_fixture_evidence.py HEAD "$RUNNER_TEMP/writ-m6-fixture-review"             --python "$RUNNER_TEMP/writ-fixture-python/bin/python"
+          {
+            echo '### M6 disposable fixture replay passed'
+            echo 'Review the candidate records and named test results in the artifact before renewing the checked-in bindings.'
+            echo
+            echo '```'
+            cd "$RUNNER_TEMP/writ-m6-fixture-review"
+            cat source-id mediation.seal host-coverage.seal
+            sha256sum replay.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: failure() && steps.m6-publication.outcome == 'failure'
         with:
