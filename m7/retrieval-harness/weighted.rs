@@ -3,22 +3,47 @@
 use evidence_catalog::{AdvisoryMatch, CatalogError, Evidence};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Coverage,
+    NoCutoff,
+    Frequency,
+}
+
+struct Posting {
+    index: usize,
+    count: u8,
+}
+
 pub struct WeightedIndex<'a> {
     entries: Vec<&'a Evidence>,
-    postings: BTreeMap<String, Vec<usize>>,
+    postings: BTreeMap<String, Vec<Posting>>,
+    mode: Mode,
 }
 
 impl<'a> WeightedIndex<'a> {
-    pub fn new(entries: Vec<&'a Evidence>) -> Self {
-        let mut postings = BTreeMap::<_, Vec<_>>::new();
+    pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
+        let mut postings = BTreeMap::<_, Vec<Posting>>::new();
+        let normalize_plurals = matches!(mode, Mode::Frequency);
         for (index, evidence) in entries.iter().enumerate() {
             if let Ok(text) = std::str::from_utf8(evidence.payload()) {
-                for term in terms(text) {
-                    postings.entry(term).or_default().push(index);
+                for term in terms(text, normalize_plurals) {
+                    let term_postings = postings.entry(term).or_default();
+                    if let Some(previous) =
+                        term_postings.last_mut().filter(|item| item.index == index)
+                    {
+                        previous.count = (previous.count + 1).min(4);
+                    } else {
+                        term_postings.push(Posting { index, count: 1 });
+                    }
                 }
             }
         }
-        Self { entries, postings }
+        Self {
+            entries,
+            postings,
+            mode,
+        }
     }
 
     pub fn retrieve(
@@ -26,7 +51,6 @@ impl<'a> WeightedIndex<'a> {
         query: &str,
         max_matches: usize,
         context_bytes: usize,
-        enforce_cutoff: bool,
     ) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
         if query.len() > 256 {
             return Err(CatalogError::InvalidQuery);
@@ -35,18 +59,27 @@ impl<'a> WeightedIndex<'a> {
             return Ok(Vec::new());
         }
         let mut total_weight = 0;
-        let mut matches = BTreeMap::<usize, (usize, usize)>::new();
-        for term in terms(query) {
+        let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
+        let use_frequency = matches!(self.mode, Mode::Frequency);
+        let vocabulary: BTreeSet<_> = terms(query, use_frequency).collect();
+        for term in vocabulary {
             let postings = self.postings.get(&term).map_or(&[][..], Vec::as_slice);
             // Integer log weighting favors rare vocabulary and makes every
             // ranking and cutoff deterministic. Unknown terms still contribute
             // to the total weight used to measure query coverage.
             let weight = 1 + (1 + self.entries.len() / (1 + postings.len())).ilog2() as usize;
             total_weight += weight;
-            for &index in postings {
-                let (score, count) = matches.entry(index).or_default();
-                *score += weight;
+            for posting in postings {
+                let (coverage, count, score) = matches.entry(posting.index).or_default();
+                *coverage += weight;
                 *count += 1;
+                // Repetition gives a bounded ranking boost and no extra coverage.
+                let boost = if use_frequency {
+                    8 - 8 / usize::from(posting.count)
+                } else {
+                    0
+                };
+                *score += weight * (16 + boost);
             }
         }
 
@@ -54,8 +87,13 @@ impl<'a> WeightedIndex<'a> {
         // each result. This is an experimental candidate parameter.
         let mut ranked: Vec<_> = matches
             .into_iter()
-            .filter_map(|(index, (score, matched_terms))| {
-                (!enforce_cutoff || score * 4 >= total_weight).then_some((
+            .filter_map(|(index, (coverage, matched_terms, score))| {
+                let admitted = match self.mode {
+                    Mode::NoCutoff => true,
+                    Mode::Coverage => coverage * 4 >= total_weight,
+                    Mode::Frequency => coverage * 4 >= total_weight || matched_terms >= 3,
+                };
+                admitted.then_some((
                     score,
                     AdvisoryMatch {
                         evidence: self.entries[index],
@@ -82,7 +120,7 @@ impl<'a> WeightedIndex<'a> {
     }
 }
 
-fn terms(text: &str) -> BTreeSet<String> {
+fn terms(text: &str, normalize_plurals: bool) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|part| !part.is_empty())
         .map(str::to_lowercase)
@@ -148,7 +186,22 @@ fn terms(text: &str) -> BTreeSet<String> {
                     | "your"
             )
         })
-        .collect()
+        .map(move |mut term| {
+            if normalize_plurals && term.is_ascii() {
+                if term.len() > 5 && term.ends_with("ies") {
+                    term.truncate(term.len() - 3);
+                    term.push('y');
+                } else if term.len() > 4
+                    && term.ends_with('s')
+                    && !["ss", "us", "is"]
+                        .iter()
+                        .any(|suffix| term.ends_with(suffix))
+                {
+                    term.pop();
+                }
+            }
+            term
+        })
 }
 
 #[cfg(test)]
@@ -185,26 +238,60 @@ mod tests {
             })
             .collect();
         let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
-        let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap());
+        let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::Coverage);
         for query in ["what is it", "ledger breakfast calories avocado recipe"] {
-            assert!(index.retrieve(query, 3, 1024, true).unwrap().is_empty());
+            assert!(index.retrieve(query, 3, 1024).unwrap().is_empty());
         }
 
-        let no_cutoff = index
-            .retrieve("ledger breakfast calories avocado recipe", 3, 1024, false)
-            .unwrap();
+        let no_cutoff =
+            WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::NoCutoff)
+                .retrieve("ledger breakfast calories avocado recipe", 3, 1024)
+                .unwrap();
         assert_eq!(no_cutoff.len(), 2);
 
         let query = "ledger transaction scheduler";
-        let result = index.retrieve(query, 3, 1024, true).unwrap();
+        let result = index.retrieve(query, 3, 1024).unwrap();
         assert_eq!(result[0].evidence.digest(), &digests[0]);
         assert_eq!(result[0].matched_terms, 3);
-        let result = index.retrieve(query, 3, payloads[1].len(), true).unwrap();
+        let result = index.retrieve(query, 3, payloads[1].len()).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].evidence.digest(), &digests[1]);
         assert_eq!(
-            index.retrieve(&"é".repeat(129), 3, 1024, true),
+            index.retrieve(&"é".repeat(129), 3, 1024),
             Err(CatalogError::InvalidQuery)
         );
+    }
+    #[test]
+    fn frequency_normalization_recovers_three_terms_without_counting_repetition_as_coverage() {
+        let mut catalog = Catalog::new(1024);
+        let payloads = [
+            "handler migration policies",
+            "handlers handlers handlers migration policies policies policies",
+            "handler handler handler handler handler handler handler",
+        ];
+        let digests: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                catalog
+                    .record(
+                        SCOPE,
+                        payload.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".into(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
+        let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::Frequency);
+        let query = "handlers migrations policy avalanche bamboo citrus daffodil elm forest granite heather iris juniper kale linen";
+        let hits = index.retrieve(query, 3, 1024).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].matched_terms, 3);
+        assert_eq!(hits[0].evidence.digest(), &digests[1]);
+        assert_eq!(hits[1].evidence.digest(), &digests[0]);
+        assert!(index.retrieve(query, 3, 10).unwrap().is_empty());
     }
 }

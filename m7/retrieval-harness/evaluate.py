@@ -12,6 +12,7 @@ import subprocess
 BASELINE = "ebdafe5450b201339f81e717ed104e6bcfd3fe3e"
 GOLDEN_DIGEST = "sha256:a9b387f2e47a4de13f6d2122c3b5fddfeeeb3f06506bb634cbbd10b9a67f2ee0"
 HELD_OUT_DIGEST = "sha256:279a1418c9a14340eb924999c0bf616d8c3df62b076afa9eb90b99f855347e58"
+HELD_OUT_EXPANSION_DIGEST = "sha256:f1136dd68cded7f783a528f6be364dce9ea28965ddbcaf127cedb2f802ead306"
 INPUT_CONTRACT = "writ-retrieval-benchmark-input/1"
 RUN_CONTRACT = "writ-retrieval-benchmark-run/1"
 PROJECTION = "v1-corpus-text-projection/1"
@@ -52,7 +53,8 @@ def read_golden(raw):
 
 
 def read_held_out(golden, raw):
-    if digest(raw) != HELD_OUT_DIGEST:
+    workload_digest = digest(raw)
+    if workload_digest not in (HELD_OUT_DIGEST, HELD_OUT_EXPANSION_DIGEST):
         raise ValueError("workload does not match the pinned held-out labels")
     data = read_json(raw)
     if data["contract"] != "writ-retrieval-held-out/1":
@@ -65,7 +67,7 @@ def read_held_out(golden, raw):
             raise ValueError("held-out queries must have new identifiers and wording")
         golden_ids.add(case["case_id"])
         golden_queries.add(query)
-    return {**golden, "cases": data["cases"], "held_out_digest": HELD_OUT_DIGEST}
+    return {**golden, "cases": data["cases"], "held_out_digest": workload_digest}
 
 
 def project_for(case):

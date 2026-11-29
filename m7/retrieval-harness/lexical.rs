@@ -61,19 +61,16 @@ fn peak_rss_kib() -> Value {
 
 enum Candidate {
     Lexical,
-    Weighted { enforce_cutoff: bool },
+    Weighted(weighted::Mode),
 }
 
 impl Candidate {
     fn name(&self) -> &'static str {
         match self {
             Self::Lexical => "v2-lexical-fixture",
-            Self::Weighted {
-                enforce_cutoff: true,
-            } => "v2-weighted-coverage/1",
-            Self::Weighted {
-                enforce_cutoff: false,
-            } => "v2-weighted-coverage-no-cutoff/1",
+            Self::Weighted(weighted::Mode::Coverage) => "v2-weighted-coverage/1",
+            Self::Weighted(weighted::Mode::NoCutoff) => "v2-weighted-coverage-no-cutoff/1",
+            Self::Weighted(weighted::Mode::Frequency) => "v2-weighted-frequency/1",
         }
     }
 }
@@ -106,11 +103,15 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
                 },
             )
             .map_err(|error| format!("cannot record corpus entry: {error:?}"))?;
-        if matches!(candidate, Candidate::Weighted { .. }) {
+        if matches!(candidate, Candidate::Weighted(_)) {
             membership.entry(project).or_default().push(digest);
         }
     }
     let mut indexes = BTreeMap::new();
+    let mode = match candidate {
+        Candidate::Weighted(mode) => mode,
+        Candidate::Lexical => weighted::Mode::Coverage,
+    };
     for (project, mut digests) in membership {
         digests.sort_unstable();
         digests.dedup();
@@ -118,9 +119,9 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
         let entries = catalog
             .resolve_all(Scope { tenant, project }, &references)
             .map_err(|error| format!("cannot index project {project}: {error:?}"))?;
-        indexes.insert(project, weighted::WeightedIndex::new(entries));
+        indexes.insert(project, weighted::WeightedIndex::new(entries, mode));
     }
-    let empty_index = weighted::WeightedIndex::new(Vec::new());
+    let empty_index = weighted::WeightedIndex::new(Vec::new(), mode);
     let setup_ns = metrics_number(setup.elapsed().as_nanos());
     let mut results = Vec::new();
     for case in array(fields, "queries")? {
@@ -135,12 +136,11 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
             return Err(format!("invalid project for case {id}"));
         }
         let start = Instant::now();
-        let matches = if let Candidate::Weighted { enforce_cutoff } = candidate {
+        let matches = if matches!(candidate, Candidate::Weighted(_)) {
             indexes.get(scope.project).unwrap_or(&empty_index).retrieve(
                 query,
                 max_matches,
                 context_bytes,
-                enforce_cutoff,
             )
         } else {
             catalog.retrieve(scope, query, max_matches, context_bytes)
@@ -188,15 +188,18 @@ fn main() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let candidate = match arguments.as_slice() {
         [] => Candidate::Lexical,
-        [argument] if argument == "--weighted-coverage" => Candidate::Weighted {
-            enforce_cutoff: true,
-        },
-        [argument] if argument == "--weighted-no-cutoff" => Candidate::Weighted {
-            enforce_cutoff: false,
-        },
+        [argument] if argument == "--weighted-coverage" => {
+            Candidate::Weighted(weighted::Mode::Coverage)
+        }
+        [argument] if argument == "--weighted-no-cutoff" => {
+            Candidate::Weighted(weighted::Mode::NoCutoff)
+        }
+        [argument] if argument == "--weighted-frequency" => {
+            Candidate::Weighted(weighted::Mode::Frequency)
+        }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff]".to_owned(),
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency]".to_owned(),
             );
         }
     };

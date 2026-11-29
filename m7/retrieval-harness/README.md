@@ -159,3 +159,48 @@ ranking on the common projection. The full V1 pipeline with its production
 field mapping, vector ranking, routing and document ingestion still needs an
 authenticated parity run. The local sandbox had no Tantivy wheel and blocked
 the PyPI metadata request, so there is no V1 measured result in this replay.
+
+## Bounded term-frequency comparison
+
+The optional `--weighted-frequency` arm folds simple ASCII plurals, gives
+repeated body terms a bounded ranking boost, and admits a document when it
+matches at least one quarter of weighted query vocabulary or three distinct
+terms. Repetitions contribute once to coverage. The weighted-coverage arm
+keeps its ranking and cutoff, and the adapter uses the same postings structure
+in both indexed arms. Both apply the existing scope, count, byte and
+query-length limits.
+
+The additional `held-out-expansion.json` contains eleven single-author cases
+labeled and pinned before replay. It uses the original V1 corpus and does not
+replace the original held-out set. Use it with `--held-out` in `prepare` and
+`score`, and use `--weighted-frequency` when running the candidate. The
+prepared expansion input digest is
+`sha256:b2468d63f10b9b2563372beec04536c5e14631fe4a1f1f282a99ebb6646ede87`.
+
+Each arm ran three times per input with identical ordered IDs and refusals
+within each set of repeats. Timings and peak RSS are medians of the three
+processes. Both indexed arms rejected the same nine overlength golden cases
+as plain lexical.
+
+| Workload and measure | Plain | Weighted coverage | Weighted frequency |
+| --- | ---: | ---: | ---: |
+| Golden ambiguous hit@5 | 12/47 | 10/47 | 18/47 |
+| Golden symptom hit@5 | 11/14 | 9/14 | 10/14 |
+| Golden document hit@5 | 8/12 | 8/12 | 10/12 |
+| Golden negative abstention | 0/20 | 15/20 | 11/20 |
+| Original held-out ambiguous hit@5 | 2/3 | 1/3 | 1/3 |
+| Original held-out symptom hit@5 | 1/3 | 1/3 | 1/3 |
+| Original held-out negative abstention | 0/4 | 4/4 | 4/4 |
+| Expansion ambiguous hit@5 | 2/4 | 1/4 | 2/4 |
+| Expansion symptom hit@5 | 1/4 | 1/4 | 1/4 |
+| Expansion negative abstention | 0/3 | 3/3 | 3/3 |
+| Expansion query p95 | 13.244 ms | 0.014 ms | 0.014 ms |
+| Expansion setup | 44.15 ms | 118.18 ms | 117.55 ms |
+| Expansion peak RSS | 9.28 MiB | 13.39 MiB | 13.01 MiB |
+
+The frequency variant improved reciprocal rank on the original held-out
+ambiguous set from 0.167 to 0.333 and symptom recall@10 from 0.167 to 0.333.
+The strongest ambiguity gains are on the golden set, and held-out symptom
+hit@5 remains weak. The golden abstention regression warrants keeping the
+candidate opt-in. An independently authored workload and the approved V1
+Tantivy arm are still needed before a selection.
