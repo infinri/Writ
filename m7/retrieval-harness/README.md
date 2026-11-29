@@ -252,3 +252,57 @@ Earlier direct methodology hits improved, while forbidden methodology
 ranking and held-out document ranking regressed. Keep this as a benchmark
 arm. The default, existing modes, and retrieval technology decision stay
 unchanged. These are fixture measurements against the frozen corpus.
+
+## Inflection comparison
+
+The optional `--weighted-frequency-inflection` arm adds bounded ASCII
+`-ing` and `-ed` suffix folding to both indexed text and queries. It applies
+the weighted-frequency admission rule, ranking and workload caps. The
+unmodified weighted-frequency arm provides the comparison.
+
+Three fresh Rust 1.99.1 processes per arm reproduced the same ranked IDs and
+refusals on each frozen workload. The golden, original held-out and expansion
+workloads contain 265, 12 and 11 queries, respectively, each over the same
+864 scoped records. The frozen input digests matched the previous runs.
+Both arms refused the same nine golden queries over the byte limit.
+
+| Workload and measure | Weighted frequency | Frequency with inflection |
+| --- | ---: | ---: |
+| Golden ambiguous hit@5 | 18/47 | 18/47 |
+| Golden ambiguous recall@10 | 0.447 | 0.468 |
+| Golden symptom hit@5 | 10/14 | 10/14 |
+| Golden symptom recall@10 | 0.786 | 0.714 |
+| Golden keyword hit@5 | 123/132 | 124/132 |
+| Golden document hit@5 and recall@10 | 10/12 | 9/12 |
+| Golden negative abstention | 11/20 | 11/20 |
+| Original held-out ambiguous hit@5 and recall@10 | 1/3 | 1/3 |
+| Original held-out symptom hit@5 and recall@10 | 1/3 | 1/3 |
+| Original held-out document hit@5 and recall@10 | 2/2 | 2/2 |
+| Original held-out document reciprocal rank at 5 | 0.417 | 0.292 |
+| Original held-out negative abstention | 4/4 | 4/4 |
+| Expansion ambiguous hit@5 and recall@10 | 2/4 | 2/4 |
+| Expansion symptom hit@5 and recall@10 | 1/4 | 2/4 |
+| Expansion negative abstention | 3/3 | 3/3 |
+| Golden query p95, median | 37.961 µs | 23.794 µs |
+| Original held-out query p95, median | 28.092 µs | 41.117 µs |
+| Expansion query p95, median | 15.849 µs | 19.677 µs |
+| Golden setup, median | 153.36 ms | 136.10 ms |
+| Golden peak RSS, median | 13,908 KiB | 13,696 KiB |
+
+The expansion gain is `expansion-symptom-2`, where the expected
+`ERR-RETRY-002` moved from an empty result to rank one. The golden gain is
+`v1:Q28`, while `v1:D10` became a miss. Original held-out rule quality is
+unchanged and document ordering regressed. The measurements support keeping
+this arm exploratory. A separately authored query set and the V1 comparison
+are still required before making a retrieval decision.
+
+The pinned V1 KeywordIndex source verified against SHA-256
+`30544cae7793a908412eb9315d24a04e42cc185a9e775f3a6d5fc4e2c2fd803b`.
+The [V1 environment freeze](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/writ-v1-freeze.txt)
+records `tantivy==0.27.0`. The same-input keyword arm requires the
+authenticated and hash-verified wheel matching a supported interpreter,
+platform and architecture, installed in a dedicated environment. The pinned
+Git corpus, keyword source, query labels and adapter are already available.
+After transfer, replay each workload in three fresh processes and score using
+the paired repeat flags. Full production V1 parity separately requires the
+reviewed V1 runtime and its routing, vector and document ingestion inputs.

@@ -9,6 +9,7 @@ pub enum Mode {
     NoCutoff,
     Frequency,
     CoverageFrequency,
+    FrequencyInflection,
 }
 
 struct Posting {
@@ -25,10 +26,9 @@ pub struct WeightedIndex<'a> {
 impl<'a> WeightedIndex<'a> {
     pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
         let mut postings = BTreeMap::<_, Vec<Posting>>::new();
-        let normalize_plurals = matches!(mode, Mode::Frequency);
         for (index, evidence) in entries.iter().enumerate() {
             if let Ok(text) = std::str::from_utf8(evidence.payload()) {
-                for term in terms(text, normalize_plurals) {
+                for term in terms(text, mode) {
                     let term_postings = postings.entry(term).or_default();
                     if let Some(previous) =
                         term_postings.last_mut().filter(|item| item.index == index)
@@ -61,8 +61,11 @@ impl<'a> WeightedIndex<'a> {
         }
         let mut total_weight = 0;
         let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
-        let use_frequency = matches!(self.mode, Mode::Frequency | Mode::CoverageFrequency);
-        let vocabulary: BTreeSet<_> = terms(query, matches!(self.mode, Mode::Frequency)).collect();
+        let use_frequency = matches!(
+            self.mode,
+            Mode::Frequency | Mode::CoverageFrequency | Mode::FrequencyInflection
+        );
+        let vocabulary: BTreeSet<_> = terms(query, self.mode).collect();
         for term in vocabulary {
             let postings = self.postings.get(&term).map_or(&[][..], Vec::as_slice);
             // Integer log weighting favors rare vocabulary and makes every
@@ -92,7 +95,9 @@ impl<'a> WeightedIndex<'a> {
                 let admitted = match self.mode {
                     Mode::NoCutoff => true,
                     Mode::Coverage | Mode::CoverageFrequency => coverage * 4 >= total_weight,
-                    Mode::Frequency => coverage * 4 >= total_weight || matched_terms >= 3,
+                    Mode::Frequency | Mode::FrequencyInflection => {
+                        coverage * 4 >= total_weight || matched_terms >= 3
+                    }
                 };
                 admitted.then_some((
                     score,
@@ -121,7 +126,9 @@ impl<'a> WeightedIndex<'a> {
     }
 }
 
-fn terms(text: &str, normalize_plurals: bool) -> impl Iterator<Item = String> + '_ {
+fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
+    let normalize_plurals = matches!(mode, Mode::Frequency | Mode::FrequencyInflection);
+    let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|part| !part.is_empty())
         .map(str::to_lowercase)
@@ -201,6 +208,13 @@ fn terms(text: &str, normalize_plurals: bool) -> impl Iterator<Item = String> + 
                     term.pop();
                 }
             }
+            if normalize_verbs && term.is_ascii() {
+                if term.len() > 6 && term.ends_with("ing") {
+                    term.truncate(term.len() - 3);
+                } else if term.len() > 5 && term.ends_with("ed") {
+                    term.truncate(term.len() - 2);
+                }
+            }
             term
         })
 }
@@ -214,6 +228,29 @@ mod tests {
         tenant: "test",
         project: "test",
     };
+
+    #[test]
+    fn inflection_mode_uses_the_same_normalization_for_query_and_postings() {
+        let mut catalog = Catalog::new(1024);
+        let digest = catalog
+            .record(
+                SCOPE,
+                b"handlers redirect after a rollback".to_vec(),
+                Observation {
+                    source_ref: "fixture".into(),
+                    observed_at_unix_secs: 0,
+                },
+            )
+            .unwrap();
+        let entries = catalog.resolve_all(SCOPE, &[digest.as_str()]).unwrap();
+        let query = "redirected";
+        let prior = WeightedIndex::new(entries.clone(), Mode::Frequency);
+        let inflection = WeightedIndex::new(entries, Mode::FrequencyInflection);
+        assert!(prior.retrieve(query, 1, 1024).unwrap().is_empty());
+        let hits = inflection.retrieve(query, 1, 1024).unwrap();
+        assert_eq!(hits[0].evidence.digest(), &digest);
+        assert!(inflection.retrieve(query, 1, 2).unwrap().is_empty());
+    }
 
     #[test]
     fn retrieval_abstains_on_weak_overlap_and_preserves_byte_budget() {
