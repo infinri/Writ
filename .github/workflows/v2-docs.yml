@@ -74,6 +74,7 @@ jobs:
           rustc --edition 2021 -D warnings --test m5/mcp-contracts/lib.rs -o "$RUNNER_TEMP/writ-mcp-contract-tests"
           "$RUNNER_TEMP/writ-mcp-contract-tests"
       - name: Format, lint, build and test (locked)
+        id: locked-workspace
         run: |
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -102,7 +103,8 @@ jobs:
           fi
           python3 -m venv "$RUNNER_TEMP/writ-fixture-python"
           "$RUNNER_TEMP/writ-fixture-python/bin/python" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
-          python3 m6/publication/replay_fixture_evidence.py HEAD "$RUNNER_TEMP/writ-m6-fixture-review"             --python "$RUNNER_TEMP/writ-fixture-python/bin/python"
+          python3 m6/publication/replay_fixture_evidence.py HEAD "$RUNNER_TEMP/writ-m6-fixture-review" \
+            --python "$RUNNER_TEMP/writ-fixture-python/bin/python"
           {
             echo '### M6 disposable fixture replay passed'
             echo 'Review the candidate records and named test results in the artifact before renewing the checked-in bindings.'
@@ -217,9 +219,36 @@ jobs:
           python3 -m unittest discover -s m3/props -v
           python3 kernel/tools/check_deps.py --osv --sbom kernel-sbom.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: kernel-sbom
           path: kernel-sbom.json
+          if-no-files-found: ignore
+      - name: Record exact MCP dependency review inputs
+        if: always() && steps.locked-workspace.outcome == 'success'
+        env:
+          PYTHONPATH: kernel/tools
+        run: |
+          report="$RUNNER_TEMP/writ-d049-review"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source-id"
+          python3 - "$report" <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import sys
+          from check_deps import shim_review_inputs
+
+          report = Path(sys.argv[1])
+          for name, data in shim_review_inputs().items():
+              (report / name).write_bytes(data)
+              print(f"::notice title=D-049 review input {name}::{sha256(data).hexdigest()}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.locked-workspace.outcome == 'success'
+        with:
+          name: writ-d049-review
+          path: ${{ runner.temp }}/writ-d049-review/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:

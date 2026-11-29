@@ -700,14 +700,19 @@ def built_chrono_problems(entry: dict, graphs: tuple[dict, ...], lock: dict,
     return problems
 
 
-def shim_review_evidence() -> dict:
-    return {name: hashlib.sha256(content).hexdigest() for name, content in {
+def shim_review_inputs() -> dict[str, bytes]:
+    return {
         "lock": (ROOT / "Cargo.lock").read_bytes(),
         "standalone_all": shim_review_graph("all"),
         "standalone_linux": shim_review_graph("x86_64-unknown-linux-gnu"),
         "combined_all": shim_review_graph("all", workspace=True),
         "combined_test_all": shim_review_graph("all", workspace=True, test=True),
-    }.items()}
+    }
+
+
+def shim_review_evidence() -> dict:
+    return {name: hashlib.sha256(content).hexdigest()
+            for name, content in shim_review_inputs().items()}
 
 
 def osv(pkgs: list[dict]) -> dict:
