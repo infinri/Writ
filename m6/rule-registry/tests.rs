@@ -412,6 +412,82 @@ fn registry_history_enforces_scope_compare_and_set_and_terminal_revocation() {
         .is_some());
     assert_eq!(registry.history().len(), 3);
     assert!(registry.active(key).is_none());
+    assert!(registry.active_at_revision(key, 0).unwrap().is_none());
+    let historical = registry.active_at_revision(key, 1).unwrap().unwrap();
+    assert_eq!(historical.as_value(), &original);
+    assert!(registry.active_at_revision(key, 2).unwrap().is_none());
+    assert!(registry.active_at_revision(key, 3).unwrap().is_none());
+    assert!(registry
+        .active_at_revision(wrong_project, 1)
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        registry.active_at_revision(key, 4),
+        Err(RegistryError::UnknownRevision)
+    ));
+}
+
+fn rubric(revision: i64, version: &str, criterion: &str) -> Value {
+    json::obj([
+        ("contract_version", json::s("pack-rubric-binding/1")),
+        ("pack_id", json::s("fixture-pack")),
+        ("pack_version", json::s("1")),
+        ("rubric_id", json::s("check")),
+        ("rubric_version", json::s("1")),
+        ("tenant_id", json::s("tenant")),
+        ("project_id", json::s("project")),
+        ("evaluator_id", json::s("fixture")),
+        ("evaluator_version", json::s(version)),
+        ("class", json::s("evidence")),
+        ("registry_revision", Value::Int(revision)),
+        ("criteria", Value::Arr(vec![json::s(criterion)])),
+    ])
+}
+
+#[test]
+fn exact_rubric_eligibility_follows_revocation_and_replayed_history() {
+    use writ_broker::evaluator_rubric::{RubricEligibility, RubricError};
+
+    let original = entry(1, "1", "project", "original", false);
+    let revoked = entry(2, "1", "project", "original", true);
+    let successor = entry(3, "2", "project", "successor", false);
+    let initial = DraftRegistry::replay([&original], time(20)).unwrap();
+    let original_rubric = rubric(1, "1", "check");
+    assert_eq!(
+        initial.check_rubric("tenant", "project", &original_rubric),
+        Ok(RubricEligibility::Eligible)
+    );
+    assert_eq!(
+        initial.check_rubric("tenant", "other", &original_rubric),
+        Err(RubricError::ScopeMismatch)
+    );
+    assert_eq!(
+        initial.check_rubric("tenant", "project", &rubric(3, "1", "check")),
+        Err(RubricError::EvaluatorMismatch)
+    );
+    assert_eq!(
+        initial.check_rubric("tenant", "project", &rubric(1, "1", "missing")),
+        Err(RubricError::CriterionMismatch)
+    );
+
+    let restored = DraftRegistry::replay([&original, &revoked, &successor], time(20)).unwrap();
+    assert_eq!(restored.revision(), 3);
+    assert_eq!(
+        restored.check_rubric("tenant", "project", &original_rubric),
+        Err(RubricError::EvaluatorInactive)
+    );
+    assert_eq!(
+        restored.check_rubric("tenant", "project", &rubric(3, "2", "check")),
+        Ok(RubricEligibility::Eligible)
+    );
+    assert!(matches!(
+        DraftRegistry::replay([&original, &successor], time(20)),
+        Err(RegistryError::RevisionConflict)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay([&original, &revoked], time(18)),
+        Err(RegistryError::FutureEntry)
+    ));
 }
 
 fn requirements() -> AcceptanceRequirements {

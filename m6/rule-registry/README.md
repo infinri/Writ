@@ -17,7 +17,12 @@ The draft registry validates the actual M3 `evaluator-registry-entry/1`
 document through `writ_broker::contracts::RegistryEntry`. It models exact
 tenant, project, evaluator and version lookup, append-only history, revision
 compare-and-set, and terminal revocation of an exact version. A revoked version
-remains in history and disappears from active lookup.
+remains in history and disappears from active lookup. Revision-specific lookup
+reconstructs the historical view for audit and comparison. Replay uses the same
+revision and event validation as incremental updates. Proposed pack rubrics use
+the broker's existing validator against the exact current evaluator version.
+A replayed revocation prevents the old rubric from remaining eligible, even
+after a successor version is registered.
 
 `writ-waiver-approval-fixture/1` consumes the existing
 `AcceptanceRequirements`, `CurrentState` and `CriterionStatus` types.

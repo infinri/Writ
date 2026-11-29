@@ -1,7 +1,10 @@
 //! Draft registry history over validated M3 evaluator documents.
 
 use std::collections::BTreeMap;
-use writ_broker::contracts::{ContractError, RegistryEntry};
+use writ_broker::{
+    contracts::{ContractError, RegistryEntry},
+    evaluator_rubric::{RubricBinding, RubricEligibility, RubricError},
+};
 use writ_kernel::{json::Value, time::Timestamp};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -29,6 +32,7 @@ impl EvaluatorKey<'_> {
 pub enum RegistryError {
     InvalidEntry(ContractError),
     RevisionConflict,
+    UnknownRevision,
     DuplicateVersion,
     MissingVersion,
     RevokedVersion,
@@ -41,8 +45,13 @@ pub enum RegistryError {
 #[derive(Default)]
 pub struct DraftRegistry {
     revision: u64,
-    current: BTreeMap<StoredKey, usize>,
+    versions: BTreeMap<StoredKey, VersionHistory>,
     history: Vec<RegistryEntry>,
+}
+
+struct VersionHistory {
+    publication: usize,
+    revocation: Option<usize>,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -66,10 +75,69 @@ impl DraftRegistry {
     }
 
     pub fn active(&self, key: EvaluatorKey<'_>) -> Option<&RegistryEntry> {
-        self.current
+        self.versions
             .get(&key.owned())
-            .map(|index| &self.history[*index])
-            .filter(|entry| field(entry.as_value(), "status") == "active")
+            .filter(|history| history.revocation.is_none())
+            .map(|history| &self.history[history.publication])
+    }
+
+    /// Reconstruct an exact draft revision for audit or output comparison.
+    /// Current consumers should use the current active view above.
+    pub fn active_at_revision(
+        &self,
+        key: EvaluatorKey<'_>,
+        revision: u64,
+    ) -> Result<Option<&RegistryEntry>, RegistryError> {
+        let count = usize::try_from(revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        Ok(self
+            .versions
+            .get(&key.owned())
+            .filter(|history| {
+                history.publication < count
+                    && history
+                        .revocation
+                        .is_none_or(|revocation| revocation >= count)
+            })
+            .map(|history| &self.history[history.publication]))
+    }
+
+    /// Rebuild a candidate from its ordered event documents. A gap, changed
+    /// revocation binding, or other rejected event invalidates the whole replay.
+    pub fn replay<'a>(
+        documents: impl IntoIterator<Item = &'a Value>,
+        now: Timestamp,
+    ) -> Result<Self, RegistryError> {
+        let mut registry = Self::default();
+        for document in documents {
+            registry.apply(registry.revision(), document, now)?;
+        }
+        Ok(registry)
+    }
+
+    /// Inspect a proposed pack rubric against the current exact-version entry.
+    /// Eligibility remains fixture metadata and supplies no acceptance evidence.
+    pub fn check_rubric(
+        &self,
+        tenant: &str,
+        project: &str,
+        proposal: &Value,
+    ) -> Result<RubricEligibility, RubricError> {
+        let binding = RubricBinding::validate(proposal)?;
+        let version = field(proposal, "evaluator_version");
+        binding.check(tenant, project, |tenant, project, evaluator| {
+            let key = EvaluatorKey {
+                tenant,
+                project,
+                evaluator,
+                version,
+            };
+            Ok(self.versions.get(&key.owned()).map(|history| {
+                self.history[history.revocation.unwrap_or(history.publication)].clone()
+            }))
+        })
     }
 
     pub fn apply(
@@ -100,18 +168,27 @@ impl DraftRegistry {
         if event_time(document, "published_at") > now {
             return Err(RegistryError::FutureEntry);
         }
-        match (field(document, "status"), self.current.get(&key)) {
-            ("active", None) => {}
+        let index = self.history.len();
+        match (field(document, "status"), self.versions.get_mut(&key)) {
+            ("active", None) => {
+                self.versions.insert(
+                    key,
+                    VersionHistory {
+                        publication: index,
+                        revocation: None,
+                    },
+                );
+            }
             ("active", Some(_)) => return Err(RegistryError::DuplicateVersion),
             (_, None) => return Err(RegistryError::MissingVersion),
-            (_, Some(index)) => {
-                let previous = self.history[*index].as_value();
-                if field(previous, "status") == "revoked" {
+            (_, Some(history)) => {
+                if history.revocation.is_some() {
                     return Err(RegistryError::RevokedVersion);
                 }
                 if event_time(document, "revoked_at") > now {
                     return Err(RegistryError::FutureEntry);
                 }
+                let previous = self.history[history.publication].as_value();
                 if document
                     .without("status")
                     .without("registry_revision")
@@ -120,10 +197,9 @@ impl DraftRegistry {
                 {
                     return Err(RegistryError::RevocationBinding);
                 }
+                history.revocation = Some(index);
             }
         }
-
-        self.current.insert(key, self.history.len());
         self.history.push(entry);
         self.revision = next;
         Ok(())
