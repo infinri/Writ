@@ -42,6 +42,15 @@ The static HTML restore preview and the offline install, audit and restore
 fixtures are available for this comparison. Browser, asset and alternative
 prototype measurements are pending. [Offline operations fixtures](README.md)
 
+## Owner review
+
+Approve the three prototype workflows and the common offline package profile.
+Identify any additional candidate the comparison should include and pin the
+reference host, browser and assistive technology matrix. If the owner requires
+a latency, installed-size or recovery budget, record it here before comparing
+the prototypes. The existing acceptance target for a fresh local installation
+remains on the reference hardware.
+
 ## Evidence for a decision
 
 Use identical synthetic operations fixtures for each prototype. Record
@@ -55,6 +64,14 @@ both API unavailability and stale state. Document remediation for issues in
 the axe scan, keyboard and screen-reader runs. Check that data marked private
 or projection-only never enters fixture HTML, client logs or diagnostic
 exports.
+
+Use the same reviewed fixture revision and input digests for each arm. Record
+sample counts and individual timings for fresh starts and repeat navigation.
+Measure from launch or user action to a usable view with its status present.
+Report median and p95 latency with the raw observations, installed bytes and
+peak memory. Run each update and rollback from the same pre-update state and
+preserve the outcomes, failures and accessibility findings alongside the timing
+data. Record deviations that affect comparability before making the choice.
 
 Require the offline profile, management authority boundary, no private data
 in projections, and CLI/API status parity in every prototype. Compare measured

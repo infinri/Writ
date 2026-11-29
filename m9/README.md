@@ -17,6 +17,14 @@ The operational integration must supply authenticated manifest provenance,
 coordinated store snapshots, encryption, audit continuity verification,
 and operator authorization for actual restore.
 
+The framework-neutral retention planner consumes verified fixture backup
+generations within one scope. It retains the configured newest generations
+and exact recovery pins, and produces a digest bound to the complete
+inventory, scope, retention setting and pins. The shared API and CLI
+projection reports counts. Applying the plan requires an authoritative
+inventory and confirmation of the same inputs within the eventual storage
+operation under the management service's authority.
+
 ## Installation, updates and rollback
 
 The synthetic release manifest binds the source revision, release generation,
