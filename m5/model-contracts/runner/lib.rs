@@ -4,8 +4,7 @@
 
 use std::collections::HashSet;
 use writ_model_contract::{
-    Capability, Egress, Proposal, ProviderBinding, ProviderError, Request, Residency,
-    RoutingPolicy, Scope, ToolArgument,
+    Egress, Proposal, ProviderBinding, ProviderError, Request, Residency, RoutingPolicy, Scope,
 };
 
 /// Agent-side runner outcomes.
@@ -98,14 +97,14 @@ impl<'a> AgentRunner<'a> {
             }
             eligible = true;
             let outcome = match binding.adapter.propose(request) {
-                Ok(proposal) if valid_proposal(request.capability, &proposal) => {
+                Ok(proposal) if proposal.conforms_to(request.capability) => {
                     record(Attempt {
                         provider_id: binding.id,
                         outcome: AttemptOutcome::Proposed,
                     });
                     return Run::Proposed(proposal);
                 }
-                Ok(_) => AttemptOutcome::InvalidProposal,
+                Ok(_) | Err(ProviderError::InvalidResponse) => AttemptOutcome::InvalidProposal,
                 Err(ProviderError::Unavailable) => AttemptOutcome::Unavailable,
                 Err(ProviderError::UnsupportedCapability) => AttemptOutcome::UnsupportedCapability,
             };
@@ -119,48 +118,5 @@ impl<'a> AgentRunner<'a> {
         } else {
             Run::NoEligibleProvider
         }
-    }
-}
-
-fn valid_proposal(capability: Capability, proposal: &Proposal) -> bool {
-    const PAYLOAD_LIMIT: usize = 64 * 1024;
-    let bounded_text = |value: &str| {
-        value.len() <= PAYLOAD_LIMIT
-            && !value.trim().is_empty()
-            && value
-                .chars()
-                .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
-    };
-    match (capability, proposal) {
-        (Capability::Text, Proposal::Text(text)) => bounded_text(text),
-        (Capability::StructuredTools, Proposal::Tool { name, arguments }) => {
-            valid_tool_arguments(name, arguments)
-        }
-        _ => false,
-    }
-}
-
-/// Closed fixture schemas for the provider tool intake. Each tool accepts
-/// exactly its named string argument and has its own validation rules.
-fn valid_tool_arguments(tool: &str, arguments: &[ToolArgument]) -> bool {
-    let [argument] = arguments else {
-        return false;
-    };
-    let value = &argument.value;
-    if value.trim().is_empty() || value.chars().any(char::is_control) {
-        return false;
-    }
-    match (tool, argument.name.as_ref()) {
-        ("inspect_source", "path") => {
-            value.len() <= 4096
-                && !value.contains('\\')
-                && value.split('/').count() <= 64
-                && value
-                    .split('/')
-                    .all(|segment| !matches!(segment, "" | "." | "..") && segment.len() <= 255)
-        }
-        ("suggest_search", "query") => value.len() <= 4096,
-        ("inspect_diff", "selection") => value.len() <= 256,
-        _ => false,
     }
 }

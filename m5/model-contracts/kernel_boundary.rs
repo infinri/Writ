@@ -1,3 +1,5 @@
+mod tool_event;
+
 use writ_agent_runner_stub::{AgentRunner, Run};
 use writ_kernel::{commands, json};
 use writ_model_contract::{

@@ -75,6 +75,53 @@ pub enum Proposal {
     },
 }
 
+impl Proposal {
+    /// Check the local capability and closed fixture argument schemas before
+    /// accepting an output from any provider.
+    pub fn conforms_to(&self, capability: Capability) -> bool {
+        const PAYLOAD_LIMIT: usize = 64 * 1024;
+        let bounded_text = |value: &str| {
+            value.len() <= PAYLOAD_LIMIT
+                && !value.trim().is_empty()
+                && value
+                    .chars()
+                    .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        };
+        match (capability, self) {
+            (Capability::Text, Self::Text(text)) => bounded_text(text),
+            (Capability::StructuredTools, Self::Tool { name, arguments }) => {
+                valid_tool_arguments(name, arguments)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Closed fixture schemas for the provider tool intake. Each tool accepts
+/// exactly its named string argument and has its own validation rules.
+fn valid_tool_arguments(tool: &str, arguments: &[ToolArgument]) -> bool {
+    let [argument] = arguments else {
+        return false;
+    };
+    let value = &argument.value;
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return false;
+    }
+    match (tool, argument.name.as_ref()) {
+        ("inspect_source", "path") => {
+            value.len() <= 4096
+                && !value.contains('\\')
+                && value.split('/').count() <= 64
+                && value
+                    .split('/')
+                    .all(|segment| !matches!(segment, "" | "." | "..") && segment.len() <= 255)
+        }
+        ("suggest_search", "query") => value.len() <= 4096,
+        ("inspect_diff", "selection") => value.len() <= 256,
+        _ => false,
+    }
+}
+
 /// One decoded string argument. Preserve repeated names until schema validation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolArgument {
@@ -87,6 +134,8 @@ pub struct ToolArgument {
 pub enum ProviderError {
     Unavailable,
     UnsupportedCapability,
+    /// The adapter received an event that failed local wire or proposal validation.
+    InvalidResponse,
 }
 
 /// A fixture adapter. The adapter receives only the request it was selected for.
