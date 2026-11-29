@@ -42,12 +42,6 @@ def verify_fault_publication(evidence_dir, config, binding, result_raw):
     The caller separately validates the ordinary result, full manifest and
     parent cleanup and holds the existing publication fence.
     """
-    result = parse(result_raw)
-    if (type(result) is not dict or set(result) != {"binding", "results"}
-            or encode(result["binding"]) != encode(binding) or type(result["results"]) is not dict
-            or encode(result) != result_raw):
-        raise ValueError("publication evidence has the wrong ordinary result binding")
-
     protected_directory(evidence_dir)
     package = evidence_dir / PACKAGE_DIR
     protected_directory(package)
@@ -56,6 +50,17 @@ def verify_fault_publication(evidence_dir, config, binding, result_raw):
     records = {name: read_record(package / name) for name in PACKAGE_FILES}
     proof = read_record(evidence_dir / (RECORD_STEM + ".json"))
     proof_signature = read_record(evidence_dir / (RECORD_STEM + ".sig"))
+    verify_signed_fault_link(binding, result_raw, records, proof, proof_signature, config)
+
+
+def verify_signed_fault_link(binding, result_raw, records, proof, proof_signature, config):
+    """Verify exact signed record bytes against separately trusted public signers."""
+    result = parse(result_raw)
+    if (type(result) is not dict or set(result) != {"binding", "results"}
+            or encode(result["binding"]) != encode(binding) or type(result["results"]) is not dict
+            or encode(result) != result_raw):
+        raise ValueError("publication evidence has the wrong ordinary result binding")
+
     report_raw = records["report.json"]
     if proof != fault_provenance(binding, result_raw, report_raw):
         raise ValueError("signed provenance differs from the ordinary result or child report")
@@ -70,3 +75,4 @@ def verify_fault_publication(evidence_dir, config, binding, result_raw):
     actual = {name: result["results"][name] for name in FAULT_ONLY_CASES & result["results"].keys()}
     if encode(actual) != encode(rows):
         raise ValueError("ordinary fault claims differ from authenticated child rows")
+    return report_raw, rows

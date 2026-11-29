@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -90,6 +91,31 @@ class PublicationTest(unittest.TestCase):
                              self.fault_package / (name + ".json.sig"), raw, role, purpose)
         self.signed_file(self.root, evidence / (RECORD_STEM + ".json"), evidence / (RECORD_STEM + ".sig"),
                          fault_provenance(self.binding, result, report), "controller", "fault-provenance")
+
+    def test_offline_copy_authenticates_bound_result_and_cleanup(self):
+        reviewer = Path(__file__).parents[1] / "development" / "verify-review-inputs.py"
+        verify_copy = runpy.run_path(str(reviewer))["verify_publication_copy"]
+        evidence = self.fault_package.parent
+        manifest = Path(__file__).with_name("required-results.json").read_bytes()
+        inputs = (evidence, self.root, self.root, self.binding, manifest)
+
+        result, report, rows = verify_copy(*inputs)
+        self.assertEqual(result, (evidence / "result.json").read_bytes())
+        self.assertEqual(report, (self.fault_package / "report.json").read_bytes())
+        self.assertEqual(rows.keys(), FAULT_ONLY_CASES)
+
+        digest = hashlib.sha256(result).hexdigest()
+        child = self.binding | {"run_id": "0" * 64}
+        signature = self.receipt.with_suffix(".sig")
+        self.signed_file(self.root, self.receipt, signature, absence_record(child, digest),
+                         "observer", "absence")
+        with self.assertRaisesRegex(ValueError, "ordinary absence receipt differs"):
+            verify_copy(*inputs)
+
+        self.signed_file(self.root, self.receipt, signature, absence_record(self.binding, digest),
+                         "controller", "absence")
+        with self.assertRaises(subprocess.CalledProcessError):
+            verify_copy(*inputs)
 
     def request(self, method, path, token, body=None):
         if path == "/app":
