@@ -60,3 +60,20 @@ successor issuance. Exercise interruption before commit, after commit
 with a lost reply, and before reader activation. Require the same
 historical audit and refusal results after replay and prove that the
 old grant never enters reserve or dispatch.
+
+The offline `compare_carried_history` fixture binds the stopped-writer
+source snapshot and expected target schema, then compares the exact scope,
+stable row identities and canonical row content commitments. Its input is
+the carried historical projection, including the complete stored grant
+row, request, challenge, uses, receipts, decisions, revocations and audit
+references. Use the same reviewed canonical projection for both readers.
+Its contents must cover the original label and marker, terminal refusal
+and historical reference bindings. Keep additions in the new namespace
+outside this historical projection and verify them separately. The returned
+comparison binds both snapshot digests and per-category counts. Tests cover
+row loss, tampering, unexpected additions, remapping and scope mismatch.
+
+Capturing consistent durable projections and their independent provenance,
+checking complete table coverage, and recording the migration receipt
+remain dependent on the reviewed schema and staging adapter. This fixture
+does not issue grants, modify an old challenge or choose a storage namespace.
