@@ -160,6 +160,10 @@ impl<'a> Stream<'a> {
                 {
                     return Err(Failure::Malformed);
                 }
+                if matches!(event.get("finish_reason"), Some(Value::Str(reason)) if reason != "success")
+                {
+                    return Err(Failure::ProviderError);
+                }
                 self.completed = true;
             }
             "provider_error" => {

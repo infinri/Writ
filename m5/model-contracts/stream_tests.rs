@@ -240,3 +240,26 @@ fn provider_error_discards_partial_proposals() {
     assert_eq!(stream.push(error.as_bytes()), Err(Failure::ProviderError));
     assert_eq!(stream.finish(), Err(Failure::ProviderError));
 }
+
+#[test]
+fn only_normalized_success_releases_proposals() {
+    for (reason, expected) in [
+        ("success", Ok(())),
+        ("length", Err(Failure::ProviderError)),
+        ("content_filter", Err(Failure::ProviderError)),
+        ("unknown", Err(Failure::ProviderError)),
+    ] {
+        let terminal = frame(
+            2,
+            "terminal",
+            "completed",
+            &format!(r#","finish_reason":"{reason}""#),
+        );
+        let result = collect(
+            Capability::StructuredTools,
+            &[tool(0, "tool", "call"), usage(1, 1, 1), terminal],
+            LIMITS,
+        );
+        assert_eq!(result.map(|_| ()), expected);
+    }
+}
