@@ -15,6 +15,7 @@ use tokio::net::UnixStream;
 use tokio::time::{timeout_at, Instant};
 use writ_hostsys::sock::{peer_credentials, recv_plain};
 use writ_kernel::{ids, json as wire};
+use writ_rpc::effect::EffectReply;
 use writ_rpc::frame::{self, Frame, FrameLimits, FrameType};
 
 use crate::lifecycle::Admission;
@@ -358,28 +359,14 @@ async fn read_reply(stream: &UnixStream) -> io::Result<Outcome> {
     let mut bytes = header.to_vec();
     bytes.resize(frame::HEADER_BYTES + len as usize, 0);
     receive_exact(stream, &mut bytes[frame::HEADER_BYTES..]).await?;
-    let Ok(Frame::Control(wire::Value::Obj(fields))) =
-        frame::read_frame(&mut bytes.as_slice(), &FrameLimits::admin())
+    let Ok(Frame::Control(value)) = frame::read_frame(&mut bytes.as_slice(), &FrameLimits::admin())
     else {
         return Err(invalid());
     };
-    if fields.len() != 2 {
-        return Err(invalid());
-    }
-    match fields.get("ok") {
-        Some(wire::Value::Bool(true)) => fields
-            .get("receipt_id")
-            .and_then(wire::Value::as_str)
-            .filter(|id| ids::is_id(id))
-            .map(|id| Outcome::Receipt(id.into()))
-            .ok_or_else(invalid),
-        Some(wire::Value::Bool(false)) => fields
-            .get("error")
-            .and_then(wire::Value::as_str)
-            .filter(|code| code.len() <= 64 && ids::is_reason_code(code))
-            .map(|code| Outcome::Refused(code.into()))
-            .ok_or_else(invalid),
-        _ => Err(invalid()),
+    match EffectReply::decode(&value) {
+        Some(EffectReply::Receipt(id)) => Ok(Outcome::Receipt(id)),
+        Some(EffectReply::Error(code)) => Ok(Outcome::Refused(code)),
+        None => Err(invalid()),
     }
 }
 

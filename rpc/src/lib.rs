@@ -27,6 +27,7 @@
 
 pub mod admission;
 pub mod caps;
+pub mod effect;
 pub mod frame;
 
 pub use admission::{
