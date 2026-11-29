@@ -113,7 +113,8 @@ jobs:
           cargo clippy --manifest-path m6/publication/Cargo.toml --all-targets --locked -- -D warnings
           m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked -- --skip quorum::signed_quorum_promotion_and_recovery
       - name: Prepare review evidence for stale M6 fixture bindings
-        if: failure() && steps.m6-publication.outcome == 'failure'
+        id: m6-fixture-review
+        if: always() && steps.locked-workspace.outcome == 'success'
         run: |
           if python3 m6/publication/check_fixture_inputs.py; then
             exit 0
@@ -122,6 +123,10 @@ jobs:
           "$RUNNER_TEMP/writ-fixture-python/bin/python" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
           python3 m6/publication/replay_fixture_evidence.py HEAD "$RUNNER_TEMP/writ-m6-fixture-review" \
             --python "$RUNNER_TEMP/writ-fixture-python/bin/python"
+          report="$RUNNER_TEMP/writ-m6-fixture-review"
+          for profile in mediation host-coverage; do
+            echo "::notice title=M6 replayed $profile::$(cat "$report/$profile.seal")"
+          done
           {
             echo '### M6 disposable fixture replay passed'
             echo 'Review the candidate records and named test results in the artifact before renewing the checked-in bindings.'
@@ -133,7 +138,7 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: failure() && steps.m6-publication.outcome == 'failure'
+        if: always() && steps.m6-fixture-review.outcome == 'success'
         with:
           name: m6-fixture-evidence-review
           path: ${{ runner.temp }}/writ-m6-fixture-review/
@@ -328,6 +333,9 @@ jobs:
           name: kernel-sbom
           path: kernel-sbom.json
           if-no-files-found: ignore
+      - name: Enforce exact M6 fixture bindings
+        if: always() && steps.locked-workspace.outcome == 'success'
+        run: python3 m6/publication/check_fixture_inputs.py
       - name: Enforce the M6 isolated dependency verdict
         if: always() && steps.m6-dependency.outcome == 'success'
         env:
