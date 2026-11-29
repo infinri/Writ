@@ -16,7 +16,10 @@ stopped-disk observer now verifies a complete source- and attempt-bound
 44-case deployment proof and the exact broker recovery summary before signing
 a complete result. The offline review command verifies existing attempt
 bindings against Git parents, the pinned manifest, the canonical archive and
-an optional image digest.
+an optional image digest. It can also verify the three canonical stopped-disk
+records against the same attempt. The deployment proof pins the five protected
+input paths. The matrix inventory tests compare the exact 44 readiness and 48
+publication row identities.
 
 | Remaining class | Work |
 | --- | --- |
@@ -34,10 +37,10 @@ cutover and all 48 passing rows precede publication. [Row inventory](../../m5/co
 | Task | Development now available | Remaining work and prerequisite |
 | --- | --- | --- |
 | M5b-01 | Proposed HostAdapter schemas and typed mapping | Pinned JSON Schema suite and contract review. |
-| M5b-02 | Development MCP shim and lifecycle fixtures | Exact locked SDK build and stdio tests, combined graph review, protocol 2025-11-25 and D-047/D-049 requalification of the integrated dependency graph. Separate release disposition under D-048. |
+| M5b-02 | Development MCP shim, lifecycle fixtures and shared strict effect-reply decoding | Latest exact-source locked SDK build and stdio regression, combined graph review, protocol 2025-11-25 and D-047/D-049 requalification. Separate release disposition under D-048. |
 | M5b-03 | Independent Claude normalizer and development shim forwarding | Production hook client, peer-authenticated ingress, service-side sealing and governed broker effect dispatch after verified M5a-04/-05/-09. Conventional malformed, failure, timeout, concurrency, identity, and pinned-host coverage tests on the production path. |
-| M5b-04 | Generic OS-argv create-only RPC construction and independent normalization parity | Production executable, trusted transport binding, runtime error mapping and same-request/decision coverage over the installed adapter after verified M5a-04. |
-| M5b-05 | Closed tool argument schemas, bounded correlated tool proposal decoding, deterministic providers and eligible fallback | Trusted provider configuration, provider-specific translation, actual streaming and cancellation, usage/budget handling, endpoint and redirect constraints, closure and production regressions. |
+| M5b-04 | Generic OS-argv create-only RPC construction, independent normalization parity and a shared decoder for closed receipt/error replies | Production executable and trusted transport after verified M5a-04. Resolve the J-2 peer UID and J-8 listener ownership on the pinned deployment, then exercise the installed request, decision and outcome paths. |
+| M5b-05 | Closed tool argument schemas, bounded correlated stream consumer and tool proposal decoding, deterministic providers and eligible fallback | Trusted provider configuration, provider-specific translation, actual streaming and cancellation, usage reconciliation, endpoint and redirect controls and production regression tests. |
 | M5b-06 | Trusted snapshot model with exact session generations at admission and each parent link | Authoritative lifecycle records and persistence, versioned authenticated proof and its grant, approval and transition bindings after M5b-03 and M5a-05. Test reissue, ordering, missing and substituted links through trusted service entry points. |
 | M5b-07/-08 | SR-06 preparation and evidence template | Executable harness on the reviewed production adapter path. Named operator, pinned host artifact, allow-listed guest and dedicated revocable model credential for independent live trials. Complete 69 priority cases and section 9. |
 | M5b-09/-10 | Real-authenticator checklist and sanitized index validation | Reviewed real-ledger enrollment bootstrap, controlled approval/signoff fixtures and trusted readback after M5a-04. Owner-operated roaming key and platform passkey trials. |
