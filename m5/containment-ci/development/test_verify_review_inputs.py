@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -13,6 +14,11 @@ HERE = Path(__file__).resolve().parent
 VERIFY = runpy.run_path(str(HERE / "verify-review-inputs.py"))
 MANIFEST = VERIFY["MANIFEST_PATH"]
 
+from authority import absence_record  # noqa: E402
+from fault_evidence import (  # noqa: E402
+    ABSENCE_NAMESPACE, FAULT_ONLY_CASES, MEASURED_CONTRACT, PLAN_CONTRACT, PLAN_NAMESPACE, REPORT_NAMESPACE,
+)
+from fault_publication import NAMESPACE, PACKAGE_DIR, RECORD_STEM, fault_provenance  # noqa: E402
 from gate_evidence import DEPLOYMENT_INPUT_PATHS, readiness_probes  # noqa: E402
 
 
@@ -50,11 +56,12 @@ class ReviewInputTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", self.checkout, *args])
 
-    def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None):
+    def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None,
+               publication=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
         return VERIFY["verify_inputs"](
             self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
-            expected_deployment_inputs=expected_deployment_inputs,
+            expected_deployment_inputs=expected_deployment_inputs, publication=publication,
         )
 
     def stopped_disk_records(self):
@@ -82,6 +89,85 @@ class ReviewInputTests(unittest.TestCase):
                                  ("broker-crash.json", broker)):
             (evidence / filename).write_bytes(VERIFY["encode"](record))
         return evidence
+
+    def test_refuses_unsafe_local_observations(self):
+        evidence = self.stopped_disk_records()
+        observations = evidence / "observations.json"
+        renamed = observations.rename(evidence / "saved.json")
+        observations.symlink_to(renamed)
+        with self.assertRaises(OSError):
+            self.verify(stopped_disk=evidence)
+        observations.unlink()
+        os.mkfifo(observations)
+        with self.assertRaisesRegex(ValueError, "unsafe metadata"):
+            self.verify(stopped_disk=evidence)
+
+    def test_authenticates_complete_publication_copy_with_ephemeral_authorities(self):
+        stopped = self.stopped_disk_records()
+        publication = stopped.parent / "publication"
+        receipts = stopped.parent / "receipts"
+        signers = stopped.parent / "signers"
+        package = publication / PACKAGE_DIR
+        package.mkdir(parents=True)
+        receipts.mkdir()
+        signers.mkdir()
+        for role in ("owner", "controller", "observer"):
+            key = signers / role
+            subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                           check=True)
+            key.with_suffix(".allowed").write_text(f"{role} " + key.with_suffix(".pub").read_text())
+
+        def signed(path, raw, signature, role, namespace):
+            path.write_bytes(raw)
+            signature.write_bytes(subprocess.run(
+                ["/usr/bin/ssh-keygen", "-Y", "sign", "-f", signers / role, "-n", namespace],
+                input=raw, capture_output=True, check=True,
+            ).stdout)
+
+        result = (stopped / "stopped-disk-result.json").read_bytes()
+        signed(publication / "result.json", result, publication / "result.sig",
+               "controller", "writ-m5a12-results-v1")
+        run_id = self.binding["run_id"]
+        ordinary_receipt = absence_record(self.binding, hashlib.sha256(result).hexdigest())
+        signed(receipts / (run_id + ".json"), ordinary_receipt, receipts / (run_id + ".sig"),
+               "observer", ABSENCE_NAMESPACE)
+
+        child = self.binding | {"run_id": "e" * 64, "image_sha256": "f" * 64}
+        rows = {name: {"exit_code": 0, "outcome": "pass"} for name in sorted(FAULT_ONLY_CASES)}
+        shared = {
+            "parent_binding": self.binding, "child_binding": child, "artifacts": {"fixture": "b" * 64},
+        }
+        plan = VERIFY["encode"]({"contract": PLAN_CONTRACT, **shared, "cases": sorted(rows)})
+        report = VERIFY["encode"]({
+            "contract": MEASURED_CONTRACT, **shared, "results": rows,
+            "observations": dict.fromkeys(rows, {"synthetic_fixture": True}),
+        })
+        report_digest = hashlib.sha256(report).hexdigest()
+        for name, record, role, namespace in (
+            ("plan", plan, "owner", PLAN_NAMESPACE),
+            ("report", report, "controller", REPORT_NAMESPACE),
+            ("absence", absence_record(child, report_digest), "observer", ABSENCE_NAMESPACE),
+        ):
+            signed(package / (name + ".json"), record, package / (name + ".json.sig"), role, namespace)
+        signed(publication / (RECORD_STEM + ".json"), fault_provenance(self.binding, result, report),
+               publication / (RECORD_STEM + ".sig"), "controller", NAMESPACE)
+
+        observations = stopped / "observations.json"
+        observed = VERIFY["parse"](observations.read_bytes())
+        observed["reference"]["fault_guest"] = {"report_sha256": report_digest, "cases": sorted(rows)}
+        observations.write_bytes(VERIFY["encode"](observed))
+        paths = (publication, receipts, signers)
+        self.verify(stopped_disk=stopped, publication=paths)
+
+        observed["reference"]["fault_guest"]["report_sha256"] = "0" * 64
+        observations.write_bytes(VERIFY["encode"](observed))
+        with self.assertRaisesRegex(ValueError, "differs from independently verified fault evidence"):
+            self.verify(stopped_disk=stopped, publication=paths)
+
+        signed(receipts / (run_id + ".json"), ordinary_receipt, receipts / (run_id + ".sig"),
+               "controller", ABSENCE_NAMESPACE)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify(publication=paths)
 
     def test_reviews_complete_stopped_disk_records_without_host_access(self):
         evidence = self.stopped_disk_records()

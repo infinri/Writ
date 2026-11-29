@@ -33,22 +33,14 @@ def git(checkout, *args):
     )
 
 
-def read_bounded(path, limit=65536):
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError(f"oversized review record: {path.name}")
-    return raw
-
-
 def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=None):
     result = read_evidence_record(evidence / "stopped-disk-result.json")
     validate(result, binding, manifest)
-    observed = validate_observations(read_bounded(evidence / "observations.json", OBSERVATION_LIMIT), binding)
+    observed = validate_observations(read_evidence_record(evidence / "observations.json", limit=OBSERVATION_LIMIT), binding)
     deployment = observed["deployment"]
     validate_deployment_proof(deployment, binding)
     if expected_inputs is not None:
-        raw = read_bounded(expected_inputs)
+        raw = read_evidence_record(expected_inputs)
         expected = parse(raw)
         if (type(expected) is not dict or set(expected) != {"binding", "protected_input_sha256"}
                 or raw != encode(expected) or encode(expected["binding"]) != encode(binding)):
@@ -139,7 +131,7 @@ def main():
                         help="authenticate a publication evidence copy with independently pinned public signers")
     args = parser.parse_args()
     try:
-        verify_inputs(args.trusted_checkout, args.source_archive, read_bounded(args.binding), args.image,
+        verify_inputs(args.trusted_checkout, args.source_archive, read_evidence_record(args.binding), args.image,
                       stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs,
                       publication=args.publication_copy)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

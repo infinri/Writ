@@ -33,6 +33,20 @@ The reviewed design trusts the owner admission authority, isolated host controll
 
 These are qualification coverage gaps. Record a product defect separately when the reviewed ordinary artifact fails an acceptance criterion or behaves outside its approved authority. Classify missing instrumentation or a failed comparison setup as incomplete evidence. Retain discrepancies and failed runs with their bindings. The [J-9 contract](M5-INTERFACES.md) and [row qualification record](../../m5/containment-ci/guest/ROW-QUALIFICATION.md) define the required observations.
 
+## Qualification tooling and live measurements
+
+| Open rows | Qualification tooling still needed | Measurements that require an independent live trial |
+| --- | --- | --- |
+| Descriptor pair | Reviewed paired status-processing comparison and an integrated producer for both descriptor controls. | Bind the descriptor inventory, exit status and cleanup to one exact started launcher instance and retain the separate comparison observations. |
+| Job-denial pair | Complete process-rights coverage, the authenticated comparison view and an integrated producer for every required control location. | Measure the ordinary and comparison targets in their respective guest views and verify per-location restoration. |
+| Launcher admission positive | Complete transient process, cgroup and storage observation and the fail-closed matrix predicate. | Observe a genuine kernel-overflow peer refusal at the ordinary endpoint and corroborate no job creation throughout each refusal. |
+| Desktop positive | Complete off-profile write coverage and wire the positive acceptance predicate. | Observe the review-approved console and guest-exclusive physical authenticator in the same boot as enrollment. Run the separate real offline platform-provider observation against its actual credential store. |
+
+The 42 implementation-complete rows still require live measurements. The
+complete 44-case readiness proof precedes governed cutover. The full 48-row
+result and the independent destruction receipts remain prerequisites for
+publication.
+
 ## Development completion and review entry
 
 - The M5a candidate contains the ordinary service-to-launcher route, snapshot and key storage, filesystem effect adapter, and lifecycle and evidence code. Conventional test results apply only to the source and environment recorded with each run. The remaining rows above include missing qualification producers and verdict predicates. They require engineering work as well as specialist observations before a complete measured run.
@@ -55,7 +69,7 @@ These are qualification coverage gaps. Record a product defect separately when t
 
 The offline reviewer can check the three local stopped-disk records alongside the source, manifest and optional image. Supply a review directory containing `stopped-disk-result.json`, `observations.json` and `broker-crash.json` with `python3 -B m5/containment-ci/development/verify-review-inputs.py CHECKOUT SOURCE_TAR BINDING_JSON --stopped-disk REVIEW_DIRECTORY`. A successful check establishes that the records are canonical and carry the required attempt binding and evidence fields. To compare the five reported values with the prepared inputs, add `--expected-deployment-inputs DIGEST_INVENTORY`. The independently prepared canonical JSON record contains the exact `binding` and a `protected_input_sha256` object mapping the five governed paths to SHA-256 hex digests. Derive that record from the prepared input bytes under the reviewer's authority. Authenticate the originals and measure the live acceptance criteria through the independent procedure.
 
-To authenticate an offline copy of the publication inputs, add `--publication-copy EVIDENCE_DIRECTORY RECEIPT_DIRECTORY TRUSTED_SIGNERS`. Provide the exact retained `result.json`, `result.sig`, `fault-provenance.json`, `fault-provenance.sig` and `fault-package/` from the controller. Copy the independent observer's `RUN_ID.json` and `RUN_ID.sig` into the receipt directory. Supply separately pinned `owner.allowed`, `controller.allowed` and `observer.allowed` public signer files under the reviewer's authority. The verifier checks the controller's signed 48-row result, both attempt-bound absence receipts, the owner-approved child plan and signed child report, and the exact parent/child provenance link. When combined with `--stopped-disk`, it also compares the exact ordinary result and child report provenance with the retained stopped-disk records. Use original bytes and independently authenticated signer pins. Live destruction measurements and remote publication status require independent readbacks.
+To authenticate an offline copy of the publication inputs, add `--publication-copy EVIDENCE_DIRECTORY RECEIPT_DIRECTORY TRUSTED_SIGNERS`. Provide the exact retained `result.json`, `result.sig`, `fault-provenance.json`, `fault-provenance.sig` and `fault-package/` from the controller. Copy the independent observer's `RUN_ID.json` and `RUN_ID.sig` into the receipt directory. Supply separately pinned `owner.allowed`, `controller.allowed` and `observer.allowed` public signer files under the reviewer's authority. The verifier checks the controller's signed 48-row result, both attempt-bound absence receipts, the owner-approved child plan and signed child report, and the exact parent/child provenance link. When combined with `--stopped-disk`, it also compares the exact ordinary result and child report provenance with the retained stopped-disk records. Use original bytes and independently authenticated signer pins. The stopped-disk observations and broker summary are inspected for structure and binding. The signed publication package authenticates the exact matrix result, fault report and receipts. Live destruction measurements and remote publication status require independent readbacks.
 
 ## Live prerequisites
 
