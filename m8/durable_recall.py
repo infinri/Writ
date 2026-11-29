@@ -26,8 +26,13 @@ CREATE TABLE recall_state (
 """
 
 
-def _state_digest(raw):
-    return sha256(raw.encode()).hexdigest()
+def _state_digest(binding, raw):
+    scope = binding.scope
+    header = json.dumps([1, scope.tenant, scope.project, binding.store_id, binding.revision],
+                        separators=(",", ":"))
+    hasher = sha256(header.encode() + b"\0")
+    hasher.update(raw.encode())
+    return hasher.hexdigest()
 
 
 def _check_scope(scope, row):
@@ -106,7 +111,7 @@ class SQLiteRecall:
 
     def __init__(self, path, scope, store_id):
         self._binding = ViewBinding(scope, store_id, 0)
-        self._uri = Path(path).absolute().as_uri() + "?mode=rw"
+        self._uri = Path(path).absolute().as_uri()
 
     @classmethod
     def create(cls, path, scope, store_id):
@@ -117,12 +122,13 @@ class SQLiteRecall:
             sql.execute(_SCHEMA)
             state = _encode(RecallManagement(scope, store_id), scope)
             sql.execute("INSERT INTO recall_state VALUES (1, 1, ?, ?, ?, 0, ?, ?)",
-                        (scope.tenant, scope.project, store_id, state, _state_digest(state)))
+                        (scope.tenant, scope.project, store_id, state, _state_digest(store._binding, state)))
         return store
 
     @contextmanager
     def _connection(self, *, write):
-        with closing(sqlite3.connect(self._uri, uri=True, isolation_level=None)) as sql:
+        mode = "rw" if write else "ro"
+        with closing(sqlite3.connect(f"{self._uri}?mode={mode}", uri=True, isolation_level=None)) as sql:
             if write:
                 sql.execute("PRAGMA synchronous = FULL")
                 sql.execute("PRAGMA secure_delete = ON")
@@ -140,10 +146,11 @@ class SQLiteRecall:
         if row is None:
             raise GraphUnavailable("Recall store differs from the requested scope or generation")
         revision, raw, state_sha256 = row
-        if _state_digest(raw) != state_sha256:
+        binding = ViewBinding(scope, store_id, revision)
+        if _state_digest(binding, raw) != state_sha256:
             raise GraphUnavailable("stored Recall state digest differs")
         try:
-            return _decode(ViewBinding(scope, store_id, revision), raw)
+            return _decode(binding, raw)
         except (KeyError, TypeError, ValueError) as error:
             raise GraphUnavailable("invalid stored Recall state") from error
 
@@ -164,9 +171,11 @@ class SQLiteRecall:
             previous_revision = state.revision
             result = operation(state, *args)
             if state.revision != previous_revision:
-                raw = _encode(state, self._binding.scope)
+                scope, store_id = self._binding.scope, self._binding.store_id
+                raw = _encode(state, scope)
+                binding = ViewBinding(scope, store_id, state.revision)
                 sql.execute("UPDATE recall_state SET revision = ?, state = ?, state_sha256 = ? "
-                            "WHERE row_id = 1", (state.revision, raw, _state_digest(raw)))
+                            "WHERE row_id = 1", (state.revision, raw, _state_digest(binding, raw)))
             return result
 
     def read_view(self, scope, at):

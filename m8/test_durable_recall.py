@@ -125,6 +125,10 @@ class SQLiteRecallTests(unittest.TestCase):
             with self.assertRaises(GraphUnavailable):
                 SQLiteRecall(self.path, scope, store_id).read_view(scope, 8)
         with sqlite3.connect(self.path) as sql:
-            sql.execute("UPDATE recall_state SET state = '{}'")
+            sql.execute("UPDATE recall_state SET revision = 1")
+        with self.assertRaises(GraphUnavailable):
+            self.reopen().read_view(SCOPE, 8)
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("UPDATE recall_state SET revision = 0, state = '{}'")
         with self.assertRaises(GraphUnavailable):
             self.reopen().read_view(SCOPE, 8)
