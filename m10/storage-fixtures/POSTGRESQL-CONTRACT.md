@@ -60,3 +60,17 @@ separate benchmark profiles with SLO and cost evidence.
 
 - [Ledger contracts](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/broker/src/store.rs)
 - [Enterprise readiness acceptance constraints](https://github.com/infinri/Writ/blob/f3e17050858ceab69ac50559e536abec00b3c5d1/docs/security/ENTERPRISE-READINESS.md#postgresql-acceptance-constraints)
+
+## Takeover accounting
+
+Within the ownership-change transaction, compare the recorded ownership epoch
+against the caller's observed epoch. Reconcile durable quota totals from all
+reserved, dispatched and unknown-reconcile receipts before publishing a
+successor. Confirmed receipts retain their identity and any allocated permit
+for discovery, while carrying no outstanding charge. Check uniqueness of
+receipt keys within a tenant and permit identities across scopes, with every
+allocated permit below the durable high-water mark. A missing or conflicting
+charge, scope binding, receipt identity or permit leaves the ownership epoch
+unchanged. Closing an unresolved receipt still requires the observer evidence
+for that exact receipt and permit. Record the accounting result and new
+ownership epoch in one durable transaction.

@@ -21,6 +21,7 @@ class Outcome(Enum):
     QUOTA_EXHAUSTED = auto()
     RECEIPT_ABSENT = auto()
     RECEIPT_FOUND = auto()
+    OWNERSHIP_RECOVERED = auto()
 
 
 class Commit(Enum):

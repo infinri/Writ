@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-from transaction_model import Commit, Outcome, Phase, Scope, State, dispatch_intent, reconcile, reserve
+from transaction_model import Attempt, Commit, Outcome, Phase, Scope, State, dispatch_intent, reconcile, reserve
 
 CONTRACT = "writ-tenant-quota-fixture/1"
 
@@ -151,3 +151,58 @@ def read_receipt(ledger, epoch, scope, label, key, digest):
     if (attempt.key, attempt.digest) != (key, digest):
         return None, Outcome.IDENTITY_CONFLICT
     return attempt, Outcome.RECEIPT_FOUND
+
+
+def recover_ownership(ledger, observed_epoch, recorded_charges):
+    """Model fenced takeover after reconciling durable quotas and receipt identities."""
+    if (type(ledger) is not Ledger or type(ledger.epoch) is not int or ledger.epoch < 1
+            or type(ledger.next_permit) is not int or ledger.next_permit < 1):
+        raise ValueError("invalid ledger ownership or permit counter")
+    if type(observed_epoch) is not int or observed_epoch != ledger.epoch:
+        return ledger, Outcome.FENCED
+    charges = {}
+    permits = set()
+    for tenant in ledger.tenants:
+        if (type(tenant) is not Tenant or type(tenant.name) is not str or not tenant.name
+                or tenant.name in charges or type(tenant.limit) is not int or tenant.limit < 1):
+            raise ValueError("invalid or duplicate tenant quota")
+        keys = set()
+        labels = set()
+        for slot in tenant.grants:
+            validate_recovered_slot(slot, tenant.name, ledger, keys, labels, permits)
+        charges[tenant.name] = tenant.in_flight
+        if charges[tenant.name] > tenant.limit:
+            raise ValueError("receipt charges exceed tenant quota")
+    if (type(recorded_charges) is not dict
+            or any(type(value) is not int or value < 0 for value in recorded_charges.values())
+            or recorded_charges != charges):
+        raise ValueError("durable quota charges differ from receipt states")
+    return ledger.next_epoch(), Outcome.OWNERSHIP_RECOVERED
+
+
+def validate_recovered_slot(slot, tenant, ledger, keys, labels, permits):
+    if (type(slot) is not GrantSlot or type(slot.label) is not str or not slot.label
+            or slot.label in labels or type(slot.state) is not State):
+        raise ValueError("invalid or duplicate grant slot")
+    labels.add(slot.label)
+    state = slot.state
+    scope = state.grant_scope
+    if (type(scope) is not Scope or scope.tenant != tenant or type(scope.project) is not str
+            or not scope.project or type(state.epoch) is not int or not 1 <= state.epoch <= ledger.epoch):
+        raise ValueError("invalid scoped grant or ownership epoch")
+    attempt = state.attempt
+    if attempt is None:
+        return
+    if (type(attempt) is not Attempt or attempt.scope != scope or type(attempt.phase) is not Phase
+            or type(attempt.key) is not str or not attempt.key or attempt.key in keys
+            or type(attempt.digest) is not str or not attempt.digest):
+        raise ValueError("invalid or duplicate scoped receipt")
+    keys.add(attempt.key)
+    if attempt.phase is Phase.RESERVED:
+        if attempt.permit is not None:
+            raise ValueError("reserved receipt cannot already have a permit")
+        return
+    permit = attempt.permit
+    if type(permit) is not int or not 1 <= permit < ledger.next_permit or permit in permits:
+        raise ValueError("invalid or duplicate receipt permit")
+    permits.add(permit)
