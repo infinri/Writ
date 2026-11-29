@@ -152,3 +152,72 @@ fn concurrent_connections_cannot_append_at_the_same_revision() {
     drop(readback);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn reconcile_compares_exact_revision_even_after_later_transitions() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db).unwrap();
+    let root = binding("root", 1);
+    let opened = open(root, None);
+    assert_eq!(
+        reconcile(&mut db, SCOPE, 1, opened).unwrap(),
+        Reconciliation::Absent
+    );
+    assert_eq!(append(&mut db, SCOPE, 0, opened).unwrap(), 1);
+    assert_eq!(
+        append(&mut db, SCOPE, 1, Transition::Close(root.session)).unwrap(),
+        2
+    );
+    assert_eq!(
+        append(&mut db, SCOPE, 2, open(binding("root", 2), None)).unwrap(),
+        3
+    );
+
+    assert_eq!(
+        reconcile(&mut db, SCOPE, 1, opened).unwrap(),
+        Reconciliation::Match
+    );
+    assert_eq!(
+        reconcile(&mut db, SCOPE, 1, open(binding("competing", 1), None)).unwrap(),
+        Reconciliation::Conflict,
+    );
+    assert_eq!(
+        reconcile(&mut db, SCOPE, 2, Transition::Close(root.session)).unwrap(),
+        Reconciliation::Match,
+    );
+    assert_eq!(
+        reconcile(&mut db, SCOPE, 4, opened).unwrap(),
+        Reconciliation::Absent
+    );
+    let other = SessionScope {
+        project: "other",
+        ..SCOPE
+    };
+    assert_eq!(
+        reconcile(
+            &mut db,
+            other,
+            1,
+            open(
+                SessionBinding {
+                    scope: other,
+                    ..root
+                },
+                None
+            )
+        )
+        .unwrap(),
+        Reconciliation::Absent,
+    );
+    assert!(matches!(
+        reconcile(&mut db, SCOPE, 0, opened),
+        Err(StoreError::Replay(ReplayError::Revision)),
+    ));
+
+    db.execute("DELETE FROM delegation_events WHERE revision = 3", [])
+        .unwrap();
+    assert!(matches!(
+        reconcile(&mut db, SCOPE, 1, opened),
+        Err(StoreError::Replay(ReplayError::Revision)),
+    ));
+}

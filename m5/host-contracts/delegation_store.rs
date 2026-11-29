@@ -77,6 +77,7 @@ pub fn initialize(db: &mut Connection) -> Result<(), StoreError> {
 
 /// Record one lifecycle update after validating the complete ordered scope.
 /// Concurrent updates at the same expected revision can succeed only once.
+/// On a commit error, use [`reconcile`] at `expected_revision + 1`.
 pub fn append(
     db: &mut Connection,
     scope: SessionScope<'_>,
@@ -137,10 +138,50 @@ pub fn inspect<T>(
     scope: SessionScope<'_>,
     use_view: impl FnOnce(u64, &Snapshot<'_>) -> T,
 ) -> Result<T, StoreError> {
+    read_view(db, scope, |log, snapshot| use_view(log.through, snapshot))
+}
+
+/// Comparison of an exact attempted transition with its scoped revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconciliation {
+    /// The recorded transition equals the attempted transition.
+    Match,
+    /// The verified log ends before the attempted revision.
+    Absent,
+    /// The revision contains a different transition.
+    Conflict,
+}
+
+/// Reconcile against the complete, validated log in a consistent read view.
+/// A matching row confirms persisted state at this revision. Publisher
+/// attribution requires authenticated write provenance at the service boundary.
+pub fn reconcile(
+    db: &mut Connection,
+    scope: SessionScope<'_>,
+    revision: u64,
+    attempted: Transition<'_>,
+) -> Result<Reconciliation, StoreError> {
+    if !(1..=MAX_REVISIONS).contains(&revision) {
+        return Err(ReplayError::Revision.into());
+    }
+    read_view(db, scope, |log, _| {
+        match log.events.get((revision - 1) as usize) {
+            Some(event) if event.borrow(scope).transition == attempted => Reconciliation::Match,
+            Some(_) => Reconciliation::Conflict,
+            None => Reconciliation::Absent,
+        }
+    })
+}
+
+fn read_view<T>(
+    db: &mut Connection,
+    scope: SessionScope<'_>,
+    use_view: impl FnOnce(&ScopedLog, &Snapshot<'_>) -> T,
+) -> Result<T, StoreError> {
     let tx = db.transaction()?;
     let log = load(&tx, scope)?;
     let snapshot = log.snapshot(scope)?;
-    let result = use_view(log.through, &snapshot);
+    let result = use_view(&log, &snapshot);
     tx.commit()?;
     Ok(result)
 }
