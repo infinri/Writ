@@ -125,6 +125,54 @@ samples. Keep the manifest, raw samples and config digest private with the
 restart result and exact source and image pins. Report only the reviewed
 classification and its evidence reference for architectural disposition.
 
+On the designated VM, use the following in the approved root operator
+session. Set `reviewed_observer` to the approved readable observer file,
+`evidence_dir` to a new private directory, and the identities and digests
+to values from the reviewed deployment records above. Set
+`binary_sha256` and `config_sha256` from the installed artifact manifest,
+and `agent_user` and `service_user` to the recorded account names.
+
+```bash
+set -euo pipefail
+umask 077
+mkdir -m 0700 "$evidence_dir"
+test "$(id -u "$agent_user")" = "$agent_uid"
+test "$(id -u "$service_user")" = "$service_uid"
+test "$(getent group writ-agents | cut -d: -f3)" = "$socket_gid"
+test "$socket_sha256" = ed74fec670889eea52b3c351bd858285cdd87061c5d4648467f20068eac9c77d
+
+verify_installed() {
+  sha256sum --check --status <<EOF
+a33ab367b2503951968d2a49fd4e02846d5ecaa42f318255ef8035a5d1a311bd  $reviewed_observer
+$binary_sha256  /usr/local/libexec/writ/writ-serviced
+$config_sha256  /etc/writ/service.json
+EOF
+}
+
+observe_peer() {
+  runuser -u "$agent_user" -- python3 -I "$reviewed_observer" \
+    --agent-uid "$agent_uid" --service-uid "$service_uid" --socket-gid "$socket_gid" \
+    --socket-sha256 "$socket_sha256" --service-sha256 "$service_sha256"
+}
+
+verify_installed
+observe_peer > "$evidence_dir/before.json"
+# Owner restart boundary. Run the approved worker-only restart here.
+if systemctl restart writ.service > "$evidence_dir/restart.log" 2>&1; then
+  printf 'worker restart completed\n' >> "$evidence_dir/restart.log"
+else
+  printf 'worker restart failed\n' >> "$evidence_dir/restart.log"
+  exit 1
+fi
+# After the new worker settles, collect the second read-only sample.
+observe_peer > "$evidence_dir/after.json"
+verify_installed
+```
+
+Record the restart result in the private observation record. Compare the
+samples using the criteria in step 4, then bring the classification and its
+private evidence reference to the J-2 and J-8 architecture review.
+
 ## Dedicated owner candidate review
 
 The proposed listener owner would create and retain only the host-ingress

@@ -7,7 +7,34 @@
 1. Use a fresh, owner-designated Ubuntu 24.04 guest with a clean rollback point, separate guest users for the service, agent, job and human desktop, and a fresh browser profile under the human account. Use a distinct guest from live-host sessions and containment CI. Keep approval on the guest loopback only. Keep the workstation browser, personal profiles, platform accounts and their credentials outside the trial. [Reference provisioning](../reference-vm/PROVISIONING.md).
 2. Record the reviewed Writ SHA, image digest, guest/hypervisor and exact browser version. Treat USB passthrough or a platform authenticator as an owner-operated prerequisite. Verify that the intended device is available to the human browser and that the agent cannot reach the desktop, its approval state or the authenticator interface, as required by P-AGENT-DESKTOP. Record the device class and version without serial numbers or personal metadata. No model credential is required for this checklist.
 3. Follow the [reference setup and service commands](../reference-vm/README.md#commands). The approval listener is optional and requires `--approval-port`. The example below uses `8844` and the browser origin `http://localhost:8844`. Confirm the service runs with the production `PasskeyVerifier` and the socket is held by systemd. Keep one ledger owner.
-4. Prepare a reviewed bootstrap and fixture procedure before enrolling a user. `writ-serviced --init` creates the ledger and snapshot store only. The serving listener requires an existing operator for `/enroll`. A trusted, offline maintenance caller can use `PendingBootstrap` while the service is stopped. It opens the empty service ledger under the same owner lock, uses the configured approval origin and production passkey verifier, observes the persisted host-clock floor, and fixes the subject and explicit linked identities before issuing the registration challenge. The maintenance caller can render the pending ceremony's first-administrator page and accompanying script. Deliver both at the configured localhost origin with the bootstrap security headers through the separately reviewed operator browser channel. The page starts WebAuthn only on an operator click, keeps its bounded response in memory, and displays the response for the operator to return to the same pending maintenance session. The coordinator verifies the response, asks the ledger to create the global operator and revoker, returns the bootstrap audit sequence on success, and releases the ledger. The installed operator-only delivery channel, controlled staging of pending approval and signoff records, and real browser and authenticator verification remain required. The existing virtual-authenticator browser fixture uses a separate test ledger. [Enrollment ceremony](../../docs/implementation/M4-ENROLLMENT-CEREMONY.md#2-bootstrap-the-first-administrator) · [Bootstrap coordinator](../../service/src/bootstrap.rs) · [Browser fixture](../../approval-server/README.md#end-to-end-browser-suite-approvalbrowser-tests).
+4. Prepare a reviewed bootstrap and fixture procedure before enrolling a user. `writ-serviced --init` creates the ledger and snapshot store. The serving listener requires an existing operator for `/enroll`. Use the stopped-ledger maintenance command below with the reviewed operator browser channel. Controlled staging of pending approval and signoff records and real browser and authenticator verification remain required. The virtual-authenticator browser fixture uses a separate test ledger. [Enrollment ceremony](../../docs/implementation/M4-ENROLLMENT-CEREMONY.md#2-bootstrap-the-first-administrator) · [Bootstrap coordinator](../../service/src/bootstrap.rs) · [Browser fixture](../../approval-server/README.md#end-to-end-browser-suite-approvalbrowser-tests).
+
+## First administrator on the stopped ledger
+
+Run `writ-serviced --bootstrap-admin --config /etc/writ/service.json` in the
+approved maintenance context for the configured service UID and GID, with
+private bidirectional standard input and output and the serving process
+stopped. The command acquires the normal owner lock. Send one compact,
+newline-terminated JSON document with the fixed subject and explicit links.
+Use an empty list when there are no links.
+
+```json
+{"contract":"writ-bootstrap-begin/1","subject":"approved-operator","linked_identities":[]}
+```
+
+Each link has exactly the string fields `issuer` and `subject`. The command
+returns one `writ-bootstrap-browser/1` record. The separately reviewed
+operator browser channel delivers its `page` and `script` at the record's
+configured `origin`, with its `headers` and the script at `/bootstrap.js`.
+The page begins WebAuthn on the operator's click and keeps the bounded
+registration response in memory. Return the displayed response as one
+newline-terminated JSON record to the same maintenance process. The command
+checks it with the configured passkey verifier, creates the global operator
+and revoker, and returns `writ-bootstrap-result/1` with the decimal audit
+sequence encoded as a string. Keep browser records and registration responses
+off ordinary logs. Close the input channel to abandon a pending ceremony. If
+the maintenance process reports an unavailable acknowledgment or uncertain
+ledger state, review the stopped ledger before any retry.
 
 Use synthetic subjects and tenant/project scopes. Stage separate pending request IDs for approve, deny, and each refusal, a promotion with a pending signoff, a second scope, and an unaffected operator credential for revocation. The service owns the ledger during the trial. Use an approved readback to verify outcomes and relevant event provenance. The production listener exposes scoped views, so a separate trusted readback is needed wherever the ledger outcome cannot be verified in the browser. The trusted maintenance API `TrialReadback` opens the stopped ledger under its
 normal exclusive owner lock and compares the expected tenant, project and

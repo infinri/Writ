@@ -20,6 +20,7 @@ use crate::{approval_channel, Clock};
 
 /// Browser assets for the isolated maintenance ceremony.
 pub mod browser;
+pub mod maintenance;
 
 /// Failure before or during the bootstrap ceremony.
 #[derive(Debug)]

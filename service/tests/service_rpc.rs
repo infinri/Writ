@@ -514,6 +514,21 @@ fn the_binary_refuses_to_run_outside_the_exact_service_identity() {
         // Without supplementary groups the check passes and the ledger is absent.
         assert_eq!(out.status.code(), Some(1), "{stderr}");
     }
+    let bootstrap = std::process::Command::new(bin)
+        .args([
+            "--bootstrap-admin",
+            "--config",
+            config_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let expected_bootstrap_status = if groups.iter().any(|g| *g != my_gid()) {
+        3
+    } else {
+        2
+    };
+    assert_eq!(bootstrap.status.code(), Some(expected_bootstrap_status));
+    assert!(bootstrap.stdout.is_empty());
     // Unknown arguments and a missing configuration refuse before anything is opened.
     for args in [
         vec!["--config"],
@@ -531,7 +546,7 @@ fn the_binary_refuses_to_run_outside_the_exact_service_identity() {
 #[test]
 fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
     use writ_ledger_sqlite::SqliteLedger;
-    use writ_service::bootstrap::{BootstrapError, PendingBootstrap};
+    use writ_service::bootstrap::{maintenance, BootstrapError, PendingBootstrap};
     use writ_service::config::ApprovalConfig;
 
     let env = Env::new("passkey-bootstrap");
@@ -577,6 +592,32 @@ fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
         pending.finish(b""),
         Err(BootstrapError::ResponseSize)
     ));
+    assert!(SqliteLedger::open(&config.ledger).is_ok());
+
+    let begin = concat!(
+        r#"{"contract":"writ-bootstrap-begin/1","subject":"trial-owner","linked_identities":[]}"#,
+        "\n"
+    );
+    let mut browser = Vec::new();
+    assert!(matches!(
+        maintenance::run(&config, begin.as_bytes(), &mut browser),
+        Err(maintenance::MaintenanceError::Input)
+    ));
+    let record = json::parse(&browser).unwrap();
+    assert_eq!(
+        record.get("contract").and_then(Value::as_str),
+        Some("writ-bootstrap-browser/1")
+    );
+    assert_eq!(
+        record.get("origin").and_then(Value::as_str),
+        Some("http://localhost:8844")
+    );
+    assert_eq!(
+        record.get("script").and_then(Value::as_str),
+        Some(writ_service::bootstrap::browser::SCRIPT)
+    );
+    let page = record.get("page").and_then(Value::as_str).unwrap();
+    assert!(page.contains(r#"<script src="/bootstrap.js" defer></script>"#));
     assert!(SqliteLedger::open(&config.ledger).is_ok());
 }
 

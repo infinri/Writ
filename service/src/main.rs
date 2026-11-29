@@ -8,6 +8,8 @@
 //! report, J-9). The `--trial-readback` mode consumes one bounded JSON request from
 //! standard input and reads a scoped record from the stopped ledger. No key is passed
 //! on the command line.
+//! The `--bootstrap-admin` mode runs one offline enrollment over private operator
+//! standard input and output while the service ledger is stopped.
 //!
 //! Order when serving, each step failing closed with a non-zero exit before the next:
 //! 1. umask 0077 (J-2);
@@ -30,9 +32,9 @@ use writ_hostsys::deployment::{observe, static_facts_value};
 use writ_hostsys::sock::ListenEnv;
 use writ_hostsys::sock::{check_service_identity, process_identity, restrict_umask};
 use writ_service::config::ServiceConfig;
-use writ_service::{daemon, shutdown, trial_readback, Service};
+use writ_service::{bootstrap::maintenance, daemon, shutdown, trial_readback, Service};
 
-const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback] --config <path>";
+const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin] --config <path>";
 
 enum Mode {
     Serve,
@@ -40,6 +42,7 @@ enum Mode {
     InitRunner(PathBuf),
     PrintFacts,
     TrialReadback,
+    BootstrapAdmin,
 }
 
 fn args() -> Option<(Mode, PathBuf)> {
@@ -60,6 +63,10 @@ fn args() -> Option<(Mode, PathBuf)> {
             }
             "--trial-readback" if !mode_set => {
                 mode = Mode::TrialReadback;
+                mode_set = true;
+            }
+            "--bootstrap-admin" if !mode_set => {
+                mode = Mode::BootstrapAdmin;
                 mode_set = true;
             }
             "--print-static-facts" if !mode_set => {
@@ -124,6 +131,9 @@ fn main() -> ExitCode {
     if let Mode::TrialReadback = mode {
         return readback(&config);
     }
+    if let Mode::BootstrapAdmin = mode {
+        return bootstrap_admin(&config);
+    }
     let initialized = match mode {
         Mode::Init => Some(Service::initialize(&config)),
         Mode::InitRunner(path) => Some(Service::initialize_runner(config.clone(), &path)),
@@ -141,6 +151,24 @@ fn main() -> ExitCode {
     match signals {
         Some(rx) => ExitCode::from(daemon::run(config, rx, &listen)),
         None => ExitCode::from(1),
+    }
+}
+
+fn bootstrap_admin(config: &ServiceConfig) -> ExitCode {
+    match maintenance::run(config, io::stdin().lock(), io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(maintenance::MaintenanceError::Input) => {
+            eprintln!("writ-serviced: bootstrap input refused");
+            ExitCode::from(2)
+        }
+        Err(maintenance::MaintenanceError::AcknowledgmentLost) => {
+            eprintln!("writ-serviced: bootstrap committed, acknowledgment unavailable");
+            ExitCode::from(1)
+        }
+        Err(_) => {
+            eprintln!("writ-serviced: bootstrap did not complete, review stopped ledger state");
+            ExitCode::from(1)
+        }
     }
 }
 
