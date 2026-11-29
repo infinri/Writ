@@ -3,7 +3,10 @@
 from contextlib import contextmanager
 from http.client import HTTPConnection
 import argparse
+from hashlib import sha256
+from io import BytesIO
 import json
+from math import ceil
 import os
 from pathlib import Path
 import platform
@@ -13,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from ui_comparison import ASSETS, MODES, projection
 
@@ -51,10 +55,11 @@ def wait_for(check):
 
 
 @contextmanager
-def start_process(command, port_arg):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+def start_process(command, port_arg, port=None):
+    if port is None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
     process = subprocess.Popen([*command, port_arg.format(port)], stdout=subprocess.DEVNULL)
     try:
         def listening():
@@ -153,18 +158,24 @@ def browser_checks(browser, origin, mode):
     if browser.script("return document.activeElement.tagName") != "H1":
         raise RuntimeError("audit restart lost heading focus")
 
-    browser.navigate(f"{origin}/install")
-    assert_view(browser, "install", "current")
-    for width in (360, 768, 1280):
+    for width in (320, 360, 768, 1280):
         browser.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
         for scheme in ("light", "dark"):
             browser.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
-            if browser.script("return document.documentElement.scrollWidth > innerWidth"):
-                raise RuntimeError(f"{mode} overflows at width {width} in {scheme} theme")
-    nodes = browser.cdp("Accessibility.getFullAXTree")["nodes"]
-    names = {node.get("role", {}).get("value") for node in nodes if not node.get("ignored")}
-    if not {"main", "navigation", "heading", "status"} <= names:
-        raise RuntimeError(f"{mode} is missing required accessibility tree roles")
+            for page, state in (("install", "current"), ("audit", "changed"), ("restore", "unavailable")):
+                browser.navigate(f"{origin}/{page}?state={state}")
+                assert_view(browser, page, state)
+                if browser.script("return document.documentElement.scrollWidth > innerWidth"):
+                    raise RuntimeError(f"{mode}/{page} overflows at width {width} in {scheme} theme")
+                nodes = browser.cdp("Accessibility.getFullAXTree")["nodes"]
+                roles = {node.get("role", {}).get("value") for node in nodes if not node.get("ignored")}
+                if not {"main", "navigation", "heading", "status"} <= roles:
+                    raise RuntimeError(f"{mode}/{page} is missing required accessibility tree roles")
+                if width == 320 and browser.script("""
+                    document.documentElement.style.fontSize = '200%';
+                    return document.documentElement.scrollWidth > innerWidth;
+                """):
+                    raise RuntimeError(f"{mode}/{page} overflows after text resize in {scheme} theme")
 
     browser.cdp("Network.enable")
     browser.cdp("Network.setBlockedURLs", urls=[f"{origin}/api/*"])
@@ -174,6 +185,70 @@ def browser_checks(browser, origin, mode):
                                         "=== 'Management view unavailable'"))
     else:
         assert_view(browser, "restore", "current")
+
+
+
+def prototype_package(mode, release):
+    """Build a reproducible, mode-specific fixture release for local installation."""
+    sources = {name: (ROOT / name).read_bytes() for name in SHARED_SOURCES}
+    stylesheet = (ASSETS / "common.css").read_bytes()
+    sources["ui_assets/common.css"] = stylesheet + (
+        f"\n:root {{ --writ-fixture-release: {release}; }}\n".encode()
+    )
+    sources[f"ui_assets/{mode}.js"] = (ASSETS / f"{mode}.js").read_bytes()
+    payload = BytesIO()
+    with ZipFile(payload, "w") as archive:
+        for name, content in sorted(sources.items()):
+            archive.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
+    return payload.getvalue()
+
+
+def package_inventory(directory):
+    return {str(path.relative_to(directory)): sha256(path.read_bytes()).hexdigest()
+            for path in directory.rglob("*") if path.is_file()}
+
+
+def activate(directory, release):
+    pending = directory / "pending"
+    pending.symlink_to(release, target_is_directory=True)
+    pending.replace(directory / "active")
+
+
+def run_package_lifecycle(browser, mode, directory):
+    prior, candidate = "release-1", "release-2"
+    for release in (prior, candidate):
+        package = prototype_package(mode, release)
+        (directory / f"{release}.zip").write_bytes(package)
+    with ZipFile(directory / f"{prior}.zip") as archive:
+        archive.extractall(directory / prior)
+    active = directory / "active"
+    prior_files = package_inventory(directory / prior)
+    command = [sys.executable, "-B", str(active / "ui_comparison.py"), mode]
+    port = None
+    observations = []
+    for release in (prior, candidate, prior):
+        start = time.perf_counter()
+        if release == candidate:
+            with ZipFile(directory / f"{candidate}.zip") as archive:
+                archive.extractall(directory / candidate)
+        activate(directory, release)
+        with start_process(command, "--port={}", port) as (_, port):
+            browser.navigate(f"http://127.0.0.1:{port}/install")
+            assert_view(browser, "install", "current")
+            observed = wait_for(lambda: browser.script("""
+                return getComputedStyle(document.documentElement)
+                    .getPropertyValue("--writ-fixture-release").trim();
+            """))
+            if observed != release:
+                raise RuntimeError(f"browser loaded {observed} while {release} was active")
+            observations.append({"release": observed, "activation_to_view_ms":
+                                 round((time.perf_counter() - start) * 1000, 2)})
+    if active.resolve() != directory / prior or package_inventory(active) != prior_files:
+        raise RuntimeError("rollback did not restore the original package bytes")
+    return {"archive_bytes": (directory / f"{prior}.zip").stat().st_size,
+            "installed_bytes": sum(path.stat().st_size for path in active.rglob("*") if path.is_file()),
+            "prior_file_sha256": prior_files,
+            "same_origin_same_profile_release_sequence": observations}
 
 
 def run_mode(driver, binary, mode, samples):
@@ -203,18 +278,23 @@ def run_mode(driver, binary, mode, samples):
                     host_rss.append(rss_bytes(host))
                     browser_rss.append(rss_bytes(browser.pid))
                     if sample == 0:
+                        with tempfile.TemporaryDirectory(prefix="writ-m9-package-") as directory:
+                            lifecycle = run_package_lifecycle(browser, mode, Path(directory))
                         browser_checks(browser, origin, mode)
                 finally:
                     browser.close()
 
     return {
         "browser_version": browser.version,
+        "package_lifecycle": lifecycle,
         "shared_source_bytes": sum((ROOT / name).stat().st_size for name in SHARED_SOURCES),
         "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,
         "fixture_rss_bytes_median": int(statistics.median(host_rss)),
         "browser_tree_rss_bytes_median": int(statistics.median(browser_rss)),
         "samples": {name: [round(value, 2) for value in values] for name, values in durations.items()},
         "median_ms": {name: round(statistics.median(values), 2) for name, values in durations.items()},
+        "p95_ms": {name: round(sorted(values)[ceil(len(values) * 0.95) - 1], 2)
+                   for name, values in durations.items()},
     }
 
 

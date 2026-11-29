@@ -143,3 +143,46 @@ or a production build. Remaining accessibility work includes axe (the
 sandbox denied the registry metadata request), zoom and screen-reader
 verification on supported environments. Moderated usability, authenticated
 management and operational rollout are pending. [Raw Chromium samples](UI-COMPARISON-CHROMIUM.json)
+
+## Disposable package install, update and rollback
+
+The same benchmark now builds a deterministic ZIP per mode and release from
+the complete fixture runtime, including the shared stylesheet and selected
+script. It extracts a prior package into a fresh directory, launches the
+installed host, stages a second package and atomically switches the active
+link, then switches back to the prior package. It restarts the installed
+process on the same loopback origin after each switch. The same Chromium
+session and profile observe a release-specific stylesheet value on all three
+launches. The final active directory and every file digest match the prior
+installation. The package changes only a synthetic release marker and the
+workflow data stays identical across releases. Python and Chromium are
+preinstalled and excluded from package size. This fixture exercises
+replacement and rollback on the prototype packaging path. Production
+packaging, data migration and recovery remain open.
+
+| Measure | Server | Client | Hybrid |
+| --- | ---: | ---: | ---: |
+| ZIP bytes | 12,410 | 12,865 | 12,817 |
+| Installed fixture file bytes | 34,203 | 35,320 | 35,100 |
+| Fixture startup median / p95 | 156.79 / 211.75 ms | 167.74 / 262.12 ms | 176.39 / 256.42 ms |
+| Browser startup and initial render median / p95 | 765.48 / 809.99 ms | 844.75 / 957.55 ms | 705.73 / 953.10 ms |
+| Next audit page median / p95 | 68.96 / 81.16 ms | 88.89 / 151.41 ms | 42.60 / 68.05 ms |
+| Fixture host median observed RSS | 25.75 MiB | 25.74 MiB | 25.88 MiB |
+| Chromium tree median observed RSS | 827.35 MiB | 835.45 MiB | 818.28 MiB |
+| Rollback to visible prior release, one run | 214.54 ms | 226.38 ms | 318.52 ms |
+
+Startup and navigation have five fresh runs per mode on Debian 13 x86-64,
+Python 3.14.10 and Chromium 156.0.8078.79. The nearest-rank p95 is the
+maximum of five observations. RSS is sampled after audit continuation.
+Browser RSS counts shared pages in each process that maps them.
+Package lifecycle timings cover activation through observed rendering in
+one sample per mode. [Raw measurements and package digests](UI-COMPARISON-PACKAGE.json)
+
+Chromium checked install, stale audit and unavailable restore at
+320, 360, 768 and 1280 CSS px in both themes. At 320 px it also checked text
+resized to 200%. The original stylesheet overflowed on stale audit. Allowing
+long words to wrap resolved it and all three modes passed the rerun.
+Chromium accessibility-tree roles, keyboard restart and focus checks passed.
+Browser zoom, peak memory, axe, screen-reader and production package
+measurements remain pending. Hybrid continued to lead audit navigation and
+the framework decision remains open.
