@@ -1,7 +1,83 @@
-//! Client-side wire decoding for a single framed effect reply.
+//! Client-side wire contract for a create-only effect and its single framed reply.
 
 use writ_kernel::ids;
-use writ_kernel::json::Value;
+use writ_kernel::json::{self, Value};
+
+use crate::frame::{encode, FrameType};
+
+/// A create-only write from immutable snapshot content. The authenticated
+/// service must independently establish caller authority and validate all data.
+#[derive(Clone, Copy, Debug)]
+pub struct CreateWrite<'a> {
+    /// Destination relative to the governed root.
+    pub relative_path: &'a str,
+    /// Source relative to the referenced snapshot.
+    pub source_path: &'a str,
+    /// Service-issued snapshot identity.
+    pub snapshot_id: &'a str,
+    /// Canonical snapshot manifest digest.
+    pub manifest_digest: &'a str,
+    /// Digest of the source bytes.
+    pub content_digest: &'a str,
+    /// Client idempotency key, scoped by the authenticated service.
+    pub idempotency_key: &'a str,
+}
+
+impl CreateWrite<'_> {
+    /// Encode the existing create-only control shape. The local lexical checks
+    /// reject malformed requests before they reach the transport.
+    pub fn frame(&self) -> Option<Vec<u8>> {
+        let key = self.idempotency_key;
+        if !relative_path(self.relative_path)
+            || !relative_path(self.source_path)
+            || !self
+                .source_path
+                .bytes()
+                .all(|byte| (0x20..=0x7e).contains(&byte))
+            || !self
+                .snapshot_id
+                .strip_prefix("snap-")
+                .is_some_and(lower_hex_64)
+            || !ids::is_digest(self.manifest_digest)
+            || !ids::is_digest(self.content_digest)
+            || key.is_empty()
+            || key.len() > 200
+            || !key.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return None;
+        }
+        let document = json::obj([
+            ("op", json::s("effect.request")),
+            ("action", json::s("fs.write")),
+            ("mode", json::s("create_only")),
+            ("relative_path", json::s(self.relative_path)),
+            ("source_path", json::s(self.source_path)),
+            ("snapshot_id", json::s(self.snapshot_id)),
+            ("manifest_digest", json::s(self.manifest_digest)),
+            ("content_digest", json::s(self.content_digest)),
+            ("idempotency_key", json::s(key)),
+        ]);
+        let canonical = json::canonical(&document).ok()?;
+        encode(FrameType::Control, canonical.as_bytes())
+    }
+}
+
+fn lower_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn relative_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path.split('/').count() <= 64
+        && path
+            .split('/')
+            .all(|component| !matches!(component, "" | "." | "..") && component.len() <= 255)
+}
 
 /// The two response shapes understood by the effect clients. An error code
 /// alone does not establish that a submitted operation had no effect.
