@@ -49,3 +49,25 @@ with snapshot acquisition. The durable adapter must pin the store identity, revi
 visibility queries in one storage read transaction, including after reconnect
 or restore. Real authentication, projection delivery, trusted time and durable
 store identity assignment require protected integration qualification.
+
+## Independent SQLite adapter
+
+`SQLiteRecall` provides a local backing for the existing transition contract
+and implements `AuthorityReadPort`. A database belongs to one exact scope
+and store generation. It uses a versioned materialized state and SHA-256
+integrity check, with revision, visibility changes and cleanup receipt in
+one SQLite transaction. Import and revocation require an expected revision.
+An identical cleanup plan returns the durable receipt after reconnect.
+Retention and deletion remove retained payloads and unavailable edges from
+the current state, preserving minimal revision and consent tombstones.
+The adapter creates its database exclusively and opens existing files without
+implicitly creating or replacing them.
+
+This serializes a whole scope and is intended for controlled local replay.
+Tests cover concurrent writers, constraint-triggered transaction rollback,
+reopen, persisted cleanup receipts and stale projections after revocation.
+The state digest detects accidental corruption. File identity and access
+control, authorization and trusted time come from the caller boundary.
+The deployment design must assign a new store generation after restoring an
+older snapshot, invalidate older projections and apply the deletion policy to
+replicas, backups and physical storage before serving data.
