@@ -343,25 +343,8 @@ python3 m5/containment-ci/development/prepare-crates.py \
 python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all: \
   --index-url https://pypi.org/simple --report "$inputs/pypi-report.json" \
   -r requirements-v2-docs.txt
-python3 - "$inputs" <<'PY'
-import json
-from pathlib import Path
-import sys
-from urllib.parse import urlsplit
-
-root = Path(sys.argv[1])
-report = json.loads((root / "pypi-report.json").read_text())
-lines = []
-for item in report["install"]:
-    download = item["download_info"]
-    url = urlsplit(download["url"])
-    if url.scheme != "https" or url.netloc != "files.pythonhosted.org":
-        raise SystemExit(f"unexpected wheel source: {url.hostname}")
-    checksum = download["archive_info"]["hashes"]["sha256"]
-    metadata = item["metadata"]
-    lines.append(f'{metadata["name"]}=={metadata["version"]} --hash=sha256:{checksum}')
-(root / "wheel-lock.txt").write_text("\n".join(sorted(lines)) + "\n")
-PY
+python3 m5/containment-ci/development/prepare-wheel-lock.py \
+  "$inputs/pypi-report.json" "$inputs/wheel-lock.txt" --require jsonschema==4.23.0
 python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes \
   --index-url https://pypi.org/simple -r "$inputs/wheel-lock.txt" --dest "$inputs/wheels"
 tar -C "$inputs" -cf "$inputs.tar" Cargo.lock crates m6-publication-Cargo.lock \
@@ -395,6 +378,30 @@ then repeat the vendor step with that lock, `m6-crates` as the supplement,
 and a separate vendor directory and Cargo home. Preserve the D-049 development-only Chrono
 disposition, pinned MCP protocol review, and the separate D-048 release
 gate. The transfer supplies build inputs for conventional verification.
+
+### Separate V1 retrieval wheelhouse
+
+The V1 baseline declares `tantivy>=0.22,<1`. Set
+`WRIT_TANTIVY_VERSION` to the exact version reviewed for the benchmark's
+Linux Python ABI and architecture. Keep its lock, resolver report and wheel
+closure separate from the schema environment. From the authorized matching
+Linux environment, prepare and verify the transfer with the same procedure.
+
+```sh
+requirement="tantivy==${WRIT_TANTIVY_VERSION:?set to the reviewed version}"
+python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all: \
+  --index-url https://pypi.org/simple --report "$inputs/tantivy-report.json" "$requirement"
+python3 m5/containment-ci/development/prepare-wheel-lock.py \
+  "$inputs/tantivy-report.json" "$inputs/tantivy-lock.txt" --require "$requirement"
+python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes \
+  --index-url https://pypi.org/simple -r "$inputs/tantivy-lock.txt" --dest "$inputs/tantivy-wheels"
+tar -C "$inputs" -cf "$inputs-tantivy.tar" tantivy-report.json tantivy-lock.txt tantivy-wheels
+sha256sum "$inputs-tantivy.tar"
+```
+
+After verifying the transfer digest, install only into a dedicated environment
+with `--isolated --no-index --require-hashes` and the extracted wheel path.
+Record the approved wheel version and hashes with the exact retrieval replay.
 
 The `a01a7b0` lock differs from its launcher first parent by the
 `writ-service -> writ-containment` workspace edge. Its SHA-256 is
