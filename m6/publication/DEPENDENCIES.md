@@ -60,3 +60,65 @@ quorum, rollback, restart, management and publication tests before
 approving new fingerprints. A different cryptographic library would
 require equivalent review of these same properties and two-lock
 compatibility. Preserve the stable-toolchain constraint during review.
+
+### Candidate sourcing and replay
+
+The upstream Git tag `ed25519-3.0.0` resolves to
+`07bef73ff85998a206cd2cea7f2605c801d0d1c9`. Its package declares
+BSD-3-Clause, Rust 1.85 and edition 2024. With defaults disabled, retain
+`zeroize`, which also enables the curve crate's `zeroize` feature. The
+manifest requests the curve crate's `digest` feature and moves the
+Ed25519 signature type to `ed25519` major 3 and hashing to `sha2` 0.11.
+The tagged source retains the strict verification and key constructors
+used by both labs. The `Signature` public type comes from the new
+`ed25519` dependency. Compilation and the fixed wire vectors must verify
+its byte-level compatibility. The fetched tag list has
+`curve25519-5.0.0` but no `curve25519-5.1.0`. The advisory's fix
+boundary requires confirmation against actual authenticated registry
+releases before choosing the candidate curve version.
+
+In an authorized registry environment, use a separate worktree at the exact
+review source. Change both exact Ed25519 entries together, keeping default
+features disabled. After confirming an unyanked compatible stable curve
+release at or above 5.1.0, resolve both isolated locks. Use
+`cargo update --manifest-path MANIFEST -p curve25519-dalek --precise VERSION`
+if needed to select the same reviewed release in both. Preserve the registry
+package checksums, original package archives, required notices and transfer
+digest using the [authenticated handoff procedure](../../m5/containment-ci/development/RUST-VALIDATION.md#integration-dependency-supplement).
+A tag fetch establishes source metadata only. Use the registry locks and
+matching original archives for the build.
+
+Commit the proposed manifests and locks on the evaluation branch, then run
+the following from the integration source using pinned Rust 1.99.1 and
+SQLite 3.54.1-r2. Set the candidate checkout and output directory to absolute
+paths. The output includes both lockfiles, resolved package sources,
+licenses, features and edges, exact fingerprints and raw advisory query
+receipts for both isolated graphs.
+
+```sh
+python3 m6/publication/record_dependency_candidate.py "$candidate" "$evidence"
+cd "$candidate"
+cargo clippy --manifest-path m6/publication/Cargo.toml --locked --all-targets -- -D warnings
+cargo clippy --manifest-path m6/management/Cargo.toml --locked --all-targets --all-features -- -D warnings
+m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked
+m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --locked --all-features
+m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
+```
+
+Retain the fixture-specific authenticated management replay from the
+repository's CI definition, including the evaluator and waiver paths.
+Compare package checksums and features against the reviewed locks, and verify
+both fixed vectors, strict verification, signing/trust separation, quorum,
+rollback, restart, management and publication. The recorder provides review
+inputs for an independent disposition. The integration enforcement gate's
+fingerprints and advisory policy remain pinned.
+
+This sandbox's requests to `crates.io`, `index.crates.io` and
+`static.crates.io` returned explicit local-rule denials. Baseline locks
+remain in use, with SHA-256
+`a45cbdf020655444dcd54e6b7d76b09da54a907e4b7e68d4e06b21dc716120f5`
+(publication) and
+`76084f48c801482ec1c5fc6aa5cfb69c54ad710382c61d3c829e2fdc579d1db8`
+(management). Candidate archive hashes, release licenses, API verification
+through compilation, and behavioral results remain pending the approved
+handoff.

@@ -18,11 +18,11 @@ LOCK_SHA256 = "a45cbdf020655444dcd54e6b7d76b09da54a907e4b7e68d4e06b21dc716120f5"
 GRAPH_SHA256 = "1924f64b55749631d5fc08f30d6324376d5d9ee1faf83b207b6cd122d6e226d4"
 
 
-def graph_sha256():
+def resolved_graph(workspace):
     metadata = json.loads(subprocess.check_output([
         "cargo", "metadata", "--format-version", "1", "--locked", "--all-features",
-        "--manifest-path", str(HERE / "Cargo.toml"),
-    ], cwd=HERE))
+        "--manifest-path", str(workspace / "Cargo.toml"),
+    ], cwd=workspace))
     packages = {pkg["id"]: pkg for pkg in metadata["packages"]}
     labels = {key: f"{pkg['name']}@{pkg['version']}" for key, pkg in packages.items()}
     graph = {}
@@ -39,8 +39,7 @@ def graph_sha256():
                        for edge in dependency["dep_kinds"]),
             ] for dependency in node["deps"]),
         }
-    wire = json.dumps(graph, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(wire).hexdigest()
+    return json.dumps(graph, sort_keys=True, separators=(",", ":")).encode()
 
 
 def main():
@@ -49,7 +48,7 @@ def main():
     args = parser.parse_args()
     lock = HERE / "Cargo.lock"
     lock_hash = hashlib.sha256(lock.read_bytes()).hexdigest()
-    graph_hash = graph_sha256()
+    graph_hash = hashlib.sha256(resolved_graph(HERE)).hexdigest()
     if (lock_hash, graph_hash) != (LOCK_SHA256, GRAPH_SHA256):
         sys.exit(f"D-051 dependency review required (lock {lock_hash}, graph {graph_hash})")
     packages = locked(lock)
