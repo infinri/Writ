@@ -18,6 +18,10 @@ use writ_ledger_sqlite::BootstrapSession;
 use crate::config::ServiceConfig;
 use crate::{approval_channel, Clock};
 
+/// Browser assets for the isolated maintenance ceremony.
+#[path = "bootstrap/browser.rs"]
+pub mod browser;
+
 /// Failure before or during the bootstrap ceremony.
 #[derive(Debug)]
 pub enum BootstrapError {
@@ -31,6 +35,8 @@ pub enum BootstrapError {
     Clock(ClockError),
     /// A registration or bootstrap policy check refused the operation.
     Refused(Refusal),
+    /// The verifier issued browser options that are not UTF-8.
+    BrowserOptions,
     /// The browser response is empty or exceeds the approval channel's limit.
     ResponseSize,
     /// A ledger transaction failed. Interpret its outcome before retrying.
@@ -46,6 +52,7 @@ pub struct PendingBootstrap {
     subject: SubjectId,
     linked_identities: Vec<SubjectId>,
     registration: IssuedRegistration,
+    origin: String,
 }
 
 impl PendingBootstrap {
@@ -84,6 +91,10 @@ impl PendingBootstrap {
             subject,
             linked_identities,
             registration,
+            origin: match approval.port {
+                80 => "http://localhost".into(),
+                port => format!("http://localhost:{port}"),
+            },
         })
     }
 
@@ -91,6 +102,20 @@ impl PendingBootstrap {
     /// configured approval origin.
     pub fn client_options(&self) -> &[u8] {
         &self.registration.client_options
+    }
+
+    /// Render the isolated registration page for this session. Serve it at the
+    /// configured origin with the separate script and security headers from
+    /// [`browser`]. The page keeps the response in memory for the operator to
+    /// return to this same pending maintenance session.
+    pub fn browser_page(&self) -> Result<String, BootstrapError> {
+        let options = std::str::from_utf8(self.client_options())
+            .map_err(|_| BootstrapError::BrowserOptions)?;
+        Ok(browser::page(
+            &self.origin,
+            options,
+            Limits::default().max_body_bytes,
+        ))
     }
 
     /// Verify the browser's registration response, then use the stored,
