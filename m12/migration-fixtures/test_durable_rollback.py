@@ -1,0 +1,69 @@
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Barrier
+import unittest
+
+from durable_rollback import SQLiteRollback
+from reconciliation import ImportReceipt, ProjectedRow, RollbackState, plan_digest, reconcile_export
+
+
+class DurableRollbackTests(unittest.TestCase):
+    def setUp(self):
+        root = TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name) / "migration.sqlite"
+        commit = "a" * 40
+        raw = json.dumps({
+            "source_commit": commit,
+            "records": [
+                {"id": key, "kind": "doctrine", "tenant": "t", "project": "p"}
+                for key in ("first", "second")
+            ],
+            "relationships": [{"type": "SUPPORTS", "source": "first", "target": "second"}],
+        }).encode()
+        source = {"source_commit": commit, "source_digest": sha256(raw).hexdigest(),
+                  "tenant": "t", "project": "p"}
+        prior = reconcile_export(raw, existing=(), **source).additions[0]
+        self.plan = reconcile_export(raw, existing=(prior,), **source)
+        self.receipt = ImportReceipt("import-1", plan_digest(self.plan), self.plan.additions)
+        self.prior_row = ProjectedRow(prior, None)
+        rows = (self.prior_row, *(ProjectedRow(row, "import-1") for row in self.plan.additions))
+        self.store = SQLiteRollback.create(self.path, RollbackState("t", "p", rows))
+
+    def apply(self):
+        return SQLiteRollback(self.path).apply(self.plan, self.receipt, expected_receipt="import-1")
+
+    def test_concurrent_retry_returns_one_durable_receipt(self):
+        start = Barrier(2)
+
+        def apply(_):
+            start.wait(timeout=5)
+            return self.apply()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            receipts = list(pool.map(apply, range(2)))
+        self.assertEqual(receipts[0], receipts[1])
+        self.assertEqual(receipts[0].removed, self.plan.rollback_removals)
+        state = SQLiteRollback(self.path).read()
+        self.assertEqual(state.rows, (self.prior_row,))
+        self.assertEqual(state.receipts, (receipts[0],))
+
+    def test_receipt_write_failure_restores_rows_and_allows_retry(self):
+        before = self.store.read()
+        with self.assertRaisesRegex(ValueError, "reviewed reconciliation"):
+            self.store.apply(self.plan, replace(self.receipt, plan_sha256="b" * 64),
+                             expected_receipt="import-1")
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("CREATE TRIGGER interrupt BEFORE INSERT ON rollback_receipt "
+                        "BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture interruption"):
+            self.apply()
+        self.assertEqual(SQLiteRollback(self.path).read(), before)
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("DROP TRIGGER interrupt")
+        self.assertEqual(self.apply(), self.apply())

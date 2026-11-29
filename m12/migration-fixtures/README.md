@@ -44,9 +44,13 @@ read-only set of preconditions. The immutable `apply_rollback` model rechecks th
 one state and returns the removals and committed rollback receipt together.
 Replay identifies the exact import and reviewed comparison and preserves
 rows created by later imports. A conflicting receipt or an incoming edge
-from a later import prevents a new rollback. The durable executor still
-needs equivalent transaction and receipt-discovery behavior across
-process restart.
+from a later import prevents a new rollback. The disposable [SQLite executor](durable_rollback.py) implements the same
+comparison, edge-first removal and receipt commit in one write transaction.
+It opens a caller-owned scope, serializes concurrent retries, and returns the
+stored receipt on exact replay after reopening. The fixture tests interrupt
+receipt insertion and verify that both the original rows and the ability to
+retry survive. The protected migration still needs a reviewed store adapter
+and exact release inputs.
 
 The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
 CO-M4X-04 and the exact records that must survive a collision recovery.
