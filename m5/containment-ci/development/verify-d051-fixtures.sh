@@ -17,7 +17,20 @@ primary="$out/primary"
 model="$out/model"
 manifest=m5/model-contracts/Cargo.toml
 
-cargo build --locked --offline --target-dir "$primary" -p writ-kernel -p writ-broker -p writ-rpc
+cargo build --locked --offline --target-dir "$primary" --message-format=json-render-diagnostics \
+    -p writ-kernel -p writ-broker -p writ-rpc -p writ-ledger-sqlite > "$out/build-artifacts.jsonl"
+sqlite_rlib=$(python3 -c '
+import json
+import sys
+artifacts = set()
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["reason"] == "compiler-artifact" and message["target"]["name"] == "rusqlite":
+        artifacts.update(path for path in message["filenames"] if path.endswith(".rlib"))
+if len(artifacts) != 1:
+    sys.exit("expected exactly one rusqlite artifact from the locked build")
+print(artifacts.pop())
+' < "$out/build-artifacts.jsonl")
 cargo fmt --manifest-path "$manifest" --all -- --check
 cargo clippy --manifest-path "$manifest" --workspace --all-targets --locked --offline \
     --target-dir "$model" -- -D warnings
@@ -36,6 +49,9 @@ rust_fixture() {
 
 rust_fixture m5/host-contracts/lib.rs host-contract-tests \
     --extern "writ_rpc=$primary/debug/libwrit_rpc.rlib"
+rustfmt --edition 2021 --check m5/host-contracts/delegation_store_boundary.rs
+rust_fixture m5/host-contracts/delegation_store_boundary.rs delegation-store-tests \
+    -L "native=$SQLITE3_LIB_DIR" --extern "rusqlite=$sqlite_rlib"
 rust_fixture m5/model-contracts/kernel_boundary.rs model-kernel-boundary-tests \
     -L "dependency=$model/debug/deps" \
     --extern "writ_model_contract=$model/debug/libwrit_model_contract.rlib" \
