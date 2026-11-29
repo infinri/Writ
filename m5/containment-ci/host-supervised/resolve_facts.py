@@ -26,7 +26,7 @@ def verify_archive(checkout, source, sha):
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("invalid synthetic SHA")
     with tempfile.TemporaryFile() as canonical:
-        subprocess.run(["/usr/bin/git", "-C", checkout, "archive", "--format=tar", sha],
+        subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", checkout, "archive", "--format=tar", sha],
                        stdout=canonical, check=True, timeout=60)
         canonical.seek(0)
         expected = stream_digest(canonical)
