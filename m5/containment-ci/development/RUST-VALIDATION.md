@@ -302,3 +302,89 @@ The standalone reference trial still uses a placeholder for some service
 endpoints. Keep those results attached to the reference run. Protected
 acceptance requires the exact production endpoints and measured controls in
 the approved guest, and independently collected stopped-disk evidence.
+
+## Integration dependency supplement
+
+The base handoff supplies 266 registry archives. The integrated lock adds
+four crates.io archives: `rmcp 3.9.0`, `pastey 0.2.3`,
+`schemars_derive 1.2.3`, and `serde_derive_internals 0.30.0`. Use the
+exact reviewed integration revision for the supplement. The downloader
+verifies the archive from the official crates.io distribution endpoint
+against its Cargo.lock SHA-256. [D-047/D-049 review and checksums](../../../docs/implementation/m5-deps/d047-rmcp-review.md)
+
+The HostAdapter schema tests need `jsonschema==4.23.0` and its default
+dependency closure. The resolution includes `attrs`,
+`jsonschema-specifications`, `referencing`, `rpds-py`, and any extra
+dependencies selected by their environment markers. Select wheels for the sandbox's Python version and
+architecture. The following owner procedure uses a matching Linux Python
+environment with authorized PyPI access. It records exact versions and
+SHA-256 values from PyPI distribution metadata before downloading. Transfer
+the Cargo supplement and Python wheelhouse together via the existing owner
+handoff. Keep the archive digest with the transfer record.
+
+```sh
+set -eu
+# Set WRIT_REVIEWED to the approved integration checkout first.
+cd "${WRIT_REVIEWED:?set to reviewed integration checkout}"
+git rev-parse HEAD
+inputs=$(mktemp -d)
+git show f3e17050858ceab69ac50559e536abec00b3c5d1:Cargo.lock > "$inputs/base-Cargo.lock"
+cp Cargo.lock "$inputs/Cargo.lock"
+python3 m5/containment-ci/development/prepare-crates.py   download "$inputs/Cargo.lock" "$inputs/crates" --base-lock "$inputs/base-Cargo.lock"
+python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all:   --index-url https://pypi.org/simple --report "$inputs/pypi-report.json"   -r requirements-v2-docs.txt
+python3 - "$inputs" <<'PY'
+import json
+from pathlib import Path
+import sys
+from urllib.parse import urlsplit
+
+root = Path(sys.argv[1])
+report = json.loads((root / "pypi-report.json").read_text())
+lines = []
+for item in report["install"]:
+    download = item["download_info"]
+    url = urlsplit(download["url"])
+    if url.scheme != "https" or url.netloc != "files.pythonhosted.org":
+        raise SystemExit(f"unexpected wheel source: {url.hostname}")
+    checksum = download["archive_info"]["hashes"]["sha256"]
+    metadata = item["metadata"]
+    lines.append(f'{metadata["name"]}=={metadata["version"]} --hash=sha256:{checksum}')
+(root / "wheel-lock.txt").write_text("\n".join(sorted(lines)) + "\n")
+PY
+python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes   --index-url https://pypi.org/simple -r "$inputs/wheel-lock.txt" --dest "$inputs/wheels"
+tar -C "$inputs" -cf "$inputs.tar" Cargo.lock crates pypi-report.json wheel-lock.txt wheels
+sha256sum "$inputs.tar"
+```
+
+In the sandbox, compare the transfer digest, extract into a private
+directory, and compare the transferred lock with the checked-out lock.
+Use the base owner's archive directory as `base_crates` and the extracted
+supplement as `inputs`. Create a fresh vendor directory and point a fresh
+Cargo home at it using the source replacement in
+`verify-pinned-rust.sh`.
+
+```sh
+cmp Cargo.lock "$inputs/Cargo.lock"
+python3 m5/containment-ci/development/prepare-crates.py vendor   Cargo.lock "$base_crates" --supplement "$inputs/crates" --vendor-dir "$vendor"
+python3 -m venv "$scratch/schema-env"
+"$scratch/schema-env/bin/python" -m pip --isolated install --no-index   --find-links "$inputs/wheels" --require-hashes -r "$inputs/wheel-lock.txt"
+"$scratch/schema-env/bin/python" -m unittest discover -s docs/contracts/proposed   -p test_host_adapter_contract.py
+```
+
+The vendor step should verify 270 archives on the reviewed integration
+lock. Follow the pinned workspace and targeted checks above with the fresh
+vendor configuration. Preserve the D-049 development-only Chrono
+disposition, pinned MCP protocol review, and the separate D-048 release
+gate. The transfer supplies build inputs for conventional verification.
+
+The `a01a7b0` lock differs from its launcher first parent by the
+`writ-service -> writ-containment` workspace edge. Its SHA-256 is
+`f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`.
+The D-049 review is bound to lock SHA-256
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`.
+As part of the separate dependency review, regenerate the exact
+standalone and combined graphs with the received crates and review the
+lock and graph differences, advisory result, notices, and SBOM. The
+current exception remains tied to the reviewed fingerprints. An approved
+disposition for the integrated graph and a separate release disposition
+remain required.

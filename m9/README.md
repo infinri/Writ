@@ -54,3 +54,11 @@ destination, backup and schema. Staging re-verifies read-back bytes. A
 synthetic report must match the plan and affirm store consistency and audit
 continuity to reach operator review. Recovery checks the presence and
 binding of staged inventory and preserves the staged backup on retry.
+
+`restore_preview.py` projects the restore workflow to a shared status view and
+renders the static HTML candidate for the [proposed ADR](UI-TECHNOLOGY-ADR.md).
+The view exercises current, stale and unavailable states and publishes
+enumerated statuses only. Offline tests cover parity between the projection
+and HTML, a main landmark, status text, and absence of private input and asset
+dependencies. The remaining prototype comparison and keyboard, zoom, axe and
+screen-reader measurements require browser runs.

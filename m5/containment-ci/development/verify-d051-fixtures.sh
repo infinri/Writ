@@ -52,6 +52,8 @@ rustc --edition=2021 -D warnings -C opt-level=3 --crate-type=rlib \
     -L "dependency=$primary/debug/deps" \
     --extern "writ_kernel=$primary/debug/libwrit_kernel.rlib" \
     -o "$out/libevidence_catalog.rlib"
+rust_fixture m7/retrieval-harness/lexical.rs retrieval-ranker-tests \
+    --extern "evidence_catalog=$out/libevidence_catalog.rlib"
 rustc --edition=2021 -D warnings -C opt-level=3 m7/retrieval-harness/lexical.rs \
     -L "dependency=$primary/debug/deps" \
     --extern "writ_kernel=$primary/debug/libwrit_kernel.rlib" \
@@ -59,6 +61,7 @@ rustc --edition=2021 -D warnings -C opt-level=3 m7/retrieval-harness/lexical.rs 
     -o "$out/retrieval-lexical"
 
 python3 -B -m unittest discover -s m5/containment-ci/development -p test_matrix_inventory.py
+python3 -B -m unittest discover -s m5/containment-ci/development -p test_verify_review_inputs.py
 for suite in m7/retrieval-harness m8 m9 m10/storage-fixtures m12/migration-fixtures; do
     python3 -B -m unittest discover -s "$suite"
 done

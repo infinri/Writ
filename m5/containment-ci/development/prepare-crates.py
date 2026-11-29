@@ -70,11 +70,22 @@ def main():
     parser.add_argument("lockfile", type=pathlib.Path)
     parser.add_argument("archives", type=pathlib.Path)
     parser.add_argument("--vendor-dir", type=pathlib.Path)
+    parser.add_argument("--base-lock", type=pathlib.Path,
+                        help="download only registry inputs absent from a verified base lock")
+    parser.add_argument("--supplement", type=pathlib.Path,
+                        help="look here for archives missing from the primary directory")
     args = parser.parse_args()
     packages = list(locked_crates(args.lockfile))
     if args.mode == "download":
+        if args.supplement is not None:
+            parser.error("--supplement is only supported in vendor mode")
+        if args.base_lock is not None:
+            baseline = set(locked_crates(args.base_lock))
+            packages = [package for package in packages if package not in baseline]
         args.archives.mkdir()
     else:
+        if args.base_lock is not None:
+            parser.error("--base-lock is only supported in download mode")
         if args.vendor_dir is None:
             parser.error("vendor mode requires --vendor-dir")
         args.vendor_dir.mkdir()
@@ -85,6 +96,8 @@ def main():
             url = f"https://static.crates.io/crates/{name}/{archive.name}"
             with urllib.request.urlopen(url, timeout=60) as source, archive.open("xb") as out:
                 shutil.copyfileobj(source, out)
+        elif args.supplement is not None and not archive.exists():
+            archive = args.supplement / archive.name
         if digest(archive) != checksum:
             raise SystemExit(f"Cargo.lock checksum mismatch: {archive.name}")
         if args.mode == "vendor":
