@@ -43,3 +43,70 @@ responsibilities. Unavailable or absent status supplies no retry authority.
 
 [Interfaces](M5-INTERFACES.md) ·
 [Prepared socket unit](../../m5/reference-vm/service/writ-host.socket)
+
+## Pinned observation procedure
+
+Use the designated VM and existing approved deployment. The observer reads
+the kernel, systemd, and installed-unit metadata, connects once as the
+admitted agent, reads `SO_PEERCRED`, and half-closes the write direction
+without sending a frame. It waits for EOF and reads `SO_PEERCRED` again on
+the same connection. A returned application byte, deadline, or change to the
+unit or socket during capture makes the sample unusable. The first reading
+is at connect time. A worker can accept before that reading, and EOF
+includes the worker's admission and close paths, so the sample does not
+establish their ordering or prove application-level admission.
+
+1. Use the reviewed source SHA, immutable VM image digest and installation
+   artifact manifest. In the private observation record, bind those pins
+   and the attempt ID to the hash of the reviewed observer, exact installed
+   service binary, config and rendered active unit fragments. Record the
+   expected service UID, agent UID and endpoint group from reviewed
+   installation inputs. Keep configuration contents and credentials out of
+   the observation. Abort on an unexpected drop-in or mismatch with the
+   approved artifacts.
+2. Once the socket and worker are active and the designated VM is quiescent,
+   run the observer as the configured agent user. The shell variables below
+   refer to the operator's approved values. Keep the output in the private
+   observation record.
+
+   ```bash
+   runuser -u "$agent_user" -- python3 -I "$reviewed_observer" \
+     --agent-uid "$agent_uid" --service-uid "$service_uid" \
+     --socket-sha256 "$socket_sha256" --service-sha256 "$service_sha256"
+   ```
+
+3. At the owner-operated restart boundary, restart only `writ.service`
+   through the approved normal restart procedure, leaving
+   `writ-host.socket` active. Record the restart result. After the new
+   service invocation has settled, run the same observer again.
+4. Verify both samples match the approved source, image, environment,
+   fragment digests, endpoint group and agent identity. Require the same
+   boot ID, same socket unit invocation and monotonic activation timestamp,
+   same endpoint device, inode, ownership and mode, and a different
+   worker invocation ID. Compare the two connected peer UIDs to the
+   configured service UID. A stable mismatch corroborates the dependency.
+   Any drift, missing sample or unexpected service state leaves the
+   observation inconclusive. Preserve both raw samples privately and record
+   only the reviewed disposition in the project evidence.
+
+[Read-only observer](../../m5/reference-vm/observe-host-peer.py)
+
+## Dedicated owner candidate review
+
+The proposed listener owner would create and retain only the host-ingress
+listener under the trusted, non-root J-2 UID. The worker would receive only
+the named descriptor through a separately reviewed local handoff and would
+check socket type, listening state, address and published inode metadata
+before starting its acceptor. The existing worker-side client UID admission
+continues before processing frames. The owner needs a narrowly scoped
+publication path and worker handoff authority. It needs no ledger, approval
+or broker keys. Review the identities and trust boundaries of both processes
+and the channel that carries the descriptor before selecting the design.
+
+The handoff must cover graceful drain, service stop, normal worker restart
+with unchanged listener identity, owner failure, descriptor validation
+failures, and rollback. During a stop, define how clients reach the bounded
+refusal path or fail closed without operation bytes reaching a different
+listener. Any owner restart or socket replacement is a separate failure
+case from an ordinary worker restart. J-2 and J-8 require owner disposition
+after the pinned observation and final architecture review.
