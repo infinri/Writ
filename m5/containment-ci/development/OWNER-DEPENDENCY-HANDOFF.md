@@ -69,8 +69,8 @@ if [ -n "${WRIT_DALEK_CANDIDATE:-}" ]; then
   candidate_id=$(git -C "$WRIT_DALEK_CANDIDATE" rev-parse HEAD)
   git -C "$WRIT_DALEK_CANDIDATE" merge-base --is-ancestor "$source_id" "$candidate_id"
   printf '%s\n' "$candidate_id" > "$inputs/dalek-source-id"
-  git -C "$WRIT_DALEK_CANDIDATE" format-patch --stdout "$source_id..$candidate_id" \
-    > "$inputs/dalek-candidate.patch"
+  git -C "$WRIT_DALEK_CANDIDATE" bundle create "$inputs/dalek-candidate.bundle" \
+    HEAD "^$source_id"
   acquire_lock "$WRIT_DALEK_CANDIDATE/m6/publication/Cargo.lock" dalek-publication
   acquire_lock "$WRIT_DALEK_CANDIDATE/m6/management/Cargo.lock" dalek-management
 fi
@@ -79,6 +79,8 @@ sha256sum "$inputs.tar"
 ```
 
 Include the registry records and release review with the transfer record.
+Verify the candidate bundle against the reviewed base before importing its
+HEAD to a separate evaluation ref. Verify that it equals the recorded ID.
 If there is no suitable published release, record the registry result and
 transfer the baseline materials so conventional verification can proceed.
 Record the archive digest through the authenticated handoff separately from

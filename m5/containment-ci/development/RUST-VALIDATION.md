@@ -305,6 +305,9 @@ the approved guest, and independently collected stopped-disk evidence.
 
 ## Integration dependency supplement
 
+The [consolidated owner handoff](OWNER-DEPENDENCY-HANDOFF.md) batches the
+Cargo supplements, coordinated Dalek candidate and both wheelhouses.
+
 The base handoff supplies 266 registry archives. The integrated lock adds
 four crates.io archives: `rmcp 3.9.0`, `pastey 0.2.3`,
 `schemars_derive 1.2.3`, and `serde_derive_internals 0.30.0`. Use the
