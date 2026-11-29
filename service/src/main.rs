@@ -5,7 +5,9 @@
 //! runner stores from protected local inputs; `writ-serviced --print-static-facts --config
 //! <path>` prints the `writ-static-facts/1` object for the configured fact plan, observed as
 //! this process (the operator runs it as the service user and records it in the readiness
-//! report, J-9). No other argument, no environment variable, no key on the command line.
+//! report, J-9). The `--trial-readback` mode consumes one bounded JSON request from
+//! standard input and reads a scoped record from the stopped ledger. No key is passed
+//! on the command line.
 //!
 //! Order when serving, each step failing closed with a non-zero exit before the next:
 //! 1. umask 0077 (J-2);
@@ -20,6 +22,7 @@
 //! `SIGTERM` and `SIGINT` are registered (Tokio `signal`) right after the configuration is
 //! loaded, before anything is opened; the socket-activation variables are read once, then.
 
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -27,15 +30,16 @@ use writ_hostsys::deployment::{observe, static_facts_value};
 use writ_hostsys::sock::ListenEnv;
 use writ_hostsys::sock::{check_service_identity, process_identity, restrict_umask};
 use writ_service::config::ServiceConfig;
-use writ_service::{daemon, shutdown, Service};
+use writ_service::{daemon, shutdown, trial_readback, Service};
 
-const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts] --config <path>";
+const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback] --config <path>";
 
 enum Mode {
     Serve,
     Init,
     InitRunner(PathBuf),
     PrintFacts,
+    TrialReadback,
 }
 
 fn args() -> Option<(Mode, PathBuf)> {
@@ -52,6 +56,10 @@ fn args() -> Option<(Mode, PathBuf)> {
             }
             "--init-runner" if !mode_set => {
                 mode = Mode::InitRunner(PathBuf::from(it.next()?));
+                mode_set = true;
+            }
+            "--trial-readback" if !mode_set => {
+                mode = Mode::TrialReadback;
                 mode_set = true;
             }
             "--print-static-facts" if !mode_set => {
@@ -113,6 +121,9 @@ fn main() -> ExitCode {
         eprintln!("writ-serviced: refusing to run: startup identity check failed ({why:?})");
         return ExitCode::from(3);
     }
+    if let Mode::TrialReadback = mode {
+        return readback(&config);
+    }
     let initialized = match mode {
         Mode::Init => Some(Service::initialize(&config)),
         Mode::InitRunner(path) => Some(Service::initialize_runner(config.clone(), &path)),
@@ -130,5 +141,34 @@ fn main() -> ExitCode {
     match signals {
         Some(rx) => ExitCode::from(daemon::run(config, rx, &listen)),
         None => ExitCode::from(1),
+    }
+}
+
+fn readback(config: &ServiceConfig) -> ExitCode {
+    let mut request = Vec::new();
+    let input = io::stdin()
+        .lock()
+        .take(trial_readback::MAX_REQUEST_BYTES as u64 + 1)
+        .read_to_end(&mut request);
+    if input.is_err() {
+        eprintln!("writ-serviced: trial readback input unavailable");
+        return ExitCode::from(2);
+    }
+    match trial_readback::inspect(&config.ledger, &request) {
+        Ok(output) => match writ_broker::writ_kernel::json::canonical(&output) {
+            Ok(output) => {
+                println!("{output}");
+                ExitCode::SUCCESS
+            }
+            Err(_) => ExitCode::from(1),
+        },
+        Err(trial_readback::InspectError::Request) => {
+            eprintln!("writ-serviced: trial readback input refused");
+            ExitCode::from(2)
+        }
+        Err(trial_readback::InspectError::Store(_)) => {
+            eprintln!("writ-serviced: trial readback ledger unavailable");
+            ExitCode::from(1)
+        }
     }
 }

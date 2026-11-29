@@ -14,7 +14,31 @@ normal exclusive owner lock and compares the expected tenant, project and
 displayed-context digest. It returns the bound approval status or signoff
 expiry, consumption and revocation flags. Ownership acquisition advances
 the owner epoch, so complete readback before sealing the immutable export.
-The maintenance API supplies no browser or host endpoint.
+In a designated disposable guest, the trusted operator can run
+`writ-serviced --trial-readback --config /etc/writ/service.json` under the
+configured service identity with no supplementary groups, while the
+service is stopped. Supply a reviewed JSON document of at most 4096 bytes
+on standard input, then close it. Use the exact displayed-context
+fingerprint and keep the request in the private trial evidence.
+
+```json
+{
+  "contract": "writ-trial-readback/1",
+  "kind": "approval",
+  "tenant": "trial-tenant",
+  "project": "trial-project",
+  "id": "trial-approval",
+  "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}
+```
+
+Set `kind` to `signoff` for signoff readback. A successful execution emits
+`writ-trial-readback-result/1` with a SHA-256 digest of the exact input and
+an `outcome`. For approvals the outcome is the stored status. For signoffs
+it contains `expires_at`, `consumed` and `revoked`. A missing or mismatched
+record produces a null outcome. Malformed input or unavailable ownership
+exits unsuccessfully. Verify the request digest before recording results.
+The command opens no browser or host socket.
 A non-shipping test harness cannot substitute for the reviewed service/fixture path.
 
 ## Listener and host boundary

@@ -587,7 +587,7 @@ fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
     use writ_broker::store::{ExecuteLedger, StoreError};
     use writ_broker::writ_kernel::{json::Digest, time::Timestamp};
     use writ_ledger_sqlite::SqliteLedger;
-    use writ_service::trial_readback::{ExpectedRecord, TrialReadback};
+    use writ_service::trial_readback::{inspect, ExpectedRecord, InspectError, TrialReadback};
 
     let env = Env::new("trial-readback");
     let path = env.dir.join("ledger.db");
@@ -612,6 +612,23 @@ fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
     })
     .unwrap();
     ledger.record_approval_request(&request).unwrap();
+    let readback_command = |project, kind| {
+        json::canonical(&json::obj([
+            ("contract", json::s("writ-trial-readback/1")),
+            ("kind", json::s(kind)),
+            ("tenant", json::s("trial-tenant")),
+            ("project", json::s(project)),
+            ("id", json::s("trial-approval")),
+            ("fingerprint", json::s(request.fingerprint().as_str())),
+        ]))
+        .unwrap()
+    };
+    let exact = readback_command("trial-project", "approval");
+    assert!(matches!(inspect(&path, b"{}"), Err(InspectError::Request)));
+    assert!(matches!(
+        inspect(&path, exact.as_bytes()),
+        Err(InspectError::Store(StoreError::OwnedElsewhere))
+    ));
     assert!(matches!(
         TrialReadback::open(&path),
         Err(StoreError::OwnedElsewhere)
@@ -656,4 +673,22 @@ fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
         None
     );
     assert_eq!(readback.signoff(expected()).unwrap(), None);
+    drop(readback);
+
+    let expect_output = |command: &str, outcome| {
+        assert_eq!(
+            inspect(&path, command.as_bytes()).unwrap(),
+            json::obj([
+                ("contract", json::s("writ-trial-readback-result/1")),
+                (
+                    "request_digest",
+                    json::s(Digest::of_bytes(command.as_bytes()).as_str())
+                ),
+                ("outcome", outcome),
+            ])
+        );
+    };
+    expect_output(&exact, json::s("pending"));
+    expect_output(&readback_command("other", "approval"), Value::Null);
+    expect_output(&readback_command("trial-project", "signoff"), Value::Null);
 }
