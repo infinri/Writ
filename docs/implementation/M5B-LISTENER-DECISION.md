@@ -91,6 +91,40 @@ establish their ordering or prove application-level admission.
 
 [Read-only observer](../../m5/reference-vm/observe-host-peer.py)
 
+## Owner observation inputs
+
+The reviewed observer and installation sources are available at
+`15205bf20fbe59e1fcef9079945a214981af28dd`. Verify these bytes against the
+owner-approved source artifact before using the procedure. A later reviewed
+source may carry the same inputs. Bind the actual deployed source to the
+private observation record.
+
+| Source input | SHA-256 |
+| --- | --- |
+| `m5/reference-vm/observe-host-peer.py` | `a33ab367b2503951968d2a49fd4e02846d5ecaa42f318255ef8035a5d1a311bd` |
+| `m5/reference-vm/service/writ-host.socket` | `ed74fec670889eea52b3c351bd858285cdd87061c5d4648467f20068eac9c77d` |
+| `m5/reference-vm/service-install.sh` | `890f1237823ab00d58830630ec64fbdc63b20af146f89066a19d1a462ce30abe` |
+
+Provide the designated guest and immutable image digest, reviewed installation
+attempt ID and artifact manifest, and the named operator who can perform one
+normal worker restart. From the manifest, take the installed
+`/usr/local/libexec/writ/writ-serviced`, `/etc/writ/service.json` and active
+`writ.service` fragment digests. The installer renders the worker unit with
+deployment values, so its digest comes from the reviewed installed artifact.
+The installer copies the host socket fragment verbatim. Require its installed
+digest to agree with both the source and the reviewed manifest. Check installed
+digests against that manifest before collecting the first sample and after
+collecting the second. The service installer records these paths in its private
+installation hash evidence.
+
+Resolve `agent_user`, `agent_uid`, `service_uid` and `socket_gid` from the
+reviewed deployment identity record, then verify those numeric identities on
+the guest. The endpoint group is the configured `writ-agents` group. Use the
+same reviewed observer bytes, expected unit digests and identities for both
+samples. Keep the manifest, raw samples and config digest private with the
+restart result and exact source and image pins. Report only the reviewed
+classification and its evidence reference for architectural disposition.
+
 ## Dedicated owner candidate review
 
 The proposed listener owner would create and retain only the host-ingress
