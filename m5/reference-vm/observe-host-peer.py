@@ -35,17 +35,19 @@ def show(unit, *properties):
 def snapshot():
     listener = show(
         "writ-host.socket", "ActiveState", "SubState", "FragmentPath", "DropInPaths",
-        "ActiveEnterTimestampMonotonic", "InvocationID",
+        "ActiveEnterTimestampMonotonic", "InvocationID", "NeedDaemonReload",
     )
     worker = show(
         "writ.service", "ActiveState", "SubState", "FragmentPath", "DropInPaths",
-        "MainPID", "InvocationID",
+        "MainPID", "InvocationID", "NeedDaemonReload",
     )
     for unit, states in [(listener, {"listening", "running"}), (worker, {"running"})]:
         if unit["ActiveState"] != "active" or unit["SubState"] not in states:
             raise ValueError("socket and worker must already be active")
         if unit["DropInPaths"] or not unit["FragmentPath"]:
             raise ValueError("expected a pinned unit fragment without drop-ins")
+        if unit["NeedDaemonReload"] != "no":
+            raise ValueError("systemd loaded unit may differ from the unit fragment")
         unit["fragment_sha256"] = hashlib.sha256(
             Path(unit["FragmentPath"]).read_bytes()
         ).hexdigest()
@@ -95,8 +97,11 @@ def observe(expected):
         ]
     ):
         raise ValueError("unit fragment differs from the approved deployment")
-    if before["endpoint"]["uid"] != expected.service_uid or before["endpoint"]["mode"] != "0660":
-        raise ValueError("unexpected endpoint owner or mode")
+    endpoint = before["endpoint"]
+    if (endpoint["uid"], endpoint["gid"], endpoint["mode"]) != (
+        expected.service_uid, expected.socket_gid, "0660",
+    ):
+        raise ValueError("unexpected endpoint owner, group or mode")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         deadline = time.monotonic() + TIMEOUT
         connection.settimeout(TIMEOUT)
@@ -132,17 +137,18 @@ def unit_sha256(value):
     return value
 
 
-def nonroot_uid(value):
+def nonroot_id(value):
     uid = int(value)
     if not 0 < uid < 2**32 - 1:
-        raise argparse.ArgumentTypeError("expected a non-root Linux UID")
+        raise argparse.ArgumentTypeError("expected a nonzero Linux identity")
     return uid
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--agent-uid", type=nonroot_uid, required=True)
-    parser.add_argument("--service-uid", type=nonroot_uid, required=True)
+    parser.add_argument("--agent-uid", type=nonroot_id, required=True)
+    parser.add_argument("--service-uid", type=nonroot_id, required=True)
+    parser.add_argument("--socket-gid", type=nonroot_id, required=True)
     parser.add_argument("--socket-sha256", type=unit_sha256, required=True)
     parser.add_argument("--service-sha256", type=unit_sha256, required=True)
     expected = parser.parse_args()

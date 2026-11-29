@@ -63,7 +63,7 @@ establish their ordering or prove application-level admission.
    expected service UID, agent UID and endpoint group from reviewed
    installation inputs. Keep configuration contents and credentials out of
    the observation. Abort on an unexpected drop-in or mismatch with the
-   approved artifacts.
+   approved artifacts. The observer refuses units awaiting a daemon reload.
 2. Once the socket and worker are active and the designated VM is quiescent,
    run the observer as the configured agent user. The shell variables below
    refer to the operator's approved values. Keep the output in the private
@@ -71,7 +71,7 @@ establish their ordering or prove application-level admission.
 
    ```bash
    runuser -u "$agent_user" -- python3 -I "$reviewed_observer" \
-     --agent-uid "$agent_uid" --service-uid "$service_uid" \
+     --agent-uid "$agent_uid" --service-uid "$service_uid" --socket-gid "$socket_gid" \
      --socket-sha256 "$socket_sha256" --service-sha256 "$service_sha256"
    ```
 
