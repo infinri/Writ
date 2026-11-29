@@ -132,6 +132,57 @@ class SQLiteRecallTests(unittest.TestCase):
         self.assertEqual(sorted(results), [False, True])
         self.assertEqual(self.reopen().read_view(SCOPE, 8).binding.revision, 1)
 
+    def test_import_and_revocation_receipts_replay_across_reopen_and_new_revision(self):
+        first = memory()
+        imported = self.store.reconcile(0, [first], operation_id="import-1")
+        revoked = self.reopen().revoke(1, first.consent.consent_id, 8, operation_id="revoke-1")
+        self.assertEqual(imported.binding.revision, 1)
+        self.assertEqual(revoked.binding.revision, 2)
+        self.assertEqual(self.reopen().reconcile(0, [first], operation_id="import-1"), imported)
+        self.assertEqual(self.reopen().revoke(1, first.consent.consent_id, 8, operation_id="revoke-1"),
+                         revoked)
+        for request in (
+            lambda: self.reopen().reconcile(0, [memory("other")], operation_id="import-1"),
+            lambda: self.reopen().revoke(1, first.consent.consent_id, 9, operation_id="revoke-1"),
+            lambda: self.reopen().revoke(1, first.consent.consent_id, 8, operation_id="import-1"),
+        ):
+            with self.assertRaisesRegex(ValueError, "different binding"):
+                request()
+        view = self.reopen().read_view(SCOPE, 9)
+        self.assertIsNone(view.get("first"))
+        self.assertEqual(view.binding.revision, 2)
+
+    def test_keyed_no_op_uses_current_view_revision_including_zero(self):
+        empty = self.store.reconcile(0, operation_id="empty")
+        self.assertEqual(empty.binding.revision, 0)
+        first = memory()
+        self.store.reconcile(0, [first], operation_id="import")
+        duplicate = self.store.reconcile(1, [first], operation_id="import-duplicate")
+        self.assertEqual(duplicate.binding.revision, 1)
+        revoked = self.store.revoke(1, first.consent.consent_id, 8, operation_id="revoke")
+        duplicate_revocation = self.store.revoke(
+            2, first.consent.consent_id, 8, operation_id="revoke-duplicate",
+        )
+        self.assertEqual(duplicate_revocation.binding, revoked.binding)
+        self.assertEqual(self.reopen().reconcile(0, operation_id="empty"), empty)
+        self.assertEqual(self.reopen().read_view(SCOPE, 9).binding.revision, 2)
+
+    def test_operation_receipt_failure_does_not_apply_import(self):
+        first = memory()
+        self.store.reconcile(0, [first], operation_id="import-1")
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("CREATE TRIGGER block_receipt BEFORE INSERT ON recall_operation "
+                        "BEGIN SELECT RAISE(ABORT, 'receipt failure'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "receipt failure"):
+            self.reopen().reconcile(1, [memory("second")], operation_id="import-2")
+        view = self.reopen().read_view(SCOPE, 8)
+        self.assertEqual(view.binding.revision, 1)
+        self.assertIsNone(view.get("second"))
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("DROP TRIGGER block_receipt")
+        self.assertEqual(self.reopen().reconcile(1, [memory("second")],
+                                                operation_id="import-2").binding.revision, 2)
+
     def test_refuses_wrong_scope_generation_or_corrupted_row(self):
         with self.assertRaises(FileExistsError):
             SQLiteRecall.create(self.path, SCOPE, STORE)

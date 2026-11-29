@@ -85,3 +85,14 @@ control, authorization and trusted time come from the caller boundary.
 The deployment design must assign a new store generation after restoring an
 older snapshot, invalidate older projections and apply the deletion policy to
 replicas, backups and physical storage before serving data.
+
+Import and revocation can carry a stable operation ID assigned by the
+caller boundary. The adapter commits the ID, exact scoped request
+fingerprint and resulting revision with the visibility change. A retry
+with the same ID and request returns the original receipt after reopen,
+even if a later operation advanced the view. A new operation ID for an
+already-applied observation records a receipt at the existing view revision. Reusing an ID for changed
+input or a different operation fails. The receipt stores a digest and
+revision without storing another copy of memory text. The read-side
+authentication contract still governs access. Governed callers need
+reviewed operation-ID allocation and authorization before use.

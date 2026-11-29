@@ -1,7 +1,7 @@
 """Single-scope SQLite backing for the independent Recall transition contract."""
 
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
 import os
@@ -10,7 +10,9 @@ import sqlite3
 
 from management_fixture import CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan
 from projection_fixture import ViewBinding
-from recall_fixture import Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, timestamp
+from recall_fixture import (
+    Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, identifier, timestamp,
+)
 
 _SCHEMA = """
 CREATE TABLE recall_state (
@@ -24,6 +26,22 @@ CREATE TABLE recall_state (
     state_sha256 TEXT NOT NULL
 ) STRICT
 """
+
+
+_OPERATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS recall_operation (
+    id TEXT PRIMARY KEY,
+    fingerprint TEXT NOT NULL,
+    committed_revision INTEGER NOT NULL CHECK (committed_revision >= 0)
+) STRICT
+"""
+
+
+@dataclass(frozen=True)
+class OperationReceipt:
+    operation_id: str
+    binding: ViewBinding
+    fingerprint: str
 
 
 def _state_digest(binding, raw):
@@ -161,9 +179,22 @@ class SQLiteRecall:
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall authority unavailable") from error
 
-    def _write(self, expected_revision, operation, *args):
+    def _write(self, expected_revision, operation, *args, operation_id=None, fingerprint=None):
         with self._connection(write=True) as sql:
             state = self._load(sql)
+            if operation_id is not None:
+                sql.execute(_OPERATION_SCHEMA)
+                prior = sql.execute(
+                    "SELECT fingerprint, committed_revision FROM recall_operation WHERE id = ?",
+                    (operation_id,),
+                ).fetchone()
+                if prior is not None:
+                    prior_fingerprint, committed_revision = prior
+                    if prior_fingerprint != fingerprint:
+                        raise ValueError("Recall operation identity already has a different binding")
+                    if committed_revision > state.revision:
+                        raise GraphUnavailable("Recall operation receipt is ahead of the current state")
+                    return self._operation_receipt(operation_id, committed_revision, fingerprint)
             if expected_revision is not None:
                 timestamp(expected_revision)
                 if expected_revision != state.revision:
@@ -176,7 +207,28 @@ class SQLiteRecall:
                 binding = ViewBinding(scope, store_id, state.revision)
                 sql.execute("UPDATE recall_state SET revision = ?, state = ?, state_sha256 = ? "
                             "WHERE row_id = 1", (state.revision, raw, _state_digest(binding, raw)))
+            if operation_id is not None:
+                sql.execute("INSERT INTO recall_operation VALUES (?, ?, ?)",
+                            (operation_id, fingerprint, state.revision))
+                return self._operation_receipt(operation_id, state.revision, fingerprint)
             return result
+
+    def _operation_receipt(self, operation_id, revision, fingerprint):
+        binding = ViewBinding(self._binding.scope, self._binding.store_id, revision)
+        return OperationReceipt(operation_id, binding, fingerprint)
+
+    def _fingerprint(self, operation_id, kind, expected_revision, payload):
+        identifier(operation_id)
+        raw = json.dumps({
+            "contract": "writ-recall-mutation/1",
+            "scope": asdict(self._binding.scope),
+            "store_id": self._binding.store_id,
+            "operation_id": operation_id,
+            "kind": kind,
+            "expected_revision": expected_revision,
+            "payload": payload,
+        }, sort_keys=True, separators=(",", ":"))
+        return sha256(raw.encode()).hexdigest()
 
     def read_view(self, scope, at):
         if scope != self._binding.scope:
@@ -184,13 +236,29 @@ class SQLiteRecall:
         timestamp(at)
         return self._read(RecallManagement.read_view, scope, at)
 
-    def reconcile(self, expected_revision, memories=(), edges=()):
+    def reconcile(self, expected_revision, memories=(), edges=(), *, operation_id=None):
         timestamp(expected_revision)
-        self._write(expected_revision, RecallManagement.reconcile, memories, edges)
+        fingerprint = None
+        if operation_id is not None:
+            memories, edges = tuple(memories), tuple(edges)
+            if any(type(memory) is not Memory for memory in memories) or any(
+                    type(edge) is not Edge for edge in edges):
+                raise ValueError("expected Recall memory and edge records")
+            fingerprint = self._fingerprint(operation_id, "reconcile", expected_revision, {
+                "memories": [{"consent": asdict(row.consent), "retained_until": row.retained_until}
+                             for row in memories],
+                "edges": [asdict(row) for row in edges],
+            })
+        return self._write(expected_revision, RecallManagement.reconcile, memories, edges,
+                           operation_id=operation_id, fingerprint=fingerprint)
 
-    def revoke(self, expected_revision, consent_id, at):
+    def revoke(self, expected_revision, consent_id, at, *, operation_id=None):
         timestamp(expected_revision)
-        self._write(expected_revision, RecallManagement.revoke, consent_id, at)
+        fingerprint = None if operation_id is None else self._fingerprint(
+            operation_id, "revoke", expected_revision, {"consent_id": consent_id, "at": at},
+        )
+        return self._write(expected_revision, RecallManagement.revoke, consent_id, at,
+                           operation_id=operation_id, fingerprint=fingerprint)
 
     def preview_retention(self, at):
         return self._read(RecallManagement.preview_retention, at)
