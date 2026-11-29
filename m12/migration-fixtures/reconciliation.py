@@ -188,6 +188,13 @@ class RollbackReceipt:
     plan_sha256: str
     removed: tuple[Lineage, ...]
 
+    def __post_init__(self):
+        identifier(self.import_receipt)
+        if (type(self.plan_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", self.plan_sha256)
+                or type(self.removed) is not tuple or any(type(entry) is not Lineage for entry in self.removed)
+                or len({entry.key for entry in self.removed}) != len(self.removed)):
+            raise ValueError("invalid stored rollback receipt")
+
 
 @dataclass(frozen=True)
 class RollbackState:
@@ -195,6 +202,18 @@ class RollbackState:
     project: str
     rows: tuple[ProjectedRow, ...]
     receipts: tuple[RollbackReceipt, ...] = ()
+
+    def __post_init__(self):
+        identifier(self.tenant)
+        identifier(self.project)
+        if (type(self.rows) is not tuple or any(type(row) is not ProjectedRow for row in self.rows)
+                or type(self.receipts) is not tuple
+                or any(type(receipt) is not RollbackReceipt for receipt in self.receipts)
+                or len({receipt.import_receipt for receipt in self.receipts}) != len(self.receipts)):
+            raise ValueError("invalid rollback state or duplicate stored receipt")
+        if any((entry.key.tenant, entry.key.project) != (self.tenant, self.project)
+               for receipt in self.receipts for entry in receipt.removed):
+            raise ValueError("stored rollback receipt differs in scope")
 
 
 def apply_rollback(state, plan, receipt, *, expected_receipt):
@@ -205,9 +224,9 @@ def apply_rollback(state, plan, receipt, *, expected_receipt):
         raise ValueError("rollback state differs from reviewed scope")
     validate_rollback_binding(plan, receipt, expected_receipt)
     expected_result = RollbackReceipt(expected_receipt, receipt.plan_sha256, plan.rollback_removals)
-    matches = [entry for entry in state.receipts if entry.import_receipt == expected_receipt]
-    if matches:
-        if matches != [expected_result]:
+    prior = next((entry for entry in state.receipts if entry.import_receipt == expected_receipt), None)
+    if prior is not None:
+        if prior != expected_result:
             raise ValueError("stored rollback receipt differs from the reviewed rollback")
         return state, expected_result
     removals = prepare_rollback(plan, receipt, expected_receipt=expected_receipt, current=state.rows)

@@ -109,6 +109,10 @@ class ReconciliationTests(unittest.TestCase):
         changed = replace(later, receipts=(replace(receipt, removed=()),))
         with self.assertRaisesRegex(ValueError, "stored rollback receipt"):
             apply_rollback(changed, plan, imported, expected_receipt=imported.receipt_id)
+        with self.assertRaisesRegex(ValueError, "duplicate stored receipt"):
+            replace(later, receipts=(receipt, receipt))
+        with self.assertRaisesRegex(ValueError, "receipt differs in scope"):
+            replace(later, project="other")
         with self.assertRaisesRegex(ValueError, "reviewed scope"):
             apply_rollback(replace(state, project="other"), plan, imported, expected_receipt=imported.receipt_id)
 
