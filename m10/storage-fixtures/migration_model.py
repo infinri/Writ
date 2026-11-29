@@ -134,12 +134,14 @@ def plan_migration(source, staged, *, expected_source_digest, expected_target_sc
 
 
 def plan_rollback(plan, retained, staged, *, target_writer_admitted):
-    """Keep automatic fixture rollback before new writer admission only."""
+    """Plan rollback after determining durable writer admission."""
     if (type(plan) is not MigrationPlan or type(retained) is not Inventory or type(staged) is not Inventory
-            or type(target_writer_admitted) is not bool
+            or (target_writer_admitted is not None and type(target_writer_admitted) is not bool)
             or retained.digest != plan.source_digest or staged.scope != retained.scope
             or staged.schema != plan.target_schema):
         raise ValueError("rollback inventories differ from migration plan")
+    if target_writer_admitted is None:
+        return ("discover-durable-writer-admission",)
     if target_writer_admitted:
         return ("request-reviewed-write-recovery",)
     if staged.digest != plan.staged_digest:

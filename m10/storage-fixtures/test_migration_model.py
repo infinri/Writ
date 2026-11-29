@@ -89,6 +89,17 @@ class MigrationModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "schemas or runtimes"):
             self.plan(altered_source, staged)
 
+    def test_lost_admission_acknowledgement_requires_durable_discovery(self):
+        source = Inventory(("tenant", "project"), SQLITE, STREAMS)
+        staged = replace(source, schema=PG1)
+        plan = self.plan(source, staged)
+        changed = replace(staged, streams=(replace(STREAMS[0], records=1), *STREAMS[1:]))
+        for observed in (staged, changed):
+            self.assertEqual(plan_rollback(plan, source, observed, target_writer_admitted=None),
+                             ("discover-durable-writer-admission",))
+        with self.assertRaisesRegex(ValueError, "differ from migration plan"):
+            plan_rollback(plan, source, replace(staged, schema=PG2), target_writer_admitted=None)
+
     def test_rollback_requires_unchanged_inventory_and_blocks_after_writer_admission(self):
         source = Inventory(("tenant", "project"), SQLITE, STREAMS)
         staged = replace(source, schema=PG1)

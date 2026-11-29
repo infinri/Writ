@@ -46,6 +46,13 @@ writes. Reject ambiguous mappings or conflicting authoritative records and
 retain independently verified source evidence. Keep old readers usable during
 the allowed rollback window. A reversal after the new writer admits changes
 requires an independently reviewed recovery path covering those writes.
+Persist the target writer admission decision with the migration identity,
+exact target schema, and current ownership epoch before that writer can
+admit writes. If the admission acknowledgement is lost, use a fresh read
+under the current fence to recover the durable admission decision. A matching
+inventory digest alone cannot establish whether admission committed. The
+offline rollback model treats unknown admission as a discovery step, including
+when the current target inventory still matches the migration plan.
 
 ## Activation and evidence
 
