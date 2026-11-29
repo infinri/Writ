@@ -216,3 +216,39 @@ The V1 source pin is present in the sandbox. A fresh request to the PyPI
 metadata endpoint for Tantivy returned HTTP 403 under the local network
 rule. The same-input V1 run still requires the approved wheel and recorded
 hash. Candidate runs and scoring can proceed independently.
+
+## Frequency ranking with unchanged coverage admission
+
+The optional `--weighted-coverage-frequency` arm isolates the bounded
+repetition boost. It uses the same tokens, 25% admission threshold, scopes
+and budgets as weighted coverage. It uses neither plural folding nor the
+three-term admission exception from weighted frequency. The boost changes
+only result order. An empty eligible result remains empty under the same
+byte budget because a result is admitted only if its full text fits.
+
+All three arms ran in three fresh processes per workload from the same
+Rust 1.99.1 fixture binary. Repeat analysis checked ordered IDs and refusal
+status. The frozen input digests are the ones recorded above.
+
+| Workload and measure | Weighted coverage | Frequency with unchanged admission | Weighted frequency |
+| --- | ---: | ---: | ---: |
+| Golden methodology direct hit@5 | 13/15 | 15/15 | 13/15 |
+| Golden methodology forbidden reciprocal rank at 5 | 0.833 | 0.444 | 0.361 |
+| Golden ambiguous hit@5 | 10/47 | 10/47 | 18/47 |
+| Golden symptom reciprocal rank at 5 | 0.488 | 0.536 | 0.532 |
+| Golden negative abstention | 15/20 | 15/20 | 11/20 |
+| Held-out document hit@5 | 2/2 | 1/2 | 2/2 |
+| Held-out negative abstention | 4/4 | 4/4 | 4/4 |
+| Expansion ambiguous hit@5 | 1/4 | 1/4 | 2/4 |
+| Expansion symptom hit@5 | 1/4 | 1/4 | 1/4 |
+| Expansion negative abstention | 3/3 | 3/3 | 3/3 |
+| Golden query p95 median | 20.268 µs | 19.387 µs | 23.324 µs |
+| Golden setup median | 134.12 ms | 127.86 ms | 126.49 ms |
+| Golden peak RSS median | 13.97 MiB | 13.92 MiB | 13.54 MiB |
+
+All arms refused the same nine overlength golden queries. The isolated
+repetition boost preserved the coverage arm's abstention on every case.
+Earlier direct methodology hits improved, while forbidden methodology
+ranking and held-out document ranking regressed. Keep this as a benchmark
+arm. The default, existing modes, and retrieval technology decision stay
+unchanged. These are fixture measurements against the frozen corpus.

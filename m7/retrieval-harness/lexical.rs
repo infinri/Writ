@@ -71,6 +71,7 @@ impl Candidate {
             Self::Weighted(weighted::Mode::Coverage) => "v2-weighted-coverage/1",
             Self::Weighted(weighted::Mode::NoCutoff) => "v2-weighted-coverage-no-cutoff/1",
             Self::Weighted(weighted::Mode::Frequency) => "v2-weighted-frequency/1",
+            Self::Weighted(weighted::Mode::CoverageFrequency) => "v2-weighted-coverage-frequency/1",
         }
     }
 }
@@ -197,9 +198,12 @@ fn main() -> Result<(), String> {
         [argument] if argument == "--weighted-frequency" => {
             Candidate::Weighted(weighted::Mode::Frequency)
         }
+        [argument] if argument == "--weighted-coverage-frequency" => {
+            Candidate::Weighted(weighted::Mode::CoverageFrequency)
+        }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency]".to_owned(),
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency]".to_owned(),
             );
         }
     };

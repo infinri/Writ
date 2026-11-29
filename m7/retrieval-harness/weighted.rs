@@ -8,6 +8,7 @@ pub enum Mode {
     Coverage,
     NoCutoff,
     Frequency,
+    CoverageFrequency,
 }
 
 struct Posting {
@@ -60,8 +61,8 @@ impl<'a> WeightedIndex<'a> {
         }
         let mut total_weight = 0;
         let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
-        let use_frequency = matches!(self.mode, Mode::Frequency);
-        let vocabulary: BTreeSet<_> = terms(query, use_frequency).collect();
+        let use_frequency = matches!(self.mode, Mode::Frequency | Mode::CoverageFrequency);
+        let vocabulary: BTreeSet<_> = terms(query, matches!(self.mode, Mode::Frequency)).collect();
         for term in vocabulary {
             let postings = self.postings.get(&term).map_or(&[][..], Vec::as_slice);
             // Integer log weighting favors rare vocabulary and makes every
@@ -90,7 +91,7 @@ impl<'a> WeightedIndex<'a> {
             .filter_map(|(index, (coverage, matched_terms, score))| {
                 let admitted = match self.mode {
                     Mode::NoCutoff => true,
-                    Mode::Coverage => coverage * 4 >= total_weight,
+                    Mode::Coverage | Mode::CoverageFrequency => coverage * 4 >= total_weight,
                     Mode::Frequency => coverage * 4 >= total_weight || matched_terms >= 3,
                 };
                 admitted.then_some((
@@ -285,7 +286,8 @@ mod tests {
             })
             .collect();
         let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
-        let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::Frequency);
+        let entries = catalog.resolve_all(SCOPE, &pins).unwrap();
+        let index = WeightedIndex::new(entries.clone(), Mode::Frequency);
         let query = "handlers migrations policy avalanche bamboo citrus daffodil elm forest granite heather iris juniper kale linen";
         let hits = index.retrieve(query, 3, 1024).unwrap();
         assert_eq!(hits.len(), 2);
@@ -293,5 +295,18 @@ mod tests {
         assert_eq!(hits[0].evidence.digest(), &digests[1]);
         assert_eq!(hits[1].evidence.digest(), &digests[0]);
         assert!(index.retrieve(query, 3, 10).unwrap().is_empty());
+
+        let coverage = WeightedIndex::new(entries.clone(), Mode::Coverage);
+        let reranked = WeightedIndex::new(entries, Mode::CoverageFrequency);
+        assert!(reranked.retrieve(query, 3, 1024).unwrap().is_empty());
+        for limit in [10, 1024] {
+            for query in ["handler migration policies", "handler", "unrelated"] {
+                let admitted = coverage.retrieve(query, 3, limit).unwrap();
+                let hits = reranked.retrieve(query, 3, limit).unwrap();
+                assert_eq!(admitted.is_empty(), hits.is_empty());
+            }
+        }
+        let hits = reranked.retrieve("migration policies", 3, 1024).unwrap();
+        assert_eq!(hits[0].evidence.digest(), &digests[1]);
     }
 }
