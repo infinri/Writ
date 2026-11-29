@@ -45,6 +45,46 @@ class AuthorityReadPort(Protocol):
     def read_view(self, scope: Scope, at: int) -> AuthoritativeView: ...
 
 
+@dataclass(frozen=True)
+class ReadAdmission:
+    session_id: str
+    scope: Scope
+    authorization_revision: int
+    observed_at: int
+
+    def __post_init__(self):
+        identifier(self.session_id)
+        if type(self.scope) is not Scope:
+            raise ValueError("expected exact authorization scope")
+        timestamp(self.authorization_revision)
+        timestamp(self.observed_at)
+
+
+class ReadAuthorizationPort(Protocol):
+    def admit_read(self, session_id: str, scope: Scope) -> ReadAdmission | None: ...
+    def confirm_read(self, admission: ReadAdmission) -> bool: ...
+
+
+def authorized_projected_walk(authorization: ReadAuthorizationPort, projection: ProjectionReadPort,
+                              authority: AuthorityReadPort, session_id: str, scope: Scope, origin: str, *,
+                              max_depth: int, max_nodes: int, max_edges: int) -> AdvisoryWalk:
+    """Use the service's authenticated session and recheck exact read admission before returning."""
+    identifier(session_id)
+    if type(scope) is not Scope:
+        raise ValueError("expected exact graph read scope")
+    admission = authorization.admit_read(session_id, scope)
+    if type(admission) is not ReadAdmission or (admission.session_id, admission.scope) != (session_id, scope):
+        raise PermissionError("Recall read is not authorized")
+
+    result = projected_advisory_walk(
+        projection, authority, admission.scope, origin, admission.observed_at,
+        max_depth=max_depth, max_nodes=max_nodes, max_edges=max_edges,
+    )
+    if authorization.confirm_read(admission) is not True:
+        raise PermissionError("Recall read is not authorized")
+    return result
+
+
 def projected_advisory_walk(projection: ProjectionReadPort, authority: AuthorityReadPort,
                            scope: Scope, origin: str, at: int, *, max_depth: int,
                            max_nodes: int, max_edges: int) -> AdvisoryWalk:

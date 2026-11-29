@@ -50,6 +50,18 @@ visibility queries in one storage read transaction, including after reconnect
 or restore. Real authentication, projection delivery, trusted time and durable
 store identity assignment require protected integration qualification.
 
+The `authorized_projected_walk` fixture models the service read entry point.
+Its session identity comes from the service's authenticated caller context.
+The injected authorization port resolves that session against the exact
+requested scope and supplies an authorization revision and observation time.
+A denial or a differently bound admission stops before either backend is
+called. Both backends use the admitted time. Before returning any advisory
+result, the service checks that the same scoped admission still holds. A
+permission change during graph processing withholds the result, independently
+of changes to Recall consent. The fixture tests this ordering with a synthetic
+authorization provider. Protected integration must bind the port to the actual
+session lifecycle, exact authorization revision and trusted time.
+
 ## Independent SQLite adapter
 
 `SQLiteRecall` provides a local backing for the existing transition contract

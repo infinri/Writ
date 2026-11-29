@@ -4,7 +4,9 @@ from threading import Event
 from unittest import TestCase
 
 from management_fixture import RecallManagement
-from projection_fixture import Projection, ViewBinding, projected_advisory_walk
+from projection_fixture import (
+    Projection, ReadAdmission, ViewBinding, authorized_projected_walk, projected_advisory_walk,
+)
 from recall_fixture import GraphContractError, GraphUnavailable, Walk
 from test_recall_fixture import OTHER_PROJECT, SCOPE, edge, memory
 
@@ -12,6 +14,21 @@ from test_recall_fixture import OTHER_PROJECT, SCOPE, edge, memory
 class ProjectionStub:
     def read(self, *_args, **_kwargs):
         return self.response
+
+
+class AuthorizationStub:
+    def __init__(self):
+        self.admission = ReadAdmission("session", SCOPE, 2, 5)
+        self.confirmed = True
+        self.calls = []
+
+    def admit_read(self, session_id, scope):
+        self.calls.append(("admit", session_id, scope))
+        return self.admission
+
+    def confirm_read(self, admission):
+        self.calls.append(("confirm", admission))
+        return self.confirmed
 
 
 class ProjectionFixtureTest(TestCase):
@@ -31,6 +48,64 @@ class ProjectionFixtureTest(TestCase):
             self.projection, authority or self.authority, SCOPE, "alpha", 5,
             max_depth=2, max_nodes=4, max_edges=4,
         )
+
+    def authorized_walk(self, authorization):
+        return authorized_projected_walk(
+            authorization, self.projection, self.authority, "session", SCOPE, "alpha",
+            max_depth=2, max_nodes=4, max_edges=4,
+        )
+
+    def test_allowed_read_uses_admitted_time_for_both_graph_and_authority(self):
+        authorization = AuthorizationStub()
+        projection_read = self.projection.read
+        authority_read = self.authority.read_view
+
+        def read_graph(*args, **budget):
+            authorization.calls.append(("projection", args, budget))
+            return projection_read(*args, **budget)
+
+        def read_authority(*args):
+            authorization.calls.append(("authority", args))
+            return authority_read(*args)
+
+        self.projection.read = read_graph
+        self.authority.read_view = read_authority
+        self.assertEqual(self.authorized_walk(authorization).result, self.projection.response.result)
+        self.assertEqual(authorization.calls, [
+            ("admit", "session", SCOPE),
+            ("projection", (SCOPE, "alpha", 5), {"max_depth": 2, "max_nodes": 4, "max_edges": 4}),
+            ("authority", (SCOPE, 5)),
+            ("confirm", authorization.admission),
+        ])
+
+    def test_denied_or_misbound_admission_never_reads_graph(self):
+        authorization = AuthorizationStub()
+        original = authorization.admission
+
+        def unexpected_read(*args, **kwargs):
+            self.fail("unauthorized request reached a read backend")
+
+        self.projection.read = unexpected_read
+        self.authority.read_view = unexpected_read
+        for admission in (None, replace(original, scope=OTHER_PROJECT), replace(original, session_id="different")):
+            with self.subTest(admission=admission), self.assertRaises(PermissionError):
+                authorization.admission = admission
+                self.authorized_walk(authorization)
+        self.assertEqual(authorization.calls, [("admit", "session", SCOPE)] * 3)
+
+    def test_permission_change_during_graph_read_withholds_the_verified_result(self):
+        authorization = AuthorizationStub()
+        read = self.projection.read
+
+        def read_then_revoke(*args, **kwargs):
+            result = read(*args, **kwargs)
+            authorization.confirmed = False
+            return result
+
+        self.projection.read = read_then_revoke
+        with self.assertRaises(PermissionError):
+            self.authorized_walk(authorization)
+        self.assertEqual(authorization.calls[-1], ("confirm", authorization.admission))
 
     def test_visibility_comes_from_fresh_authority_after_projection_read(self):
         self.assertEqual(self.walk().result, self.projection.response.result)
