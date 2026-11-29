@@ -10,6 +10,7 @@ pub enum Mode {
     Frequency,
     CoverageFrequency,
     FrequencyInflection,
+    FrequencyInflectionFallback,
 }
 
 struct Posting {
@@ -20,11 +21,24 @@ struct Posting {
 pub struct WeightedIndex<'a> {
     entries: Vec<&'a Evidence>,
     postings: BTreeMap<String, Vec<Posting>>,
+    inflection_fallback: Option<BTreeMap<String, Vec<Posting>>>,
     mode: Mode,
 }
 
 impl<'a> WeightedIndex<'a> {
     pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
+        let inflection_fallback = matches!(mode, Mode::FrequencyInflectionFallback)
+            .then(|| Self::build_postings(&entries, Mode::FrequencyInflection));
+        let postings = Self::build_postings(&entries, mode);
+        Self {
+            entries,
+            postings,
+            inflection_fallback,
+            mode,
+        }
+    }
+
+    fn build_postings(entries: &[&Evidence], mode: Mode) -> BTreeMap<String, Vec<Posting>> {
         let mut postings = BTreeMap::<_, Vec<Posting>>::new();
         for (index, evidence) in entries.iter().enumerate() {
             if let Ok(text) = std::str::from_utf8(evidence.payload()) {
@@ -40,11 +54,7 @@ impl<'a> WeightedIndex<'a> {
                 }
             }
         }
-        Self {
-            entries,
-            postings,
-            mode,
-        }
+        postings
     }
 
     pub fn retrieve(
@@ -59,15 +69,43 @@ impl<'a> WeightedIndex<'a> {
         if max_matches == 0 || context_bytes == 0 {
             return Ok(Vec::new());
         }
+        let primary = self.rank(&self.postings, self.mode, query, max_matches, context_bytes);
+        if let Some(postings) = self
+            .inflection_fallback
+            .as_ref()
+            .filter(|_| primary.is_empty())
+        {
+            return Ok(self.rank(
+                postings,
+                Mode::FrequencyInflection,
+                query,
+                max_matches,
+                context_bytes,
+            ));
+        }
+        Ok(primary)
+    }
+
+    fn rank(
+        &self,
+        index: &BTreeMap<String, Vec<Posting>>,
+        mode: Mode,
+        query: &str,
+        max_matches: usize,
+        context_bytes: usize,
+    ) -> Vec<AdvisoryMatch<'a>> {
         let mut total_weight = 0;
         let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
         let use_frequency = matches!(
-            self.mode,
-            Mode::Frequency | Mode::CoverageFrequency | Mode::FrequencyInflection
+            mode,
+            Mode::Frequency
+                | Mode::CoverageFrequency
+                | Mode::FrequencyInflection
+                | Mode::FrequencyInflectionFallback
         );
-        let vocabulary: BTreeSet<_> = terms(query, self.mode).collect();
+        let vocabulary: BTreeSet<_> = terms(query, mode).collect();
         for term in vocabulary {
-            let postings = self.postings.get(&term).map_or(&[][..], Vec::as_slice);
+            let postings = index.get(&term).map_or(&[][..], Vec::as_slice);
             // Integer log weighting favors rare vocabulary and makes every
             // ranking and cutoff deterministic. Unknown terms still contribute
             // to the total weight used to measure query coverage.
@@ -92,10 +130,12 @@ impl<'a> WeightedIndex<'a> {
         let mut ranked: Vec<_> = matches
             .into_iter()
             .filter_map(|(index, (coverage, matched_terms, score))| {
-                let admitted = match self.mode {
+                let admitted = match mode {
                     Mode::NoCutoff => true,
                     Mode::Coverage | Mode::CoverageFrequency => coverage * 4 >= total_weight,
-                    Mode::Frequency | Mode::FrequencyInflection => {
+                    Mode::Frequency
+                    | Mode::FrequencyInflection
+                    | Mode::FrequencyInflectionFallback => {
                         coverage * 4 >= total_weight || matched_terms >= 3
                     }
                 };
@@ -115,19 +155,22 @@ impl<'a> WeightedIndex<'a> {
         });
 
         let mut remaining = context_bytes;
-        Ok(ranked
+        ranked
             .into_iter()
             .filter_map(|(_, hit)| {
                 remaining = remaining.checked_sub(hit.evidence.payload().len())?;
                 Some(hit)
             })
             .take(max_matches)
-            .collect())
+            .collect()
     }
 }
 
 fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
-    let normalize_plurals = matches!(mode, Mode::Frequency | Mode::FrequencyInflection);
+    let normalize_plurals = matches!(
+        mode,
+        Mode::Frequency | Mode::FrequencyInflection | Mode::FrequencyInflectionFallback
+    );
     let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|part| !part.is_empty())
@@ -245,11 +288,22 @@ mod tests {
         let entries = catalog.resolve_all(SCOPE, &[digest.as_str()]).unwrap();
         let query = "redirected";
         let prior = WeightedIndex::new(entries.clone(), Mode::Frequency);
-        let inflection = WeightedIndex::new(entries, Mode::FrequencyInflection);
+        let inflection = WeightedIndex::new(entries.clone(), Mode::FrequencyInflection);
+        let fallback = WeightedIndex::new(entries, Mode::FrequencyInflectionFallback);
         assert!(prior.retrieve(query, 1, 1024).unwrap().is_empty());
         let hits = inflection.retrieve(query, 1, 1024).unwrap();
         assert_eq!(hits[0].evidence.digest(), &digest);
         assert!(inflection.retrieve(query, 1, 2).unwrap().is_empty());
+        assert_eq!(fallback.retrieve(query, 1, 1024).unwrap(), hits);
+        assert!(fallback.retrieve(query, 1, 2).unwrap().is_empty());
+        let exact_query = "redirected rollback";
+        let exact = prior.retrieve(exact_query, 1, 1024).unwrap();
+        assert_eq!(exact[0].matched_terms, 1);
+        assert_eq!(
+            inflection.retrieve(exact_query, 1, 1024).unwrap()[0].matched_terms,
+            2
+        );
+        assert_eq!(fallback.retrieve(exact_query, 1, 1024).unwrap(), exact);
     }
 
     #[test]

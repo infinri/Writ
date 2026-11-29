@@ -296,6 +296,37 @@ unchanged and document ordering regressed. The measurements support keeping
 this arm exploratory. A separately authored query set and the V1 comparison
 are still required before making a retrieval decision.
 
+## Inflection after an empty result
+
+`--weighted-frequency-inflection-fallback` preserves the complete
+weighted-frequency result when it returns any match. It consults the
+inflection index only after an empty result, using the same scope, byte and
+result limits. This recovers inflection-only matches without disturbing
+documents already ranked by weighted frequency.
+
+Three fresh processes per arm reproduced all ordered IDs and query-limit
+refusals on each of the three frozen inputs above. Expansion symptom hit@5
+improved from 1/4 to 2/4 because `expansion-symptom-2` returned the expected
+`ERR-RETRY-002` at rank one. Golden `v1:Q71` returned one unrelated rule and
+still missed its target. All other ordered results were identical to
+weighted frequency. Golden documents retained 10/12 hit@5, golden symptom
+recall@10 retained 0.786, and held-out document reciprocal rank at 5 retained
+0.417. Negative abstention stayed at 11/20, 4/4 and 3/3 across the three
+workloads. Both arms refused the same nine overlength golden queries.
+
+| Median across three process runs | Golden reference / fallback | Held-out reference / fallback | Expansion reference / fallback |
+| --- | ---: | ---: | ---: |
+| Query p95 | 22.052 / 22.903 µs | 21.110 / 24.356 µs | 12.293 / 13.776 µs |
+| Setup | 129.75 / 160.02 ms | 134.25 / 160.16 ms | 129.92 / 169.94 ms |
+| Peak RSS | 13,960 / 17,584 KiB | 13,304 / 16,932 KiB | 13,348 / 16,900 KiB |
+
+Replay with the same prepared input files and Rust 1.99.1 fixture. For each
+workload, capture three runs with `--weighted-frequency` and three with
+`--weighted-frequency-inflection-fallback`. Compare using
+`score --reference` and the paired repeat flags described above. The second
+postings index raises setup time and memory. Golden abstention and weak
+held-out ambiguity and symptom quality continue to limit selection.
+
 The pinned V1 KeywordIndex source verified against SHA-256
 `30544cae7793a908412eb9315d24a04e42cc185a9e775f3a6d5fc4e2c2fd803b`.
 The [V1 environment freeze](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/writ-v1-freeze.txt)

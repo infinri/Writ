@@ -74,6 +74,9 @@ impl Candidate {
             Self::Weighted(weighted::Mode::FrequencyInflection) => {
                 "v2-weighted-frequency-inflection/1"
             }
+            Self::Weighted(weighted::Mode::FrequencyInflectionFallback) => {
+                "v2-weighted-frequency-inflection-fallback/1"
+            }
             Self::Weighted(weighted::Mode::CoverageFrequency) => "v2-weighted-coverage-frequency/1",
         }
     }
@@ -204,12 +207,15 @@ fn main() -> Result<(), String> {
         [argument] if argument == "--weighted-frequency-inflection" => {
             Candidate::Weighted(weighted::Mode::FrequencyInflection)
         }
+        [argument] if argument == "--weighted-frequency-inflection-fallback" => {
+            Candidate::Weighted(weighted::Mode::FrequencyInflectionFallback)
+        }
         [argument] if argument == "--weighted-coverage-frequency" => {
             Candidate::Weighted(weighted::Mode::CoverageFrequency)
         }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection]".to_owned(),
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback]".to_owned(),
             );
         }
     };
