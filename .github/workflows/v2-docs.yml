@@ -133,7 +133,7 @@ jobs:
         run: m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
       - name: Scan the M6 isolated dependency graph and OSV
         id: m6-dependency
-        if: always() && steps.m6-publication-example.outcome == 'success'
+        if: always() && steps.locked-workspace.outcome == 'success'
         run: |
           report="$RUNNER_TEMP/writ-m6-dependency-review"
           mkdir -p "$report"

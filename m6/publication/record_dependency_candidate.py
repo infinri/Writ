@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from pathlib import Path
+import re
 import subprocess
 
 from check_dependencies import locked, osv, resolved_graph
@@ -13,16 +14,19 @@ def record(workspace: Path, output: Path) -> bool:
     lock = workspace / "Cargo.lock"
     lock_bytes = lock.read_bytes()
     packages = locked(lock)
+    if any(pkg["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+           or not re.fullmatch(r"[0-9a-f]{64}", pkg.get("checksum", "")) for pkg in packages):
+        raise ValueError("candidate must contain only crates.io registry dependencies with checksums")
     dalek = [(pkg["name"], pkg["version"]) for pkg in packages
              if pkg["name"] in {"curve25519-dalek", "ed25519-dalek"}]
     curves = [version for name, version in dalek if name == "curve25519-dalek"]
     if len(dalek) != 2 or ("ed25519-dalek", "3.0.0") not in dalek or len(curves) != 1:
-        raise ValueError(f"{workspace.name}: expected one Ed25519 3.0.0 and one Curve25519 release")
+        raise ValueError("expected one Ed25519 3.0.0 and one Curve25519 release")
     curve = curves[0].split(".")
     if len(curve) != 3 or not all(part.isascii() and part.isdecimal() for part in curve):
-        raise ValueError(f"{workspace.name}: expected a stable Curve25519 release")
+        raise ValueError("expected a stable Curve25519 release")
     if tuple(map(int, curve)) < (5, 1, 0) or curve[0] != "5":
-        raise ValueError(f"{workspace.name}: expected Curve25519 5.1.0 or later within major 5")
+        raise ValueError("expected Curve25519 5.1.0 or later within major 5")
 
     graph = resolved_graph(workspace)
     output.mkdir()
