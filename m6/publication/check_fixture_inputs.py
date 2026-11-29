@@ -9,13 +9,18 @@ HERE = Path(__file__).resolve().parent
 PROFILES = ("mediation", "host-coverage")
 
 
-def check(profile):
-    stem = HERE / "fixtures" / profile
+def source_digest(publication, profile):
+    stem = publication / "fixtures" / profile
     paths = stem.with_suffix(".sources").read_text().splitlines()
     if not paths or len(paths) != len(set(paths)):
         raise ValueError(f"{profile}: empty or duplicate source manifest")
-    source_ids = subprocess.check_output(["sha256sum", "--", *paths], cwd=HERE)
-    current = f"sha256:{hashlib.sha256(source_ids).hexdigest()}"
+    source_ids = subprocess.check_output(["sha256sum", "--", *paths], cwd=publication)
+    return f"sha256:{hashlib.sha256(source_ids).hexdigest()}"
+
+
+def check(profile):
+    stem = HERE / "fixtures" / profile
+    current = source_digest(HERE, profile)
     sealed = stem.with_suffix(".seal").read_text().strip()
     result = json.loads(stem.with_name(f"{profile}-result.json").read_text())
     recorded = result["implementation_digest"]
