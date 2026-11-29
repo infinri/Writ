@@ -57,3 +57,8 @@ release are visible together. On the rolled-back branch, the charge stays
 in place. `read_receipt` checks the current epoch, grant scope, idempotency
 key and request digest before returning the observed phase. Neither branch
 considers a dispatch-intent receipt eligible for redispatch.
+
+The [PostgreSQL benchmark plan](POSTGRESQL-BENCHMARK.md) defines the disposable
+cluster prerequisites, workload sizes, verification and measurement inputs for
+the future adapter. The existing Python benchmark exercises the same quota and
+receipt concepts in memory.
