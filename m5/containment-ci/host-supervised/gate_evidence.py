@@ -45,6 +45,12 @@ REPO = "infinri/Writ"
 REF = "refs/heads/v2/architecture-rebuild"
 MANIFEST = "838edcdcece098bc3c7c7bbb459c3c4d4ca179c42a170df75b3ec39ae32ed264"
 OBSERVATION_LIMIT = 512 * 1024
+RUNNER_SETTINGS_PATH = "/etc/writ/runner-settings.json"
+DEPLOYMENT_INPUT_PATHS = frozenset({
+    "/etc/writ/service.governed.json", "/etc/writ/runner-provision.json",
+    "/etc/writ/broker-qualification.json", "/etc/writ/runner-commands.json",
+    RUNNER_SETTINGS_PATH,
+})
 DIGESTS = {"source_sha": 40, "base_sha": 40, "head_sha": 40, "control_sha": 40,
            "source_archive_sha256": 64, "image_sha256": 64, "manifest_sha256": 64}
 
@@ -104,12 +110,9 @@ def validate_deployment_proof(report, binding):
         raise ValueError("invalid deployment proof for the admitted attempt")
     validate_static_facts(report["static_facts"])
     inputs = report["protected_input_sha256"]
-    if (type(inputs) is not dict or len(inputs) != 5
-            or not {"/etc/writ/service.governed.json", "/etc/writ/runner-provision.json",
-                    "/etc/writ/broker-qualification.json", "/etc/writ/runner-commands.json"} <= inputs.keys()
-            or any(not path.startswith("/") or ".." in path.split("/")
-                   or type(value) is not str or not re.fullmatch(r"[0-9a-f]{64}", value)
-                   for path, value in inputs.items())):
+    if (type(inputs) is not dict or inputs.keys() != DEPLOYMENT_INPUT_PATHS
+            or any(type(value) is not str or not re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in inputs.values())):
         raise ValueError("deployment proof omits protected input digests")
 
 

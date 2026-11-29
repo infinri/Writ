@@ -12,7 +12,8 @@ from launcher_measure import service_pid
 from reference_observe import confirm_guest
 
 from gate_evidence import (
-    CASES, FAULTS, check_binding, encode, parse, readiness_probes, validate_deployment_proof,
+    CASES, FAULTS, RUNNER_SETTINGS_PATH, check_binding, encode, parse, readiness_probes,
+    validate_deployment_proof,
     validate_static_facts,
 )
 
@@ -24,6 +25,7 @@ BACKUP = ACTIVE_CONFIG.with_name("service.unverified.json")
 REPORT = ACTIVE_CONFIG.with_name("readiness.governed.json")
 PROVISION = ACTIVE_CONFIG.with_name("runner-provision.json")
 REGISTRY = ACTIVE_CONFIG.with_name("runner-commands.json")
+SETTINGS = Path(RUNNER_SETTINGS_PATH)
 
 
 def verify_cases(binding, manifest_bytes, results):
@@ -225,12 +227,10 @@ def prepare_governed_runner(binding, manifest_bytes, results):
                 raise ValueError(f"governed candidate changes {field}")
     if any(not isinstance(config.get(field), str) for field in ("ledger", "snapshots")):
         raise ValueError("candidate requires ledger and snapshot store paths")
-    if not isinstance(config.get("runner"), str):
-        raise ValueError("candidate requires a protected runner-settings path")
+    if config.get("runner") != str(SETTINGS):
+        raise ValueError("candidate requires the pinned runner-settings path")
     inputs = {TEMPLATE: template_bytes}
-    for path in (PROVISION, SCENARIO, REGISTRY, Path(config["runner"])):
-        if path in inputs or path in (ACTIVE_CONFIG, REPORT, CANDIDATE, BACKUP):
-            raise ValueError("governed candidate reuses a protected input path")
+    for path in (PROVISION, SCENARIO, REGISTRY, SETTINGS):
         inputs[path] = read_control_file(path)
     check_broker_inputs(config, parse(inputs[PROVISION]), read_scenario(inputs[SCENARIO]))
     service = pwd.getpwnam("writ")

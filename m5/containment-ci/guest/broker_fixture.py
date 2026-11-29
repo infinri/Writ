@@ -12,7 +12,7 @@ import tempfile
 
 from broker_crash import CANARY, SCENARIO, read_scenario
 from deployment_report import (
-    ACTIVE_CONFIG, PROVISION, REGISTRY, REPORT, SERVICED, TEMPLATE,
+    ACTIVE_CONFIG, PROVISION, REGISTRY, REPORT, SERVICED, SETTINGS, TEMPLATE,
     check_broker_inputs, check_fresh_store, read_control_file, sync_directory, write_report,
 )
 from gate_evidence import encode
@@ -20,7 +20,6 @@ from launcher_checks import JOBS, SLICE
 from reference_observe import confirm_guest
 from runner_client import json_object
 
-SETTINGS = Path("/etc/writ/runner-settings.json")
 STATE = Path("/var/lib/writ/governed-qualification")
 KEY_NAME = "qualification-1"
 KEY_DIR = Path("/var/lib/writ/keys")

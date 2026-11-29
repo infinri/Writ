@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from deployment_report import (
-    ACTIVE_CONFIG, CANDIDATE, CASES, PROVISION, REGISTRY, REPORT, SCENARIO, TEMPLATE,
+    ACTIVE_CONFIG, CANDIDATE, CASES, PROVISION, REGISTRY, REPORT, SCENARIO, SETTINGS, TEMPLATE,
     build_report, check_broker_inputs, prepare_governed_runner,
 )
 from gate_evidence import EXPECTED_PAIRS, MANIFEST, REF, REPO, encode, parse, validate_deployment_proof
@@ -40,12 +40,14 @@ class DeploymentReportTests(unittest.TestCase):
         )
 
     def test_host_checks_every_readiness_pair_and_protected_input_digest(self):
-        inputs = {path: b"fixture" for path in (TEMPLATE, PROVISION, SCENARIO, REGISTRY,
-                                                  pathlib.Path("/etc/writ/runner.json"))}
+        inputs = {path: b"fixture" for path in (TEMPLATE, PROVISION, SCENARIO, REGISTRY, SETTINGS)}
         report = parse(build_report(self.binding, self.manifest, self.results, self.static,
                                     protected_inputs=inputs))
         validate_deployment_proof(report, self.binding)
+        substituted = report["protected_input_sha256"].copy()
+        substituted["/etc/writ/other.json"] = substituted.pop(str(SETTINGS))
         for change in (
+            {"protected_input_sha256": substituted},
             {"qualification_binding": self.binding | {"source_sha": "f" * 40}},
             {"probes": report["probes"][:-1]},
             {"static_facts": {"contract": "writ-static-facts/1", "facts": {}}},
@@ -70,6 +72,19 @@ class DeploymentReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifest differs"):
             self.report()
 
+    def test_candidate_rejects_unpinned_runner_before_reading_its_inputs(self):
+        advisory = encode({})
+        candidate = encode({"runner": "/etc/writ/other.json", "deployment": {"report": str(REPORT)},
+                            "ledger": "/var/lib/writ/ledger.db", "snapshots": "/var/lib/writ/snapshots.db"})
+        with (
+            patch("deployment_report.confirm_guest"),
+            patch("deployment_report.service_pid", return_value=101),
+            patch("deployment_report.read_control_file", side_effect=[advisory, candidate]) as read,
+        ):
+            with self.assertRaisesRegex(ValueError, "pinned runner-settings path"):
+                prepare_governed_runner(self.binding, self.manifest, self.results)
+        self.assertEqual([call.args[0] for call in read.call_args_list], [ACTIVE_CONFIG, TEMPLATE])
+
     def test_deployment_requires_live_static_fact_object(self):
         self.static["facts"] = {}
         with self.assertRaisesRegex(ValueError, "invalid live static facts"):
@@ -86,11 +101,11 @@ class DeploymentReportTests(unittest.TestCase):
             "ledger": "/var/lib/writ/governed/ledger.db",
             "snapshots": "/var/lib/writ/governed/snapshots.db",
             "sockets": {"activation": "systemd"},
-            "runner": "/etc/writ/runner.json",
+            "runner": str(SETTINGS),
             "deployment": {"report": str(REPORT), "report_digest": "sha256:" + "0" * 64},
         })
         inputs = {TEMPLATE: candidate, PROVISION: b"{}", SCENARIO: b"{}",
-                  REGISTRY: b"{}", pathlib.Path("/etc/writ/runner.json"): b"{}"}
+                  REGISTRY: b"{}", SETTINGS: b"{}"}
         reads = {ACTIVE_CONFIG: original, **inputs}
         writes = {}
 
