@@ -50,9 +50,12 @@ class ReviewInputTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", self.checkout, *args])
 
-    def verify(self, changes=None, *, image=None, stopped_disk=None):
+    def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
-        return VERIFY["verify_inputs"](self.checkout, self.archive, binding, image, stopped_disk=stopped_disk)
+        return VERIFY["verify_inputs"](
+            self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
+            expected_deployment_inputs=expected_deployment_inputs,
+        )
 
     def stopped_disk_records(self):
         evidence = self.checkout.parent / "records"
@@ -89,6 +92,28 @@ class ReviewInputTests(unittest.TestCase):
         proof.write_bytes(VERIFY["encode"](observations))
         with self.assertRaisesRegex(ValueError, "invalid deployment proof"):
             self.verify(stopped_disk=evidence)
+
+    def test_rejects_changed_deployment_digest_against_independent_inventory(self):
+        evidence = self.stopped_disk_records()
+        inventory = evidence.parent / "input-digests.json"
+        expected = {"binding": self.binding,
+                    "protected_input_sha256": dict.fromkeys(DEPLOYMENT_INPUT_PATHS, "b" * 64)}
+        inventory.write_bytes(VERIFY["encode"](expected))
+        with self.assertRaisesRegex(ValueError, "require stopped-disk records"):
+            self.verify(expected_deployment_inputs=inventory)
+        self.verify(stopped_disk=evidence, expected_deployment_inputs=inventory)
+
+        proof = evidence / "observations.json"
+        observations = json.loads(proof.read_bytes())
+        observations["deployment"]["protected_input_sha256"]["/etc/writ/runner-settings.json"] = "e" * 64
+        proof.write_bytes(VERIFY["encode"](observations))
+        with self.assertRaisesRegex(ValueError, "differ from the independent digest inventory"):
+            self.verify(stopped_disk=evidence, expected_deployment_inputs=inventory)
+
+        expected["binding"] = self.binding | {"run_id": "f" * 64}
+        inventory.write_bytes(VERIFY["encode"](expected))
+        with self.assertRaisesRegex(ValueError, "expected deployment inputs differ"):
+            self.verify(stopped_disk=evidence, expected_deployment_inputs=inventory)
 
     def test_rejects_stopped_disk_summary_from_another_attempt(self):
         evidence = self.stopped_disk_records()

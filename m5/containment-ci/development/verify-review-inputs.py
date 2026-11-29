@@ -36,14 +36,26 @@ def read_bounded(path, limit=65536):
     return raw
 
 
-def verify_stopped_disk_records(evidence, binding, manifest):
+def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=None):
     validate(read_bounded(evidence / "stopped-disk-result.json"), binding, manifest)
     observed = validate_observations(read_bounded(evidence / "observations.json", OBSERVATION_LIMIT), binding)
-    validate_deployment_proof(observed["deployment"], binding)
+    deployment = observed["deployment"]
+    validate_deployment_proof(deployment, binding)
+    if expected_inputs is not None:
+        raw = read_bounded(expected_inputs)
+        expected = parse(raw)
+        if (type(expected) is not dict or set(expected) != {"binding", "protected_input_sha256"}
+                or raw != encode(expected) or encode(expected["binding"]) != encode(binding)):
+            raise ValueError("expected deployment inputs differ from the admitted attempt")
+        if expected["protected_input_sha256"] != deployment["protected_input_sha256"]:
+            raise ValueError("reported deployment inputs differ from the independent digest inventory")
     validate_broker_observation(read_bounded(evidence / "broker-crash.json"), binding)
 
 
-def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None):
+def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None,
+                  expected_deployment_inputs=None):
+    if expected_deployment_inputs is not None and stopped_disk is None:
+        raise ValueError("expected deployment inputs require stopped-disk records")
     binding = parse(binding_bytes)
     check_binding(binding)
     if binding_bytes != encode(binding):
@@ -71,7 +83,7 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
         raise ValueError("image digest differs from the binding")
     if stopped_disk is not None:
         # Both Git revisions above carry the identical pinned manifest digest.
-        verify_stopped_disk_records(stopped_disk, binding, manifest)
+        verify_stopped_disk_records(stopped_disk, binding, manifest, expected_deployment_inputs)
 
 
 def main():
@@ -82,16 +94,20 @@ def main():
     parser.add_argument("--image", type=Path)
     parser.add_argument("--stopped-disk", type=Path, metavar="REVIEW_DIRECTORY",
                         help="check a local copy of the complete stopped-disk records")
+    parser.add_argument("--expected-deployment-inputs", type=Path, metavar="DIGEST_INVENTORY",
+                        help="compare deployment digests with the independently prepared inventory")
     args = parser.parse_args()
     try:
         verify_inputs(args.trusted_checkout, args.source_archive, read_bounded(args.binding), args.image,
-                      stopped_disk=args.stopped_disk)
+                      stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
     inputs = "Source, manifest and image" if args.image is not None else "Source and manifest"
     print(f"{inputs} match the supplied attempt binding.")
     if args.stopped_disk is not None:
         print("The 48-row result, 44-case cutover proof and broker summary match the attempt binding.")
+        if args.expected_deployment_inputs is not None:
+            print("The protected input digests match the supplied independent inventory.")
         print("Signer authenticity and independent live measurements require separate review.")
 
 
