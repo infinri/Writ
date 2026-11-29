@@ -475,3 +475,26 @@ fn metered_open_refuses_a_previously_failed_stream_without_reservation() {
         assert_eq!(budget.remaining(), allowance);
     }
 }
+
+#[test]
+fn metered_open_refuses_frames_from_outside_the_attempt() {
+    let allowance = Usage {
+        input_tokens: 60,
+        output_tokens: 60,
+    };
+    let mut budget = TokenBudget::new(allowance);
+    let mut stream = Stream::new("request", Capability::Text, LIMITS);
+    stream
+        .push(text(0, "prefill", "earlier frame").as_bytes())
+        .unwrap();
+    assert_eq!(
+        stream.consume_metered_ndjson(
+            &mut budget,
+            || -> io::Result<&[u8]> { panic!("opened a started stream") },
+            || false,
+            |_| panic!("metered without an attempt"),
+        ),
+        Err(MeteredFailure::StreamAlreadyStarted)
+    );
+    assert_eq!(budget.remaining(), allowance);
+}

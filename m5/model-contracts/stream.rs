@@ -95,6 +95,7 @@ impl Usage {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeteredFailure {
+    StreamAlreadyStarted,
     InsufficientAllowance,
     Stream(Failure),
     MeasurementUnavailable,
@@ -137,7 +138,7 @@ impl<'a> Stream<'a> {
         }
     }
 
-    /// Reserve allowance before opening the transport. Settle the attempt
+    /// Reserve allowance before opening the transport for a fresh stream. Settle the attempt
     /// even if response decoding fails, since failed requests can incur usage.
     /// The independent meter must bind the supplied request ID to the exact
     /// transport attempt and report final counts in the configured units.
@@ -151,6 +152,9 @@ impl<'a> Stream<'a> {
     ) -> Result<Completed, MeteredFailure> {
         if let Some(failure) = self.failure {
             return Err(MeteredFailure::Stream(failure));
+        }
+        if self.sequence != 0 {
+            return Err(MeteredFailure::StreamAlreadyStarted);
         }
         if cancelled() {
             return Err(MeteredFailure::Stream(Failure::Cancelled));
