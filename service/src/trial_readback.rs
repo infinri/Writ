@@ -10,9 +10,13 @@ use writ_ledger_sqlite::SqliteLedger;
 
 /// The trusted trial record identity and the fingerprint of its displayed context.
 pub struct ExpectedRecord<'a> {
+    /// Expected ledger tenant.
     pub tenant: &'a str,
+    /// Expected project within the tenant.
     pub project: &'a str,
+    /// Exact approval or signoff record identifier.
     pub id: &'a str,
+    /// Canonical fingerprint of the expected displayed context.
     pub fingerprint: &'a Digest,
 }
 
@@ -31,8 +35,11 @@ impl ExpectedRecord<'_> {
 /// The stored signoff result. Credential, subject and ceremony material stays in the ledger.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SignoffReadback {
+    /// Effective expiry recorded when the signoff was issued.
     pub expires_at: Timestamp,
+    /// A committed revocation targets this signoff.
     pub revoked: bool,
+    /// A promotion consumed this signoff.
     pub consumed: bool,
 }
 
@@ -43,6 +50,7 @@ pub struct SignoffReadback {
 pub struct TrialReadback(SqliteLedger);
 
 impl TrialReadback {
+    /// Acquire normal exclusive ownership of the stopped trial ledger.
     pub fn open(ledger: &Path) -> Result<Self, StoreError> {
         SqliteLedger::open(ledger).map(Self)
     }
