@@ -5,7 +5,8 @@ import unittest
 
 from benchmark_quota import run_workload
 from migration_model import (
-    AUTHORITATIVE_STREAMS, Inventory, Schema, Stream, inventory_from_rows, plan_migration, plan_rollback,
+    AUTHORITATIVE_STREAMS, Inventory, Schema, Stream, WriterAdmissionReadback, inventory_from_rows,
+    plan_migration, plan_rollback,
 )
 
 
@@ -95,30 +96,49 @@ class MigrationModelTests(unittest.TestCase):
         plan = self.plan(source, staged)
         changed = replace(staged, streams=(replace(STREAMS[0], records=1), *STREAMS[1:]))
         for observed in (staged, changed):
-            self.assertEqual(plan_rollback(plan, source, observed, target_writer_admitted=None),
+            self.assertEqual(plan_rollback(plan, source, observed, current_epoch=3),
                              ("discover-durable-writer-admission",))
         with self.assertRaisesRegex(ValueError, "differ from migration plan"):
-            plan_rollback(plan, source, replace(staged, schema=PG2), target_writer_admitted=None)
+            plan_rollback(plan, source, replace(staged, schema=PG2), current_epoch=3)
 
     def test_rollback_requires_unchanged_inventory_and_blocks_after_writer_admission(self):
         source = Inventory(("tenant", "project"), SQLITE, STREAMS)
         staged = replace(source, schema=PG1)
         plan = self.plan(source, staged)
-        self.assertEqual(plan_rollback(plan, source, staged, target_writer_admitted=False)[-1],
+        absent = WriterAdmissionReadback(source.scope, source.digest, staged.digest, 3, None)
+        admitted = replace(absent, admitted_epoch=2)
+        self.assertEqual(plan_rollback(plan, source, staged, current_epoch=3, admission=absent)[-1],
                          "request-rollback-review")
-        self.assertEqual(plan_rollback(plan, source, staged, target_writer_admitted=True),
+        self.assertEqual(plan_rollback(plan, source, staged, current_epoch=3, admission=admitted),
                          ("request-reviewed-write-recovery",))
         changed = replace(staged, streams=(replace(STREAMS[0], records=1), *STREAMS[1:]))
-        self.assertEqual(plan_rollback(plan, source, changed, target_writer_admitted=True),
+        self.assertEqual(plan_rollback(plan, source, changed, current_epoch=3, admission=admitted),
                          ("request-reviewed-write-recovery",))
         with self.assertRaisesRegex(ValueError, "differ from migration plan"):
-            plan_rollback(plan, source, changed, target_writer_admitted=False)
+            plan_rollback(plan, source, changed, current_epoch=3, admission=absent)
         with self.assertRaisesRegex(ValueError, "differ from migration plan"):
-            plan_rollback(plan, source, replace(staged, schema=PG2), target_writer_admitted=False)
+            plan_rollback(plan, source, replace(staged, schema=PG2), current_epoch=3, admission=absent)
         with self.assertRaisesRegex(ValueError, "differs from expected digest"):
             plan_migration(source, staged, expected_source_digest="0" * 64, expected_target_schema=PG1,
                            supported_sources=(SQLITE,), target_runtime_schemas=(PG1,),
                            previous_runtime_schemas=(SQLITE,))
+
+    def test_rollback_rejects_stale_foreign_and_invalid_readbacks(self):
+        source = Inventory(("tenant", "project"), SQLITE, STREAMS)
+        staged = replace(source, schema=PG1)
+        plan = self.plan(source, staged)
+        absent = WriterAdmissionReadback(source.scope, source.digest, staged.digest, 3, None)
+        for readback in (
+            replace(absent, scope=("tenant", "other")),
+            replace(absent, source_digest="f" * 64),
+            replace(absent, staged_digest="0" * 64),
+            replace(absent, observed_epoch=2),
+        ):
+            with self.subTest(readback=readback), self.assertRaisesRegex(ValueError, "current fence"):
+                plan_rollback(plan, source, staged, current_epoch=3, admission=readback)
+        for invalid in (True, 0, 4):
+            with self.subTest(epoch=invalid), self.assertRaisesRegex(ValueError, "invalid writer admission epoch"):
+                plan_rollback(plan, source, staged, current_epoch=3, admission=replace(absent, admitted_epoch=invalid))
 
 
 class BenchmarkTests(unittest.TestCase):

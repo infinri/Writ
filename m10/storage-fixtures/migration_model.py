@@ -133,16 +133,32 @@ def plan_migration(source, staged, *, expected_source_digest, expected_target_sc
     ))
 
 
-def plan_rollback(plan, retained, staged, *, target_writer_admitted):
+@dataclass(frozen=True)
+class WriterAdmissionReadback:
+    scope: tuple[str, str]
+    source_digest: str
+    staged_digest: str
+    observed_epoch: int
+    admitted_epoch: int | None
+
+
+def plan_rollback(plan, retained, staged, *, current_epoch, admission=None):
     """Plan rollback after determining durable writer admission."""
     if (type(plan) is not MigrationPlan or type(retained) is not Inventory or type(staged) is not Inventory
-            or (target_writer_admitted is not None and type(target_writer_admitted) is not bool)
+            or type(current_epoch) is not int or current_epoch < 1
             or retained.digest != plan.source_digest or staged.scope != retained.scope
             or staged.schema != plan.target_schema):
         raise ValueError("rollback inventories differ from migration plan")
-    if target_writer_admitted is None:
+    if admission is None:
         return ("discover-durable-writer-admission",)
-    if target_writer_admitted:
+    if (type(admission) is not WriterAdmissionReadback
+            or admission.scope != retained.scope or admission.source_digest != plan.source_digest
+            or admission.staged_digest != plan.staged_digest
+            or type(admission.observed_epoch) is not int or admission.observed_epoch != current_epoch):
+        raise ValueError("writer admission readback differs from the migration or current fence")
+    if admission.admitted_epoch is not None:
+        if type(admission.admitted_epoch) is not int or not 1 <= admission.admitted_epoch <= current_epoch:
+            raise ValueError("invalid writer admission epoch")
         return ("request-reviewed-write-recovery",)
     if staged.digest != plan.staged_digest:
         raise ValueError("rollback inventories differ from migration plan")

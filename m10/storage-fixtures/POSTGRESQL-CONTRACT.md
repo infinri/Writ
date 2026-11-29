@@ -52,7 +52,11 @@ admit writes. If the admission acknowledgement is lost, use a fresh read
 under the current fence to recover the durable admission decision. A matching
 inventory digest alone cannot establish whether admission committed. The
 offline rollback model treats unknown admission as a discovery step, including
-when the current target inventory still matches the migration plan.
+when the current target inventory still matches the migration plan. The readback
+binds the exact scope and source and staged inventory digests. The staged digest
+includes the target schema. Record the current readback epoch even for an absent
+admission record. A prior admission found under the current fence still requires
+reviewed write recovery after ownership changes.
 
 ## Activation and evidence
 
