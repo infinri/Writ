@@ -72,7 +72,7 @@ D-049 approves the built Chrono maintenance advisory for development only throug
 - The release-age exception under D-032 applies here because 3.9.0 is the first release with the RUSTSEC-2026-0462 fix. The shim excludes the affected client transport. D-047 limits the Apache-2.0 package licence approval to rmcp 3.9.0. [Notices](../../../THIRD-PARTY-NOTICES.md)
 - The development executable has no live host RPC backend. The recording peer tests validate the actual handler and J-2 frame dispatch path. The service's existing refusal of `effect.request` remains in place until verified M5a foundations support governed activation. The shim supplies no approval or expiry clock. [Development shim](../../../m5/mcp-shim/README.md)
 
-## Integrated service edge awaiting disposition
+## Integrated service edge review
 
 The owner-reviewed lock resides at
 `a1892464c360ed02d55592bb0044a34d07f772b7` with SHA-256
@@ -106,3 +106,8 @@ Full offline reconstruction needs the reviewed integration supplement.
 Retrieve the source-bound `writ-d049-review` and root dependency/SBOM artifacts
 from the run, or replay using the transferred archives and the
 [authenticated handoff procedure](../../../m5/containment-ci/development/RUST-VALIDATION.md#integration-dependency-supplement).
+
+The owner subsequently approved the exact lock-only replacement after
+independent verification against the 282-entry reviewed lock and the four
+matching graph fingerprints from the hosted run at `91173a6`.
+[Attributable D-049 disposition](../DECISION-LOG.md#d-049-lock-fingerprint-disposition-owner-2026-11-29)

@@ -409,11 +409,11 @@ Record the approved wheel version and hashes with the exact retrieval replay.
 The `a01a7b0` lock differs from its launcher first parent by the
 `writ-service -> writ-containment` workspace edge. Its SHA-256 is
 `f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`.
-The D-049 review is bound to lock SHA-256
+The original D-049 review was bound to lock SHA-256
 `07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`.
 As part of the separate dependency review, regenerate the exact
 standalone and combined graphs with the received crates and review the
 lock and graph differences, advisory result, notices, and SBOM. The
-current exception remains tied to the reviewed fingerprints. An approved
-disposition for the integrated graph and a separate release disposition
-remain required.
+owner approved only the exact integrated lock fingerprint after verification
+against the retained exact-SHA hosted graph output. A separate release
+disposition remains required. [D-049 lock disposition](../../../docs/implementation/DECISION-LOG.md#d-049-lock-fingerprint-disposition-owner-2026-11-29)
