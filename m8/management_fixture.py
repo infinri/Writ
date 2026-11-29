@@ -81,14 +81,14 @@ class RecallManagement:
                 or any(edge.scope != self._scope for edge in edges)):
             raise ValueError("import differs from the management scope")
         with self._lock:
-            self._graph.reconcile(memories, edges)
-            self._revision += 1
+            if self._graph.reconcile(memories, edges):
+                self._revision += 1
 
     def revoke(self, consent_id, revoked_at):
         identifier(consent_id)
         with self._lock:
-            self._graph.revoke_consent(self._scope, consent_id, revoked_at)
-            self._revision += 1
+            if self._graph.revoke_consent(self._scope, consent_id, revoked_at):
+                self._revision += 1
 
     def preview_retention(self, at):
         timestamp(at)

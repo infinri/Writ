@@ -84,6 +84,20 @@ class SQLiteRecallTests(unittest.TestCase):
         self.assertNotIn(memory(revision=2, until=29).text, raw)
         self.assertIn(other.text, raw)
 
+    def test_exact_import_and_revocation_replays_preserve_the_durable_view_revision(self):
+        first, other = memory(), memory("other")
+        edge = Edge(SCOPE, "first", 1, "other", 1, "derived-from", EVIDENCE)
+        self.store.reconcile(0, [first, other], [edge])
+        self.reopen().reconcile(1, [other, first], [edge])
+        self.assertEqual(self.reopen().read_view(SCOPE, 8).binding.revision, 1)
+
+        self.store.revoke(1, first.consent.consent_id, 7)
+        self.reopen().revoke(2, first.consent.consent_id, 7)
+        view = self.reopen().read_view(SCOPE, 8)
+        self.assertEqual(view.binding.revision, 2)
+        self.assertIsNone(view.get("first"))
+        self.assertFalse(view.has_edge(edge))
+
     def test_write_rollback_preserves_visibility_and_preview(self):
         first = memory()
         self.store.reconcile(0, [first])

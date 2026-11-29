@@ -176,10 +176,11 @@ class ProjectionFixtureTest(TestCase):
         revoke = self.authority._graph.revoke_consent
 
         def revoke_then_wait(*args):
-            revoke(*args)
+            changed = revoke(*args)
             revoked.set()
             if not release.wait(2):
                 raise AssertionError("revocation did not resume")
+            return changed
 
         def read_projection():
             read_started.set()

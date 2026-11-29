@@ -68,7 +68,9 @@ session lifecycle, exact authorization revision and trusted time.
 and implements `AuthorityReadPort`. A database belongs to one exact scope
 and store generation. It uses a versioned materialized state and SHA-256
 integrity check, with revision, visibility changes and cleanup receipt in
-one SQLite transaction. Import and revocation require an expected revision.
+one SQLite transaction. Import and revocation require the current expected revision. Exact replays
+against that revision leave the durable view revision unchanged, preserving
+the projection binding and outstanding cleanup previews.
 An identical cleanup plan returns the durable receipt after reconnect.
 Retention and deletion remove retained payloads and unavailable edges from
 the current state, preserving minimal revision and consent tombstones.

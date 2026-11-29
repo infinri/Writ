@@ -225,7 +225,7 @@ class RecallFixture:
         self._outgoing = {}
 
     def reconcile(self, memories=(), edges=()):
-        """Import contiguous revisions and revision-bound edges atomically."""
+        """Import atomically and report whether visible authority state changed."""
         records = self._memories.copy()
         heads = self._heads.copy()
         consents = self._consents.copy()
@@ -268,7 +268,9 @@ class RecallFixture:
             additions.setdefault(origin, set()).add(edge)
         for origin, new_edges in additions.items():
             outgoing[origin] = tuple(sorted(new_edges.union(outgoing.get(origin, ()))))
+        changed = len(records) != len(self._memories) or outgoing != self._outgoing
         self._memories, self._heads, self._consents, self._outgoing = records, heads, consents, outgoing
+        return changed
 
     def revoke_consent(self, scope, consent_id, revoked_at):
         require_scope(scope)
@@ -277,9 +279,13 @@ class RecallFixture:
         consent = self._consents.get(key)
         if consent is None or revoked_at < consent.granted_at:
             raise ValueError("invalid consent revocation")
-        if key in self._revocations and self._revocations[key] != revoked_at:
-            raise ValueError("consent revocation is already recorded")
+        previous = self._revocations.get(key)
+        if previous is not None:
+            if previous != revoked_at:
+                raise ValueError("consent revocation is already recorded")
+            return False
         self._revocations[key] = revoked_at
+        return True
 
     def delete(self, scope, memory_id):
         require_scope(scope)
