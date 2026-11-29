@@ -74,24 +74,35 @@ D-049 approves the built Chrono maintenance advisory for development only throug
 
 ## Integrated service edge awaiting disposition
 
-The `f938630` integration lock SHA-256 is
+The owner-reviewed lock resides at
+`a1892464c360ed02d55592bb0044a34d07f772b7` with SHA-256
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`.
+The proposed integrated lock at
+`bdd765c03fe7f38a9899806b3b82a65beb674d31` has SHA-256
 `f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`.
-Comparing the parsed lock against the reviewed fingerprint
-`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`
-found 282 package entries on each side, identical registry versions and
-checksums, and one added dependency edge from `writ-service` to
-`writ-containment`. The latter supplies the existing launcher client.
-This establishes the lock delta. The resolved feature and reachability
-graphs still need replay.
+The source diff adds only the `writ-service → writ-containment` edge. Registry
+package versions and checksums are identical.
 
-The owner acquisition procedure supplies the four exact missing registry
-archives and the pinned Python wheel closure with recorded hashes.
-After acquisition, regenerate the pinned Cargo standalone Linux and
-all-target shim trees and the combined normal/build and all-features
-test trees. Verify that service still excludes rmcp and Chrono, inspect
-all changes in package, feature and edge reachability, and capture the
-OSV result, third-party notices and SBOM. Submit those artifacts and the
-single-edge lock delta for a decision tied to the integrated fingerprints.
-The existing D-049 review is development-only through 2026-12-17 UTC.
-The separate release disposition also remains open.
-[Authenticated handoff procedure](../../../m5/containment-ci/development/RUST-VALIDATION.md#integration-dependency-supplement)
+Run [46296651794](https://github.com/infinri/Writ/actions/runs/46296651794/job/141452049023)
+emitted these exact pinned Cargo graph fingerprints. All four match the stored
+D-049 review.
+
+| Graph | SHA-256 |
+| --- | --- |
+| Standalone all targets | `e1781300ff4d7a1939d5a6a3da1b1ddde929831cd0b5362afd92c7500b327d6b` |
+| Standalone Linux | `233aae7d2964214f5679ec97311d68b7355046af78308a6fb3bd0cfcdae700db` |
+| Combined normal/build | `0824924afb8ef9d525cc767cbbfdf09361fc4a503c571858f1561b8777a883e4` |
+| Combined all-features tests | `4ba932920c9877066e98cf7e6eb4b37972aa968af11057b962ee2472cc23f22c` |
+
+**Owner decision requested.** Approve or reject replacing only the D-049
+`review_sha256.lock` with the integrated hash above. Approval is scoped to
+that exact lock and those four fingerprints. The existing checker still refuses
+the changed lock. Its expiry at the start of 2026-12-18 UTC, development shim
+scope, advisory visibility and release refusal continue to apply. Keep the
+M6 Dalek advisory disposition independent.
+
+The local sandbox recovered the pinned toolchain and base archive store.
+Full offline reconstruction needs the reviewed integration supplement.
+Retrieve the source-bound `writ-d049-review` and root dependency/SBOM artifacts
+from the run, or replay using the transferred archives and the
+[authenticated handoff procedure](../../../m5/containment-ci/development/RUST-VALIDATION.md#integration-dependency-supplement).
