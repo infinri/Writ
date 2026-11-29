@@ -12,6 +12,22 @@ The current sandbox policy denies crates.io and PyPI requests.
 
 ## Acquire and seal
 
+From a clean continuation checkout containing the executable acquisition
+helper, run this in the authorized Linux x86_64 CPython 3.14 acquisition
+environment after confirming the V1 pin. The helper binds the baseline
+inputs to `91173a6`, uses the official registry and PyPI, and includes the
+separate Dalek candidate bundle when locked sourcing succeeds. An unavailable
+candidate is recorded in `dalek-status`.
+
+```sh
+transfer=$(mktemp -d)
+bash m5/containment-ci/development/acquire-owner-inputs.sh "$transfer/writ-m5-inputs.tar"
+```
+
+Copy the archive through the same authenticated owner handoff used for
+the base transfer. Send the SHA-256 through the authenticated transfer
+record independently of the archive.
+
 Use the verified Rust/SQLite base already supplied. This transfer carries
 only the supplemental registry inputs, both Python closures, and the optional
 coordinated candidate. Acquire published archives from the official
