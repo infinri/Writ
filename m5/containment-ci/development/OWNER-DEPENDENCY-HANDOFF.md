@@ -2,7 +2,7 @@
 
 Use the authorized dependency acquisition environment and the existing owner
 transfer. Start with a detached, clean checkout of reviewed integration
-commit `15205bf20fbe59e1fcef9079945a214981af28dd`. Resolve wheels in a Linux
+commit `91173a618eccaeddfaee526d9462b3d08a122dba`. Resolve wheels in a Linux
 environment matching the receiving Python ABI and architecture. Record the
 exact reviewed Tantivy version for the V1 baseline before resolving that wheel
 closure. The retained V1 environment freeze records `tantivy==0.27.0`.
@@ -22,7 +22,7 @@ origin and pins each wheel to its reported SHA-256.
 ```sh
 set -eu
 cd "${WRIT_REVIEWED:?set to the reviewed detached checkout}"
-source_id=15205bf20fbe59e1fcef9079945a214981af28dd
+source_id=91173a618eccaeddfaee526d9462b3d08a122dba
 test "$(git rev-parse HEAD)" = "$source_id"
 test -z "$(git status --porcelain)"
 umask 077
@@ -123,6 +123,5 @@ results from the full applicable verification. Check the proposed Dalek
 source separately. Compare its two locks byte-for-byte with the transferred
 locks, repeat the archive verification, and run its coordinated graph,
 license, SBOM, advisory and behavioral review. Keep RUSTSEC-2026-0620 open
-until the candidate clears verification. D-049 remains linked to its
-current approved lock fingerprint while the exact proposed replacement is
-under [owner review](../../../docs/implementation/m5-deps/d047-rmcp-review.md#integrated-service-edge-awaiting-disposition).
+until the candidate clears verification. The narrow D-049 lock fingerprint
+replacement is recorded in the [decision log](../../../docs/implementation/DECISION-LOG.md).
