@@ -37,7 +37,9 @@ pub struct SignoffReadback {
 }
 
 /// Readback by a trusted maintenance caller through the normal exclusive ledger owner lock.
-/// An active service or bootstrap session prevents opening this handle.
+/// An active service or bootstrap session prevents opening this handle. Acquisition
+/// advances the ledger's normal owner epoch. Complete readback before making an
+/// immutable trial export.
 pub struct TrialReadback(SqliteLedger);
 
 impl TrialReadback {

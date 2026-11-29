@@ -5,8 +5,9 @@
 import json
 import sys
 import unittest
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -171,6 +172,23 @@ class Advisories(unittest.TestCase):
         with patch.object(check_deps.urllib.request, "urlopen", return_value=StringIO('{"results": []}')):
             with self.assertRaisesRegex(ValueError, "one result object per locked package"):
                 check_deps.osv([{"name": "chrono", "version": "0.4.45"}])
+
+
+    def test_osv_receipt_preserves_the_exact_reply_and_finding(self):
+        raw = b'{"results":[{"vulns":[{"id":"RUSTSEC-2026-0001","modified":"2026-01-01T00:00:00Z"}]}]}'
+        response = BytesIO(raw)
+        response.headers = {"Date": "Fri, 02 Jan 2026 00:00:00 GMT"}
+        packages = [{"name": "example", "version": "1.2.3"}]
+        with TemporaryDirectory() as path:
+            receipt = Path(path) / "osv"
+            with patch.object(check_deps.urllib.request, "urlopen", return_value=response) as open_url:
+                self.assertEqual(
+                    check_deps.osv(packages, receipt=receipt),
+                    {("example", "1.2.3"): ["RUSTSEC-2026-0001"]},
+                )
+            self.assertEqual((receipt / "response.json").read_bytes(), raw)
+            self.assertEqual((receipt / "request.json").read_bytes(), open_url.call_args.args[0].data)
+            self.assertEqual((receipt / "response-date.txt").read_text(), response.headers["Date"] + "\n")
 
 
 class ThroughMembers(unittest.TestCase):
