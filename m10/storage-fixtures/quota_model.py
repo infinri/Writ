@@ -120,12 +120,34 @@ def commit_dispatch(ledger, epoch, scope, label, reserved, *, commit=Commit.CONF
     return saved, outcome
 
 
-def recover_pending(ledger, epoch, scope, label, observation=None):
+def recover_pending(ledger, epoch, scope, label, observation=None, *, commit=Commit.CONFIRMED):
     """Retain the quota charge until the observer confirms the exact permit."""
     transaction, refusal = next_transaction(ledger, epoch, scope, label)
     if refusal is not None:
         return ledger, refusal
     tenant, slot, state = transaction
     updated, outcome = reconcile(state, epoch, observation)
-    saved = ledger if updated is state else write_slot(ledger, tenant, slot, updated)
+    if updated is state:
+        return ledger, outcome
+    if commit is Commit.LOST_BEFORE_COMMIT:
+        return ledger, Outcome.COMMIT_UNKNOWN
+    saved = write_slot(ledger, tenant, slot, updated)
+    if commit is Commit.LOST_AFTER_COMMIT:
+        return saved, Outcome.COMMIT_UNKNOWN
+    if commit is not Commit.CONFIRMED:
+        raise ValueError("unknown commit fixture")
     return saved, outcome
+
+
+def read_receipt(ledger, epoch, scope, label, key, digest):
+    """Discover the exact durable reservation after an ambiguous write."""
+    transaction, refusal = next_transaction(ledger, epoch, scope, label)
+    if refusal is not None:
+        return None, refusal
+    _, _, state = transaction
+    attempt = state.attempt
+    if attempt is None:
+        return None, Outcome.RECEIPT_ABSENT
+    if (attempt.key, attempt.digest) != (key, digest):
+        return None, Outcome.IDENTITY_CONFLICT
+    return attempt, Outcome.RECEIPT_FOUND

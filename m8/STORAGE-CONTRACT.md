@@ -1,0 +1,26 @@
+# Recall durable storage contract draft
+
+Recall is advisory. Its storage and graph interfaces carry observation,
+provenance and consent records. Access to those records depends on the
+caller scope and trusted time supplied at the reviewed service boundary.
+
+| Operation | Transaction and read boundary |
+| --- | --- |
+| Import | In one scope, bind each immutable revision to its exact evidence, content digest, consent and retention deadline. Compare the expected head and enforce contiguous revisions. Commit the new head with its exact revision and edge rows. An identical retry can return the existing import result. |
+| Revoke | Bind the event to exact scope and consent. Publish the revocation in the same transaction that advances the authoritative view. Reads using a previously cached graph projection must recheck current consent and scope before returning content. |
+| Retain | Advance a monotonic per-scope sweep watermark in the same transaction as payload removal and edge removal or invalidation. Preserve the minimal lineage and digest commitments needed for idempotent replay and successor checks. Refuse new payloads already covered by the watermark. |
+| Delete | Remove current and retained content, incident edges and now-unused consent details within the same visibility transaction as the lineage tombstone. Keep tombstone identifiers sufficient to refuse reimport and consent reuse. Apply the reviewed deletion policy to replicas, backups, indexes and queued projection updates as separate physical erasure checks. |
+| Traverse | Pin one authoritative scoped view. Start at the visible current revision and follow only visible current endpoints with exact revision-bound edges. Check budgets and response bindings before returning context. A graph outage reports unavailability. |
+
+When the graph adapter is a separate store, revision, revocation and deletion
+state must come from the authoritative store. A projection needs a scope and
+revision watermark before it can be used. Queued projection updates should
+carry the minimum identity and version information needed to fetch current
+authorized content, so retries after revocation or deletion cannot restore
+content from an old message. Advance visibility only after a durable commit
+and reconcile any lost reply using the scoped operation identity.
+
+Use disposable fixtures to check interruption around import, purge and
+delete commits, concurrent revisions, revocation while a projection is stale,
+and backup restore after deletion. Physical erasure, source digest
+verification and backend isolation require the applicable integration gates.

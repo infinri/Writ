@@ -34,10 +34,17 @@ A different export digest for an existing identity is a conflict even if its
 disposition matches. A conflict makes all additions informational and
 suppresses the inverse for the batch. For a
 conflict-free batch, the inverse lists only new rows with their full expected
-lineage in reverse order. A future rollback executor must compare that lineage
-against current state before removing a row. Relationships are added after
-their endpoints and listed before them in the inverse. Receipt-backed durable
-rollback still requires implementation.
+lineage in reverse order. A rollback executor must compare that lineage against current state before
+removing a row. Relationships are added after their endpoints and listed
+before them in the inverse. `prepare_rollback` binds an independently pinned
+synthetic import receipt to the full reconciliation and checks exact creation
+receipt and lineage on every current row it would remove. Dependent rows
+created after import can block removal. The result is an ordered,
+read-only set of preconditions. The executor must recheck them atomically
+against a consistent snapshot and record the outcome in durable receipts.
+
+The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
+CO-M4X-04 and the exact records that must survive a collision recovery.
 
 ## Cargo input BOM fixture
 

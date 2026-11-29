@@ -1,6 +1,8 @@
 """Compare a synthetic V1 export with a disposable V2 projection."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+import json
 import re
 
 from migration_plan import EDGE_TYPES, LABELS, identifier, plan_export
@@ -61,6 +63,10 @@ class Conflict:
 @dataclass(frozen=True)
 class Reconciliation:
     contract: str
+    tenant: str
+    project: str
+    source_commit: str
+    source_sha256: str
     additions: tuple[Lineage, ...]
     unchanged: tuple[Lineage, ...]
     conflicts: tuple[Conflict, ...]
@@ -76,20 +82,7 @@ def reconcile_export(raw, *, existing, source_commit, source_digest, tenant, pro
     """
     plan = plan_export(raw, source_commit=source_commit, source_digest=source_digest,
                        tenant=tenant, project=project)
-    stored = {}
-    for lineage in existing:
-        if (type(lineage) is not Lineage
-                or (lineage.key.tenant, lineage.key.project) != (tenant, project)
-                or lineage.key in stored):
-            raise ValueError("invalid, duplicate or out-of-scope V2 fixture lineage")
-        stored[lineage.key] = lineage
-
-    for key in stored:
-        if type(key) is ScopedRelationship and (
-            ScopedRecord(tenant, project, key.source) not in stored
-            or ScopedRecord(tenant, project, key.target) not in stored
-        ):
-            raise ValueError("V2 fixture relationship has a missing endpoint")
+    stored = index_lineage(existing, tenant, project)
 
     targets = [
         (ScopedRecord(tenant, project, row["legacy_id"]), row["disposition"])
@@ -118,6 +111,69 @@ def reconcile_export(raw, *, existing, source_commit, source_digest, tenant, pro
         for key in sorted(key for key in stored if type(key) is key_type)
     )
     return Reconciliation(
-        CONTRACT, tuple(additions), tuple(unchanged), tuple(conflicts), existing_only,
+        CONTRACT, tenant, project, source_commit, source_digest,
+        tuple(additions), tuple(unchanged), tuple(conflicts), existing_only,
         () if conflicts else tuple(reversed(additions)),
     )
+
+def index_lineage(rows, tenant, project):
+    stored = {}
+    for lineage in rows:
+        if (type(lineage) is not Lineage
+                or (lineage.key.tenant, lineage.key.project) != (tenant, project)
+                or lineage.key in stored):
+            raise ValueError("invalid, duplicate or out-of-scope V2 fixture lineage")
+        stored[lineage.key] = lineage
+
+    for key in stored:
+        if type(key) is ScopedRelationship and (
+            ScopedRecord(tenant, project, key.source) not in stored
+            or ScopedRecord(tenant, project, key.target) not in stored
+        ):
+            raise ValueError("V2 fixture relationship has a missing endpoint")
+    return stored
+
+
+@dataclass(frozen=True)
+class ProjectedRow:
+    lineage: Lineage
+    created_by_receipt: str | None
+
+
+@dataclass(frozen=True)
+class ImportReceipt:
+    """Read-only projection of a synthetic committed import receipt."""
+
+    receipt_id: str
+    plan_sha256: str
+    created: tuple[Lineage, ...]
+
+
+def plan_digest(plan):
+    """Bind rollback to exact scope, source and the reviewed before-state comparison."""
+    encoded = json.dumps(asdict(plan), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return sha256(encoded).hexdigest()
+
+
+def prepare_rollback(plan, receipt, *, expected_receipt, current):
+    """Return compare-and-remove preconditions for a disposable rollback rehearsal."""
+    identifier(expected_receipt)
+    if (type(plan) is not Reconciliation or plan.contract != CONTRACT or plan.conflicts
+            or plan.rollback_removals != plan.additions[::-1]
+            or type(receipt) is not ImportReceipt or receipt.receipt_id != expected_receipt
+            or receipt.plan_sha256 != plan_digest(plan) or receipt.created != plan.additions):
+        raise ValueError("import receipt differs from the reviewed reconciliation")
+
+    current = tuple(current)
+    if any(type(row) is not ProjectedRow for row in current):
+        raise ValueError("expected an observed fixture row")
+    indexed = index_lineage((row.lineage for row in current), plan.tenant, plan.project)
+    owned = {row.lineage.key: row for row in current if row.created_by_receipt == expected_receipt}
+    if owned.keys() != {entry.key for entry in receipt.created}:
+        raise ValueError("observed receipt ownership differs from committed additions")
+    for entry in receipt.created:
+        if owned[entry.key].lineage != entry:
+            raise ValueError("receipt-owned row has changed since import")
+        del indexed[entry.key]
+    index_lineage(indexed.values(), plan.tenant, plan.project)
+    return tuple(owned[entry.key] for entry in plan.rollback_removals)

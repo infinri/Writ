@@ -4,7 +4,7 @@ from dataclasses import replace
 from itertools import permutations
 import unittest
 
-from quota_model import commit_dispatch, new_ledger, recover_pending, reserve_with_quota
+from quota_model import commit_dispatch, new_ledger, read_receipt, recover_pending, reserve_with_quota
 from transaction_model import Commit, EffectObservation, Outcome, Phase, Scope
 
 
@@ -88,3 +88,34 @@ class QuotaTests(unittest.TestCase):
         ledger, outcome = commit_dispatch(ledger, 2, BETA, "b", reservation)
         self.assertIs(outcome, Outcome.DISPATCH_INTENT)
         self.assertEqual(ledger.tenants[0].grants[1].state.attempt.permit, 2)
+
+    def test_lost_observer_commit_requires_exact_state_discovery_under_current_fence(self):
+        start = initial_ledger()
+        self.assertEqual(read_receipt(start, 1, ALPHA, "a", "key", "digest"),
+                         (None, Outcome.RECEIPT_ABSENT))
+        ledger, _ = reserve_with_quota(start, 1, ALPHA, "a", "key", "digest")
+        reservation, found = read_receipt(ledger, 1, ALPHA, "a", "key", "digest")
+        self.assertIs(found, Outcome.RECEIPT_FOUND)
+        ledger, _ = commit_dispatch(ledger, 1, ALPHA, "a", reservation)
+        observation = EffectObservation(ALPHA, "key", "digest", 1)
+
+        for commit, usage, phase in (
+            (Commit.LOST_BEFORE_COMMIT, 1, Phase.DISPATCH_INTENT),
+            (Commit.LOST_AFTER_COMMIT, 0, Phase.CONFIRMED),
+        ):
+            durable, outcome = recover_pending(ledger, 1, ALPHA, "a", observation, commit=commit)
+            self.assertIs(outcome, Outcome.COMMIT_UNKNOWN)
+            self.assertEqual(durable.tenants[0].in_flight, usage)
+            durable = durable.next_epoch()
+            self.assertEqual(read_receipt(durable, 1, ALPHA, "a", "key", "digest"),
+                             (None, Outcome.FENCED))
+            self.assertEqual(read_receipt(durable, 2, ALPHA, "a", "key", "other"),
+                             (None, Outcome.IDENTITY_CONFLICT))
+            self.assertEqual(read_receipt(durable, 2, OTHER, "a", "key", "digest"),
+                             (None, Outcome.RECEIPT_ABSENT))
+            attempt, outcome = read_receipt(durable, 2, ALPHA, "a", "key", "digest")
+            self.assertIs(outcome, Outcome.RECEIPT_FOUND)
+            self.assertIs(attempt.phase, phase)
+            # Even the branch that still holds a charge has already committed dispatch.
+            self.assertEqual(commit_dispatch(durable, 2, ALPHA, "a", reservation),
+                             (durable, Outcome.STATE_CONFLICT))

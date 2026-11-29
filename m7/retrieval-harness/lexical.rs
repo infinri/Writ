@@ -1,9 +1,13 @@
 //! Offline adapter for the in-memory evidence catalog ranker.
 
 use evidence_catalog::{Catalog, CatalogError, Observation, Scope};
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::time::Instant;
+use writ_kernel::ids;
 use writ_kernel::json::{self, Digest, Map, Value};
+
+mod weighted;
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -55,25 +59,27 @@ fn peak_rss_kib() -> Value {
         .map_or(Value::Null, metrics_number)
 }
 
-fn run(raw: &[u8]) -> Result<Value, String> {
+fn run(raw: &[u8], use_weighted_index: bool) -> Result<Value, String> {
     let input = json::parse(raw).map_err(|error| error.to_string())?;
     let fields = object(&input)?;
     if string(fields, "contract")? != "writ-retrieval-benchmark-input/1" {
         return Err("unsupported input contract".to_owned());
     }
     let tenant = string(fields, "tenant")?;
+    if !ids::is_id(tenant) {
+        return Err("invalid workload tenant".to_owned());
+    }
     let max_matches = integer(fields, "max_matches")?;
     let context_bytes = integer(fields, "context_bytes")?;
     let setup = Instant::now();
     let mut catalog = Catalog::new(MAX_INPUT_BYTES as usize);
+    let mut membership = BTreeMap::<_, Vec<_>>::new();
     for entry in array(fields, "corpus")? {
         let entry = object(entry)?;
-        catalog
+        let project = string(entry, "project")?;
+        let digest = catalog
             .record(
-                Scope {
-                    tenant,
-                    project: string(entry, "project")?,
-                },
+                Scope { tenant, project },
                 string(entry, "text")?.as_bytes().to_vec(),
                 Observation {
                     source_ref: string(entry, "id")?.to_owned(),
@@ -81,7 +87,21 @@ fn run(raw: &[u8]) -> Result<Value, String> {
                 },
             )
             .map_err(|error| format!("cannot record corpus entry: {error:?}"))?;
+        if use_weighted_index {
+            membership.entry(project).or_default().push(digest);
+        }
     }
+    let mut indexes = BTreeMap::new();
+    for (project, mut digests) in membership {
+        digests.sort_unstable();
+        digests.dedup();
+        let references: Vec<_> = digests.iter().map(Digest::as_str).collect();
+        let entries = catalog
+            .resolve_all(Scope { tenant, project }, &references)
+            .map_err(|error| format!("cannot index project {project}: {error:?}"))?;
+        indexes.insert(project, weighted::WeightedIndex::new(entries));
+    }
+    let empty_index = weighted::WeightedIndex::new(Vec::new());
     let setup_ns = metrics_number(setup.elapsed().as_nanos());
     let mut results = Vec::new();
     for case in array(fields, "queries")? {
@@ -92,8 +112,20 @@ fn run(raw: &[u8]) -> Result<Value, String> {
             tenant,
             project: string(case, "project")?,
         };
+        if !ids::is_id(scope.project) {
+            return Err(format!("invalid project for case {id}"));
+        }
         let start = Instant::now();
-        let (status, matches) = match catalog.retrieve(scope, query, max_matches, context_bytes) {
+        let matches = if use_weighted_index {
+            indexes.get(scope.project).unwrap_or(&empty_index).retrieve(
+                query,
+                max_matches,
+                context_bytes,
+            )
+        } else {
+            catalog.retrieve(scope, query, max_matches, context_bytes)
+        };
+        let (status, matches) = match matches {
             Ok(matches) => ("completed", matches),
             Err(CatalogError::InvalidQuery) => ("query_limit", Vec::new()),
             Err(error) => return Err(format!("cannot rank case {id}: {error:?}")),
@@ -123,7 +155,14 @@ fn run(raw: &[u8]) -> Result<Value, String> {
         ),
         (
             "engine".to_owned(),
-            Value::Str("v2-lexical-fixture".to_owned()),
+            Value::Str(
+                if use_weighted_index {
+                    "v2-weighted-coverage/1"
+                } else {
+                    "v2-lexical-fixture"
+                }
+                .to_owned(),
+            ),
         ),
         (
             "input_digest".to_owned(),
@@ -136,6 +175,12 @@ fn run(raw: &[u8]) -> Result<Value, String> {
 }
 
 fn main() -> Result<(), String> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let use_weighted_index = match arguments.as_slice() {
+        [] => false,
+        [argument] if argument == "--weighted-coverage" => true,
+        _ => return Err("usage: retrieval-lexical [--weighted-coverage]".to_owned()),
+    };
     let mut raw = Vec::new();
     io::stdin()
         .take(MAX_INPUT_BYTES + 1)
@@ -144,7 +189,7 @@ fn main() -> Result<(), String> {
     if raw.len() as u64 > MAX_INPUT_BYTES {
         return Err("benchmark input is too large".to_owned());
     }
-    let output = run(&raw)?;
+    let output = run(&raw, use_weighted_index)?;
     println!(
         "{}",
         json::canonical(&output).map_err(|error| error.to_string())?

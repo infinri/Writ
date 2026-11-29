@@ -23,11 +23,12 @@ Edges pin both endpoint revisions and their own evidence reference. The
 deterministic traversal limits depth, returned nodes and inspected edges.
 Contradiction is an explicit relation. The model supplies provenance and
 observations for development fixtures. The typed read port passes exact scope
-and traversal budgets into the backend. On a reported backend outage, the
-advisory caller receives an explicit unavailable status with no results or
-cached fallback. Production identity, catalog digest
-resolution, Neo4j isolation, durable deletion and independent evidence
-verification require their milestone integration gates.
+and traversal budgets into the backend. The caller checks returned scope,
+memory lifetimes, exact edge revisions, origin reachability, depth and
+result budgets. Invalid responses raise a contract error. Reported backend
+outages produce an explicit unavailable status with empty results.
+The [durable storage contract](STORAGE-CONTRACT.md) describes the intended
+transaction and recovery boundaries for a reviewed implementation.
 
 The synthetic traversal's truncation flag describes the candidate scan budget.
 Production review must account for same-scope edges withheld by consent,

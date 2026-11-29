@@ -58,3 +58,44 @@ This projection and timing describe the lexical development candidate. The
 parity gate still needs the actual V1 reference arm on identical inputs and
 controlled measurements across representative sizes. The historical V1
 benchmark uses distinct ranking, routing, and document ingestion semantics.
+
+## Weighted-coverage lexical candidate
+
+The optional `--weighted-coverage` arm indexes exact UTF-8 content in each
+project independently. It drops common function words, assigns integer
+weights based on document frequency and admits each result with at least a
+quarter of the weighted query vocabulary. Unknown terms count toward the
+coverage denominator. Ranking ties use the evidence digest, and both arms
+use the same result, context-byte and query-length limits.
+
+```sh
+"$WRIT_TEST_DIR/retrieval-lexical" --weighted-coverage < "$WRIT_TEST_DIR/retrieval-input.json" \
+  > "$WRIT_TEST_DIR/retrieval-weighted.json"
+python3 -B m7/retrieval-harness/evaluate.py --golden "$golden" score \
+  --input "$WRIT_TEST_DIR/retrieval-input.json" \
+  --candidate "$WRIT_TEST_DIR/retrieval-weighted.json" \
+  --reference "$WRIT_TEST_DIR/retrieval-candidate.json"
+```
+
+One sandbox run on the exact 265-query input above compared the following
+results. Both arms rejected the same nine overlength queries.
+
+| Measure | Plain lexical | Weighted coverage |
+| --- | ---: | ---: |
+| Negative abstention | 0/20 | 15/20 |
+| Document hit@5 | 8/12 | 8/12 |
+| Methodology direct hit@5 | 10/15 | 13/15 |
+| Methodology rationalization hit@5 | 6/9 | 8/9 |
+| Rule keyword hit@5 | 120/132 | 121/132 |
+| Rule ambiguous hit@5 | 12/47 | 10/47 |
+| Rule symptom hit@5 | 11/14 | 9/14 |
+| Query p95 | 27.086 ms | 0.019 ms |
+| Setup | 43.74 ms | 168.77 ms |
+| Peak RSS | 10.57 MiB | 12.91 MiB |
+
+The plain lexical arm scans and tokenizes the scoped texts per query. The
+weighted arm builds postings during setup, so compare both query and setup
+costs. The candidate parameters were explored on the golden workload.
+Independent held-out queries, representative sizes and the V1 reference arm
+remain necessary to evaluate generalization and parity. The comparison
+does not select a retrieval technology.

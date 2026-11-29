@@ -3,7 +3,7 @@ from hashlib import sha256
 from unittest import TestCase
 
 from recall_fixture import (
-    Consent, Edge, GraphUnavailable, Memory, Provenance, RecallFixture,
+    Consent, Edge, GraphContractError, GraphUnavailable, Memory, Provenance, RecallFixture,
     RetentionReport, Scope, Walk, advisory_walk,
 )
 
@@ -174,3 +174,32 @@ class RecallFixtureTest(TestCase):
         self.assertEqual(advisory_walk(self.recall, SCOPE, "alpha", 5, **budget).result, self.walk())
         with self.assertRaisesRegex(ValueError, "exact tenant and project"):
             advisory_walk(self.recall, None, "alpha", 5, **budget)
+
+    def test_graph_port_refuses_unbound_and_overbudget_responses(self):
+        class StubGraph:
+            def walk(self, *_args, **_kwargs):
+                return self.response
+
+        graph = StubGraph()
+        alpha, beta, gamma = (memory(name) for name in ("alpha", "beta", "gamma"))
+        ab, bc = edge("alpha", "beta"), edge("beta", "gamma")
+        budget = dict(max_depth=1, max_nodes=3, max_edges=2)
+        graph.response = Walk((alpha, beta), (ab,), False)
+        self.assertEqual(advisory_walk(graph, SCOPE, "alpha", 5, **budget).result, graph.response)
+
+        for response in (
+            Walk((alpha, memory("beta", scope=OTHER_PROJECT)), (ab,), False),
+            Walk((alpha, memory("beta", observed=6)), (ab,), False),
+            Walk((alpha, memory("beta", 2)), (ab,), False),
+            Walk((alpha, beta, beta), (ab,), False),
+            Walk((alpha, beta), (ab, ab), False),
+            Walk((alpha, beta), (replace(ab, scope=OTHER_PROJECT),), False),
+            Walk((beta, alpha), (ab,), False),
+            Walk((alpha, beta), (), False),
+            Walk((alpha, beta, gamma), (ab, bc), False),
+            Walk((alpha, beta, gamma, memory("delta")), (ab,), False),
+            Walk((), (), True),
+        ):
+            graph.response = response
+            with self.subTest(response=response), self.assertRaises(GraphContractError):
+                advisory_walk(graph, SCOPE, "alpha", 5, **budget)

@@ -49,3 +49,11 @@ require reviewed real export and schema mappings before use with a live
 store. Rollback planning verifies the retained source and the target
 boundary and routes any changes admitted by a new writer to reviewed
 recovery.
+
+
+The quota fixture models acknowledgement loss while committing observer
+reconciliation. On the committed branch, receipt finalization and quota
+release are visible together. On the rolled-back branch, the charge stays
+in place. `read_receipt` checks the current epoch, grant scope, idempotency
+key and request digest before returning the observed phase. Neither branch
+considers a dispatch-intent receipt eligible for redispatch.

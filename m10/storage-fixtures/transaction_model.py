@@ -19,6 +19,8 @@ class Outcome(Enum):
     COMMIT_UNKNOWN = auto()
     UNKNOWN_RECONCILE = auto()
     QUOTA_EXHAUSTED = auto()
+    RECEIPT_ABSENT = auto()
+    RECEIPT_FOUND = auto()
 
 
 class Commit(Enum):
@@ -63,7 +65,7 @@ class State:
 
 def reserve(state, epoch, scope, key, digest):
     """Model a fenced, atomic consume-and-reserve with a single-use grant."""
-    if epoch != state.epoch:
+    if type(epoch) is not int or epoch != state.epoch:
         return state, Outcome.FENCED
     if scope != state.grant_scope:
         return state, Outcome.OUT_OF_SCOPE
@@ -80,7 +82,7 @@ def reserve(state, epoch, scope, key, digest):
 
 def dispatch_intent(state, epoch, reserved, commit=Commit.CONFIRMED):
     """Model a single transition to a durable dispatch intent and lost replies."""
-    if epoch != state.epoch:
+    if type(epoch) is not int or epoch != state.epoch:
         return state, Outcome.FENCED
     if reserved is None or reserved != state.attempt or reserved.phase != Phase.RESERVED:
         return state, Outcome.STATE_CONFLICT
@@ -97,7 +99,7 @@ def dispatch_intent(state, epoch, reserved, commit=Commit.CONFIRMED):
 
 def observe_completion(state, epoch, observed):
     """Record the fixture observer's exact known completed attempt."""
-    if epoch != state.epoch:
+    if type(epoch) is not int or epoch != state.epoch:
         return state, Outcome.FENCED
     if observed is None or observed != state.attempt or observed.phase != Phase.DISPATCH_INTENT:
         return state, Outcome.STATE_CONFLICT
@@ -116,7 +118,7 @@ class EffectObservation:
 
 def reconcile(state, epoch, observation=None):
     """Keep unresolved effects charged and record only exact observer evidence."""
-    if epoch != state.epoch:
+    if type(epoch) is not int or epoch != state.epoch:
         return state, Outcome.FENCED
     attempt = state.attempt
     if attempt is None or attempt.phase not in (Phase.DISPATCH_INTENT, Phase.UNKNOWN_RECONCILE):

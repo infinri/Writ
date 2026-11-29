@@ -3,7 +3,10 @@ import json
 import unittest
 from dataclasses import replace
 
-from reconciliation import Conflict, ScopedRelationship, reconcile_export
+from reconciliation import (
+    Conflict, ImportReceipt, ProjectedRow, ScopedRelationship, plan_digest, prepare_rollback,
+    reconcile_export,
+)
 
 
 class ReconciliationTests(unittest.TestCase):
@@ -63,3 +66,28 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(replay.rollback_removals, ())
         with self.assertRaisesRegex(ValueError, "missing endpoint"):
             self.reconcile((edge, a), relationships=links)
+
+    def test_rollback_requires_receipt_owned_exact_rows_and_preserves_preexisting_data(self):
+        links = [{"type": "SUPPORTS", "source": "a", "target": "b"}]
+        existing = self.reconcile(relationships=links).additions[0]
+        plan = self.reconcile((existing,), relationships=links)
+        prior = ProjectedRow(existing, "prior")
+        created = tuple(ProjectedRow(row, "committed-import") for row in plan.additions)
+        receipt = ImportReceipt("committed-import", plan_digest(plan), plan.additions)
+
+        def prepare(projected, receipt=receipt):
+            return prepare_rollback(
+                plan, receipt, expected_receipt="committed-import", current=projected,
+            )
+
+        self.assertEqual(prepare((prior, *created)), created[::-1])
+        with self.assertRaisesRegex(ValueError, "reviewed reconciliation"):
+            prepare((prior, *created), replace(receipt, plan_sha256="b" * 64))
+        with self.assertRaisesRegex(ValueError, "receipt ownership"):
+            prepare((prior, replace(created[0], created_by_receipt="replacement"), created[1]))
+        with self.assertRaisesRegex(ValueError, "changed"):
+            changed = replace(created[0], lineage=replace(created[0].lineage, source_sha256="b" * 64))
+            prepare((prior, changed, created[1]))
+        with self.assertRaisesRegex(ValueError, "missing endpoint"):
+            incoming = replace(created[1].lineage, key=replace(created[1].lineage.key, kind="RELATED_TO"))
+            prepare((prior, *created, ProjectedRow(incoming, "later")))
