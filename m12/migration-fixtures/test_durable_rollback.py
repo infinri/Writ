@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
 
-from durable_rollback import SQLiteRollback
+from durable_rollback import SQLiteRollback, encode
 from reconciliation import ImportReceipt, ProjectedRow, RollbackState, plan_digest, reconcile_export
 
 
@@ -67,3 +67,19 @@ class DurableRollbackTests(unittest.TestCase):
         with sqlite3.connect(self.path) as sql:
             sql.execute("DROP TRIGGER interrupt")
         self.assertEqual(self.apply(), self.apply())
+
+
+    def test_replay_refuses_inconsistent_projection_after_restore(self):
+        committed = self.apply()
+        restored = self.plan.additions[0]
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("INSERT INTO projected VALUES (?, ?, ?)",
+                        (encode(asdict(restored.key)), encode(asdict(restored)), "import-1"))
+        with self.assertRaisesRegex(ValueError, "still owns projection rows"):
+            self.apply()
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("UPDATE projected SET created_by = ? WHERE id = ?",
+                        ("import-2", encode(asdict(restored.key))))
+        self.assertEqual(self.apply(), committed)
+        state = self.store.read()
+        self.assertIn(ProjectedRow(restored, "import-2"), state.rows)

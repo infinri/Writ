@@ -214,6 +214,9 @@ class RollbackState:
         if any((entry.key.tenant, entry.key.project) != (self.tenant, self.project)
                for receipt in self.receipts for entry in receipt.removed):
             raise ValueError("stored rollback receipt differs in scope")
+        rolled_back = {receipt.import_receipt for receipt in self.receipts}
+        if any(row.created_by_receipt in rolled_back for row in self.rows):
+            raise ValueError("rolled-back import still owns projection rows")
 
 
 def apply_rollback(state, plan, receipt, *, expected_receipt):
