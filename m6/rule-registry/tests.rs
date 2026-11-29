@@ -391,6 +391,25 @@ fn scoped_registry_history_pages_keep_a_pinned_revision() {
 }
 
 #[test]
+fn confirms_exact_registry_event_after_a_lost_acknowledgement() {
+    let original = entry(1, "1", "project", "original", false);
+    let revoked = entry(2, "1", "project", "original", true);
+    let mut registry = DraftRegistry::default();
+
+    assert!(!registry.confirms_event(0, &original).unwrap());
+    registry.apply(0, &original, time(18)).unwrap();
+    registry.apply(1, &revoked, time(19)).unwrap();
+    assert!(registry.confirms_event(0, &original).unwrap());
+    assert!(registry.confirms_event(1, &revoked).unwrap());
+    assert!(!registry.confirms_event(1, &original).unwrap());
+    assert!(!registry
+        .confirms_event(0, &entry(1, "1", "other", "original", false))
+        .unwrap());
+    assert!(!registry.confirms_event(u64::MAX, &original).unwrap());
+    assert_eq!(registry.revision(), 2);
+}
+
+#[test]
 fn registry_history_enforces_scope_compare_and_set_and_terminal_revocation() {
     let mut registry = DraftRegistry::default();
     let key = EvaluatorKey {

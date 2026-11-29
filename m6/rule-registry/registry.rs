@@ -82,6 +82,20 @@ impl DraftRegistry {
         &self.history
     }
 
+    /// Discover whether an exact proposed document occupies its expected
+    /// revision after a lost acknowledgement.
+    pub fn confirms_event(
+        &self,
+        expected_previous_revision: u64,
+        document: &Value,
+    ) -> Result<bool, RegistryError> {
+        let candidate = RegistryEntry::validate(document).map_err(RegistryError::InvalidEntry)?;
+        Ok(usize::try_from(expected_previous_revision)
+            .ok()
+            .and_then(|index| self.history.get(index))
+            .is_some_and(|committed| committed.as_value() == candidate.as_value()))
+    }
+
     pub fn active(&self, key: EvaluatorKey<'_>) -> Option<&RegistryEntry> {
         self.versions
             .get(&key.owned())

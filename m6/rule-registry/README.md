@@ -27,6 +27,10 @@ events by tenant and project and returns at most 64 exact records per page.
 Use the same scope and upper registry revision throughout a readback.
 A continuation has to identify an event in that scope and revision prefix.
 Publications appended during readback stay outside the pinned prefix.
+After a lost acknowledgement, exact event confirmation can identify the
+stored document at the proposed revision using the expected prior revision.
+It checks the whole validated document, including scope, and remains valid
+for historical events after revocation. It does not advance the registry.
 
 `writ-waiver-approval-fixture/1` consumes the existing
 `AcceptanceRequirements`, `CurrentState` and `CriterionStatus` types.
