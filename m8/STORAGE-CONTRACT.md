@@ -75,7 +75,12 @@ An identical cleanup plan returns the durable receipt after reconnect.
 Retention and deletion remove retained payloads and unavailable edges from
 the current state, preserving minimal revision and consent tombstones.
 The adapter creates its database exclusively and opens existing files without
-implicitly creating or replacing them.
+implicitly creating or replacing them. It also implements the local
+`ProjectionReadPort`. The graph traversal and its scope, generation and
+revision binding come from the same read transaction. The service can verify
+that result through a fresh `AuthorityReadPort` transaction and withhold it
+when a visibility change commits between the reads. Separate projection
+delivery and trusted service admission still require integration.
 
 This serializes a whole scope and is intended for controlled local replay.
 Tests cover concurrent writers, constraint-triggered transaction rollback,

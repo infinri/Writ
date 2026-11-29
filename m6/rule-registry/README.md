@@ -22,7 +22,10 @@ reconstructs the historical view for audit and comparison. Replay uses the same
 revision and event validation as incremental updates. Proposed pack rubrics use
 the broker's existing validator against the exact current evaluator version.
 A replayed revocation prevents the old rubric from remaining eligible, even
-after a successor version is registered. The scoped history reader indexes
+after a successor version is registered. Audit and output comparison can
+evaluate the same rubric through a pinned historical revision. That view
+includes revocations through the chosen revision and excludes later events.
+The scoped history reader indexes
 events by tenant and project and returns at most 64 exact records per page.
 Use the same scope and upper registry revision throughout a readback.
 A continuation has to identify an event in that scope and revision prefix.

@@ -15,6 +15,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
 import time
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -23,6 +24,7 @@ from ui_comparison import ASSETS, MODES, projection
 
 ROOT = Path(__file__).parent
 WAIT_SECONDS = 15
+RSS_SAMPLE_SECONDS = 0.02
 SHARED_SOURCES = ("backup_fixture.py", "install_fixture.py", "operations_fixture.py",
                   "restore_preview.py", "restore_workflow.py", "ui_comparison.py")
 
@@ -81,11 +83,48 @@ def rss_bytes(pid):
     """Sum resident pages across a process tree, including shared pages per process."""
     try:
         root = Path(f"/proc/{pid}")
-        resident = int((root / "statm").read_text().split()[1])
         children = (root / "task" / str(pid) / "children").read_text().split()
+        resident = int((root / "statm").read_text().split()[1])
     except (FileNotFoundError, ProcessLookupError):
         return 0
     return resident * os.sysconf("SC_PAGE_SIZE") + sum(rss_bytes(child) for child in children)
+
+
+def browser_tree_bytes(driver):
+    # ChromeDriver can launch Chromium from a session worker thread.
+    browser_roots = set()
+    for path in Path(f"/proc/{driver}/task").glob("*/children"):
+        try:
+            browser_roots.update(path.read_text().split())
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return sum(rss_bytes(pid) for pid in browser_roots)
+
+
+@contextmanager
+def sample_peak_rss(host, driver):
+    """Sample the fixture host and ChromeDriver's descendants through the timed workflow."""
+    stopped = Event()
+    peaks = {"fixture_bytes": 0, "browser_tree_bytes": 0, "sample_count": 0}
+
+    def observe():
+        peaks["fixture_bytes"] = max(peaks["fixture_bytes"], rss_bytes(host))
+        peaks["browser_tree_bytes"] = max(peaks["browser_tree_bytes"], browser_tree_bytes(driver))
+        peaks["sample_count"] += 1
+
+    def sample():
+        while not stopped.is_set():
+            observe()
+            stopped.wait(RSS_SAMPLE_SECONDS)
+
+    thread = Thread(target=sample)
+    thread.start()
+    try:
+        yield peaks
+    finally:
+        stopped.set()
+        thread.join()
+        observe()
 
 
 class Browser:
@@ -274,35 +313,42 @@ def run_package_lifecycle(browser, mode, directory):
 def run_mode(driver, binary, mode, samples):
     durations = {"fixture_startup_ms": [], "browser_startup_and_initial_render_ms": [], "audit_navigation_ms": []}
     host_rss, browser_rss = [], []
+    peak_rss = []
     for sample in range(samples):
         start = time.perf_counter()
         with start_process([sys.executable, "-B", str(ROOT / "ui_comparison.py"), mode], "--port={}") as (host, port):
             durations["fixture_startup_ms"].append((time.perf_counter() - start) * 1000)
             origin = f"http://127.0.0.1:{port}"
             with (tempfile.TemporaryDirectory(prefix="writ-m9-browser-") as profile,
-                  start_process([driver], "--port={}") as (_, driver_port)):
-                start = time.perf_counter()
-                browser = Browser(driver_port, binary, profile)
+                  start_process([driver], "--port={}") as (driver_pid, driver_port)):
+                browser = None
                 try:
-                    browser.navigate(origin)
-                    assert_view(browser, "install", "current")
-                    durations["browser_startup_and_initial_render_ms"].append((time.perf_counter() - start) * 1000)
-                    browser.navigate(f"{origin}/audit")
-                    assert_view(browser, "audit", "current")
-                    start = time.perf_counter()
-                    browser.script("document.querySelector('#result a').click()")
-                    wait_for(lambda: browser.script("return location.search === '?state=next' && "
-                                                    "document.querySelector('#result dt')?.textContent.startsWith('2')"))
-                    assert_view(browser, "audit", "next")
-                    durations["audit_navigation_ms"].append((time.perf_counter() - start) * 1000)
-                    host_rss.append(rss_bytes(host))
-                    browser_rss.append(rss_bytes(browser.pid))
+                    with sample_peak_rss(host, driver_pid) as peaks:
+                        start = time.perf_counter()
+                        browser = Browser(driver_port, binary, profile)
+                        browser.navigate(origin)
+                        assert_view(browser, "install", "current")
+                        durations["browser_startup_and_initial_render_ms"].append((time.perf_counter() - start) * 1000)
+                        browser.navigate(f"{origin}/audit")
+                        assert_view(browser, "audit", "current")
+                        start = time.perf_counter()
+                        browser.script("document.querySelector('#result a').click()")
+                        wait_for(lambda: browser.script("return location.search === '?state=next' && "
+                                                        "document.querySelector('#result dt')?.textContent.startsWith('2')"))
+                        assert_view(browser, "audit", "next")
+                        durations["audit_navigation_ms"].append((time.perf_counter() - start) * 1000)
+                        host_rss.append(rss_bytes(host))
+                        browser_rss.append(rss_bytes(browser.pid))
+                    if not peaks["browser_tree_bytes"] or not peaks["fixture_bytes"]:
+                        raise RuntimeError("peak RSS sampler did not observe both process trees")
+                    peak_rss.append(peaks)
                     if sample == 0:
                         with tempfile.TemporaryDirectory(prefix="writ-m9-package-") as directory:
                             lifecycle = run_package_lifecycle(browser, mode, Path(directory))
                         browser_checks(browser, origin, mode)
                 finally:
-                    browser.close()
+                    if browser is not None:
+                        browser.close()
 
     return {
         "browser_version": browser.version,
@@ -312,6 +358,12 @@ def run_mode(driver, binary, mode, samples):
         "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,
         "fixture_rss_bytes_median": int(statistics.median(host_rss)),
         "browser_tree_rss_bytes_median": int(statistics.median(browser_rss)),
+        "peak_rss": {
+            "poll_interval_ms": int(RSS_SAMPLE_SECONDS * 1000),
+            "samples": peak_rss,
+            "fixture_bytes_max": max(sample["fixture_bytes"] for sample in peak_rss),
+            "browser_tree_bytes_max": max(sample["browser_tree_bytes"] for sample in peak_rss),
+        },
         "samples": {name: [round(value, 2) for value in values] for name, values in durations.items()},
         "median_ms": {name: round(statistics.median(values), 2) for name, values in durations.items()},
         "p95_ms": {name: round(sorted(values)[ceil(len(values) * 0.95) - 1], 2)
@@ -327,9 +379,13 @@ def main():
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("--samples must be positive")
-    print(json.dumps({"platform": platform.platform(), "python": platform.python_version(),
-                      "modes": {mode: run_mode(args.driver, args.binary, mode, args.samples) for mode in MODES}},
-                     indent=2))
+    print(json.dumps({
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "chromedriver": subprocess.check_output([args.driver, "--version"], text=True).strip(),
+        "runner_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "modes": {mode: run_mode(args.driver, args.binary, mode, args.samples) for mode in MODES},
+    }, indent=2))
 
 
 if __name__ == "__main__":

@@ -219,8 +219,8 @@ class RollbackState:
             raise ValueError("rolled-back import still owns projection rows")
 
 
-def apply_rollback(state, plan, receipt, *, expected_receipt):
-    """Model one atomic compare, removal and receipt write on scoped fixture state."""
+def confirmed_rollback(state, plan, receipt, *, expected_receipt):
+    """Return the stored result for the exact reviewed rollback, if it committed."""
     if type(state) is not RollbackState or type(plan) is not Reconciliation:
         raise ValueError("expected scoped rollback state and reviewed plan")
     if (state.tenant, state.project) != (plan.tenant, plan.project):
@@ -228,11 +228,18 @@ def apply_rollback(state, plan, receipt, *, expected_receipt):
     validate_rollback_binding(plan, receipt, expected_receipt)
     expected_result = RollbackReceipt(expected_receipt, receipt.plan_sha256, plan.rollback_removals)
     prior = next((entry for entry in state.receipts if entry.import_receipt == expected_receipt), None)
+    if prior is not None and prior != expected_result:
+        raise ValueError("stored rollback receipt differs from the reviewed rollback")
+    return prior
+
+
+def apply_rollback(state, plan, receipt, *, expected_receipt):
+    """Model one atomic compare, removal and receipt write on scoped fixture state."""
+    prior = confirmed_rollback(state, plan, receipt, expected_receipt=expected_receipt)
     if prior is not None:
-        if prior != expected_result:
-            raise ValueError("stored rollback receipt differs from the reviewed rollback")
-        return state, expected_result
+        return state, prior
     removals = prepare_rollback(plan, receipt, expected_receipt=expected_receipt, current=state.rows)
     removed_keys = {row.lineage.key for row in removals}
     kept = tuple(row for row in state.rows if row.lineage.key not in removed_keys)
-    return RollbackState(state.tenant, state.project, kept, (*state.receipts, expected_result)), expected_result
+    result = RollbackReceipt(expected_receipt, receipt.plan_sha256, plan.rollback_removals)
+    return RollbackState(state.tenant, state.project, kept, (*state.receipts, result)), result

@@ -4,7 +4,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from threading import RLock
 
-from projection_fixture import ViewBinding
+from projection_fixture import Projection, ViewBinding
 from recall_fixture import RecallFixture, RetentionReport, Scope, identifier, timestamp
 
 
@@ -74,6 +74,15 @@ class RecallManagement:
         with self._lock:
             return RecallReadView(ViewBinding(self._scope, self._store_id, self._revision),
                                   at, deepcopy(self._graph))
+
+    def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
+        if scope != self._scope:
+            raise ValueError("projection differs from the management scope")
+        with self._lock:
+            binding = ViewBinding(self._scope, self._store_id, self._revision)
+            result = self._graph.walk(scope, origin, at, max_depth=max_depth,
+                                      max_nodes=max_nodes, max_edges=max_edges)
+            return Projection(binding, result)
 
     def reconcile(self, memories=(), edges=()):
         memories, edges = tuple(memories), tuple(edges)

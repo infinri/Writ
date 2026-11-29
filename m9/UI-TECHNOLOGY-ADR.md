@@ -185,6 +185,30 @@ long words to wrap resolved it and all three modes passed the rerun.
 Chromium accessibility-tree roles, keyboard restart and focus checks passed.
 All modes also passed 200% Chromium browser zoom in a 720-pixel window,
 with the viewport width and device pixel ratio confirming reflow at the
-actual browser zoom level. Peak memory, axe, screen-reader and production
-package measurements remain pending. Hybrid continued to lead audit navigation and
-the framework decision remains open.
+actual browser zoom level.
+
+## Sampled peak memory
+
+Five new Chromium and ChromeDriver 156.0.8078.79 sessions per mode ran the
+same install-to-audit workflow. The runner recorded resident memory from
+before browser launch through the observed next audit page. It polled Linux
+`/proc` every 20 ms plus one endpoint sample. The fixture host was already
+listening when memory collection started. Chromium RSS sums the processes
+under ChromeDriver and excludes the driver itself. Shared pages can be
+counted in more than one process, and short peaks can fall between samples.
+The measured interval excludes the later accessibility and package checks.
+
+| Measure | Server | Client | Hybrid |
+| --- | ---: | ---: | ---: |
+| Maximum sampled fixture RSS | 26.31 MiB | 26.20 MiB | 26.27 MiB |
+| Maximum sampled Chromium tree RSS | 932.63 MiB | 931.27 MiB | 937.51 MiB |
+| Browser startup and initial render median / p95 | 1074.03 / 1192.07 ms | 898.37 / 1067.08 ms | 1082.18 / 1236.66 ms |
+| Next audit page median / p95 | 108.86 / 126.55 ms | 93.75 / 112.49 ms | 52.49 / 62.81 ms |
+
+Other workspace checks ran on the same sandbox during the comparison. Hybrid
+again led audit navigation. Client led median browser startup in this run,
+while hybrid led that measure in both earlier runs. [Raw samples, runner digest and installed package inventory](UI-COMPARISON-PEAK-RSS.json)
+
+The Chromium checks cover roles, keyboard focus, zoom and prototype package
+replacement. Axe, supported screen-reader runs and the production package
+profile remain open, along with the framework decision.

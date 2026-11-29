@@ -38,6 +38,18 @@ class DurableRollbackTests(unittest.TestCase):
     def apply(self):
         return SQLiteRollback(self.path).apply(self.plan, self.receipt, expected_receipt="import-1")
 
+    def test_read_only_confirmation_distinguishes_pending_exact_and_conflicting_receipts(self):
+        store = SQLiteRollback(self.path)
+        before = store.read()
+        self.assertIsNone(store.confirm(self.plan, self.receipt, expected_receipt="import-1"))
+        self.assertEqual(store.read(), before)
+        committed = self.apply()
+        self.assertEqual(store.confirm(self.plan, self.receipt, expected_receipt="import-1"), committed)
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("UPDATE rollback_receipt SET plan = ?", ("b" * 64,))
+        with self.assertRaisesRegex(ValueError, "stored rollback receipt differs"):
+            store.confirm(self.plan, self.receipt, expected_receipt="import-1")
+
     def test_concurrent_retry_returns_one_durable_receipt(self):
         start = Barrier(2)
 

@@ -9,7 +9,7 @@ import sqlite3
 
 from reconciliation import (
     Lineage, ProjectedRow, RollbackReceipt, RollbackState, ScopedRecord,
-    ScopedRelationship, apply_rollback, index_lineage,
+    ScopedRelationship, apply_rollback, confirmed_rollback, index_lineage,
 )
 
 
@@ -80,6 +80,11 @@ class SQLiteRollback:
     def read(self):
         with self._transaction(write=False) as sql:
             return self._load(sql)
+
+    def confirm(self, plan, receipt, *, expected_receipt):
+        """Discover a completed rollback after reconnecting, using a read-only transaction."""
+        with self._transaction(write=False) as sql:
+            return confirmed_rollback(self._load(sql), plan, receipt, expected_receipt=expected_receipt)
 
     def apply(self, plan, receipt, *, expected_receipt):
         with self._transaction(write=True) as sql:

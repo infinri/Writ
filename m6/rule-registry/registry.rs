@@ -45,6 +45,7 @@ pub enum RegistryError {
     RevokedVersion,
     RevocationBinding,
     FutureEntry,
+    InvalidRubric(RubricError),
 }
 
 /// Draft-only compare-and-set model. Valid M3 document shape is the sole input
@@ -235,6 +236,33 @@ impl DraftRegistry {
         project: &str,
         proposal: &Value,
     ) -> Result<RubricEligibility, RubricError> {
+        self.check_rubric_in_prefix(tenant, project, proposal, self.history.len())
+    }
+
+    /// Inspect draft eligibility as it stood at a pinned global revision.
+    /// Historical results are for audit and never supply acceptance evidence.
+    pub fn check_rubric_at_revision(
+        &self,
+        tenant: &str,
+        project: &str,
+        proposal: &Value,
+        through_revision: u64,
+    ) -> Result<RubricEligibility, RegistryError> {
+        let count = usize::try_from(through_revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        self.check_rubric_in_prefix(tenant, project, proposal, count)
+            .map_err(RegistryError::InvalidRubric)
+    }
+
+    fn check_rubric_in_prefix(
+        &self,
+        tenant: &str,
+        project: &str,
+        proposal: &Value,
+        count: usize,
+    ) -> Result<RubricEligibility, RubricError> {
         let binding = RubricBinding::validate(proposal)?;
         let version = field(proposal, "evaluator_version");
         binding.check(tenant, project, |tenant, project, evaluator| {
@@ -244,9 +272,17 @@ impl DraftRegistry {
                 evaluator,
                 version,
             };
-            Ok(self.versions.get(&key.owned()).map(|history| {
-                self.history[history.revocation.unwrap_or(history.publication)].clone()
-            }))
+            Ok(self
+                .versions
+                .get(&key.owned())
+                .filter(|history| history.publication < count)
+                .map(|history| {
+                    let index = history
+                        .revocation
+                        .filter(|revocation| *revocation < count)
+                        .unwrap_or(history.publication);
+                    self.history[index].clone()
+                }))
         })
     }
 

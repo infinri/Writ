@@ -35,6 +35,24 @@ class SQLiteRecallTests(unittest.TestCase):
     def reopen(self):
         return SQLiteRecall(self.path, SCOPE, STORE)
 
+    def test_local_projection_binds_persisted_graph_and_rechecks_fresh_visibility(self):
+        first, second = memory(), memory("second")
+        edge = Edge(SCOPE, "first", 1, "second", 1, "related-to", EVIDENCE)
+        self.store.reconcile(0, [first, second], [edge])
+        projection, authority = self.reopen(), self.reopen()
+        budget = {"max_depth": 1, "max_nodes": 2, "max_edges": 1}
+        self.assertEqual(projection.read(SCOPE, "first", 8, **budget).binding.revision, 1)
+        observation = projected_advisory_walk(projection, authority, SCOPE, "first", 8, **budget)
+        self.assertTrue(observation.available)
+        self.assertEqual(observation.result, Walk((first, second), (edge,), False))
+        self.store.revoke(1, second.consent.consent_id, 7)
+        self.assertEqual(projection.read(SCOPE, "first", 8, **budget).binding.revision, 2)
+        observation = projected_advisory_walk(projection, authority, SCOPE, "first", 8, **budget)
+        self.assertTrue(observation.available)
+        self.assertEqual(observation.result, Walk((first,), (), False))
+        with self.assertRaisesRegex(ValueError, "management scope"):
+            projection.read(Scope("other", "recall"), "first", 8, **budget)
+
     def test_reopen_has_exact_head_and_edge_then_rejects_old_projection_after_revocation(self):
         first, second = memory(), memory("second")
         edge = Edge(SCOPE, "first", 1, "second", 1, "related-to", EVIDENCE)

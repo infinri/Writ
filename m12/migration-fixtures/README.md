@@ -47,7 +47,10 @@ rows created by later imports. A conflicting receipt or an incoming edge
 from a later import prevents a new rollback. The disposable [SQLite executor](durable_rollback.py) implements the same
 comparison, edge-first removal and receipt commit in one write transaction.
 It opens a caller-owned scope, serializes concurrent retries, and returns the
-stored receipt on exact replay after reopening. The fixture tests interrupt
+stored receipt on exact replay after reopening. After an uncertain reply,
+`confirm` compares the independently retained plan and import receipt with
+durable state in a read-only transaction. An absent receipt returns no
+confirmation and a conflicting receipt fails the check. The fixture tests interrupt
 receipt insertion and verify that both the original rows and the ability to
 retry survive. The protected migration still needs a reviewed store adapter
 and exact release inputs.

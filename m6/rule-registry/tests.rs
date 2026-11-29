@@ -575,6 +575,26 @@ fn exact_rubric_eligibility_follows_revocation_and_replayed_history() {
         Ok(RubricEligibility::Eligible)
     );
     assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &original_rubric, 1),
+        Ok(RubricEligibility::Eligible)
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &original_rubric, 2),
+        Err(RegistryError::InvalidRubric(RubricError::EvaluatorInactive))
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &rubric(3, "2", "check"), 2),
+        Err(RegistryError::InvalidRubric(RubricError::EvaluatorUnknown))
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "other", &original_rubric, 1),
+        Err(RegistryError::InvalidRubric(RubricError::ScopeMismatch))
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &original_rubric, 4),
+        Err(RegistryError::UnknownRevision)
+    ));
+    assert!(matches!(
         DraftRegistry::replay([&original, &successor], time(20)),
         Err(RegistryError::RevisionConflict)
     ));

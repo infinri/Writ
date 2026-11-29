@@ -172,10 +172,10 @@ class SQLiteRecall:
         except (KeyError, TypeError, ValueError) as error:
             raise GraphUnavailable("invalid stored Recall state") from error
 
-    def _read(self, operation, *args):
+    def _read(self, operation, *args, **kwargs):
         try:
             with self._connection(write=False) as sql:
-                return operation(self._load(sql), *args)
+                return operation(self._load(sql), *args, **kwargs)
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall authority unavailable") from error
 
@@ -235,6 +235,10 @@ class SQLiteRecall:
             raise ValueError("read view differs from the management scope")
         timestamp(at)
         return self._read(RecallManagement.read_view, scope, at)
+
+    def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
+        return self._read(RecallManagement.read, scope, origin, at, max_depth=max_depth,
+                          max_nodes=max_nodes, max_edges=max_edges)
 
     def reconcile(self, expected_revision, memories=(), edges=(), *, operation_id=None):
         timestamp(expected_revision)
