@@ -204,3 +204,15 @@ The strongest ambiguity gains are on the golden set, and held-out symptom
 hit@5 remains weak. The golden abstention regression warrants keeping the
 candidate opt-in. An independently authored workload and the approved V1
 Tantivy arm are still needed before a selection.
+
+Capture each repeat in a fresh process. To validate and summarize repeats,
+pass a primary record and one or more `--candidate-repeat` or
+`--reference-repeat` records to `score`. Each repeat must match the input
+digest, arm identity, ordered IDs, and refusal status. The report retains
+each process's p95, setup time and peak RSS and includes their medians.
+A missing measurement leaves that median unavailable.
+
+The V1 source pin is present in the sandbox. A fresh request to the PyPI
+metadata endpoint for Tantivy returned HTTP 403 under the local network
+rule. The same-input V1 run still requires the approved wheel and recorded
+hash. Candidate runs and scoring can proceed independently.

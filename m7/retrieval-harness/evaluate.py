@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 from math import ceil, log2
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 import subprocess
 
 BASELINE = "ebdafe5450b201339f81e717ed104e6bcfd3fe3e"
@@ -228,7 +228,27 @@ def run_summary(record, results, scores):
     }
 
 
-def score(workload_raw, golden, candidate, reference=None):
+def repeated_performance(record, results, repeats, input_digest, workload, corpus):
+    """Aggregate independent process samples only when ranking and refusal agree."""
+    samples = [performance(record, results)]
+    for repeat in repeats:
+        observed = validate_run(repeat, input_digest, workload, corpus)
+        if repeat["engine"] != record["engine"]:
+            raise ValueError("repeat engine differs from initial run")
+        if any((result["status"], result["ids"]) != (observed[case_id]["status"], observed[case_id]["ids"])
+               for case_id, result in results.items()):
+            raise ValueError("repeat ranking or refusal differs from initial run")
+        samples.append(performance(repeat, observed))
+    medians = {}
+    for metric in samples[0]:
+        values = [sample[metric] for sample in samples]
+        medians[metric] = median(values) if all(value is not None for value in values) else None
+    return {"samples": samples, "median": medians}
+
+
+def score(workload_raw, golden, candidate, reference=None, *, candidate_repeats=(), reference_repeats=()):
+    if reference is None and reference_repeats:
+        raise ValueError("reference repeats require an initial reference run")
     workload = read_json(workload_raw)
     corpus = validate_input(workload, golden)
     input_digest = digest(workload_raw)
@@ -246,12 +266,20 @@ def score(workload_raw, golden, candidate, reference=None):
         "reference": None,
         "paired_candidate_minus_reference": None,
     }
+    if candidate_repeats:
+        report["candidate"]["repeated_performance"] = repeated_performance(
+            candidate, candidate_results, candidate_repeats, input_digest, workload, corpus,
+        )
     if reference is not None:
         reference_results = validate_run(reference, input_digest, workload, corpus)
         reference_scores = [
             (case, quality(case, reference_results[case["case_id"]])) for case in cases
         ]
         report["reference"] = run_summary(reference, reference_results, reference_scores)
+        if reference_repeats:
+            report["reference"]["repeated_performance"] = repeated_performance(
+                reference, reference_results, reference_repeats, input_digest, workload, corpus,
+            )
         report["paired_candidate_minus_reference"] = summary(
             (case, {metric: value - previous[metric] for metric, value in current.items()})
             for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
@@ -282,6 +310,8 @@ def main():
     score_parser.add_argument("--input", required=True, type=Path)
     score_parser.add_argument("--candidate", required=True, type=Path)
     score_parser.add_argument("--reference", type=Path)
+    score_parser.add_argument("--candidate-repeat", type=Path, action="append", default=[])
+    score_parser.add_argument("--reference-repeat", type=Path, action="append", default=[])
     args = parser.parse_args()
     try:
         golden = read_golden(args.golden.read_bytes())
@@ -292,7 +322,11 @@ def main():
             validate_input(result, golden)
         else:
             reference = read_json(args.reference.read_bytes()) if args.reference else None
-            result = score(args.input.read_bytes(), golden, read_json(args.candidate.read_bytes()), reference)
+            result = score(
+                args.input.read_bytes(), golden, read_json(args.candidate.read_bytes()), reference,
+                candidate_repeats=[read_json(path.read_bytes()) for path in args.candidate_repeat],
+                reference_repeats=[read_json(path.read_bytes()) for path in args.reference_repeat],
+            )
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))

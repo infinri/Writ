@@ -83,3 +83,21 @@ class EvaluationTest(TestCase):
         candidate["input_digest"] = digest(raw)
         with self.assertRaisesRegex(ValueError, "exceeds byte budget"):
             score(raw, self.golden, candidate)
+
+    def test_repeats_preserve_rankings_and_report_process_medians(self):
+        repeat = deepcopy(self.candidate)
+        repeat["setup_ns"] = 30
+        repeat["peak_rss_kib"] = 34
+        repeat["results"][0]["latency_ns"] = 11
+        repeat["results"].reverse()
+        report = score(self.raw, self.golden, self.candidate, candidate_repeats=[repeat])
+        self.assertEqual(report["candidate"]["repeated_performance"]["median"],
+                         {"setup_ns": 25, "peak_rss_kib": 32, "p95_ns": 10})
+        repeat["results"][0]["status"] = "query_limit"
+        with self.assertRaisesRegex(ValueError, "ranking or refusal differs"):
+            score(self.raw, self.golden, self.candidate, candidate_repeats=[repeat])
+        repeat["engine"] = "another-engine"
+        with self.assertRaisesRegex(ValueError, "engine differs"):
+            score(self.raw, self.golden, self.candidate, candidate_repeats=[repeat])
+        with self.assertRaisesRegex(ValueError, "require an initial reference"):
+            score(self.raw, self.golden, self.candidate, reference_repeats=[repeat])
