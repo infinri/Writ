@@ -4,6 +4,9 @@ use std::collections::BTreeSet;
 
 use writ_kernel::json::{self, obj, s, Digest, Value};
 
+#[path = "delegation_lifecycle.rs"]
+pub mod lifecycle;
+
 const CONTRACT: &str = "writ-delegation-chain/2";
 const MAX_MEMBERS: usize = 32;
 
