@@ -79,8 +79,8 @@ jobs:
           "$check_dir/model-boundary-tests"
       - name: M6 offline rule coverage and evaluator registry fixtures
         run: |
-          check_dir="$RUNNER_TEMP/writ-adapter-check"
-          cargo build --locked --target-dir "$check_dir" -p writ-broker
+          check_dir="$RUNNER_TEMP/writ-registry-check"
+          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-broker
           rustfmt --edition 2021 --check m6/rule-registry/lib.rs
           rustc --edition 2021 -D warnings --test m6/rule-registry/lib.rs \
             -L "dependency=$check_dir/debug/deps" \
