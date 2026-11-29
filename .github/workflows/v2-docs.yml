@@ -58,16 +58,25 @@ jobs:
           cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings
           cargo test --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
           cargo build --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
-      - name: Host normalizers and kernel model boundary
+      - name: Host normalizers, scoped lifecycle and kernel model boundary
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
-          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc
+          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc -p writ-ledger-sqlite
           rustfmt --edition 2021 --check m5/host-contracts/lib.rs m5/model-contracts/kernel_boundary.rs
           rustc --edition 2021 -D warnings --test m5/host-contracts/lib.rs \
             -L "dependency=$check_dir/debug/deps" \
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
             --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" -o "$check_dir/host-tests"
           "$check_dir/host-tests"
+          rustfmt --edition 2021 --check m5/host-contracts/delegation_store_boundary.rs
+          set -- "$check_dir"/debug/deps/librusqlite-*.rlib
+          test "$#" -eq 1
+          test -f "$1"
+          rustc --edition 2021 -D warnings --test m5/host-contracts/delegation_store_boundary.rs \
+            -L "dependency=$check_dir/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "rusqlite=$1" -o "$check_dir/delegation-store-tests"
+          "$check_dir/delegation-store-tests"
           model_debug="$check_dir/model/debug"
           rustc --edition 2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
             -L "dependency=$check_dir/debug/deps" -L "dependency=$model_debug/deps" \

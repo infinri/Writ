@@ -17,7 +17,8 @@ artifact unambiguous.
 store_target=$(mktemp -d)
 cargo build --locked --offline --target-dir "$store_target" -p writ-kernel -p writ-ledger-sqlite
 set -- "$store_target"/debug/deps/librusqlite-*.rlib
-test "$#" -eq 1 && test -f "$1"
+test "$#" -eq 1
+test -f "$1"
 rustc --edition 2021 -D warnings --test m5/host-contracts/delegation_store_boundary.rs \
   -L "dependency=$store_target/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
   --extern "writ_kernel=$store_target/debug/libwrit_kernel.rlib" \
