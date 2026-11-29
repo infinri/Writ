@@ -432,6 +432,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
+          cache-dependency-path: m1/go/go.sum
       - name: Shared pinned SQLite 3.54.1 (D-023; same static library for both prototypes)
         run: |
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
@@ -466,6 +467,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
+          cache-dependency-path: m1/go/go.sum
       - name: Shared pinned SQLite 3.54.1 (D-023; same static library for both prototypes)
         run: |
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
