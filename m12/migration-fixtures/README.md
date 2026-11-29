@@ -62,3 +62,37 @@ reproduces the expected bytes. Cargo.lock describes the entire dependency
 resolution. A target-specific shipped SBOM also needs the actual feature
 graph, native and installation dependencies, license disposition and signed
 release provenance.
+
+## Reproducible release and migration review packet
+
+The offline producer assembles the release inventory, Cargo input BOM and
+scoped migration plan from one set of reviewed bindings. Prepare a JSON
+binding file with the following exact objects.
+
+| Object | Fields |
+| --- | --- |
+| `candidate` | `source_commit`, `build_sha256`, `profile` |
+| `cargo` | `lock_sha256`, `toolchain`, `target` |
+| `migration` | `source_commit`, `source_sha256`, `tenant`, `project` |
+| `artifact_sha256` | One SHA-256 digest per release evidence category |
+
+Place one regular file per category in a review directory, with the category
+as the complete filename. The migration source is the reviewed V1 commit,
+while the candidate source identifies the V2 release build. The binding file
+and its artifact digests belong to the reviewer. Verify a previously reviewed
+packet using its separately recorded digest and the same source bytes.
+
+```sh
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json produce > review-packet.json
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json verify --packet review-packet.json \
+  --packet-sha256 "$REVIEWED_PACKET_SHA256"
+```
+
+The packet records lineage and the proposed migration dispositions. The
+rollback procedure is verified as exact evidence bytes. Actual rollback
+execution, artifact signing, installation and protected release approval
+retain their existing reviews.
