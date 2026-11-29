@@ -1,7 +1,7 @@
 //! Offline managed-provider response validation. The caller supplies decoded
 //! transport frames, an approved request ID and the limits for one attempt.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, io::BufRead};
 
 use writ_kernel::json::{Map, Value};
 use writ_model_contract::{Capability, Proposal};
@@ -35,6 +35,7 @@ pub enum Failure {
     AfterTerminal,
     Cancelled,
     ProviderError,
+    Transport,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,6 +76,58 @@ impl<'a> Stream<'a> {
             text: String::new(),
             completed: false,
             failure: None,
+        }
+    }
+
+    /// Consume one LF-terminated ModelEvent JSON object per line from a
+    /// normalized, authenticated provider response. Bound partial line
+    /// buffering before copying bytes. A transport error or partial last
+    /// line prevents output release even after a completion event.
+    ///
+    /// The adapter owns I/O deadlines and cancellation of blocked reads.
+    /// This method observes cancellation before and after each read.
+    pub fn consume_ndjson(
+        mut self,
+        mut input: impl BufRead,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Completed, Failure> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        let mut line = Vec::new();
+        loop {
+            if cancelled() {
+                return Err(Failure::Cancelled);
+            }
+            let chunk = input.fill_buf();
+            if cancelled() {
+                return Err(Failure::Cancelled);
+            }
+            let available = chunk.map_err(|_| Failure::Transport)?;
+            if available.is_empty() {
+                return if line.is_empty() {
+                    self.finish()
+                } else {
+                    Err(Failure::Incomplete)
+                };
+            }
+            if self.completed {
+                return Err(Failure::AfterTerminal);
+            }
+            let line_limit = MAX_EVENT_BYTES.min(self.limits.bytes.saturating_sub(self.bytes));
+            let remaining = line_limit.saturating_sub(line.len());
+            let candidate = &available[..available.len().min(remaining + 1)];
+            let delimiter = candidate.iter().position(|byte| *byte == b'\n');
+            let frame_bytes = delimiter.unwrap_or(candidate.len());
+            if frame_bytes > remaining || self.sequence >= self.limits.events {
+                return Err(Failure::Budget);
+            }
+            line.extend_from_slice(&available[..frame_bytes]);
+            input.consume(frame_bytes + usize::from(delimiter.is_some()));
+            if delimiter.is_some() {
+                self.push(&line)?;
+                line.clear();
+            }
         }
     }
 

@@ -263,3 +263,58 @@ fn only_normalized_success_releases_proposals() {
         assert_eq!(result.map(|_| ()), expected);
     }
 }
+
+#[test]
+fn ndjson_checks_partial_reads_and_requires_clean_transport_eof() {
+    use std::io::BufReader;
+
+    let events = [text(0, "one", "message"), usage(1, 0, 1), completed(2)];
+    let body = events.join("\n") + "\n";
+    let collect = |bytes: &[u8]| {
+        Stream::new("request", Capability::Text, LIMITS)
+            .consume_ndjson(BufReader::with_capacity(1, bytes), || false)
+    };
+    assert_eq!(
+        collect(body.as_bytes()).unwrap().proposals,
+        vec![Proposal::Text("message".into())]
+    );
+    assert_eq!(
+        collect(body.trim_end().as_bytes()),
+        Err(Failure::Incomplete)
+    );
+    assert_eq!(
+        collect((body + "\n").as_bytes()),
+        Err(Failure::AfterTerminal)
+    );
+    assert_eq!(collect(&vec![b'x'; LIMITS.bytes + 1]), Err(Failure::Budget));
+}
+
+#[test]
+fn ndjson_cancellation_and_transport_error_keep_completed_output_private() {
+    use std::io::{self, Read};
+
+    struct FailedTail<'a>(&'a [u8]);
+
+    impl Read for FailedTail<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.0.read(buf)
+        }
+    }
+    let body = [text(0, "one", "message"), usage(1, 0, 1), completed(2)].join("\n") + "\n";
+    assert_eq!(
+        Stream::new("request", Capability::Text, LIMITS)
+            .consume_ndjson(io::BufReader::new(FailedTail(body.as_bytes())), || false,),
+        Err(Failure::Transport)
+    );
+    let mut polls = 0;
+    assert_eq!(
+        Stream::new("request", Capability::Text, LIMITS).consume_ndjson(body.as_bytes(), || {
+            polls += 1;
+            polls == 8
+        }),
+        Err(Failure::Cancelled)
+    );
+}
