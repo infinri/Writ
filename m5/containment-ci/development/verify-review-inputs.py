@@ -11,7 +11,7 @@ import sys
 CONTROL_DIR = Path(__file__).resolve().parents[1] / "host-supervised"
 sys.path.insert(0, str(CONTROL_DIR))
 
-from authority import absence_record, read_evidence_record, verify_signature  # noqa: E402
+from authority import APPROVAL_NAMESPACE, absence_record, read_evidence_record, verify_signature  # noqa: E402
 from fault_package import verify_fault_claims  # noqa: E402
 from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
@@ -91,13 +91,19 @@ def verify_publication_copy(evidence, receipts, signers, binding, manifest):
 
 
 def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None,
-                  expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None):
+                  expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None,
+                  owner_approval=None):
     if (expected_deployment_inputs is not None or prepared_deployment_inputs is not None) and stopped_disk is None:
         raise ValueError("expected deployment inputs require stopped-disk records")
     binding = parse(binding_bytes)
     check_binding(binding)
     if binding_bytes != encode(binding):
         raise ValueError("attempt binding must be canonical")
+
+    if owner_approval is not None:
+        signature, owner_signers = owner_approval
+        verify_signature(owner_signers, read_evidence_record(signature), binding_bytes,
+                         "owner", APPROVAL_NAMESPACE)
 
     source = binding["source_sha"]
     control = binding["control_sha"]
@@ -138,6 +144,9 @@ def main():
     parser.add_argument("source_archive", type=Path)
     parser.add_argument("binding", type=Path)
     parser.add_argument("--image", type=Path)
+    parser.add_argument("--owner-approval", nargs=2, type=Path,
+                        metavar=("APPROVAL_SIGNATURE", "OWNER_ALLOWED_SIGNERS"),
+                        help="authenticate the exact supplied binding against independently pinned owner signers")
     parser.add_argument("--stopped-disk", type=Path, metavar="REVIEW_DIRECTORY",
                         help="check a local copy of the complete stopped-disk records")
     parser.add_argument("--expected-deployment-inputs", type=Path, metavar="DIGEST_INVENTORY",
@@ -151,7 +160,8 @@ def main():
     try:
         verify_inputs(args.trusted_checkout, args.source_archive, read_evidence_record(args.binding), args.image,
                       stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs,
-                      prepared_deployment_inputs=args.prepared_deployment_inputs, publication=args.publication_copy)
+                      prepared_deployment_inputs=args.prepared_deployment_inputs, publication=args.publication_copy,
+                      owner_approval=args.owner_approval)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
     inputs = "Source, manifest and image" if args.image is not None else "Source and manifest"
@@ -164,6 +174,8 @@ def main():
             print("The protected input digests match the independently retained input bytes.")
     if args.publication_copy is not None:
         print("The signed ordinary result, both absence receipts and the authorized fault package match.")
+    if args.owner_approval is not None:
+        print("The owner signature authenticates the exact supplied attempt binding.")
     print("Live measurements and protected publication status require independent review.")
 
 

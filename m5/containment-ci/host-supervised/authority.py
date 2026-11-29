@@ -11,6 +11,7 @@ import time
 
 from gate_evidence import DIGESTS, MANIFEST, REF, REPO, check_binding, check_facts, encode, parse, validate
 
+APPROVAL_NAMESPACE = "writ-m5a12-approval-v1"
 ATTEMPT_SECONDS = 3000
 RECORD_LIMIT = 65536
 
@@ -75,7 +76,7 @@ def issue(db, facts, *, now=None):
 
 
 def consume(db, payload, signature, allowed_signers, current_facts, *, now=None):
-    verify_signature(allowed_signers, signature, payload, "owner", "writ-m5a12-approval-v1")
+    verify_signature(allowed_signers, signature, payload, "owner", APPROVAL_NAMESPACE)
     record = parse(payload)
     check_binding(record)
     now = int(time.time()) if now is None else now

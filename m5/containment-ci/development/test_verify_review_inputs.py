@@ -8,18 +8,20 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 HERE = Path(__file__).resolve().parent
 VERIFY = runpy.run_path(str(HERE / "verify-review-inputs.py"))
 MANIFEST = VERIFY["MANIFEST_PATH"]
 
-from authority import absence_record  # noqa: E402
+from authority import APPROVAL_NAMESPACE, absence_record  # noqa: E402
 from fault_evidence import (  # noqa: E402
     ABSENCE_NAMESPACE, FAULT_ONLY_CASES, MEASURED_CONTRACT, PLAN_CONTRACT, PLAN_NAMESPACE, REPORT_NAMESPACE,
 )
 from fault_publication import NAMESPACE, PACKAGE_DIR, RECORD_STEM, fault_provenance  # noqa: E402
 from gate_evidence import DEPLOYMENT_INPUT_PATHS, readiness_probes  # noqa: E402
+import resolve_facts  # noqa: E402
 
 
 class ReviewInputTests(unittest.TestCase):
@@ -57,12 +59,13 @@ class ReviewInputTests(unittest.TestCase):
         return subprocess.check_output(["git", "-C", self.checkout, *args])
 
     def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None,
-               prepared_deployment_inputs=None, publication=None):
+               prepared_deployment_inputs=None, publication=None, owner_approval=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
         return VERIFY["verify_inputs"](
             self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
             expected_deployment_inputs=expected_deployment_inputs,
             prepared_deployment_inputs=prepared_deployment_inputs, publication=publication,
+            owner_approval=owner_approval,
         )
 
     def stopped_disk_records(self):
@@ -125,6 +128,24 @@ class ReviewInputTests(unittest.TestCase):
                 input=raw, capture_output=True, check=True,
             ).stdout)
 
+        approval = stopped.parent / "approval.json"
+        approval_signature = approval.with_suffix(".sig")
+        signed(approval, VERIFY["encode"](self.binding), approval_signature, "owner", APPROVAL_NAMESPACE)
+        owner_approval = approval_signature, signers / "owner.allowed"
+        verified = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval,
+             "--owner-approval", *owner_approval],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("owner signature authenticates the exact supplied attempt binding", verified.stdout)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify({"run_id": "0" * 64}, owner_approval=owner_approval)
+
+        signed(approval, approval.read_bytes(), approval_signature, "controller", APPROVAL_NAMESPACE)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify(owner_approval=owner_approval)
+        signed(approval, approval.read_bytes(), approval_signature, "owner", APPROVAL_NAMESPACE)
+
         result = (stopped / "stopped-disk-result.json").read_bytes()
         signed(publication / "result.json", result, publication / "result.sig",
                "controller", "writ-m5a12-results-v1")
@@ -158,12 +179,12 @@ class ReviewInputTests(unittest.TestCase):
         observed["reference"]["fault_guest"] = {"report_sha256": report_digest, "cases": sorted(rows)}
         observations.write_bytes(VERIFY["encode"](observed))
         paths = (publication, receipts, signers)
-        self.verify(stopped_disk=stopped, publication=paths)
+        self.verify(stopped_disk=stopped, publication=paths, owner_approval=owner_approval)
 
         observed["reference"]["fault_guest"]["report_sha256"] = "0" * 64
         observations.write_bytes(VERIFY["encode"](observed))
         with self.assertRaisesRegex(ValueError, "differs from independently verified fault evidence"):
-            self.verify(stopped_disk=stopped, publication=paths)
+            self.verify(stopped_disk=stopped, publication=paths, owner_approval=owner_approval)
 
         signed(receipts / (run_id + ".json"), ordinary_receipt, receipts / (run_id + ".sig"),
                "controller", ABSENCE_NAMESPACE)
@@ -251,6 +272,25 @@ class ReviewInputTests(unittest.TestCase):
         self.image.write_bytes(b"different")
         with self.assertRaisesRegex(ValueError, "image digest"):
             self.verify(image=self.image)
+
+    def test_rejects_nonregular_and_changing_artifacts(self):
+        pipe = self.checkout.parent / "artifact"
+        os.mkfifo(pipe)
+        with self.assertRaisesRegex(ValueError, "artifact must be a regular file"):
+            self.verify(image=pipe)
+        with self.assertRaisesRegex(ValueError, "artifact must be a regular file"):
+            VERIFY["verify_inputs"](self.checkout, pipe, VERIFY["encode"](self.binding))
+
+        real_digest = resolve_facts.stream_digest
+
+        def digest_then_truncate(stream):
+            checksum = real_digest(stream)
+            self.image.write_bytes(b"truncated")
+            return checksum
+
+        with patch.object(resolve_facts, "stream_digest", digest_then_truncate):
+            with self.assertRaisesRegex(ValueError, "artifact changed while hashing"):
+                resolve_facts.digest(self.image)
 
     def test_rejects_reordered_merge_parents_or_wrong_archive_digest(self):
         with self.assertRaisesRegex(ValueError, "merge parents"):
