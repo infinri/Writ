@@ -315,12 +315,17 @@ against its Cargo.lock SHA-256. [D-047/D-049 review and checksums](../../../docs
 The HostAdapter schema tests need `jsonschema==4.23.0` and its default
 dependency closure. The resolution includes `attrs`,
 `jsonschema-specifications`, `referencing`, `rpds-py`, and any extra
-dependencies selected by their environment markers. Select wheels for the sandbox's Python version and
-architecture. The following owner procedure uses a matching Linux Python
+dependencies selected by their environment markers. Select wheels for the
+sandbox's Python version and architecture. Use a matching Linux Python
 environment with authorized PyPI access. It records exact versions and
 SHA-256 values from PyPI distribution metadata before downloading. Transfer
-the Cargo supplement and Python wheelhouse together via the existing owner
-handoff. Keep the archive digest with the transfer record.
+the Cargo supplements and Python wheelhouse together via the existing owner
+handoff. Keep the archive digest with the transfer record. The separately
+locked M6 disposable publication fixture needs eight additional archives
+for conventional replay: `curve25519-dalek 4.1.3`,
+`curve25519-dalek-derive 0.1.1`, `ed25519 2.2.3`, `ed25519-dalek 2.2.0`,
+`fiat-crypto 0.2.9`, `rustc_version 0.4.1`, `semver 1.0.28`, and
+`signature 2.2.0`. Its own lock supplies the exact archive digests.
 
 ```sh
 set -eu
@@ -330,8 +335,14 @@ git rev-parse HEAD
 inputs=$(mktemp -d)
 git show f3e17050858ceab69ac50559e536abec00b3c5d1:Cargo.lock > "$inputs/base-Cargo.lock"
 cp Cargo.lock "$inputs/Cargo.lock"
-python3 m5/containment-ci/development/prepare-crates.py   download "$inputs/Cargo.lock" "$inputs/crates" --base-lock "$inputs/base-Cargo.lock"
-python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all:   --index-url https://pypi.org/simple --report "$inputs/pypi-report.json"   -r requirements-v2-docs.txt
+python3 m5/containment-ci/development/prepare-crates.py \
+  download "$inputs/Cargo.lock" "$inputs/crates" --base-lock "$inputs/base-Cargo.lock"
+cp m6/publication/Cargo.lock "$inputs/m6-publication-Cargo.lock"
+python3 m5/containment-ci/development/prepare-crates.py \
+  download "$inputs/m6-publication-Cargo.lock" "$inputs/m6-crates" --base-lock "$inputs/base-Cargo.lock"
+python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all: \
+  --index-url https://pypi.org/simple --report "$inputs/pypi-report.json" \
+  -r requirements-v2-docs.txt
 python3 - "$inputs" <<'PY'
 import json
 from pathlib import Path
@@ -351,8 +362,10 @@ for item in report["install"]:
     lines.append(f'{metadata["name"]}=={metadata["version"]} --hash=sha256:{checksum}')
 (root / "wheel-lock.txt").write_text("\n".join(sorted(lines)) + "\n")
 PY
-python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes   --index-url https://pypi.org/simple -r "$inputs/wheel-lock.txt" --dest "$inputs/wheels"
-tar -C "$inputs" -cf "$inputs.tar" Cargo.lock crates pypi-report.json wheel-lock.txt wheels
+python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes \
+  --index-url https://pypi.org/simple -r "$inputs/wheel-lock.txt" --dest "$inputs/wheels"
+tar -C "$inputs" -cf "$inputs.tar" Cargo.lock crates m6-publication-Cargo.lock \
+  m6-crates pypi-report.json wheel-lock.txt wheels
 sha256sum "$inputs.tar"
 ```
 
@@ -365,15 +378,21 @@ Cargo home at it using the source replacement in
 
 ```sh
 cmp Cargo.lock "$inputs/Cargo.lock"
-python3 m5/containment-ci/development/prepare-crates.py vendor   Cargo.lock "$base_crates" --supplement "$inputs/crates" --vendor-dir "$vendor"
+python3 m5/containment-ci/development/prepare-crates.py vendor \
+  Cargo.lock "$base_crates" --supplement "$inputs/crates" --vendor-dir "$vendor"
 python3 -m venv "$scratch/schema-env"
-"$scratch/schema-env/bin/python" -m pip --isolated install --no-index   --find-links "$inputs/wheels" --require-hashes -r "$inputs/wheel-lock.txt"
-"$scratch/schema-env/bin/python" -m unittest discover -s docs/contracts/proposed   -p test_host_adapter_contract.py
+"$scratch/schema-env/bin/python" -m pip --isolated install --no-index \
+  --find-links "$inputs/wheels" --require-hashes -r "$inputs/wheel-lock.txt"
+"$scratch/schema-env/bin/python" -m unittest discover -s docs/contracts/proposed \
+  -p test_host_adapter_contract.py
 ```
 
 The vendor step should verify 270 archives on the reviewed integration
 lock. Follow the pinned workspace and targeted checks above with the fresh
-vendor configuration. Preserve the D-049 development-only Chrono
+vendor configuration. For the M6 fixture, compare
+`m6/publication/Cargo.lock` with the transferred `m6-publication-Cargo.lock`,
+then repeat the vendor step with that lock, `m6-crates` as the supplement,
+and a separate vendor directory and Cargo home. Preserve the D-049 development-only Chrono
 disposition, pinned MCP protocol review, and the separate D-048 release
 gate. The transfer supplies build inputs for conventional verification.
 

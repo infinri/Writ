@@ -73,6 +73,14 @@ jobs:
           rustfmt --edition 2021 --check m5/mcp-contracts/lib.rs
           rustc --edition 2021 -D warnings --test m5/mcp-contracts/lib.rs -o "$RUNNER_TEMP/writ-mcp-contract-tests"
           "$RUNNER_TEMP/writ-mcp-contract-tests"
+      - name: Format, lint, build and test (locked)
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --workspace --locked
+          # The runner sandbox refuses jobs while an inherited descriptor above 2 lacks
+          # close-on-exec (E-071); the CI runner provides such descriptors, so tests start clean.
+          m3/tools/run-with-clean-fds.sh cargo test --workspace --locked
       - name: M6 offline synthetic policy compiler, kernel proof and optional removal
         run: |
           cargo fmt --manifest-path m6/compiler/Cargo.toml --all --check
@@ -115,14 +123,6 @@ jobs:
           WRIT_MANAGEMENT_FIXTURE_BIN="$PWD/m6/management/target/debug/writ-manage-fixture" \
             m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle \
               management_drafts_leave_signed_selection_grants_and_effects_unchanged -- --ignored --exact
-      - name: Format, lint, build and test (locked)
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo build --workspace --locked
-          # The runner sandbox refuses jobs while an inherited descriptor above 2 lacks
-          # close-on-exec (E-071); the CI runner provides such descriptors, so tests start clean.
-          m3/tools/run-with-clean-fds.sh cargo test --workspace --locked
       - name: Process-kill crash tests (M3-04), run alone and single-threaded
         run: m3/tools/run-with-clean-fds.sh cargo test -p writ-ledger-sqlite --locked --lib kill_tests -- --ignored --test-threads=1
       - name: fs.write adapter SIGKILL recovery at every J-7 boundary (M5a-09), run alone and single-threaded

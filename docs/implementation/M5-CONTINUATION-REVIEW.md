@@ -111,3 +111,15 @@ Full locked verification of the integrated workspace, SDK stdio tests,
 pinned HostAdapter schema tests and filesystem-specific crash and property
 tests remain open. None of these development results qualifies a protected
 execution or publication attempt.
+
+GitHub's ordinary V2 CI on `949fd84` passed the documentation and pinned
+HostAdapter schema suite. The Rust job passed its focused HostAdapter and
+MCP lifecycle steps, then stopped on stale synthetic M6 compiler evidence.
+After replaying all 24 frozen Decisions, the continuation refreshed four
+compiler pins and passed 18 compiler unit tests and one CLI test. The
+downstream disposable publication mediation and host coverage pins require
+separate exact-input replay. Their prior seals remain in place. The
+consolidated transfer includes the M6 publication fixture's locked archive
+delta for local replay. The workflow now runs the same required locked
+workspace gate before the M6 fixture steps.
+[Initial exact-source CI](https://github.com/infinri/Writ/actions/runs/46279875303)
