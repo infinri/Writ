@@ -57,11 +57,12 @@ class ReviewInputTests(unittest.TestCase):
         return subprocess.check_output(["git", "-C", self.checkout, *args])
 
     def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None,
-               publication=None):
+               prepared_deployment_inputs=None, publication=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
         return VERIFY["verify_inputs"](
             self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
-            expected_deployment_inputs=expected_deployment_inputs, publication=publication,
+            expected_deployment_inputs=expected_deployment_inputs,
+            prepared_deployment_inputs=prepared_deployment_inputs, publication=publication,
         )
 
     def stopped_disk_records(self):
@@ -200,6 +201,38 @@ class ReviewInputTests(unittest.TestCase):
         inventory.write_bytes(VERIFY["encode"](expected))
         with self.assertRaisesRegex(ValueError, "expected deployment inputs differ"):
             self.verify(stopped_disk=evidence, expected_deployment_inputs=inventory)
+
+    def test_compares_deployment_digests_to_independently_retained_inputs(self):
+        evidence = self.stopped_disk_records()
+        prepared = evidence.parent / "prepared"
+        prepared.mkdir()
+        proof = evidence / "observations.json"
+        observations = VERIFY["parse"](proof.read_bytes())
+        digests = observations["deployment"]["protected_input_sha256"]
+        for path in DEPLOYMENT_INPUT_PATHS:
+            raw = f"independent fixture for {path}\n".encode()
+            (prepared / Path(path).name).write_bytes(raw)
+            digests[path] = hashlib.sha256(raw).hexdigest()
+        proof.write_bytes(VERIFY["encode"](observations))
+        with self.assertRaisesRegex(ValueError, "require stopped-disk records"):
+            self.verify(prepared_deployment_inputs=prepared)
+        binding = evidence.parent / "binding.json"
+        binding.write_bytes(VERIFY["encode"](self.binding))
+        verified = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, binding,
+             "--stopped-disk", evidence, "--prepared-deployment-inputs", prepared],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("match the independently retained input bytes", verified.stdout)
+
+        settings = prepared / "runner-settings.json"
+        settings.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "independent digest inventory: /etc/writ/runner-settings.json"):
+            self.verify(stopped_disk=evidence, prepared_deployment_inputs=prepared)
+
+        settings.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.verify(stopped_disk=evidence, prepared_deployment_inputs=prepared)
 
     def test_rejects_stopped_disk_summary_from_another_attempt(self):
         evidence = self.stopped_disk_records()

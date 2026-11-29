@@ -17,7 +17,7 @@ from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
 )
 from gate_evidence import (  # noqa: E402
-    OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_broker_observation,
+    DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_broker_observation,
     validate_deployment_proof, validate_observations,
 )
 from resolve_facts import digest, verify_archive  # noqa: E402
@@ -33,7 +33,7 @@ def git(checkout, *args):
     )
 
 
-def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=None):
+def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=None, prepared_inputs=None):
     result = read_evidence_record(evidence / "stopped-disk-result.json")
     validate(result, binding, manifest)
     observed = validate_observations(read_evidence_record(evidence / "observations.json", limit=OBSERVATION_LIMIT), binding)
@@ -45,10 +45,24 @@ def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=Non
         if (type(expected) is not dict or set(expected) != {"binding", "protected_input_sha256"}
                 or raw != encode(expected) or encode(expected["binding"]) != encode(binding)):
             raise ValueError("expected deployment inputs differ from the admitted attempt")
-        if expected["protected_input_sha256"] != deployment["protected_input_sha256"]:
-            raise ValueError("reported deployment inputs differ from the independent digest inventory")
+        compare_deployment_digests(deployment, expected["protected_input_sha256"])
+    if prepared_inputs is not None:
+        compare_deployment_digests(deployment, {
+            path: hashlib.sha256(read_evidence_record(prepared_inputs / Path(path).name)).hexdigest()
+            for path in sorted(DEPLOYMENT_INPUT_PATHS)
+        })
     validate_broker_observation(read_evidence_record(evidence / "broker-crash.json"), binding)
     return result, observed
+
+
+def compare_deployment_digests(deployment, expected):
+    actual = deployment["protected_input_sha256"]
+    if type(expected) is not dict or expected.keys() != actual.keys():
+        raise ValueError("independent digest inventory must name the five governed inputs")
+    mismatched = sorted(path for path in actual if expected[path] != actual[path])
+    if mismatched:
+        raise ValueError("reported deployment inputs differ from the independent digest inventory: "
+                         + ", ".join(mismatched))
 
 
 def verify_publication_copy(evidence, receipts, signers, binding, manifest):
@@ -77,8 +91,8 @@ def verify_publication_copy(evidence, receipts, signers, binding, manifest):
 
 
 def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None,
-                  expected_deployment_inputs=None, publication=None):
-    if expected_deployment_inputs is not None and stopped_disk is None:
+                  expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None):
+    if (expected_deployment_inputs is not None or prepared_deployment_inputs is not None) and stopped_disk is None:
         raise ValueError("expected deployment inputs require stopped-disk records")
     binding = parse(binding_bytes)
     check_binding(binding)
@@ -108,7 +122,9 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
     published = verify_publication_copy(*publication, binding, manifest) if publication is not None else None
     if stopped_disk is not None:
         # Both Git revisions above carry the identical pinned manifest digest.
-        result, observed = verify_stopped_disk_records(stopped_disk, binding, manifest, expected_deployment_inputs)
+        result, observed = verify_stopped_disk_records(
+            stopped_disk, binding, manifest, expected_deployment_inputs, prepared_deployment_inputs,
+        )
         if published is not None:
             signed_result, report, rows = published
             if result != signed_result:
@@ -126,6 +142,8 @@ def main():
                         help="check a local copy of the complete stopped-disk records")
     parser.add_argument("--expected-deployment-inputs", type=Path, metavar="DIGEST_INVENTORY",
                         help="compare deployment digests with the independently prepared inventory")
+    parser.add_argument("--prepared-deployment-inputs", type=Path, metavar="PREPARED_DIRECTORY",
+                        help="hash the five independently retained deployment inputs and compare them")
     parser.add_argument("--publication-copy", nargs=3, type=Path,
                         metavar=("EVIDENCE_DIRECTORY", "RECEIPT_DIRECTORY", "TRUSTED_SIGNERS"),
                         help="authenticate a publication evidence copy with independently pinned public signers")
@@ -133,7 +151,7 @@ def main():
     try:
         verify_inputs(args.trusted_checkout, args.source_archive, read_evidence_record(args.binding), args.image,
                       stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs,
-                      publication=args.publication_copy)
+                      prepared_deployment_inputs=args.prepared_deployment_inputs, publication=args.publication_copy)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
     inputs = "Source, manifest and image" if args.image is not None else "Source and manifest"
@@ -142,6 +160,8 @@ def main():
         print("The 48-row result, 44-case cutover proof and broker summary match the attempt binding.")
         if args.expected_deployment_inputs is not None:
             print("The protected input digests match the supplied independent inventory.")
+        if args.prepared_deployment_inputs is not None:
+            print("The protected input digests match the independently retained input bytes.")
     if args.publication_copy is not None:
         print("The signed ordinary result, both absence receipts and the authorized fault package match.")
     print("Live measurements and protected publication status require independent review.")
