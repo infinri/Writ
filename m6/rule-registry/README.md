@@ -32,6 +32,11 @@ stored document at the proposed revision using the expected prior revision.
 It checks the whole validated document, including scope, and remains valid
 for historical events after revocation. It does not advance the registry.
 
+A reviewer can record a canonical digest of the complete ordered global prefix.
+`replay_verified` validates every event, then checks that independently supplied
+digest before returning a reconstructed registry. A valid substituted event
+in another scope, a truncated prefix or an added event fails verification.
+
 `writ-waiver-approval-fixture/1` consumes the existing
 `AcceptanceRequirements`, `CurrentState` and `CriterionStatus` types.
 It models a separate authenticated, active scoped approver, an exact request

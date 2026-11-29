@@ -410,6 +410,44 @@ fn confirms_exact_registry_event_after_a_lost_acknowledgement() {
 }
 
 #[test]
+fn evaluator_history_replay_binds_every_event_in_the_reviewed_prefix() {
+    let published = entry(1, "1", "project", "first", false);
+    let other_scope = entry(2, "1", "other", "other", false);
+    let revoked = entry(3, "1", "project", "first", true);
+    let successor = entry(4, "2", "project", "successor", false);
+    let source =
+        DraftRegistry::replay([&published, &other_scope, &revoked, &successor], time(20)).unwrap();
+    let reviewed = source.history_digest(3).unwrap();
+    let restored =
+        DraftRegistry::replay_verified([&published, &other_scope, &revoked], time(20), &reviewed)
+            .unwrap();
+    assert_eq!(restored.revision(), 3);
+    assert_eq!(restored.history_digest(3).unwrap(), reviewed);
+
+    let changed_scope_entry = entry(2, "1", "other", "changed", false);
+    assert!(matches!(
+        DraftRegistry::replay_verified(
+            [&published, &changed_scope_entry, &revoked],
+            time(20),
+            &reviewed
+        ),
+        Err(RegistryError::HistoryDigestMismatch)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay_verified([&published, &other_scope], time(20), &reviewed),
+        Err(RegistryError::HistoryDigestMismatch)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay_verified(
+            [&published, &other_scope, &revoked, &successor],
+            time(20),
+            &reviewed
+        ),
+        Err(RegistryError::HistoryDigestMismatch)
+    ));
+}
+
+#[test]
 fn registry_history_enforces_scope_compare_and_set_and_terminal_revocation() {
     let mut registry = DraftRegistry::default();
     let key = EvaluatorKey {

@@ -5,7 +5,11 @@ use writ_broker::{
     contracts::{ContractError, RegistryEntry},
     evaluator_rubric::{RubricBinding, RubricEligibility, RubricError},
 };
-use writ_kernel::{ids::is_id, json::Value, time::Timestamp};
+use writ_kernel::{
+    ids::is_id,
+    json::{self, CanonicalError, Digest, Value},
+    time::Timestamp,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct EvaluatorKey<'a> {
@@ -34,6 +38,8 @@ pub enum RegistryError {
     RevisionConflict,
     UnknownRevision,
     InvalidHistoryRange,
+    InvalidHistoryEncoding(CanonicalError),
+    HistoryDigestMismatch,
     DuplicateVersion,
     MissingVersion,
     RevokedVersion,
@@ -179,6 +185,44 @@ impl DraftRegistry {
         let mut registry = Self::default();
         for document in documents {
             registry.apply(registry.revision(), document, now)?;
+        }
+        Ok(registry)
+    }
+
+    /// Commit to the complete ordered history through an independently selected
+    /// review revision. The global draft revision includes every scope.
+    pub fn history_digest(&self, through_revision: u64) -> Result<Digest, RegistryError> {
+        let count = usize::try_from(through_revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        let document = json::obj([
+            ("contract", json::s("writ-evaluator-draft-history/1")),
+            (
+                "entries",
+                Value::Arr(
+                    self.history[..count]
+                        .iter()
+                        .map(|entry| entry.as_value().clone())
+                        .collect(),
+                ),
+            ),
+        ]);
+        let canonical =
+            json::canonical(&document).map_err(RegistryError::InvalidHistoryEncoding)?;
+        Ok(Digest::of_bytes(canonical.as_bytes()))
+    }
+
+    /// Replay exactly the ordered history covered by a separately reviewed
+    /// digest. The validated candidate is returned only after the digest check.
+    pub fn replay_verified<'a>(
+        documents: impl IntoIterator<Item = &'a Value>,
+        now: Timestamp,
+        expected_digest: &Digest,
+    ) -> Result<Self, RegistryError> {
+        let registry = Self::replay(documents, now)?;
+        if &registry.history_digest(registry.revision())? != expected_digest {
+            return Err(RegistryError::HistoryDigestMismatch);
         }
         Ok(registry)
     }
