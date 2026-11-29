@@ -8,7 +8,7 @@ pub mod delegation;
 mod outcome;
 
 use writ_kernel::json::{self, Map, Value};
-use writ_rpc::frame::MAX_CONTROL_BYTES;
+use writ_rpc::{effect::CreateWrite, frame::MAX_CONTROL_BYTES};
 
 pub use claude::{claude_observation, claude_protected_write};
 pub use cli::{cli_create_command, cli_observation, cli_protected_write, CreateCommand};
@@ -39,6 +39,21 @@ pub struct CreateProposal {
     pub snapshot_id: String,
     pub manifest_digest: String,
     pub content_digest: String,
+}
+
+impl CreateProposal {
+    /// Borrow this normalized proposal for an authenticated transport exchange.
+    /// The caller supplies the correlation key and the wire codec validates it.
+    pub fn request<'a>(&'a self, idempotency_key: &'a str) -> CreateWrite<'a> {
+        CreateWrite {
+            relative_path: &self.relative_path,
+            source_path: &self.source_path,
+            snapshot_id: &self.snapshot_id,
+            manifest_digest: &self.manifest_digest,
+            content_digest: &self.content_digest,
+            idempotency_key,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

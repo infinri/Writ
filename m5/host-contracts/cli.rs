@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 
-use writ_kernel::{ids, json};
-use writ_rpc::frame::MAX_CONTROL_BYTES;
+use writ_kernel::ids;
+use writ_rpc::{effect::CreateWrite, frame::MAX_CONTROL_BYTES};
 
 use crate::{
     parse_control, snapshot_id_has_storage_shape, snapshot_source_has_storage_shape, text,
@@ -59,21 +59,9 @@ impl CreateCommand {
         &self.proposal
     }
 
-    /// Prepare the existing development MCP wire shape for conventional
-    /// recording-peer tests. The service determines all authority.
-    pub fn effect_request(&self) -> json::Value {
-        let proposal = &self.proposal;
-        json::obj([
-            ("op", json::s("effect.request")),
-            ("action", json::s("fs.write")),
-            ("mode", json::s("create_only")),
-            ("relative_path", json::s(&proposal.relative_path)),
-            ("source_path", json::s(&proposal.source_path)),
-            ("snapshot_id", json::s(&proposal.snapshot_id)),
-            ("manifest_digest", json::s(&proposal.manifest_digest)),
-            ("content_digest", json::s(&proposal.content_digest)),
-            ("idempotency_key", json::s(&self.idempotency_key)),
-        ])
+    /// Borrow the validated argv fields and original key for authenticated transport.
+    pub fn request(&self) -> CreateWrite<'_> {
+        self.proposal.request(&self.idempotency_key)
     }
 }
 

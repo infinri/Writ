@@ -7,7 +7,7 @@ use crate::frame::{encode, FrameType};
 
 /// A create-only write from immutable snapshot content. The authenticated
 /// service must independently establish caller authority and validate all data.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CreateWrite<'a> {
     /// Destination relative to the governed root.
     pub relative_path: &'a str,
@@ -23,27 +23,35 @@ pub struct CreateWrite<'a> {
     pub idempotency_key: &'a str,
 }
 
-impl CreateWrite<'_> {
+impl<'a> CreateWrite<'a> {
+    /// Decode the exact create-only control document after strict JSON framing.
+    /// Connection identity, configured limits, snapshot provenance and effect
+    /// authorization remain the service's responsibility.
+    pub fn decode(value: &'a Value) -> Option<Self> {
+        let fields = value.as_obj()?;
+        let text = |key: &str| fields.get(key).and_then(Value::as_str);
+        if fields.len() != 9
+            || text("op")? != "effect.request"
+            || text("action")? != "fs.write"
+            || text("mode")? != "create_only"
+        {
+            return None;
+        }
+        let request = Self {
+            relative_path: text("relative_path")?,
+            source_path: text("source_path")?,
+            snapshot_id: text("snapshot_id")?,
+            manifest_digest: text("manifest_digest")?,
+            content_digest: text("content_digest")?,
+            idempotency_key: text("idempotency_key")?,
+        };
+        request.valid().then_some(request)
+    }
+
     /// Encode the existing create-only control shape. The local lexical checks
     /// reject malformed requests before they reach the transport.
     pub fn frame(&self) -> Option<Vec<u8>> {
-        let key = self.idempotency_key;
-        if !relative_path(self.relative_path)
-            || !relative_path(self.source_path)
-            || !self
-                .source_path
-                .bytes()
-                .all(|byte| (0x20..=0x7e).contains(&byte))
-            || !self
-                .snapshot_id
-                .strip_prefix("snap-")
-                .is_some_and(lower_hex_64)
-            || !ids::is_digest(self.manifest_digest)
-            || !ids::is_digest(self.content_digest)
-            || key.is_empty()
-            || key.len() > 200
-            || !key.bytes().all(|byte| byte.is_ascii_graphic())
-        {
+        if !self.valid() {
             return None;
         }
         let document = json::obj([
@@ -55,10 +63,29 @@ impl CreateWrite<'_> {
             ("snapshot_id", json::s(self.snapshot_id)),
             ("manifest_digest", json::s(self.manifest_digest)),
             ("content_digest", json::s(self.content_digest)),
-            ("idempotency_key", json::s(key)),
+            ("idempotency_key", json::s(self.idempotency_key)),
         ]);
         let canonical = json::canonical(&document).ok()?;
         encode(FrameType::Control, canonical.as_bytes())
+    }
+
+    fn valid(&self) -> bool {
+        let key = self.idempotency_key;
+        relative_path(self.relative_path)
+            && relative_path(self.source_path)
+            && self
+                .source_path
+                .bytes()
+                .all(|byte| (0x20..=0x7e).contains(&byte))
+            && self
+                .snapshot_id
+                .strip_prefix("snap-")
+                .is_some_and(lower_hex_64)
+            && ids::is_digest(self.manifest_digest)
+            && ids::is_digest(self.content_digest)
+            && !key.is_empty()
+            && key.len() <= 200
+            && key.bytes().all(|byte| byte.is_ascii_graphic())
     }
 }
 

@@ -370,8 +370,19 @@ fn command_line_has_the_same_proposal_as_both_structured_adapters() {
             actual.proposal()
         );
 
+        let command = actual.request();
+        let hook = claude_protected_write(claude.as_bytes(), ROOT).unwrap();
+        assert_eq!(hook.request("local-request-1"), command);
+        let wire = command.frame().unwrap();
+        let writ_rpc::frame::Frame::Control(decoded) = writ_rpc::frame::read_frame(
+            &mut wire.as_slice(),
+            &writ_rpc::frame::FrameLimits::host(),
+        )
+        .unwrap() else {
+            panic!("expected control frame");
+        };
         assert_eq!(
-            actual.effect_request(),
+            decoded,
             obj([
                 ("op", s("effect.request")),
                 ("action", s("fs.write")),
@@ -384,16 +395,28 @@ fn command_line_has_the_same_proposal_as_both_structured_adapters() {
                 ("idempotency_key", s("local-request-1")),
             ])
         );
-        let mut frame = Vec::new();
-        writ_rpc::frame::write_control(&mut frame, &actual.effect_request()).unwrap();
         assert_eq!(
-            writ_rpc::frame::read_frame(
-                &mut frame.as_slice(),
-                &writ_rpc::frame::FrameLimits::host()
-            )
-            .unwrap(),
-            writ_rpc::frame::Frame::Control(actual.effect_request())
+            writ_rpc::effect::CreateWrite::decode(&decoded),
+            Some(command)
         );
+        let fields = decoded.as_obj().unwrap();
+        for (key, value) in [
+            ("op", s("snapshot.ingest.begin")),
+            ("action", s("runner.evaluate")),
+            ("mode", s("replace")),
+            ("source_path", s("../source.txt")),
+            ("idempotency_key", s("key with spaces")),
+            ("content_digest", writ_kernel::json::Value::Int(3)),
+            ("principal_id", s("untrusted-principal")),
+        ] {
+            let mut malformed = fields.clone();
+            malformed.insert(key.into(), value);
+            assert_eq!(
+                writ_rpc::effect::CreateWrite::decode(&writ_kernel::json::Value::Obj(malformed)),
+                None,
+                "{key}",
+            );
+        }
         let mut reordered = args;
         reordered[1..].rotate_left(2);
         assert_eq!(cli_create_command(&reordered).unwrap(), actual);
