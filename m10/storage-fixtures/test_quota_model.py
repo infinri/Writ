@@ -41,6 +41,24 @@ class QuotaTests(unittest.TestCase):
                          (ledger, Outcome.OUT_OF_SCOPE))
         self.assertEqual(reserve_with_quota(ledger, True, ALPHA, "a", "key", "digest"), (ledger, Outcome.FENCED))
 
+    def test_invalid_receipt_identity_never_consumes_grant_or_quota(self):
+        initial = initial_ledger()
+        for key, digest in (("", "digest"), ("key", ""), (True, "digest"), ("key", None)):
+            with self.subTest(key=key, digest=digest):
+                durable, outcome = reserve_with_quota(
+                    initial, 1, ALPHA, "a", key, digest, commit=Commit.LOST_AFTER_COMMIT,
+                )
+                self.assertEqual(durable, initial)
+                self.assertIs(outcome, Outcome.INVALID_RECEIPT)
+                self.assertEqual(read_receipt(initial, 1, ALPHA, "a", key, digest),
+                                 (None, Outcome.INVALID_RECEIPT))
+                self.assertEqual(read_receipt(initial, 2, ALPHA, "a", key, digest),
+                                 (None, Outcome.FENCED))
+        successor, outcome = recover_ownership(initial, 1, {"acme": 0, "other": 0})
+        self.assertIs(outcome, Outcome.OWNERSHIP_RECOVERED)
+        self.assertIs(reserve_with_quota(successor, 2, ALPHA, "a", "key", "digest")[1],
+                      Outcome.RESERVED)
+
     def test_lost_reservation_reply_and_retry_account_only_the_durable_branch(self):
         initial = initial_ledger()
         for commit, usage, retry in (

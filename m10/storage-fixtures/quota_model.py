@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass, replace
 
-from transaction_model import Attempt, Commit, Outcome, Phase, Scope, State, dispatch_intent, reconcile, reserve
+from transaction_model import (
+    Attempt, Commit, Outcome, Phase, Scope, State, dispatch_intent, reconcile, reserve, valid_receipt_identity,
+)
 
 CONTRACT = "writ-tenant-quota-fixture/1"
 
@@ -145,6 +147,8 @@ def read_receipt(ledger, epoch, scope, label, key, digest):
     if refusal is not None:
         return None, refusal
     _, _, state = transaction
+    if not valid_receipt_identity(key, digest):
+        return None, Outcome.INVALID_RECEIPT
     attempt = state.attempt
     if attempt is None:
         return None, Outcome.RECEIPT_ABSENT
@@ -194,8 +198,7 @@ def validate_recovered_slot(slot, tenant, ledger, keys, labels, permits):
     if attempt is None:
         return
     if (type(attempt) is not Attempt or attempt.scope != scope or type(attempt.phase) is not Phase
-            or type(attempt.key) is not str or not attempt.key or attempt.key in keys
-            or type(attempt.digest) is not str or not attempt.digest):
+            or not valid_receipt_identity(attempt.key, attempt.digest) or attempt.key in keys):
         raise ValueError("invalid or duplicate scoped receipt")
     keys.add(attempt.key)
     if attempt.phase is Phase.RESERVED:

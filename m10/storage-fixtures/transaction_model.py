@@ -22,6 +22,7 @@ class Outcome(Enum):
     RECEIPT_ABSENT = auto()
     RECEIPT_FOUND = auto()
     OWNERSHIP_RECOVERED = auto()
+    INVALID_RECEIPT = auto()
 
 
 class Commit(Enum):
@@ -64,12 +65,18 @@ class State:
         return replace(self, epoch=self.epoch + 1)
 
 
+def valid_receipt_identity(key, digest):
+    return type(key) is str and bool(key) and type(digest) is str and bool(digest)
+
+
 def reserve(state, epoch, scope, key, digest):
     """Model a fenced, atomic consume-and-reserve with a single-use grant."""
     if type(epoch) is not int or epoch != state.epoch:
         return state, Outcome.FENCED
     if scope != state.grant_scope:
         return state, Outcome.OUT_OF_SCOPE
+    if not valid_receipt_identity(key, digest):
+        return state, Outcome.INVALID_RECEIPT
     if state.attempt is None:
         return replace(state, attempt=Attempt(scope, key, digest)), Outcome.RESERVED
     if state.attempt.key != key:

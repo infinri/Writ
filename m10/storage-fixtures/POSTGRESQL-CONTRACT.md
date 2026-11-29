@@ -8,7 +8,7 @@ and applicable M9 operations evidence.
 
 | Operation | Atomic write and identity requirements |
 | --- | --- |
-| Reserve | Verify the scope and current fence, read the receipt keyed by tenant and idempotency key, and apply the broker's fingerprint and effective grant comparison. For a new approved request, commit grant use, receipt, reservation event and tenant quota charge in one transaction. Any refusal rolls back. |
+| Reserve | Verify the scope and current fence, read the receipt keyed by tenant and idempotency key, and apply the broker's fingerprint and effective grant comparison. For a new approved request, commit grant use, receipt, reservation event and tenant quota charge in one transaction. Invalid receipt identities and other refusals leave grant use and quota unchanged. |
 | Dispatch | Check current fence, receipt status, exact fingerprint and effective grant. Revalidate the grant and its recorded use. Bind a fresh permit and commit the intent and event ahead of any external effect. |
 | Observe | Check the expected receipt and transition from dispatched to the observed terminal outcome. Record its event and release the outstanding capacity atomically. |
 | Reconcile | Acquire the reviewed cross-process coordination gate, read pending receipts and verify exact tenant, scope, fingerprint and permit binding against independent effect observations. An unresolved observation retains the charge and moves the receipt to unknown-reconcile. A resolved observation writes the terminal status and releases capacity. |
