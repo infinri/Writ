@@ -55,7 +55,7 @@ pub fn decode_tool_event(
         .filter(|id| !id.is_empty())
         .ok_or(Malformed)?;
     let call = event.get("call").and_then(Value::as_obj).ok_or(Malformed)?;
-    if event.len() != 6 || call.len() != 3 {
+    if !valid_optional_metadata(&event) || call.len() != 3 {
         return Err(Malformed);
     }
     let call_id = field(call, "call_id")
@@ -85,6 +85,16 @@ pub fn decode_tool_event(
         event_id: event_id.to_owned(),
         call_id: call_id.to_owned(),
         proposal,
+    })
+}
+
+fn valid_optional_metadata(event: &Map) -> bool {
+    event.iter().all(|(key, value)| match key.as_str() {
+        "contract_version" | "kind" | "request_id" | "sequence" | "event_id" | "call" => true,
+        "text" | "structured_output" | "usage" | "finish_reason" | "error_code" | "retryable" => {
+            value == &Value::Null
+        }
+        _ => false,
     })
 }
 

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use writ_kernel::json::{self, obj, s, Digest, Value};
 
-const CONTRACT: &str = "writ-delegation-chain/1";
+const CONTRACT: &str = "writ-delegation-chain/2";
 const MAX_MEMBERS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,21 +13,29 @@ pub struct SessionScope<'a> {
     pub project: &'a str,
 }
 
+/// Exact reference to one generation of a trusted session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionRef<'a> {
+    pub id: &'a str,
+    pub generation: u32,
+}
+
 /// Binding of a session admitted by the trusted service boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionBinding<'a> {
     pub scope: SessionScope<'a>,
-    pub session: &'a str,
+    pub session: SessionRef<'a>,
     pub principal: &'a str,
     pub agent: &'a str,
 }
 
 /// One authenticated lifecycle record from the same session-store snapshot.
+/// The store keeps the identity and parent link immutable within a generation.
+/// Rebinding either requires a new generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRecord<'a> {
     pub binding: SessionBinding<'a>,
-    pub parent: Option<&'a str>,
-    pub generation: u32,
+    pub parent: Option<SessionRef<'a>>,
     pub active: bool,
 }
 
@@ -95,16 +103,19 @@ fn derive_chain<'a>(
     let mut seen = BTreeSet::new();
     let mut session = connection.session;
     loop {
-        if !valid_label(session) || members.len() == MAX_MEMBERS || !seen.insert(session) {
+        if !valid_label(session.id)
+            || session.generation == 0
+            || members.len() == MAX_MEMBERS
+            || !seen.insert(session.id)
+        {
             return None;
         }
-        let record = snapshot.lookup(session)?;
+        let record = snapshot.lookup(session.id)?;
         if !record.active
             || record.binding.scope != connection.scope
             || record.binding.session != session
             || !valid_label(record.binding.principal)
             || !valid_label(record.binding.agent)
-            || record.generation == 0
             || (members.is_empty() && record.binding != connection)
         {
             return None;
@@ -134,11 +145,17 @@ fn derive_chain<'a>(
 
 fn record_value(record: &SessionRecord<'_>) -> Value {
     obj([
-        ("session", s(record.binding.session)),
+        ("session", session_value(record.binding.session)),
         ("principal", s(record.binding.principal)),
         ("agent", s(record.binding.agent)),
-        ("parent", record.parent.map_or(Value::Null, s)),
-        ("generation", Value::Int(i64::from(record.generation))),
+        ("parent", record.parent.map_or(Value::Null, session_value)),
+    ])
+}
+
+fn session_value(session: SessionRef<'_>) -> Value {
+    obj([
+        ("id", s(session.id)),
+        ("generation", Value::Int(i64::from(session.generation))),
     ])
 }
 

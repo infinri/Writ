@@ -110,6 +110,28 @@ fn refuses_duplicate_keys_wrong_wire_types_and_unknown_fields() {
 }
 
 #[test]
+fn absent_and_explicit_null_optional_fields_are_equivalent() {
+    let required = event("inspect_diff", r#"{"selection":"working tree"}"#);
+    let Value::Obj(mut members) = required.clone() else {
+        unreachable!();
+    };
+    for field in [
+        "text",
+        "structured_output",
+        "usage",
+        "finish_reason",
+        "error_code",
+        "retryable",
+    ] {
+        members.insert(field.into(), Value::Null);
+    }
+    assert_eq!(decode(&Value::Obj(members.clone())), decode(&required));
+
+    members.insert("usage".into(), obj([("input_tokens", Value::Int(12))]));
+    assert_eq!(decode(&Value::Obj(members)), Err(ToolEventError::Malformed));
+}
+
+#[test]
 fn byte_limit_is_applied_before_json_decode() {
     let mut valid = json::canonical(&event("inspect_diff", r#"{"selection":"working tree"}"#))
         .unwrap()
