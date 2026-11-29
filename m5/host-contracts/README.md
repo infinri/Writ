@@ -69,36 +69,3 @@ shared with the MCP shim. A future CLI caller still needs the approved
 connection binding, effect proposal envelope and status/retry handling. It
 must treat an uninterpretable response after submission as an uncertain
 outcome and check scoped receipt status before retrying.
-
-### Scoped SQLite lifecycle candidate
-
-The isolated store commits an append-only event and its scope high-water mark
-in the same immediate SQLite transaction. It requires an exact expected
-revision, validates existing lineage and the proposed transition under that
-transaction, and limits each scope to 4,096 lifetime events. A reader loads
-the mark and ordered events together, then validates the complete prefix
-before exposing a borrowed view. A stale generation cannot replace an
-ancestor. A failed commit must be reconciled against the scoped log before
-another write attempt.
-
-Run the store boundary under the approved offline Cargo and pinned SQLite
-environment. Use a fresh target directory to keep the selected rusqlite
-artifact unambiguous.
-
-```sh
-store_target=$(mktemp -d)
-cargo build --locked --offline --target-dir "$store_target" -p writ-kernel -p writ-ledger-sqlite
-set -- "$store_target"/debug/deps/librusqlite-*.rlib
-test "$#" -eq 1 && test -f "$1"
-rustc --edition 2021 -D warnings --test m5/host-contracts/delegation_store_boundary.rs \
-  -L "dependency=$store_target/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
-  --extern "writ_kernel=$store_target/debug/libwrit_kernel.rlib" \
-  --extern "rusqlite=$1" -o "$store_target/delegation-store-tests"
-"$store_target/delegation-store-tests"
-```
-
-The candidate takes a caller-owned SQLite connection on disposable stores.
-Production adoption needs a reviewed choice of ledger placement and migration,
-the service ownership and durability settings, authenticated lifecycle
-writers, and use-time binding in the request proof, grants, approvals and
-transitions.
