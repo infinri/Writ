@@ -1,7 +1,10 @@
 //! Offline managed-provider response validation. The caller supplies decoded
 //! transport frames, an approved request ID and the limits for one attempt.
 
-use std::{collections::HashSet, io::BufRead};
+use std::{
+    collections::HashSet,
+    io::{self, BufRead},
+};
 
 use writ_kernel::json::{Map, Value};
 use writ_model_contract::{Capability, Proposal};
@@ -44,6 +47,61 @@ pub struct Completed {
     pub usage: Usage,
 }
 
+/// Request-wide token allowance shared by primary and fallback attempts.
+/// Unknown usage consumes the attempt's full reservation.
+pub struct TokenBudget {
+    remaining: Usage,
+    exceeded: bool,
+}
+
+impl TokenBudget {
+    pub fn new(allowance: Usage) -> Self {
+        Self {
+            remaining: allowance,
+            exceeded: false,
+        }
+    }
+
+    pub fn remaining(&self) -> Usage {
+        self.remaining
+    }
+
+    fn reserve(&mut self, limit: Usage) -> bool {
+        if self.exceeded || !limit.fits_within(self.remaining) {
+            return false;
+        }
+        self.remaining.input_tokens -= limit.input_tokens;
+        self.remaining.output_tokens -= limit.output_tokens;
+        true
+    }
+
+    fn settle(&mut self, limit: Usage, measured: Usage) -> bool {
+        if !measured.fits_within(limit) {
+            self.remaining = Usage::default();
+            self.exceeded = true;
+            return false;
+        }
+        self.remaining.input_tokens += limit.input_tokens - measured.input_tokens;
+        self.remaining.output_tokens += limit.output_tokens - measured.output_tokens;
+        true
+    }
+}
+
+impl Usage {
+    fn fits_within(self, limit: Self) -> bool {
+        self.input_tokens <= limit.input_tokens && self.output_tokens <= limit.output_tokens
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeteredFailure {
+    InsufficientAllowance,
+    Stream(Failure),
+    MeasurementUnavailable,
+    MeasurementExceedsReservation,
+    ReportMismatch,
+}
+
 pub struct Stream<'a> {
     request_id: &'a str,
     capability: Capability,
@@ -77,6 +135,48 @@ impl<'a> Stream<'a> {
             completed: false,
             failure: None,
         }
+    }
+
+    /// Reserve allowance before opening the transport. Settle the attempt
+    /// even if response decoding fails, since failed requests can incur usage.
+    /// The independent meter must bind the supplied request ID to the exact
+    /// transport attempt and report final counts in the configured units.
+    /// Proposals are returned only when the validated report and meter agree.
+    pub fn consume_metered_ndjson<R: BufRead>(
+        self,
+        budget: &mut TokenBudget,
+        open: impl FnOnce() -> io::Result<R>,
+        mut cancelled: impl FnMut() -> bool,
+        independently_measure: impl FnOnce(&str) -> Option<Usage>,
+    ) -> Result<Completed, MeteredFailure> {
+        if cancelled() {
+            return Err(MeteredFailure::Stream(Failure::Cancelled));
+        }
+        let limit = Usage {
+            input_tokens: self.limits.input_tokens,
+            output_tokens: self.limits.output_tokens,
+        };
+        if !budget.reserve(limit) {
+            return Err(MeteredFailure::InsufficientAllowance);
+        }
+        let request_id = self.request_id;
+        let response = match open() {
+            Ok(input) => self.consume_ndjson(input, &mut cancelled),
+            Err(_) => Err(Failure::Transport),
+        };
+        let measured =
+            independently_measure(request_id).ok_or(MeteredFailure::MeasurementUnavailable)?;
+        if !budget.settle(limit, measured) {
+            return Err(MeteredFailure::MeasurementExceedsReservation);
+        }
+        let response = response.map_err(MeteredFailure::Stream)?;
+        if cancelled() {
+            return Err(MeteredFailure::Stream(Failure::Cancelled));
+        }
+        if response.usage != measured {
+            return Err(MeteredFailure::ReportMismatch);
+        }
+        Ok(response)
     }
 
     /// Consume one LF-terminated ModelEvent JSON object per line from a
