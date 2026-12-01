@@ -38,6 +38,7 @@ class ComparisonTests(unittest.TestCase):
                     self.assertNotIn(private, markup)
                 self.assertIn('<nav aria-label="Control Center">', markup)
                 self.assertIn('<main><h1 tabindex="-1">Restore preview</h1>', markup)
+                self.assertIn('<p role="status">' + ("" if mode == "client" else view["status"]) + '</p>', markup)
                 self.assertEqual(view["status"] in markup, mode != "client")
 
     def test_loopback_routes_and_assets(self):

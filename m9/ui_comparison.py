@@ -104,26 +104,31 @@ def href(page, state=None):
     return "/" + page + ("?" + urlencode({"state": state}) if state else "")
 
 
-def section(page, view):
+def render_details(page, view):
     rows = "".join(f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd>" for label, value in view["rows"])
     details = f"<dl>{rows}</dl>" if rows else ""
     link = view["next"]
     next_page = f'<a href="{href(page, link[1])}">{escape(link[0])}</a>' if link else ""
-    return f'<p role="status">{escape(view["status"])}</p>{details}{next_page}'
+    return details + next_page
 
 
 def document(mode, page, view):
     heading = LINKS[page]
     nav = "".join(f'<a href="{href(key)}"{ " aria-current=\"page\"" if key == page else ""}>{label}</a> '
                   for key, label in LINKS.items())
-    content = ('<noscript><p>Enable JavaScript to view the management projection.</p></noscript>'
-               if mode == "client" else section(page, view))
+    if mode == "client":
+        status = ""
+        content = '<noscript><p>Enable JavaScript to view the management projection.</p></noscript>'
+    else:
+        status = escape(view["status"])
+        content = render_details(page, view)
     script = f'<script src="/{mode}.js" defer></script>'
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width, initial-scale=1"><title>{heading} | Control Center</title>'
             f'<link rel="stylesheet" href="/common.css">{script}</head><body>'
             f'<nav aria-label="Control Center">{nav}</nav><main><h1 tabindex="-1">{heading}</h1>'
-            f'<section id="result" aria-label="{heading} status">{content}</section></main></body></html>')
+            f'<section id="result" aria-label="{heading} status"><p role="status">{status}</p>'
+            f'<div id="result-details">{content}</div></section></main></body></html>')
 
 
 class Handler(BaseHTTPRequestHandler):

@@ -1,6 +1,7 @@
 "use strict";
 
-const result = document.querySelector("#result");
+const status = document.querySelector("#result [role=status]");
+const details = document.querySelector("#result-details");
 const heading = document.querySelector("h1");
 
 function append(parent, tag, text) {
@@ -11,23 +12,23 @@ function append(parent, tag, text) {
 }
 
 function render(view) {
-  result.replaceChildren();
-  append(result, "p", view.status).setAttribute("role", "status");
+  details.replaceChildren();
   if (view.rows.length) {
-    const details = document.createElement("dl");
+    const rows = document.createElement("dl");
     for (const [label, value] of view.rows) {
-      append(details, "dt", label);
-      append(details, "dd", value);
+      append(rows, "dt", label);
+      append(rows, "dd", value);
     }
-    result.append(details);
+    details.append(rows);
   }
   if (view.next) {
     const [label, state] = view.next;
-    const link = append(result, "a", label);
+    const link = append(details, "a", label);
     const url = new URL(location.href);
     url.searchParams.set("state", state);
     link.href = url;
   }
+  status.textContent = view.status;
 }
 
 async function load() {

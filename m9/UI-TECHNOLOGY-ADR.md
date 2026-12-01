@@ -212,3 +212,17 @@ while hybrid led that measure in both earlier runs. [Raw samples, runner digest 
 The Chromium checks cover roles, keyboard focus, zoom and prototype package
 replacement. Axe, supported screen-reader runs and the production package
 profile remain open, along with the framework decision.
+
+## Live status updates
+
+All three prototypes render one status region. The client shell provides the
+region before the asynchronous projection arrives. Hybrid audit navigation
+retains that same element across the in-page transition and updates its text
+after replacing the details. This keeps the live region available while the
+status changes, including when a stale snapshot is restarted.
+
+The Chromium harness checks the projected text and the polite, atomic live
+region in the accessibility tree across all three workflows, four viewport
+widths and both themes. It also checks status element identity through the
+hybrid keyboard restart. Verify actual announcements in the supported
+screen-reader runs.

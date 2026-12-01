@@ -163,7 +163,7 @@ def assert_view(browser, page, state):
     expected = projection(page, state)[1]
     view = wait_for(lambda: browser.script("""
         const status = document.querySelector("#result [role=status]");
-        if (!status) return null;
+        if (!status?.textContent) return null;
         return {
             status: status.textContent,
             rows: Array.from(document.querySelectorAll("#result dt"),
@@ -187,6 +187,8 @@ def browser_checks(browser, origin, mode):
         assert_view(browser, page, state)
     if browser.script("return document.activeElement.tagName") != "H1":
         raise RuntimeError("audit recovery page lacks heading focus")
+    if mode == "hybrid":
+        browser.script("window.originalStatus = document.querySelector('#result [role=status]')")
     browser.call("/actions", {"actions": [{"type": "key", "id": "keyboard", "actions": [
         {"type": "keyDown", "value": "\uE004"}, {"type": "keyUp", "value": "\uE004"},
         {"type": "keyDown", "value": "\uE007"}, {"type": "keyUp", "value": "\uE007"},
@@ -196,6 +198,9 @@ def browser_checks(browser, origin, mode):
     assert_view(browser, "audit", "restart")
     if browser.script("return document.activeElement.tagName") != "H1":
         raise RuntimeError("audit restart lost heading focus")
+    if mode == "hybrid" and not browser.script(
+            "return window.originalStatus === document.querySelector('#result [role=status]')"):
+        raise RuntimeError("audit restart replaced the existing live status region")
 
     for width in (320, 360, 768, 1280):
         browser.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
@@ -206,10 +211,21 @@ def browser_checks(browser, origin, mode):
                 assert_view(browser, page, state)
                 if browser.script("return document.documentElement.scrollWidth > innerWidth"):
                     raise RuntimeError(f"{mode}/{page} overflows at width {width} in {scheme} theme")
-                nodes = browser.cdp("Accessibility.getFullAXTree")["nodes"]
-                roles = {node.get("role", {}).get("value") for node in nodes if not node.get("ignored")}
-                if not {"main", "navigation", "heading", "status"} <= roles:
+                nodes = [
+                    node for node in browser.cdp("Accessibility.getFullAXTree")["nodes"] if not node.get("ignored")
+                ]
+                roles = {node.get("role", {}).get("value") for node in nodes}
+                if not {"main", "navigation", "heading"} <= roles:
                     raise RuntimeError(f"{mode}/{page} is missing required accessibility tree roles")
+                statuses = [node for node in nodes if node.get("role", {}).get("value") == "status"]
+                if len(statuses) != 1:
+                    raise RuntimeError(f"{mode}/{page} lacks one accessible status region")
+                properties = {p["name"]: p["value"]["value"] for p in statuses[0]["properties"]}
+                children = {node["name"]["value"] for node in nodes
+                            if node["nodeId"] in statuses[0].get("childIds", ()) and "name" in node}
+                if (properties.get("live") != "polite" or properties.get("atomic") is not True
+                        or projection(page, state)[1]["status"] not in children):
+                    raise RuntimeError(f"{mode}/{page} status is missing accessible text or live-region semantics")
                 if width == 320 and browser.script("""
                     document.documentElement.style.fontSize = '200%';
                     return document.documentElement.scrollWidth > innerWidth;
@@ -354,6 +370,7 @@ def run_mode(driver, binary, mode, samples):
         "browser_version": browser.version,
         "package_lifecycle": lifecycle,
         "chromium_page_zoom_percent": 200,
+        "chromium_accessible_status": True,
         "shared_source_bytes": sum((ROOT / name).stat().st_size for name in SHARED_SOURCES),
         "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,
         "fixture_rss_bytes_median": int(statistics.median(host_rss)),

@@ -1,13 +1,14 @@
 "use strict";
 
-const result = document.querySelector("#result");
+const status = document.querySelector("#result [role=status]");
+const details = document.querySelector("#result-details");
 const heading = document.querySelector("h1");
 
 if (location.search) {
   heading.focus();
 }
 
-result.addEventListener("click", async (event) => {
+details.addEventListener("click", async (event) => {
   const link = event.target.closest("a");
   if (!link || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return;
@@ -16,11 +17,13 @@ result.addEventListener("click", async (event) => {
   try {
     const response = await fetch(link.href);
     const documentFromServer = new DOMParser().parseFromString(await response.text(), "text/html");
-    const updated = documentFromServer.querySelector("#result");
-    if (!updated) {
+    const updatedStatus = documentFromServer.querySelector("#result [role=status]");
+    const updatedDetails = documentFromServer.querySelector("#result-details");
+    if (!updatedStatus || !updatedDetails) {
       throw new Error("missing result");
     }
-    result.replaceChildren(...updated.children);
+    details.replaceChildren(...updatedDetails.children);
+    status.textContent = updatedStatus.textContent;
     // A fresh navigation is always available with Back or Reload.
     history.pushState({}, "", link.href);
     heading.focus();
