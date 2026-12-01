@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import replace
 from threading import Event
+from types import SimpleNamespace
 from unittest import TestCase
 
 from management_fixture import RecallManagement
@@ -131,6 +132,15 @@ class ProjectionFixtureTest(TestCase):
         )
         with self.assertRaisesRegex(GraphContractError, "memory differs"):
             self.walk()
+
+    def test_authoritative_snapshot_requires_exact_read_time(self):
+        view = self.authority.read_view(SCOPE, 5)
+        for returned_time in (5.0, 6):
+            with self.subTest(returned_time=returned_time):
+                response = SimpleNamespace(binding=view.binding, at=returned_time, get=view.get, has_edge=view.has_edge)
+                self.authority.read_view = lambda *_args: response
+                with self.assertRaisesRegex(GraphContractError, "different scope or read time"):
+                    self.walk()
 
     def test_projection_edges_require_exact_authoritative_provenance(self):
         self.projection.response = replace(

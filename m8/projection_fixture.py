@@ -99,7 +99,8 @@ def projected_advisory_walk(projection: ProjectionReadPort, authority: Authority
             raise GraphContractError("projection did not bind the requested scope")
         validate_walk_result(candidate.result, scope, origin, at, max_depth, max_nodes, max_edges)
         view = authority.read_view(scope, at)
-        if type(view.binding) is not ViewBinding or view.binding.scope != scope or view.at != at:
+        if (type(view.binding) is not ViewBinding or view.binding.scope != scope
+                or type(view.at) is not int or view.at != at):
             raise GraphContractError("authority returned a different scope or read time")
         if view.binding != candidate.binding:
             return unavailable
