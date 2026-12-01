@@ -1,0 +1,47 @@
+name: Writ exact-lock OSV evidence
+on:
+  push:
+    branches:
+      - diagnostics/writ-v2-osv-229780d
+permissions:
+  contents: read
+jobs:
+  collect:
+    name: Collect exact-lock advisory evidence
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record live findings against the reviewed locks
+        env:
+          PYTHONPATH: kernel/tools
+        run: |
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import re
+          from check_deps import locked, osv
+
+          root = Path("osv-evidence")
+          for name, lock in [
+              ("workspace", Path("Cargo.lock")),
+              ("publication", Path("m6/publication/Cargo.lock")),
+              ("management", Path("m6/management/Cargo.lock")),
+          ]:
+              receipt = root / name
+              receipt.mkdir(parents=True, exist_ok=True)
+              checksum = sha256(lock.read_bytes()).hexdigest()
+              (receipt / "lock-sha256.txt").write_text(checksum + "\n")
+              print(f"::notice title=OSV exact lock::{name} {checksum}")
+              packages = locked(lock)
+              findings = osv(packages, receipt=receipt)
+              print(f"::notice title=OSV batch result::{name}: {len(findings)} findings across {len(packages)} packages")
+              for (package, version), ids in sorted(findings.items()):
+                  identifiers = [package, version, *ids]
+                  if all(re.fullmatch(r"[a-zA-Z0-9_.+-]{1,120}", item) for item in identifiers):
+                      print(f"::notice title=OSV package findings::{name} {' '.join(identifiers)}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exact-lock-osv-evidence
+          path: osv-evidence/
