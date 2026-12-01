@@ -511,9 +511,17 @@ fn process_death_on_either_side_of_owner_commit_recovers_exactly() {
             ("recover-management-storage", &lab.store),
             ("recover-contract-storage", &lab.contracts),
         ] {
-            let mut cli = Command::new(MANAGE);
-            cli.arg(command).arg(path);
-            result(&invoke(cli, &json::obj([])));
+            let output = Command::new(MANAGE)
+                .arg(command)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            result(&json::parse(&output.stdout).unwrap());
         }
         if mode == "before-owner-commit" {
             assert_history(&lab, 1, None, &[&install]);
