@@ -157,8 +157,7 @@ adapter puts each projected text in the original statement field. The report
 records the exact V1 commit and Tantivy version. This arm measures V1 keyword
 ranking on the common projection. The full V1 pipeline with its production
 field mapping, vector ranking, routing and document ingestion still needs an
-authenticated parity run. The local sandbox had no Tantivy wheel and blocked
-the PyPI metadata request, so there is no V1 measured result in this replay.
+authenticated parity run. See the measured same-input keyword comparison below.
 
 ## Bounded term-frequency comparison
 
@@ -330,10 +329,36 @@ held-out ambiguity and symptom quality continue to limit selection.
 The pinned V1 KeywordIndex source verified against SHA-256
 `30544cae7793a908412eb9315d24a04e42cc185a9e775f3a6d5fc4e2c2fd803b`.
 The [V1 environment freeze](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/writ-v1-freeze.txt)
-records `tantivy==0.27.0`. The same-input keyword arm requires the
-authenticated and hash-verified wheel matching a supported interpreter,
-platform and architecture, installed in a dedicated environment. The pinned
-Git corpus, keyword source, query labels and adapter are already available.
-After transfer, replay each workload in three fresh processes and score using
-the paired repeat flags. Full production V1 parity separately requires the
-reviewed V1 runtime and its routing, vector and document ingestion inputs.
+records `tantivy==0.27.0`. ## Measured same-input V1 comparison
+
+The authenticated Tantivy 0.27.0 wheel was installed offline in a dedicated
+Linux x86_64 CPython 3.14 environment. Its SHA-256 was
+`2d5d5ac2f16038b7ea4cfc10839d20dbec87b5a96076b0984b493e410c1a8415`.
+Each arm ran three times in fresh processes over the same 864-record
+projection. V2 used `--weighted-frequency-inflection-fallback`. Both arms
+refused the same nine overlength golden queries and completed every held-out
+case. The input digests match the existing golden, held-out and expansion
+digests above.
+
+| Measure | Golden V1 / V2 | Held-out V1 / V2 | Expansion V1 / V2 |
+| --- | ---: | ---: | ---: |
+| Negative abstention | 0/20 / 11/20 | 0/4 / 4/4 | 0/3 / 3/3 |
+| Ambiguous hit@5 | 23/47 / 18/47 | 3/3 / 1/3 | 2/4 / 2/4 |
+| Symptom hit@5 | 11/14 / 10/14 | 1/3 / 1/3 | 2/4 / 2/4 |
+| Document hit@5 | 11/12 / 10/12 | 2/2 / 2/2 | No document queries |
+| Keyword hit@5 | 123/132 / 123/132 | No keyword queries | No keyword queries |
+| Median query p95 | 16.32 ms / 26.69 µs | 13.55 ms / 33.63 µs | 13.77 ms / 25.91 µs |
+| Median setup | 327 / 738 ms | 244 / 1,094 ms | 270 / 1,014 ms |
+| Median peak RSS | 76,664 / 17,520 KiB | 76,528 / 16,932 KiB | 79,144 / 17,004 KiB |
+
+V1 ordered IDs varied on up to 14 golden queries and one held-out query
+relative to the first run. V2 ordered IDs were identical across repeats.
+The table's quality counts were stable across all three paired comparisons.
+Score each pair with `score --reference` to retain V1's returned ordering.
+The repeat flags require identical ordered results and reject these V1
+replays on the first two workloads. Timings are sandbox observations under
+concurrent development load. V2's stronger abstention and lower query cost
+coincide with lower golden ambiguous and document hit@5 and lower original
+held-out ambiguous hit@5. Retrieval selection still requires the broader
+parity and scale evidence, including production V1 routing, vector ranking
+and document ingestion.
