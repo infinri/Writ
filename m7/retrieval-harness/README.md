@@ -329,7 +329,9 @@ held-out ambiguity and symptom quality continue to limit selection.
 The pinned V1 KeywordIndex source verified against SHA-256
 `30544cae7793a908412eb9315d24a04e42cc185a9e775f3a6d5fc4e2c2fd803b`.
 The [V1 environment freeze](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/writ-v1-freeze.txt)
-records `tantivy==0.27.0`. ## Measured same-input V1 comparison
+records `tantivy==0.27.0`.
+
+## Measured same-input V1 comparison
 
 The authenticated Tantivy 0.27.0 wheel was installed offline in a dedicated
 Linux x86_64 CPython 3.14 environment. Its SHA-256 was
