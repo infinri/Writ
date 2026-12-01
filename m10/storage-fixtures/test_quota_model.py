@@ -72,6 +72,22 @@ class QuotaTests(unittest.TestCase):
             self.assertIs(outcome, retry)
             self.assertEqual(ledger.tenants[0].in_flight, 1)
 
+    def test_lost_reservation_discovery_distinguishes_foreign_grant_from_absence(self):
+        for commit, other_project in (
+            (Commit.LOST_BEFORE_COMMIT, Outcome.RECEIPT_ABSENT),
+            (Commit.LOST_AFTER_COMMIT, Outcome.IDENTITY_CONFLICT),
+        ):
+            with self.subTest(commit=commit):
+                ledger, outcome = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "key", "digest", commit=commit)
+                self.assertIs(outcome, Outcome.COMMIT_UNKNOWN)
+                ledger = ledger.next_epoch()
+                self.assertEqual(read_receipt(ledger, 1, BETA, "b", "key", "digest"),
+                                 (None, Outcome.FENCED))
+                self.assertEqual(read_receipt(ledger, 2, BETA, "b", "key", "digest"),
+                                 (None, other_project))
+                self.assertEqual(read_receipt(ledger, 2, OTHER, "a", "key", "digest"),
+                                 (None, Outcome.RECEIPT_ABSENT))
+
     def test_unknown_dispatch_and_stale_worker_cannot_release_quota(self):
         ledger, _ = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "key", "digest")
         reservation = ledger.tenants[0].grants[0].state.attempt

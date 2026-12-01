@@ -61,8 +61,10 @@ The quota fixture models acknowledgement loss while committing observer
 reconciliation. On the committed branch, receipt finalization and quota
 release are visible together. On the rolled-back branch, the charge stays
 in place. `read_receipt` checks the current epoch, grant scope, idempotency
-key and request digest before returning the observed phase. Neither branch
-considers a dispatch-intent receipt eligible for redispatch.
+key and request digest before returning the observed phase. A key committed
+under a different grant in the same tenant is an identity conflict even if
+the requested grant has no receipt. Each tenant has its own key namespace.
+Neither branch considers a dispatch-intent receipt eligible for redispatch.
 
 The [PostgreSQL benchmark plan](POSTGRESQL-BENCHMARK.md) defines the disposable
 cluster prerequisites, workload sizes, verification and measurement inputs for

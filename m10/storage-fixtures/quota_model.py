@@ -87,14 +87,20 @@ def next_transaction(ledger, epoch, scope, label):
     return (tenant, slot, state), None
 
 
+def receipt_key_used_by_other_grant(tenant, slot, key):
+    return any(other is not slot and other.state.attempt is not None and other.state.attempt.key == key
+               for other in tenant.grants)
+
+
 def reserve_with_quota(ledger, epoch, scope, label, key, digest, *, commit=Commit.CONFIRMED):
     """Atomically account in-flight capacity with the tenant receipt and grant use."""
     transaction, refusal = next_transaction(ledger, epoch, scope, label)
     if refusal is not None:
         return ledger, refusal
     tenant, slot, state = transaction
-    if any(other is not slot and other.state.attempt is not None and other.state.attempt.key == key
-           for other in tenant.grants):
+    if not valid_receipt_identity(key, digest):
+        return ledger, Outcome.INVALID_RECEIPT
+    if receipt_key_used_by_other_grant(tenant, slot, key):
         return ledger, Outcome.IDENTITY_CONFLICT
     updated, outcome = reserve(state, epoch, scope, key, digest)
     if outcome is not Outcome.RESERVED:
@@ -146,11 +152,13 @@ def read_receipt(ledger, epoch, scope, label, key, digest):
     transaction, refusal = next_transaction(ledger, epoch, scope, label)
     if refusal is not None:
         return None, refusal
-    _, _, state = transaction
+    tenant, slot, state = transaction
     if not valid_receipt_identity(key, digest):
         return None, Outcome.INVALID_RECEIPT
     attempt = state.attempt
     if attempt is None:
+        if receipt_key_used_by_other_grant(tenant, slot, key):
+            return None, Outcome.IDENTITY_CONFLICT
         return None, Outcome.RECEIPT_ABSENT
     if (attempt.key, attempt.digest) != (key, digest):
         return None, Outcome.IDENTITY_CONFLICT
