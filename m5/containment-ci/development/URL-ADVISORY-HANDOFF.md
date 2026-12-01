@@ -92,7 +92,10 @@ already present in the sandbox.
 
 - Verify the handoff digest, base source ID, index records, published
   manifests, and both archive hashes. Resolve the candidate against
-  the verified workspace archives plus these two supplements.
+  the verified workspace archives plus these two supplements. For
+  `prepare-crates.py vendor`, keep the verified base archive directory
+  and supply one fresh `--supplement` directory containing the prior
+  workspace supplement and the two verified new archives.
 - Review standalone, combined runtime, and combined test dependency
   closures, features, licences, release dates and live OSV. Update the
   exact entries for both packages in `approval/deps-allowlist.json`,

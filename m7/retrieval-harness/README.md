@@ -377,9 +377,7 @@ V1 environment and the existing V2 fallback fixture binary. Golden ambiguous
 hit@5 reproduced at 23/47 for V1 and 18/47 for V2. Of eight V1 hits that
 fell out of the first five, `v1:Q168` and `v1:Q176` still returned their
 targets at ranks six and eight. The other six expected targets were absent
-from the returned results. Three V1 misses were V2 hits. The absent targets
-need separate candidate-stage inspection to distinguish admission, ordering
-beyond the result cap, and context-budget effects.
+from the returned results. Three V1 misses were V2 hits.
 
 The golden document results reproduced 11/12 and 10/12 hit@5. V1 ranked
 `docs/adr/ADR-trust-records.md` first for `v1:D4` and V2 omitted it.
@@ -389,3 +387,16 @@ document queries remained hits, with one target moving from rank two to
 three. The original held-out ambiguity gap reproduced at 3/3 versus 1/3.
 V2 omitted both lost targets. The expansion ambiguity results stayed at 2/4
 for both arms.
+
+A V2-only ablation retained every query and corpus entry while raising
+`max_matches` from 10 to 864 and `context_bytes` from 65,536 to 4,194,304,
+one at a time and together. Raising the result count alone recovered
+`v1:Q66` and `v1:Q190` at rank 13. Raising the context budget alone
+returned the target for `v1:D4` at rank seven, still below hit@5. The other
+four omitted golden ambiguous targets and both held-out targets remained
+absent with both caps raised. The existing `--weighted-no-cutoff` arm
+returned all six under the relaxed budgets. It also changes ranking and
+normalization, so its results do not isolate the cutoff by itself. Use
+`--weighted-frequency-inflection-fallback` on the modified inputs for the
+three budget ablations. The normal same-input comparison retains the
+original caps.
