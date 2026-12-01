@@ -52,15 +52,17 @@ cutover and all 48 passing rows precede publication. [Row inventory](../../m5/co
 
 Use the [consolidated owner dependency handoff](../../m5/containment-ci/development/OWNER-DEPENDENCY-HANDOFF.md) to acquire and verify the remaining dependencies in one transfer.
 
-The reviewed offline base has 266 of the 270 locked registry archives.
-The missing packages are `pastey 0.2.3`, `rmcp 3.9.0`,
-`schemars_derive 1.2.3` and `serde_derive_internals 0.30.0`. The runtime
-proxy reports local denies for the official crates.io distribution endpoint
-and PyPI. The approved handoff has one supplement procedure for the four
-Cargo.lock-verified archives and the hash-pinned `jsonschema==4.23.0`
-wheel closure. The service containment edge changes the D-049 lock
-fingerprint. Review the integrated graph without relaxing the existing
-fingerprint, protocol, expiry or release requirements. [Acquisition and verification](../../m5/containment-ci/development/RUST-VALIDATION.md) · [MCP disposition](m5-deps/d047-rmcp-review.md)
+The authenticated owner supplement is retained in the sandbox as
+`owner-handoff/writ-m5-inputs.tar`. Its SHA-256 is
+`229780dbc5b5facb3b4a3b420d5d2b529b6261669f74c9c5d5415544cdf20c77`.
+Receiving verification matched the reviewed source and lockfiles, verified
+the base and supplementary Cargo checksums, and reproduced both wheel locks
+and all wheel hashes for the receiving Python ABI. The four supplemental
+archives complete the 270-package workspace closure. The isolated
+`jsonschema==4.23.0` environment passed all ten HostAdapter schema tests.
+The separately verified candidate bundle resolves Ed25519 3.0.0 and
+Curve25519 5.1.0 for both isolated M6 locks. The reviewed D-049 fingerprint
+disposition applies to the workspace lock. [Acquisition and verification](../../m5/containment-ci/development/RUST-VALIDATION.md) · [MCP disposition](m5-deps/d047-rmcp-review.md)
 
 ## D-051 roadmap
 
