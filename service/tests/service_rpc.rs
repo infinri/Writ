@@ -617,7 +617,7 @@ fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
         Some(writ_service::bootstrap::browser::SCRIPT)
     );
     let page = record.get("page").and_then(Value::as_str).unwrap();
-    assert!(page.contains(r#"<script src="/bootstrap.js" defer></script>"#));
+    assert!(page.contains(r#"<script src="bootstrap.js" defer></script>"#));
     assert!(SqliteLedger::open(&config.ledger).is_ok());
 }
 

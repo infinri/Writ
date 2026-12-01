@@ -420,7 +420,7 @@ fn wrong_peer_denial_and_uncertain_never_replay() {
             assert!(
                 text.starts_with(match case {
                     "wrong-peer" => "Writ request was not submitted.",
-                    "deny" => "Writ refused the proposal: DENY.",
+                    "deny" => "Writ returned DENY without a receipt. Check status using the original idempotency key before retrying.",
                     _ => "Writ submission outcome is uncertain.",
                 }),
                 "{response}"

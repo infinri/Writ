@@ -126,8 +126,11 @@ pub struct ConnectionIdentity {
 
 impl ConnectionIdentity {
     /// The identity of a connection admitted for `uid` with `binding`, with a fresh session
-    /// id from the OS random source.
+    /// id from the OS random source. The binding must belong to that admitted host UID.
     pub fn new(uid: u32, binding: HostBinding) -> io::Result<ConnectionIdentity> {
+        if uid == 0 || uid == writ_rpc::admission::OVERFLOW_ID || binding.uid != uid {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut bytes = [0u8; 16];
         File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -444,6 +447,14 @@ mod tests {
         let b = conn(1001);
         assert_ne!(a.session_id, b.session_id);
         assert!(a.session_id.starts_with("sess-") && a.session_id.len() == 37);
+    }
+
+    #[test]
+    fn session_identity_requires_the_binding_of_an_eligible_host_uid() {
+        for (uid, binding_uid) in [(1001, 1002), (0, 0), (65534, 65534)] {
+            let error = ConnectionIdentity::new(uid, binding(binding_uid, "acme")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
