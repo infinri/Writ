@@ -38,6 +38,19 @@ class DurableRollbackTests(unittest.TestCase):
     def apply(self):
         return SQLiteRollback(self.path).apply(self.plan, self.receipt, expected_receipt="import-1")
 
+    def test_failed_initialization_leaves_path_available_for_retry(self):
+        destination = self.path.with_name("retry.sqlite")
+        original = self.store.read()
+        bad_row = replace(self.prior_row, created_by_receipt=object())
+        invalid = replace(original, rows=(bad_row,))
+        with self.assertRaises(sqlite3.ProgrammingError):
+            SQLiteRollback.create(destination, invalid)
+        self.assertFalse(destination.exists())
+        self.assertEqual(SQLiteRollback.create(destination, original).read(), original)
+        with self.assertRaises(FileExistsError):
+            SQLiteRollback.create(destination, replace(original, rows=()))
+        self.assertEqual(SQLiteRollback(destination).read(), original)
+
     def test_read_only_confirmation_distinguishes_pending_exact_and_conflicting_receipts(self):
         store = SQLiteRollback(self.path)
         before = store.read()

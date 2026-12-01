@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 
 from reconciliation import (
     Lineage, ProjectedRow, RollbackReceipt, RollbackState, ScopedRecord,
@@ -34,21 +35,25 @@ class SQLiteRollback:
         if type(state) is not RollbackState or state.receipts:
             raise ValueError("expected a fresh scoped rollback state")
         index_lineage((row.lineage for row in state.rows), state.tenant, state.project)
-        store = cls(path)
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        with store._transaction(write=True) as sql:
-            sql.execute("CREATE TABLE scope (id INTEGER PRIMARY KEY CHECK (id = 1), "
-                        "tenant TEXT NOT NULL, project TEXT NOT NULL) STRICT")
-            sql.execute("CREATE TABLE projected (id TEXT PRIMARY KEY, lineage TEXT NOT NULL, "
-                        "created_by TEXT) STRICT")
-            sql.execute("CREATE TABLE rollback_receipt (id TEXT PRIMARY KEY, plan TEXT NOT NULL, "
-                        "removed TEXT NOT NULL) STRICT")
-            sql.execute("INSERT INTO scope VALUES (1, ?, ?)", (state.tenant, state.project))
-            sql.executemany("INSERT INTO projected VALUES (?, ?, ?)", (
-                (encode(asdict(row.lineage.key)), encode(asdict(row.lineage)), row.created_by_receipt)
-                for row in state.rows
-            ))
-        return store
+        destination = Path(path).absolute()
+        with TemporaryDirectory(dir=destination.parent) as directory:
+            staging = Path(directory) / "rollback.sqlite"
+            os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            with cls(staging)._transaction(write=True) as sql:
+                sql.execute("CREATE TABLE scope (id INTEGER PRIMARY KEY CHECK (id = 1), "
+                            "tenant TEXT NOT NULL, project TEXT NOT NULL) STRICT")
+                sql.execute("CREATE TABLE projected (id TEXT PRIMARY KEY, lineage TEXT NOT NULL, "
+                            "created_by TEXT) STRICT")
+                sql.execute("CREATE TABLE rollback_receipt (id TEXT PRIMARY KEY, plan TEXT NOT NULL, "
+                            "removed TEXT NOT NULL) STRICT")
+                sql.execute("INSERT INTO scope VALUES (1, ?, ?)", (state.tenant, state.project))
+                sql.executemany("INSERT INTO projected VALUES (?, ?, ?)", (
+                    (encode(asdict(row.lineage.key)), encode(asdict(row.lineage)), row.created_by_receipt)
+                    for row in state.rows
+                ))
+            # Publish only the committed database, exclusively at the requested path.
+            os.link(staging, destination)
+        return cls(destination)
 
     @contextmanager
     def _transaction(self, *, write):
