@@ -25,7 +25,8 @@ Use an empty list when there are no links.
 Each link has exactly the string fields `issuer` and `subject`. The command
 returns one `writ-bootstrap-browser/1` record. The separately reviewed
 operator browser channel delivers its `page` and `script` at the record's
-configured `origin`, with its `headers` and the script at `/bootstrap.js`.
+configured `origin`, with its `headers` and the script beside the page at
+the relative path `bootstrap.js`.
 The page begins WebAuthn on the operator's click and keeps the bounded
 registration response in memory. Return the displayed response as one
 newline-terminated JSON record to the same maintenance process. The command
@@ -35,6 +36,19 @@ sequence encoded as a string. Keep browser records and registration responses
 off ordinary logs. Close the input channel to abandon a pending ceremony. If
 the maintenance process reports an unavailable acknowledgment or uncertain
 ledger state, review the stopped ledger before any retry.
+
+The [candidate asset delivery helper](bootstrap_delivery.py) consumes that
+single browser bundle on private standard input. It binds IPv4 loopback on the
+exact configured port, prints a private, short-lived URL and serves only the
+page and script. The operator enters the full URL in the isolated browser's
+address bar. The server accepts only the exact Host and the browser's expected
+Fetch Metadata for a direct navigation and a same-origin script request.
+The response to the WebAuthn ceremony still travels over the private
+maintenance channel. Close the delivery helper after the page is loaded, or
+let its 120-second lifetime expire. The helper requires its own review on
+the isolated desktop and the approved maintenance port must already be
+available. It does not change socket units or displace a held approval port.
+The disposable HTTP regression uses synthetic bytes and an ephemeral socket.
 
 Use synthetic subjects and tenant/project scopes. Stage separate pending request IDs for approve, deny, and each refusal, a promotion with a pending signoff, a second scope, and an unaffected operator credential for revocation. The service owns the ledger during the trial. Use an approved readback to verify outcomes and relevant event provenance. The production listener exposes scoped views, so a separate trusted readback is needed wherever the ledger outcome cannot be verified in the browser. The trusted maintenance API `TrialReadback` opens the stopped ledger under its
 normal exclusive owner lock and compares the expected tenant, project and

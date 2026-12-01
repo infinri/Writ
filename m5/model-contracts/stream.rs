@@ -49,14 +49,18 @@ pub struct Completed {
 
 /// Request-wide token allowance shared by primary and fallback attempts.
 /// Unknown usage consumes the attempt's full reservation.
-pub struct TokenBudget {
+pub struct TokenBudget<'a> {
+    request_id: &'a str,
+    attempts: u64,
     remaining: Usage,
     exceeded: bool,
 }
 
-impl TokenBudget {
-    pub fn new(allowance: Usage) -> Self {
+impl<'a> TokenBudget<'a> {
+    pub fn new(request_id: &'a str, allowance: Usage) -> Self {
         Self {
+            request_id,
+            attempts: 0,
             remaining: allowance,
             exceeded: false,
         }
@@ -66,13 +70,14 @@ impl TokenBudget {
         self.remaining
     }
 
-    fn reserve(&mut self, limit: Usage) -> bool {
+    fn reserve(&mut self, limit: Usage) -> Option<u64> {
         if self.exceeded || !limit.fits_within(self.remaining) {
-            return false;
+            return None;
         }
+        self.attempts = self.attempts.checked_add(1)?;
         self.remaining.input_tokens -= limit.input_tokens;
         self.remaining.output_tokens -= limit.output_tokens;
-        true
+        Some(self.attempts)
     }
 
     fn settle(&mut self, limit: Usage, measured: Usage) -> bool {
@@ -87,6 +92,20 @@ impl TokenBudget {
     }
 }
 
+/// Identity furnished to the transport and trusted meter for one reservation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransportAttempt<'a> {
+    pub request_id: &'a str,
+    pub provider_id: &'a str,
+    pub sequence: u64,
+}
+
+/// Final usage from the independent meter for its recorded attempt.
+pub struct MeterReading<'a> {
+    pub attempt: TransportAttempt<'a>,
+    pub usage: Usage,
+}
+
 impl Usage {
     fn fits_within(self, limit: Self) -> bool {
         self.input_tokens <= limit.input_tokens && self.output_tokens <= limit.output_tokens
@@ -96,9 +115,11 @@ impl Usage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeteredFailure {
     StreamAlreadyStarted,
+    InvalidAttempt,
     InsufficientAllowance,
     Stream(Failure),
     MeasurementUnavailable,
+    MeasurementMismatch,
     MeasurementExceedsReservation,
     ReportMismatch,
 }
@@ -140,21 +161,29 @@ impl<'a> Stream<'a> {
 
     /// Reserve allowance before opening the transport for a fresh stream. Settle the attempt
     /// even if response decoding fails, since failed requests can incur usage.
-    /// The independent meter must bind the supplied request ID to the exact
-    /// transport attempt and report final counts in the configured units.
+    /// The independent meter must report the recorded attempt identity and
+    /// final counts in the configured units. The caller supplies a trusted
+    /// unique request ID and the selected provider binding.
     /// Proposals are returned only when the validated report and meter agree.
     pub fn consume_metered_ndjson<R: BufRead>(
         self,
-        budget: &mut TokenBudget,
-        open: impl FnOnce() -> io::Result<R>,
+        budget: &mut TokenBudget<'a>,
+        provider_id: &'a str,
+        open: impl FnOnce(TransportAttempt<'a>, Usage) -> io::Result<R>,
         mut cancelled: impl FnMut() -> bool,
-        independently_measure: impl FnOnce(&str) -> Option<Usage>,
+        independently_measure: impl FnOnce(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
     ) -> Result<Completed, MeteredFailure> {
         if let Some(failure) = self.failure {
             return Err(MeteredFailure::Stream(failure));
         }
         if self.sequence != 0 {
             return Err(MeteredFailure::StreamAlreadyStarted);
+        }
+        if self.request_id.is_empty()
+            || self.request_id != budget.request_id
+            || provider_id.is_empty()
+        {
+            return Err(MeteredFailure::InvalidAttempt);
         }
         if cancelled() {
             return Err(MeteredFailure::Stream(Failure::Cancelled));
@@ -163,16 +192,24 @@ impl<'a> Stream<'a> {
             input_tokens: self.limits.input_tokens,
             output_tokens: self.limits.output_tokens,
         };
-        if !budget.reserve(limit) {
-            return Err(MeteredFailure::InsufficientAllowance);
-        }
-        let request_id = self.request_id;
-        let response = match open() {
+        let sequence = budget
+            .reserve(limit)
+            .ok_or(MeteredFailure::InsufficientAllowance)?;
+        let attempt = TransportAttempt {
+            request_id: self.request_id,
+            provider_id,
+            sequence,
+        };
+        let response = match open(attempt, limit) {
             Ok(input) => self.consume_ndjson(input, &mut cancelled),
             Err(_) => Err(Failure::Transport),
         };
-        let measured =
-            independently_measure(request_id).ok_or(MeteredFailure::MeasurementUnavailable)?;
+        let reading =
+            independently_measure(attempt).ok_or(MeteredFailure::MeasurementUnavailable)?;
+        if reading.attempt != attempt {
+            return Err(MeteredFailure::MeasurementMismatch);
+        }
+        let measured = reading.usage;
         if !budget.settle(limit, measured) {
             return Err(MeteredFailure::MeasurementExceedsReservation);
         }

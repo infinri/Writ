@@ -322,22 +322,43 @@ fn ndjson_cancellation_and_transport_error_keep_completed_output_private() {
 #[test]
 fn metered_completion_releases_only_agreed_usage() {
     let report = [text(0, "one", "result"), usage(1, 11, 12), completed(2)].join("\n") + "\n";
-    let mut budget = TokenBudget::new(Usage {
-        input_tokens: 60,
-        output_tokens: 60,
-    });
+    let mut budget = TokenBudget::new(
+        "request",
+        Usage {
+            input_tokens: 60,
+            output_tokens: 60,
+        },
+    );
     let measured = Usage {
         input_tokens: 11,
         output_tokens: 12,
     };
+    let opened = std::cell::Cell::new(None);
     let response = Stream::new("request", Capability::Text, LIMITS)
         .consume_metered_ndjson(
             &mut budget,
-            || Ok(report.as_bytes()),
+            "primary",
+            |attempt, reserved| {
+                opened.set(Some(attempt));
+                assert_eq!(reserved.input_tokens, LIMITS.input_tokens);
+                assert_eq!(reserved.output_tokens, LIMITS.output_tokens);
+                Ok(report.as_bytes())
+            },
             || false,
-            |id| {
-                assert_eq!(id, "request");
-                Some(measured)
+            |attempt| {
+                assert_eq!(opened.get(), Some(attempt));
+                assert_eq!(
+                    attempt,
+                    TransportAttempt {
+                        request_id: "request",
+                        provider_id: "primary",
+                        sequence: 1
+                    }
+                );
+                Some(MeterReading {
+                    attempt,
+                    usage: measured,
+                })
             },
         )
         .unwrap();
@@ -352,12 +373,16 @@ fn metered_completion_releases_only_agreed_usage() {
 
     let mismatch = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
         &mut budget,
-        || Ok(report.as_bytes()),
+        "primary",
+        |_, _| Ok(report.as_bytes()),
         || false,
-        |_| {
-            Some(Usage {
-                input_tokens: 12,
-                output_tokens: 12,
+        |attempt| {
+            Some(MeterReading {
+                attempt,
+                usage: Usage {
+                    input_tokens: 12,
+                    output_tokens: 12,
+                },
             })
         },
     );
@@ -372,7 +397,8 @@ fn metered_completion_releases_only_agreed_usage() {
 
     let refused = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
         &mut budget,
-        || -> io::Result<&[u8]> { panic!("opened without allowance") },
+        "primary",
+        |_, _| -> io::Result<&[u8]> { panic!("opened without allowance") },
         || false,
         |_| panic!("metered without an attempt"),
     );
@@ -381,13 +407,17 @@ fn metered_completion_releases_only_agreed_usage() {
 
 #[test]
 fn failed_attempt_settles_or_consumes_reservation() {
-    let mut budget = TokenBudget::new(Usage {
-        input_tokens: 100,
-        output_tokens: 100,
-    });
-    let broken = || -> io::Result<&'static [u8]> { Err(io::ErrorKind::ConnectionReset.into()) };
+    let mut budget = TokenBudget::new(
+        "request",
+        Usage {
+            input_tokens: 100,
+            output_tokens: 100,
+        },
+    );
+    let broken = |_, _| -> io::Result<&'static [u8]> { Err(io::ErrorKind::ConnectionReset.into()) };
     let refused = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
         &mut budget,
+        "primary",
         broken,
         || false,
         |_| None,
@@ -401,15 +431,20 @@ fn failed_attempt_settles_or_consumes_reservation() {
         }
     );
 
-    let refused = Stream::new("fallback", Capability::Text, LIMITS).consume_metered_ndjson(
+    let refused = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
         &mut budget,
+        "fallback",
         broken,
         || false,
-        |id| {
-            assert_eq!(id, "fallback");
-            Some(Usage {
-                input_tokens: 8,
-                output_tokens: 2,
+        |attempt| {
+            assert_eq!(attempt.provider_id, "fallback");
+            assert_eq!(attempt.sequence, 2);
+            Some(MeterReading {
+                attempt,
+                usage: Usage {
+                    input_tokens: 8,
+                    output_tokens: 2,
+                },
             })
         },
     );
@@ -424,12 +459,16 @@ fn failed_attempt_settles_or_consumes_reservation() {
 
     let refused = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
         &mut budget,
+        "primary",
         broken,
         || false,
-        |_| {
-            Some(Usage {
-                input_tokens: 41,
-                output_tokens: 0,
+        |attempt| {
+            Some(MeterReading {
+                attempt,
+                usage: Usage {
+                    input_tokens: 41,
+                    output_tokens: 0,
+                },
             })
         },
     );
@@ -444,7 +483,7 @@ fn failed_attempt_settles_or_consumes_reservation() {
             ..LIMITS
         },
     )
-    .consume_metered_ndjson(&mut budget, broken, || false, |_| None);
+    .consume_metered_ndjson(&mut budget, "fallback", broken, || false, |_| None);
     assert_eq!(refused, Err(MeteredFailure::InsufficientAllowance));
 }
 
@@ -454,7 +493,7 @@ fn metered_open_refuses_a_previously_failed_stream_without_reservation() {
         input_tokens: 60,
         output_tokens: 60,
     };
-    let mut budget = TokenBudget::new(allowance);
+    let mut budget = TokenBudget::new("request", allowance);
     let mut cancelled = Stream::new("request", Capability::Text, LIMITS);
     cancelled.cancel();
     let mut malformed = Stream::new("request", Capability::Text, LIMITS);
@@ -466,7 +505,8 @@ fn metered_open_refuses_a_previously_failed_stream_without_reservation() {
         assert_eq!(
             stream.consume_metered_ndjson(
                 &mut budget,
-                || -> io::Result<&[u8]> { panic!("opened a failed stream") },
+                "primary",
+                |_, _| -> io::Result<&[u8]> { panic!("opened a failed stream") },
                 || false,
                 |_| panic!("metered without an attempt"),
             ),
@@ -482,7 +522,7 @@ fn metered_open_refuses_frames_from_outside_the_attempt() {
         input_tokens: 60,
         output_tokens: 60,
     };
-    let mut budget = TokenBudget::new(allowance);
+    let mut budget = TokenBudget::new("request", allowance);
     let mut stream = Stream::new("request", Capability::Text, LIMITS);
     stream
         .push(text(0, "prefill", "earlier frame").as_bytes())
@@ -490,11 +530,80 @@ fn metered_open_refuses_frames_from_outside_the_attempt() {
     assert_eq!(
         stream.consume_metered_ndjson(
             &mut budget,
-            || -> io::Result<&[u8]> { panic!("opened a started stream") },
+            "primary",
+            |_, _| -> io::Result<&[u8]> { panic!("opened a started stream") },
             || false,
             |_| panic!("metered without an attempt"),
         ),
         Err(MeteredFailure::StreamAlreadyStarted)
     );
+    assert_eq!(budget.remaining(), allowance);
+}
+
+#[test]
+fn metered_fallback_refuses_a_replayed_reading_and_consumes_its_reservation() {
+    let report = [text(0, "one", "result"), usage(1, 0, 0), completed(2)].join("\n") + "\n";
+    let allowance = Usage {
+        input_tokens: 60,
+        output_tokens: 60,
+    };
+    let mut budget = TokenBudget::new("request", allowance);
+    let primary = std::cell::Cell::new(None);
+    Stream::new("request", Capability::Text, LIMITS)
+        .consume_metered_ndjson(
+            &mut budget,
+            "primary",
+            |_, _| Ok(report.as_bytes()),
+            || false,
+            |attempt| {
+                primary.set(Some(attempt));
+                Some(MeterReading {
+                    attempt,
+                    usage: Usage::default(),
+                })
+            },
+        )
+        .unwrap();
+    assert_eq!(budget.remaining(), allowance);
+
+    let reading = MeterReading {
+        attempt: primary.get().unwrap(),
+        usage: Usage::default(),
+    };
+    let result = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
+        &mut budget,
+        "fallback",
+        |attempt, _| {
+            assert_eq!(attempt.sequence, 2);
+            Ok(report.as_bytes())
+        },
+        || false,
+        |_| Some(reading),
+    );
+    assert_eq!(result, Err(MeteredFailure::MeasurementMismatch));
+    assert_eq!(
+        budget.remaining(),
+        Usage {
+            input_tokens: 20,
+            output_tokens: 30
+        }
+    );
+}
+
+#[test]
+fn metered_open_refuses_a_budget_bound_to_another_request() {
+    let allowance = Usage {
+        input_tokens: 60,
+        output_tokens: 60,
+    };
+    let mut budget = TokenBudget::new("different-request", allowance);
+    let result = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
+        &mut budget,
+        "primary",
+        |_, _| -> io::Result<&[u8]> { panic!("opened with another request's allowance") },
+        || false,
+        |_| panic!("metered without an attempt"),
+    );
+    assert_eq!(result, Err(MeteredFailure::InvalidAttempt));
     assert_eq!(budget.remaining(), allowance);
 }

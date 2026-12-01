@@ -24,7 +24,7 @@ pub(super) fn page(origin: &str, options: &str, max_response_bytes: usize) -> St
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Register the first administrator’s passkey</title>
-<script src="/bootstrap.js" defer></script>
+<script src="bootstrap.js" defer></script>
 </head>
 <body>
 <main id="bootstrap" data-origin="{}" data-options="{}" data-max-response="{max_response_bytes}">
@@ -60,6 +60,7 @@ mod tests {
         ));
         assert!(page.contains(r#"data-max-response="4096""#));
         assert_eq!(page.matches("<script").count(), 1);
+        assert!(page.contains(r#"<script src="bootstrap.js" defer></script>"#));
         assert!(page.contains(r#"id="register" type="button" disabled"#));
     }
 }
