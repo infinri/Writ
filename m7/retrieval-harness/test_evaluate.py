@@ -49,6 +49,21 @@ class EvaluationTest(TestCase):
         self.assertEqual(paired["rules/a"]["rr@5"], {"mean": 0.5, "n": 1})
         self.assertEqual(paired["rules/a"]["recall@10"], {"mean": 0.5, "n": 1})
         self.assertEqual(paired["abstain/a"]["abstained"], {"mean": 1, "n": 1})
+        self.assertEqual(report["hit_at_5_changes"], [])
+        self.assertEqual(report["first_relevant_rank_changes"], [{
+            "case_id": "q1", "set": "rules/a", "candidate_rank": 1, "reference_rank": 2,
+            "candidate_status": "completed", "reference_status": "completed",
+        }])
+
+    def test_rank_changes_distinguish_an_unreturned_target_from_a_refusal(self):
+        reference = deepcopy(self.candidate)
+        reference["results"][0]["ids"] = ["three"]
+        self.candidate["results"][0].update(ids=[], status="query_limit")
+        report = score(self.raw, self.golden, self.candidate, reference)
+        self.assertEqual(report["first_relevant_rank_changes"], [{
+            "case_id": "q1", "set": "rules/a", "candidate_rank": None, "reference_rank": None,
+            "candidate_status": "query_limit", "reference_status": "completed",
+        }])
 
     def test_rejects_incomplete_different_scope_or_different_input_runs(self):
         for defect, expected in (

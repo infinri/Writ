@@ -364,3 +364,28 @@ coincide with lower golden ambiguous and document hit@5 and lower original
 held-out ambiguous hit@5. Retrieval selection still requires the broader
 parity and scale evidence, including production V1 routing, vector ranking
 and document ingestion.
+
+### Rank changes on the same input
+
+The paired score report includes `first_relevant_rank_changes` with the rank
+and completion status from each arm. A null rank with completed status means
+the expected target was absent from the returned results. This exposes rank
+changes within the top five and distinguishes misses from query-limit refusals.
+
+A fresh replay on each of the three frozen byte streams reused the authenticated
+V1 environment and the existing V2 fallback fixture binary. Golden ambiguous
+hit@5 reproduced at 23/47 for V1 and 18/47 for V2. Of eight V1 hits that
+fell out of the first five, `v1:Q168` and `v1:Q176` still returned their
+targets at ranks six and eight. The other six expected targets were absent
+from the returned results. Three V1 misses were V2 hits. The absent targets
+need separate candidate-stage inspection to distinguish admission, ordering
+beyond the result cap, and context-budget effects.
+
+The golden document results reproduced 11/12 and 10/12 hit@5. V1 ranked
+`docs/adr/ADR-trust-records.md` first for `v1:D4` and V2 omitted it.
+`v1:D3`, `v1:D5`, `v1:D10` and `v1:D11` moved down within the
+first five, while `v1:D6` and `v1:D8` moved up. Both original held-out
+document queries remained hits, with one target moving from rank two to
+three. The original held-out ambiguity gap reproduced at 3/3 versus 1/3.
+V2 omitted both lost targets. The expansion ambiguity results stayed at 2/4
+for both arms.

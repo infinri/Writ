@@ -470,3 +470,23 @@ fn command_line_rejects_non_utf8_without_path_substitution() {
     args[2] = OsStr::from_bytes(b"docs/\xff");
     assert_eq!(cli_create_command(&args), Err(InputError::Malformed));
 }
+
+#[test]
+fn hook_reader_caps_bytes_before_projecting_advisory_observations() {
+    let mut wire = br#"{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/fixture/tree/report.txt","content":"discard"},"session_id":"host-asserted"}"#.to_vec();
+    wire.resize(MAX_CONTROL_BYTES as usize, b' ');
+    assert_eq!(
+        read_claude_hook(wire.as_slice(), ROOT),
+        Ok(WriteObservation {
+            phase: Phase::BeforeTool,
+            relative_path: "report.txt".into(),
+        })
+    );
+    wire.extend_from_slice(b"  ");
+    let mut input = wire.as_slice();
+    assert_eq!(
+        read_claude_hook(&mut input, ROOT),
+        Err(HookReadError::Input(InputError::Oversized))
+    );
+    assert_eq!(input, b" ");
+}

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 
 from management_fixture import CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan
 from projection_fixture import ViewBinding
@@ -133,15 +134,18 @@ class SQLiteRecall:
 
     @classmethod
     def create(cls, path, scope, store_id):
-        store = cls(path, scope, store_id)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        with store._connection(write=True) as sql:
-            sql.execute(_SCHEMA)
-            state = _encode(RecallManagement(scope, store_id), scope)
-            sql.execute("INSERT INTO recall_state VALUES (1, 1, ?, ?, ?, 0, ?, ?)",
-                        (scope.tenant, scope.project, store_id, state, _state_digest(store._binding, state)))
-        return store
+        destination = Path(path).absolute()
+        with TemporaryDirectory(dir=destination.parent) as directory:
+            staging = Path(directory) / "recall.sqlite"
+            store = cls(staging, scope, store_id)
+            os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            with store._connection(write=True) as sql:
+                sql.execute(_SCHEMA)
+                state = _encode(RecallManagement(scope, store_id), scope)
+                sql.execute("INSERT INTO recall_state VALUES (1, 1, ?, ?, ?, 0, ?, ?)",
+                            (scope.tenant, scope.project, store_id, state, _state_digest(store._binding, state)))
+            os.link(staging, destination)
+        return cls(destination, scope, store_id)
 
     @contextmanager
     def _connection(self, *, write):
@@ -216,6 +220,30 @@ class SQLiteRecall:
     def _operation_receipt(self, operation_id, revision, fingerprint):
         binding = ViewBinding(self._binding.scope, self._binding.store_id, revision)
         return OperationReceipt(operation_id, binding, fingerprint)
+
+    def read_operation_receipt(self, operation_id):
+        """Read a committed import or revocation receipt without replaying the mutation."""
+        identifier(operation_id)
+        try:
+            with self._connection(write=False) as sql:
+                state = self._load(sql)
+                table = sql.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'recall_operation'",
+                ).fetchone()
+                if table is None:
+                    return None
+                row = sql.execute(
+                    "SELECT fingerprint, committed_revision FROM recall_operation WHERE id = ?",
+                    (operation_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                fingerprint, revision = row
+                if revision > state.revision:
+                    raise GraphUnavailable("Recall operation receipt is ahead of the current state")
+                return self._operation_receipt(operation_id, revision, fingerprint)
+        except sqlite3.Error as error:
+            raise GraphUnavailable("Recall authority unavailable") from error
 
     def _fingerprint(self, operation_id, kind, expected_revision, payload):
         identifier(operation_id)

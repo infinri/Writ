@@ -59,9 +59,16 @@ class MigrationModelTests(unittest.TestCase):
             row | {"scope": ["tenant", "other-project"]},
             row | {"payload": {"sequence": 1.0}},
             row | {"payload": {1: "value"}},
+            row | {"identity": "event\0"},
+            row | {"payload": {"nested": [{"note": "\ud800"}]}},
+            row | {"payload": {"key\0": "value"}},
         ):
             with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "invalid normalized row"):
                 inventory_from_rows(scope, SQLITE, empty | {"audit": [changed]})
+        with self.assertRaisesRegex(ValueError, "exact scope"):
+            inventory_from_rows(("tenant", "\udfff"), SQLITE, empty)
+        non_ascii = row | {"identity": "é-1", "payload": {"note": "𐐀"}}
+        self.assertEqual(inventory_from_rows(scope, SQLITE, empty | {"audit": [non_ascii]}).streams[1].records, 1)
 
     def test_cross_dialect_reconciliation_checks_every_stream_and_exact_scope(self):
         source = Inventory(("tenant", "project"), SQLITE, STREAMS)

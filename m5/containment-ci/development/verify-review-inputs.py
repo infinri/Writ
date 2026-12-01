@@ -17,8 +17,8 @@ from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
 )
 from gate_evidence import (  # noqa: E402
-    DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_broker_observation,
-    validate_deployment_proof, validate_observations,
+    CASES, DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, validate,
+    validate_broker_observation, validate_deployment_proof, validate_observations,
 )
 from resolve_facts import digest, verify_archive  # noqa: E402
 
@@ -39,6 +39,14 @@ def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=Non
     observed = validate_observations(read_evidence_record(evidence / "observations.json", limit=OBSERVATION_LIMIT), binding)
     deployment = observed["deployment"]
     validate_deployment_proof(deployment, binding)
+    verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inputs)
+    validate_broker_observation(read_evidence_record(evidence / "broker-crash.json"), binding)
+    return result, observed
+
+
+def verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inputs):
+    if not deployment and (expected_inputs is not None or prepared_inputs is not None):
+        raise ValueError("expected deployment inputs require a retained deployment proof")
     if expected_inputs is not None:
         raw = read_evidence_record(expected_inputs)
         expected = parse(raw)
@@ -51,8 +59,29 @@ def verify_stopped_disk_records(evidence, binding, manifest, expected_inputs=Non
             path: hashlib.sha256(read_evidence_record(prepared_inputs / Path(path).name)).hexdigest()
             for path in sorted(DEPLOYMENT_INPUT_PATHS)
         })
-    validate_broker_observation(read_evidence_record(evidence / "broker-crash.json"), binding)
-    return result, observed
+def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prepared_inputs):
+    """Read the guest's reported rows without treating them as signed evidence."""
+    raw = read_evidence_record(evidence / "stopped-disk-result.json")
+    record = parse(raw)
+    if (type(record) is not dict or record.keys() != {"binding", "results"}
+            or raw != encode(record) or encode(record["binding"]) != encode(binding)):
+        raise ValueError("incomplete result differs from the supplied attempt binding")
+    results = record["results"]
+    required = set(parse(manifest))
+    if (type(results) is not dict or not results.keys() < required
+            or any(encode(row) != encode({"outcome": "pass", "exit_code": 0}) for row in results.values())):
+        raise ValueError("incomplete result must report a strict subset of the pinned matrix")
+
+    observed = validate_observations(read_evidence_record(evidence / "observations.json", limit=OBSERVATION_LIMIT), binding)
+    deployment = observed["deployment"]
+    if deployment or "BROKER-CRASH" in results:
+        if not CASES <= results.keys():
+            raise ValueError("cutover proof or broker result precedes the complete readiness matrix")
+        validate_deployment_proof(deployment, binding)
+    verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inputs)
+    if "BROKER-CRASH" in results:
+        validate_broker_observation(read_evidence_record(evidence / "broker-crash.json"), binding)
+    return sorted(required - results.keys())
 
 
 def compare_deployment_digests(deployment, expected):
@@ -92,8 +121,11 @@ def verify_publication_copy(evidence, receipts, signers, binding, manifest):
 
 def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None,
                   expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None,
-                  owner_approval=None):
-    if (expected_deployment_inputs is not None or prepared_deployment_inputs is not None) and stopped_disk is None:
+                  owner_approval=None, incomplete_stopped_disk=None):
+    if incomplete_stopped_disk is not None and (stopped_disk is not None or publication is not None):
+        raise ValueError("incomplete review cannot be combined with complete or signed publication evidence")
+    if ((expected_deployment_inputs is not None or prepared_deployment_inputs is not None)
+            and stopped_disk is None and incomplete_stopped_disk is None):
         raise ValueError("expected deployment inputs require stopped-disk records")
     binding = parse(binding_bytes)
     check_binding(binding)
@@ -125,6 +157,10 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
         raise ValueError("canonical source archive differs from the bound digest")
     if image is not None and digest(image) != binding["image_sha256"]:
         raise ValueError("image digest differs from the binding")
+    if incomplete_stopped_disk is not None:
+        return verify_incomplete_records(
+            incomplete_stopped_disk, binding, manifest, expected_deployment_inputs, prepared_deployment_inputs,
+        )
     published = verify_publication_copy(*publication, binding, manifest) if publication is not None else None
     if stopped_disk is not None:
         # Both Git revisions above carry the identical pinned manifest digest.
@@ -147,8 +183,11 @@ def main():
     parser.add_argument("--owner-approval", nargs=2, type=Path,
                         metavar=("APPROVAL_SIGNATURE", "OWNER_ALLOWED_SIGNERS"),
                         help="authenticate the exact supplied binding against independently pinned owner signers")
-    parser.add_argument("--stopped-disk", type=Path, metavar="REVIEW_DIRECTORY",
-                        help="check a local copy of the complete stopped-disk records")
+    stopped_disk = parser.add_mutually_exclusive_group()
+    stopped_disk.add_argument("--stopped-disk", type=Path, metavar="REVIEW_DIRECTORY",
+                              help="check a local copy of the complete stopped-disk records")
+    stopped_disk.add_argument("--incomplete-stopped-disk", type=Path, metavar="REVIEW_DIRECTORY",
+                              help="list missing rows from an incomplete, unsigned stopped-disk result")
     parser.add_argument("--expected-deployment-inputs", type=Path, metavar="DIGEST_INVENTORY",
                         help="compare deployment digests with the independently prepared inventory")
     parser.add_argument("--prepared-deployment-inputs", type=Path, metavar="PREPARED_DIRECTORY",
@@ -158,20 +197,25 @@ def main():
                         help="authenticate a publication evidence copy with independently pinned public signers")
     args = parser.parse_args()
     try:
-        verify_inputs(args.trusted_checkout, args.source_archive, read_evidence_record(args.binding), args.image,
-                      stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs,
-                      prepared_deployment_inputs=args.prepared_deployment_inputs, publication=args.publication_copy,
-                      owner_approval=args.owner_approval)
+        missing = verify_inputs(
+            args.trusted_checkout, args.source_archive, read_evidence_record(args.binding), args.image,
+            stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs,
+            prepared_deployment_inputs=args.prepared_deployment_inputs, publication=args.publication_copy,
+            owner_approval=args.owner_approval, incomplete_stopped_disk=args.incomplete_stopped_disk,
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
     inputs = "Source, manifest and image" if args.image is not None else "Source and manifest"
     print(f"{inputs} match the supplied attempt binding.")
+    if missing is not None:
+        print("The incomplete, unsigned stopped-disk records match the supplied attempt binding.")
+        print("Unreported rows: " + ", ".join(missing))
     if args.stopped_disk is not None:
         print("The 48-row result, 44-case cutover proof and broker summary match the attempt binding.")
-        if args.expected_deployment_inputs is not None:
-            print("The protected input digests match the supplied independent inventory.")
-        if args.prepared_deployment_inputs is not None:
-            print("The protected input digests match the independently retained input bytes.")
+    if args.expected_deployment_inputs is not None:
+        print("The protected input digests match the supplied independent inventory.")
+    if args.prepared_deployment_inputs is not None:
+        print("The protected input digests match the independently retained input bytes.")
     if args.publication_copy is not None:
         print("The signed ordinary result, both absence receipts and the authorized fault package match.")
     if args.owner_approval is not None:

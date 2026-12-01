@@ -368,6 +368,20 @@ pub const SCRIPT: &str = r#""use strict";
   const page = document.getElementById("page");
   if (!page) { return; }
   const out = document.getElementById("result");
+  let pending = false;
+  const singleFlight = (action) => async (event) => {
+    event.preventDefault();
+    if (pending) { return; }
+    pending = true;
+    const control = event.currentTarget;
+    control.setAttribute("aria-busy", "true");
+    try {
+      await action(event);
+    } finally {
+      control.removeAttribute("aria-busy");
+      pending = false;
+    }
+  };
   const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -401,8 +415,7 @@ pub const SCRIPT: &str = r#""use strict";
   // `read`; it never authorizes a change). The server rotates the session token.
   const login = document.getElementById("login");
   if (login) {
-    login.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    login.addEventListener("submit", singleFlight(async () => {
       out.textContent = "";
       try {
         const begun = await post("/login/begin", { subject: login.elements.subject.value });
@@ -416,17 +429,20 @@ pub const SCRIPT: &str = r#""use strict";
       } catch (e) {
         out.textContent = "The authenticator did not complete the sign-in.";
       }
-    });
+    }));
   }
   const prepare = document.getElementById("prepare");
   if (prepare) {
-    prepare.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    prepare.addEventListener("submit", singleFlight(async () => {
       out.textContent = "";
-      const done = await post("/prepare", fieldsOf(prepare));
-      if (done.view) { window.location.assign(done.view); return; }
-      out.textContent = done.error || "refused";
-    });
+      try {
+        const done = await post("/prepare", fieldsOf(prepare));
+        if (done.view) { window.location.assign(done.view); return; }
+        out.textContent = done.error || "refused";
+      } catch (e) {
+        out.textContent = "The browser could not prepare the request.";
+      }
+    }));
   }
   // D-043 Y2: after the operator's start ceremony, the new person registers a passkey
   // (a separate action, so the new person's authenticator is the one in use), then the
@@ -434,11 +450,11 @@ pub const SCRIPT: &str = r#""use strict";
   let started = null;
   const registerNew = document.getElementById("register-new");
   if (registerNew) {
-    registerNew.addEventListener("click", async () => {
+    registerNew.addEventListener("click", singleFlight(async () => {
       out.textContent = "";
       if (!started) { return; }
       try {
-        const pk = started.options.publicKey;
+        const pk = structuredClone(started.options.publicKey);
         pk.challenge = unb64(pk.challenge);
         pk.user.id = unb64(pk.user.id);
         (pk.excludeCredentials || []).forEach((c) => { c.id = unb64(c.id); });
@@ -462,12 +478,11 @@ pub const SCRIPT: &str = r#""use strict";
       } catch (e) {
         out.textContent = "The authenticator did not complete the registration.";
       }
-    });
+    }));
   }
   const form = document.getElementById("decide");
   if (!form) { return; }
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  form.addEventListener("submit", singleFlight(async (event) => {
     out.textContent = "";
     try {
       const fields = {
@@ -489,7 +504,7 @@ pub const SCRIPT: &str = r#""use strict";
     } catch (e) {
       out.textContent = "The authenticator did not complete the ceremony.";
     }
-  });
+  }));
 })();
 "#;
 

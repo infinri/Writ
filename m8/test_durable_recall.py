@@ -5,6 +5,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 from durable_recall import SQLiteRecall
 from projection_fixture import Projection, projected_advisory_walk
@@ -34,6 +35,17 @@ class SQLiteRecallTests(unittest.TestCase):
 
     def reopen(self):
         return SQLiteRecall(self.path, SCOPE, STORE)
+
+    def test_create_publishes_only_complete_store_and_preserves_existing_file(self):
+        target = self.path.with_name("new.sqlite")
+        with patch("durable_recall._encode", side_effect=ValueError("serialization failed")):
+            with self.assertRaisesRegex(ValueError, "serialization failed"):
+                SQLiteRecall.create(target, SCOPE, STORE)
+        self.assertFalse(target.exists())
+        SQLiteRecall.create(target, SCOPE, STORE)
+        with self.assertRaises(FileExistsError):
+            SQLiteRecall.create(target, SCOPE, "other-store")
+        self.assertEqual(SQLiteRecall(target, SCOPE, STORE).read_view(SCOPE, 0).binding.revision, 0)
 
     def test_local_projection_binds_persisted_graph_and_rechecks_fresh_visibility(self):
         first, second = memory(), memory("second")
@@ -154,6 +166,8 @@ class SQLiteRecallTests(unittest.TestCase):
         first = memory()
         imported = self.store.reconcile(0, [first], operation_id="import-1")
         revoked = self.reopen().revoke(1, first.consent.consent_id, 8, operation_id="revoke-1")
+        self.assertEqual(self.reopen().read_operation_receipt("import-1"), imported)
+        self.assertEqual(self.reopen().read_operation_receipt("revoke-1"), revoked)
         self.assertEqual(imported.binding.revision, 1)
         self.assertEqual(revoked.binding.revision, 2)
         self.assertEqual(self.reopen().reconcile(0, [first], operation_id="import-1"), imported)
@@ -184,6 +198,11 @@ class SQLiteRecallTests(unittest.TestCase):
         self.assertEqual(duplicate_revocation.binding, revoked.binding)
         self.assertEqual(self.reopen().reconcile(0, operation_id="empty"), empty)
         self.assertEqual(self.reopen().read_view(SCOPE, 9).binding.revision, 2)
+
+    def test_receipt_readback_handles_legacy_and_unknown_operations(self):
+        self.assertIsNone(self.reopen().read_operation_receipt("missing"))
+        self.store.reconcile(0, [memory("first")], operation_id="import-1")
+        self.assertIsNone(self.reopen().read_operation_receipt("missing"))
 
     def test_operation_receipt_failure_does_not_apply_import(self):
         first = memory()

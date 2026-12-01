@@ -63,12 +63,16 @@ def stage_restore(progress, binding, raw, staged_files):
     """Verify read-back staging bytes before moving to consistency checks."""
     if binding != progress.binding or progress.phase is not RestorePhase.PREVIEW:
         raise ValueError("restore staging differs from active preview")
+    verify_staged_backup(progress, raw, staged_files)
+    return replace(progress, phase=RestorePhase.STAGED)
+
+
+def verify_staged_backup(progress, raw, files):
     plan_restore(
-        raw, staged_files, expected_identity=progress.backup.identity,
+        raw, files, expected_identity=progress.backup.identity,
         expected_manifest_sha256=progress.backup.manifest_sha256,
         target_schema_epoch=progress.destination.schema_epoch,
     )
-    return replace(progress, phase=RestorePhase.STAGED)
 
 
 def review_restore(progress, report):
@@ -94,3 +98,17 @@ def restore_recovery(progress, *, observed_binding, staged_present):
     if progress.phase is RestorePhase.REVIEW_READY:
         return ("preserve-staged-backup", "request-operator-review")
     return ("preserve-staged-backup", "verify-store-consistency", "verify-audit-continuity")
+
+
+def restore_recovery_from_readback(progress, *, observed_destination, staged_backup):
+    """Derive recovery from newly read manifest and file bytes at the expected destination."""
+    if observed_destination != progress.destination:
+        return ("reconcile-staging-inventory",)
+    if staged_backup is None:
+        return restore_recovery(progress, observed_binding=None, staged_present=False)
+    raw, files = staged_backup
+    try:
+        verify_staged_backup(progress, raw, files)
+    except ValueError:
+        return ("reconcile-staging-inventory",)
+    return restore_recovery(progress, observed_binding=progress.binding, staged_present=True)
