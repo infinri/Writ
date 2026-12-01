@@ -1,7 +1,7 @@
 {
   "version": "writ-fixture-test-result/1",
   "profile": "synthetic-publication-lab/1",
-  "implementation_digest": "sha256:7e0748ef637c639687084af2eb45af9e6215bef2627443bef9bc4955c28d0223",
+  "implementation_digest": "sha256:2b7c26450d05b16ecf812d5661789b6f658111969da494696e16aa4bfa2c9c52",
   "passed": [
     "every_registered_rule_runs_through_the_selected_permit_consuming_effect",
     "verified_restart_loads_the_exact_pair_and_replays_effect_once",

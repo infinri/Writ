@@ -181,7 +181,7 @@ jobs:
           import sys
 
           text = Path(sys.argv[1]).read_text()
-          changed = re.search(r"(?m)^D-051 dependency review required \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
+          changed = re.search(r"(?m)^D-051 dependency review required(?: for (?:publication|management))? \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
           if changed:
               print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
           elif match := re.search(r"(?m)^D-051 dependency advisories: (.+)$", text):

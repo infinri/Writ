@@ -122,3 +122,26 @@ remain in use, with SHA-256
 (management). Candidate archive hashes, release licenses, API verification
 through compilation, and behavioral results remain pending the approved
 handoff.
+
+## Verified owner evaluation candidate
+
+The owner handoff supplies commit
+`bb9c082973fc1d88993b20a7d9f86ac1ae907c37` with two coordinated isolated
+locks for stable `ed25519-dalek 3.0.0` and `curve25519-dalek 5.1.0`.
+The archived registry records mark both unyanked and match the lockfile
+checksums and original crate bytes. The isolated graphs share the same
+44 registry packages. The refreshed fixture seals bind the proposed locks
+and exact synthetic replay. The candidate is on a separate evaluation
+branch for independent review and live OSV evidence.
+
+Curve25519 5.1.0 was published 2026-11-29 at 06:38 UTC. D-032 permits a
+documented release-age exception for a necessary security fix. The fixed
+version is the first stable 5.x release identified in the owner transfer
+that clears the advisory's stated fix boundary. Apply the age exception
+only to consideration of that version for these two isolated development
+locks. The dependency gate still requires an exact fingerprint and a clean
+live advisory result. Local OSV requests need sandbox network approval.
+The candidate does not change the root workspace, protected publication,
+or production release authorization.
+
+[Ed25519 licence](licenses/ed25519-dalek-3.0.0.txt) · [Curve25519 licence](licenses/curve25519-dalek-5.1.0.txt)
