@@ -105,13 +105,17 @@ rustc --edition=2021 -D warnings m5/host-contracts/hook.rs \
 python3 m5/host-contracts/test_hook.py "$host_check/writ-claude-hook"
 ```
 
-The installation operator places the reviewed binary and selects the project
-root in configuration the agent cannot edit. Generate the candidate Claude
-Code settings fragment with the installed absolute paths:
+Stage the binary and Claude Code settings fragment together, using the
+absolute paths selected for the reviewed installation:
 
 ```bash
-/opt/writ/bin/writ-claude-hook --registration /opt/writ/bin/writ-claude-hook /srv/writ/project
+m5/host-contracts/package-hook.sh "$host_check/writ-claude-hook" \
+  /opt/writ/bin/writ-claude-hook /srv/writ/project "$host_check/advisory-bundle"
 ```
+
+The new directory contains `writ-claude-hook` and `registration.json`.
+The operator installs the binary at the selected absolute path and keeps
+the registration in settings the agent cannot edit.
 
 The fragment registers exact `Write` matchers for `PreToolUse` and
 `PermissionRequest` with a two-second host deadline. Review and merge the

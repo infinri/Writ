@@ -5,10 +5,12 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
 HOOK = Path(sys.argv.pop(1)).resolve()
+PACKAGER = Path(__file__).with_name("package-hook.sh").resolve()
 
 
 class AdvisoryHook(unittest.TestCase):
@@ -67,6 +69,35 @@ class AdvisoryHook(unittest.TestCase):
                     "relative_path": "é.md",
                 },
             )
+
+    def test_package_publishes_the_binary_and_installation_registration_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            bundle = directory / "advisory bundle"
+            executable = "/opt/Writ tools/human's-hook"
+            root = "/srv/Writ workspace"
+
+            def package(project_root):
+                return subprocess.run(
+                    ["bash", PACKAGER, HOOK, executable, project_root, bundle],
+                    capture_output=True, timeout=3, check=False,
+                )
+
+            invalid = package("relative")
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertEqual(list(directory.iterdir()), [])
+            result = package(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            staged_hook = bundle / "writ-claude-hook"
+            registration = bundle / "registration.json"
+            self.assertEqual(staged_hook.read_bytes(), HOOK.read_bytes())
+            self.assertEqual(staged_hook.stat().st_mode & 0o777, 0o755)
+            registered = self.run_hook(["--registration", executable, root]).stdout
+            self.assertEqual(registration.read_bytes(), registered)
+            self.assertEqual(registration.stat().st_mode & 0o777, 0o644)
+            self.assertNotEqual(package("/different").returncode, 0)
+            self.assertEqual(registration.read_bytes(), registered)
+            self.assertEqual(list(directory.iterdir()), [bundle])
 
     def test_inputs_outside_the_advisory_contract_are_silent(self):
         for payload in [
