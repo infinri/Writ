@@ -59,10 +59,13 @@ and exact release inputs.
 SQLite projection. It verifies the pinned export and comparison digest,
 recomputes the comparison inside the write transaction, and commits new rows
 and the import receipt together. An exact retry after reopening returns the
-receipt while its owned projection remains intact. Rollback checks the
-durable import binding where present and a rolled-back receipt ID cannot
-import again. The fixture covers stale review inputs and transaction
-interruption before the import receipt commits.
+receipt while its owned projection remains intact. After a lost reply,
+`confirm_import` opens a read-only transaction and compares an independently
+retained plan digest and receipt ID with the scoped receipt and its exact
+owned rows. It returns no confirmation for an absent receipt and rejects
+conflicting or rolled-back state. Rollback checks the durable import binding
+where present. A rolled-back receipt ID cannot import again. The fixture
+covers stale review inputs and interruption before the import receipt commits.
 
 The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
 CO-M4X-04 and the exact records that must survive a collision recovery.

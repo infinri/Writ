@@ -26,7 +26,7 @@ use writ_broker::human::{
     VerifiedRegistration, VerifierError, ES256,
 };
 use writ_broker::refusal::Refusal;
-use writ_broker::store::{ExecuteLedger, StoreError, TxStage};
+use writ_broker::store::{ExecuteLedger, LedgerStore, StoreError, TxStage};
 use writ_broker::writ_kernel::json::{self, Value};
 
 use super::execute_tests::World;

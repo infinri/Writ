@@ -89,15 +89,48 @@ class SQLiteRollback:
             return self._load(sql)
 
     @staticmethod
-    def _verify_stored_import(sql, receipt):
-        # The original rollback fixture can also consume externally retained import receipts.
+    def _stored_import_plan(sql, receipt_id):
         table = sql.execute(
             "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'import_receipt'",
         ).fetchone()
-        if table is not None:
-            prior = sql.execute("SELECT plan FROM import_receipt WHERE id = ?", (receipt.receipt_id,)).fetchone()
-            if prior is not None and prior[0] != receipt.plan_sha256:
-                raise ValueError("rollback receipt differs from durable import binding")
+        if table is None:
+            return None
+        row = sql.execute("SELECT plan FROM import_receipt WHERE id = ?", (receipt_id,)).fetchone()
+        return row[0] if row is not None else None
+
+    @classmethod
+    def _verify_stored_import(cls, sql, receipt):
+        # Rollback can also consume externally retained import receipts.
+        prior = cls._stored_import_plan(sql, receipt.receipt_id)
+        if prior is not None and prior != receipt.plan_sha256:
+            raise ValueError("rollback receipt differs from durable import binding")
+
+    @classmethod
+    def _confirmed_import(cls, sql, current, plan, receipt):
+        if (current.tenant, current.project) != (plan.tenant, plan.project):
+            raise ValueError("import store differs from reviewed scope")
+        if any(prior.import_receipt == receipt.receipt_id for prior in current.receipts):
+            raise ValueError("reviewed import receipt has already been rolled back")
+        prior = cls._stored_import_plan(sql, receipt.receipt_id)
+        owned = {row.lineage for row in current.rows if row.created_by_receipt == receipt.receipt_id}
+        if prior is None:
+            if owned:
+                raise ValueError("import receipt identity is already present in the projection")
+            return None
+        if prior != receipt.plan_sha256:
+            raise ValueError("import receipt has a different reviewed plan")
+        if owned != set(receipt.created):
+            raise ValueError("import projection differs from committed additions")
+        return receipt
+
+    def confirm_import(self, plan, *, receipt_id, expected_plan_sha256):
+        """Discover a committed import against the exact reviewed plan without replaying it."""
+        if type(plan) is not Reconciliation:
+            raise ValueError("expected reviewed reconciliation")
+        receipt = ImportReceipt(receipt_id, expected_plan_sha256, plan.additions)
+        validate_rollback_binding(plan, receipt, receipt_id)
+        with self._transaction(write=False) as sql:
+            return self._confirmed_import(sql, self._load(sql), plan, receipt)
 
     def confirm(self, plan, receipt, *, expected_receipt):
         """Discover a completed rollback after reconnecting, using a read-only transaction."""
@@ -116,22 +149,11 @@ class SQLiteRollback:
         validate_rollback_binding(plan, receipt, receipt_id)
         with self._transaction(write=True) as sql:
             current = self._load(sql)
-            if (current.tenant, current.project) != (plan.tenant, plan.project):
-                raise ValueError("import store differs from reviewed scope")
-            if any(prior.import_receipt == receipt_id for prior in current.receipts):
-                raise ValueError("reviewed import receipt has already been rolled back")
+            prior = self._confirmed_import(sql, current, plan, receipt)
+            if prior is not None:
+                return prior
             sql.execute("CREATE TABLE IF NOT EXISTS import_receipt (id TEXT PRIMARY KEY, "
                         "plan TEXT NOT NULL) STRICT")
-            prior = sql.execute("SELECT plan FROM import_receipt WHERE id = ?", (receipt_id,)).fetchone()
-            if prior is not None:
-                if prior[0] != expected_plan_sha256:
-                    raise ValueError("import receipt has a different reviewed plan")
-                owned = {row.lineage for row in current.rows if row.created_by_receipt == receipt_id}
-                if owned != set(receipt.created):
-                    raise ValueError("import projection differs from committed additions")
-                return receipt
-            if any(row.created_by_receipt == receipt_id for row in current.rows):
-                raise ValueError("import receipt identity is already present in the projection")
             observed = reconcile_export(
                 raw, existing=(row.lineage for row in current.rows), source_commit=plan.source_commit,
                 source_digest=plan.source_sha256, tenant=plan.tenant, project=plan.project,

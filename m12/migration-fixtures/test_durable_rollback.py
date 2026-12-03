@@ -61,7 +61,32 @@ class DurableRollbackTests(unittest.TestCase):
                          self.plan.rollback_removals)
         with self.assertRaisesRegex(ValueError, "already been rolled back"):
             reopened.apply_import(self.raw, self.plan, **binding)
+        with self.assertRaisesRegex(ValueError, "already been rolled back"):
+            reopened.confirm_import(self.plan, **binding)
         self.assertEqual(reopened.read().rows, original.rows)
+
+    def test_read_only_import_confirmation_distinguishes_absent_committed_and_changed_state(self):
+        destination = self.path.with_name("import-confirm.sqlite")
+        original = RollbackState("t", "p", (self.prior_row,))
+        store = SQLiteRollback.create(destination, original)
+        binding = {"receipt_id": "import-1", "expected_plan_sha256": plan_digest(self.plan)}
+        self.assertIsNone(store.confirm_import(self.plan, **binding))
+        self.assertEqual(store.read(), original)
+        with self.assertRaisesRegex(ValueError, "already present in the projection"):
+            self.store.confirm_import(self.plan, **binding)
+
+        receipt = store.apply_import(self.raw, self.plan, **binding)
+        reopened = SQLiteRollback(destination)
+        self.assertEqual(reopened.confirm_import(self.plan, **binding), receipt)
+        with sqlite3.connect(destination) as sql:
+            sql.execute("UPDATE import_receipt SET plan = ?", ("f" * 64,))
+        with self.assertRaisesRegex(ValueError, "different reviewed plan"):
+            reopened.confirm_import(self.plan, **binding)
+        with sqlite3.connect(destination) as sql:
+            sql.execute("UPDATE import_receipt SET plan = ?", (receipt.plan_sha256,))
+            sql.execute("UPDATE projected SET created_by = NULL WHERE created_by = ?", ("import-1",))
+        with self.assertRaisesRegex(ValueError, "projection differs from committed additions"):
+            reopened.confirm_import(self.plan, **binding)
 
     def test_import_checks_the_before_state_and_rolls_back_on_receipt_write_failure(self):
         destination = self.path.with_name("import.sqlite")
