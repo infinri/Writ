@@ -94,6 +94,14 @@ impl Decoder {
         Ok(Some((kind, len)))
     }
 
+    /// Bytes needed for the current header or payload before starting another frame.
+    pub(crate) fn remaining(&self) -> Result<usize, FrameError> {
+        Ok(match self.header()? {
+            None => HEADER - self.buf.len(),
+            Some((_, len)) => HEADER + len - self.buf.len(),
+        })
+    }
+
     /// Append received bytes and return every complete frame. The header of a frame is
     /// validated as soon as it is complete, so no more than one maximum payload is ever
     /// buffered.
@@ -103,10 +111,7 @@ impl Decoder {
         loop {
             // Take only what the current frame needs, so the header check runs before any
             // payload byte beyond the header is buffered.
-            let need = match self.header()? {
-                None => HEADER - self.buf.len(),
-                Some((_, len)) => HEADER + len - self.buf.len(),
-            };
+            let need = self.remaining()?;
             if need == 0 {
                 if let Some((kind, len)) = self.header()? {
                     let payload = self.buf[HEADER..HEADER + len].to_vec();

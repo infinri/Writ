@@ -274,7 +274,12 @@ pub fn read_request(conn: &UnixStream, deadline: Instant) -> io::Result<Vec<u8>>
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
-        match writ_hostsys::sock::recv_plain(conn, &mut buf) {
+        // Leave any following frame in the socket for the session that handles cancellation.
+        let need = d
+            .remaining()
+            .map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("{e:?}")))?
+            .min(buf.len());
+        match writ_hostsys::sock::recv_plain(conn, &mut buf[..need]) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(n) => {
                 let frames = d
@@ -1261,6 +1266,22 @@ mod tests {
         let (a, b) = UnixStream::pair().unwrap();
         drop(b);
         assert!(readable_now(&a), "EOF before hello counts");
+    }
+
+    #[test]
+    fn request_read_does_not_consume_a_queued_cancel() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        let cancel = json::canonical(&protocol::cancel("run-1")).unwrap();
+        let mut bytes = frame::encode(frame::CONTROL, b"{}").unwrap();
+        bytes.extend(frame::encode(frame::CONTROL, cancel.as_bytes()).unwrap());
+        b.write_all(&bytes).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        assert_eq!(read_request(&a, deadline).unwrap(), b"{}");
+        assert!(protocol::is_cancel(
+            &read_request(&a, deadline).unwrap(),
+            "run-1"
+        ));
     }
 
     #[test]
