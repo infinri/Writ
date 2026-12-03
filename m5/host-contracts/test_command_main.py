@@ -1,0 +1,191 @@
+"""Build and run the host CLI against private synthetic Unix peers."""
+
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+BUILD = Path(sys.argv.pop(1)).resolve()
+DEBUG = BUILD / "debug"
+SOURCE = Path(__file__).resolve().with_name("command_main.rs")
+KEY = "test-result-key"
+
+
+class HostCommandProcess(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        uid = os.geteuid()
+        if uid == 0:
+            raise RuntimeError("run these peer-identity tests as a non-root user")
+        directory = tempfile.TemporaryDirectory(prefix="writ-cli-")
+        cls.addClassCleanup(directory.cleanup)
+        cls.directory = Path(directory.name)
+        cls.endpoint = cls.directory / "host.sock"
+        cls.bound = cls.compile("bound", uid)
+        cls.wrong = cls.compile("wrong", uid ^ (1 << 30))
+        cls.unbound = cls.compile("unbound", None)
+
+    @classmethod
+    def compile(cls, name, uid):
+        binary = cls.directory / name
+        env = dict(os.environ)
+        for key in ("WRIT_HOST_SOCKET", "WRIT_HOST_SERVICE_UID"):
+            env.pop(key, None)
+        if uid is not None:
+            env.update(
+                WRIT_HOST_SOCKET=str(cls.endpoint), WRIT_HOST_SERVICE_UID=str(uid)
+            )
+        subprocess.run(
+            [
+                "rustc",
+                "--edition=2021",
+                "-D", "warnings",
+                SOURCE,
+                "-L", f"dependency={DEBUG / 'deps'}",
+                "-L", f"native={os.environ['SQLITE3_LIB_DIR']}",
+                "--extern", f"writ_host_adapter={BUILD / 'libwrit_host_adapter.rlib'}",
+                "--extern", f"writ_kernel={DEBUG / 'libwrit_kernel.rlib'}",
+                "--extern", f"writ_service={DEBUG / 'libwrit_service.rlib'}",
+                "-o", binary,
+            ],
+            env=env,
+            check=True,
+        )
+        return binary
+
+    def setUp(self):
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(self.listener.close)
+        self.addCleanup(self.endpoint.unlink)
+        self.listener.bind(str(self.endpoint))
+        self.listener.listen(1)
+        self.listener.settimeout(3)
+
+    def spawn(self, binary, args, output=subprocess.PIPE):
+        process = subprocess.Popen([binary, *args], stdout=output, stderr=subprocess.PIPE)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def receive(self, client):
+        client.settimeout(3)
+        with client.makefile("rb") as request:
+            length, kind = struct.unpack("!IB", request.read(5))
+            self.assertEqual(kind, 1)
+            return json.loads(request.read(length))
+
+    def send(self, client, reply):
+        payload = json.dumps(reply).encode()
+        client.sendall(struct.pack("!IB", len(payload), 1) + payload)
+
+    def receipt_args(self):
+        return ["receipt-status", "--idempotency-key", KEY]
+
+    def create_args(self):
+        digest = f"sha256:{'a' * 64}"
+        return [
+            "create-file",
+            "--target", "out/result",
+            "--source", "in/source",
+            "--snapshot", f"snap-{'b' * 64}",
+            "--manifest", digest,
+            "--content", digest,
+            "--idempotency-key", KEY,
+        ]
+
+    def test_receipt_command_exchanges_one_request(self):
+        process = self.spawn(self.bound, self.receipt_args())
+        with self.listener.accept()[0] as client:
+            self.assertEqual(
+                self.receive(client), {"op": "status.receipt", "idempotency_key": KEY}
+            )
+            self.send(client, {"ok": True, "status": "unknown_reconcile"})
+            self.assertEqual(client.recv(1), b"")
+        output, diagnostic = process.communicate(timeout=3)
+        self.assertEqual((process.returncode, diagnostic), (0, b""))
+        self.assertEqual(
+            json.loads(output),
+            {
+                "contract": "writ-host-command-result/1",
+                "outcome": "receipt_status",
+                "status": "unknown_reconcile",
+            },
+        )
+
+    def test_wrong_peer_receives_no_application_bytes(self):
+        process = self.spawn(self.wrong, self.receipt_args())
+        with self.listener.accept()[0] as client:
+            client.settimeout(3)
+            self.assertEqual(client.recv(1), b"")
+        output, diagnostic = process.communicate(timeout=3)
+        self.assertEqual((process.returncode, diagnostic), (1, b""))
+        self.assertEqual(json.loads(output)["reason"], "peer_identity")
+
+    def test_unbound_and_invalid_commands_never_connect(self):
+        result = subprocess.run(
+            [self.unbound, *self.receipt_args()],
+            env=dict(os.environ, WRIT_HOST_SOCKET=str(self.endpoint),
+                     WRIT_HOST_SERVICE_UID=str(os.geteuid())),
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        process = self.spawn(self.bound, ["receipt-status", "--idempotency-key"])
+        output, _ = process.communicate(timeout=3)
+        self.assertEqual(process.returncode, 2)
+        self.assertEqual(json.loads(output)["outcome"], "invalid_command")
+        self.listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            self.listener.accept()
+
+    def test_full_listener_backlog_has_a_connection_deadline(self):
+        for _ in range(16):
+            queued = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(queued.close)
+            queued.setblocking(False)
+            try:
+                queued.connect(str(self.endpoint))
+            except BlockingIOError:
+                break
+        else:
+            self.fail("synthetic listener queue did not fill")
+
+        process = self.spawn(self.bound, self.receipt_args())
+        output, diagnostic = process.communicate(timeout=4)
+        self.assertEqual((process.returncode, diagnostic), (1, b""))
+        self.assertEqual(json.loads(output)["outcome"], "endpoint_unavailable")
+
+    def test_lost_create_reply_keeps_original_key(self):
+        process = self.spawn(self.bound, self.create_args())
+        with self.listener.accept()[0] as client:
+            request = self.receive(client)
+            self.assertEqual(request["op"], "effect.request")
+            self.assertEqual(request["idempotency_key"], KEY)
+        output, diagnostic = process.communicate(timeout=3)
+        self.assertEqual((process.returncode, diagnostic), (3, b""))
+        report = json.loads(output)
+        self.assertEqual(report["outcome"], "submission_uncertain")
+        self.assertEqual(report["idempotency_key"], KEY)
+
+    def test_lost_stdout_after_receipt_requires_readback(self):
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "wb") as output:
+            process = self.spawn(self.bound, self.create_args(), output)
+        with self.listener.accept()[0] as client:
+            self.assertEqual(self.receive(client)["idempotency_key"], KEY)
+            self.send(client, {"ok": True, "receipt_id": "receipt-one"})
+        _, diagnostic = process.communicate(timeout=3)
+        self.assertEqual(process.returncode, 3)
+        self.assertIn(b"read back the original idempotency key", diagnostic)
+
+
+if __name__ == "__main__":
+    unittest.main()
