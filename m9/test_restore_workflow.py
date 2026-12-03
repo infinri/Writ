@@ -1,12 +1,14 @@
 """Functional offline tests for restore staging and interruption."""
 
+from contextlib import closing
 from dataclasses import replace
+import sqlite3
 import unittest
 
 from backup_fixture import inventory, sha256
 from restore_workflow import (
     Destination, RestorePhase, VerificationReport, preview_restore, restore_recovery,
-    restore_recovery_from_readback, review_restore, stage_restore,
+    restore_recovery_from_readback, review_restore, stage_restore, verify_staged_sqlite,
 )
 from test_install_fixture import FILES, PACKAGE_A, installation
 
@@ -45,6 +47,45 @@ class RestoreWorkflowTests(unittest.TestCase):
             review_restore(staged, VerificationReport("another-binding", True, True))
         self.assertIs(review_restore(staged, VerificationReport(preview.binding, True, True)).phase,
                       RestorePhase.REVIEW_READY)
+
+    def test_staged_sqlite_checks_both_databases_and_leaves_audit_for_independent_check(self):
+        with closing(sqlite3.connect(":memory:")) as database:
+            database.executescript("""
+                CREATE TABLE parent (id INTEGER PRIMARY KEY);
+                CREATE TABLE child (parent_id INTEGER REFERENCES parent (id));
+                INSERT INTO parent VALUES (1);
+                INSERT INTO child VALUES (1);
+            """)
+            consistent = database.serialize()
+            database.execute("INSERT INTO child VALUES (2)")
+            orphan = database.serialize()
+
+        def staged_files(ledger, snapshots):
+            files = FILES | {"ledger.sqlite": ledger, "snapshots.sqlite": snapshots}
+            raw = inventory(self.identity, files)
+            preview = preview_restore(
+                raw, files, expected_identity=self.identity, expected_manifest_sha256=sha256(raw),
+                destination=self.destination,
+            )
+            staged = stage_restore(preview, preview.binding, raw, files)
+            return staged, {"observed_destination": self.destination, "raw": raw, "files": files}
+
+        staged, observed = staged_files(consistent, consistent)
+        self.assertTrue(verify_staged_sqlite(staged, **observed))
+        with self.assertRaisesRegex(ValueError, "audit continuity"):
+            review_restore(staged, VerificationReport(staged.binding, True, False))
+        with self.assertRaisesRegex(ValueError, "staged restore destination"):
+            verify_staged_sqlite(staged, **(observed | {
+                "observed_destination": replace(self.destination, restore_target="wrong-stage"),
+            }))
+        with self.assertRaisesRegex(ValueError, "stored bytes"):
+            verify_staged_sqlite(staged, **(observed | {"files": FILES}))
+        for ledger, snapshots in ((orphan, consistent), (consistent, orphan),
+                                  (consistent, b"SQLite format 3\x00" + bytes(4096)),
+                                  (consistent, b"")):
+            with self.subTest(ledger_valid=ledger == consistent, snapshot_size=len(snapshots)):
+                staged, observed = staged_files(ledger, snapshots)
+                self.assertFalse(verify_staged_sqlite(staged, **observed))
 
     def test_recovery_checks_independent_inventory_at_every_phase(self):
         preview = self.preview()

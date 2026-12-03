@@ -29,11 +29,15 @@ The November 21 launcher investigation identified a dedicated
 `openat2`, independently of the explicit syscall filter. The worker records
 are consistent with that mechanism. They omit the exact December 3 systemd
 package build and invocation IDs needed to bind the implementation and
-applied restrictions to the failed processes. The owner or independent
-reviewer needs the guest package version and build provenance and invocation-
-scoped evidence of the restrictions to establish attribution. Any correction
-requires review of equivalent set-ID enforcement and must preserve constrained
-filesystem resolution and the other worker restrictions.
+applied restrictions to the failed processes. The owner confirmed the archive
+contains all nine retained records located for this attempt and that no
+additional package build or invocation-scoped restriction record has been
+independently established. Causal attribution remains unverified and is
+reserved for authorized independent specialist review. The owner directed
+preservation of the historical guest and existing restrictions and declined
+repeat evidence collection. Any correction requires review of equivalent
+set-ID enforcement and must preserve constrained filesystem resolution and
+the other worker restrictions.
 
 J-2 and J-8 remain open. The failed attempt ended before the first peer
 sample and no observation restart was issued. Resume the pinned observation

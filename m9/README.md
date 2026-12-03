@@ -71,6 +71,13 @@ verifies the newly read manifest and authoritative file bytes before
 preserving a previously staged or reviewed backup. Changed bytes, a
 different destination or inconsistent staging presence require reconciliation.
 
+`verify_staged_sqlite` runs SQLite integrity and foreign-key checks against
+the exact staged ledger and snapshot bytes in isolated in-memory connections.
+The offline check needs Python's SQLite deserialization support and supplies
+the physical consistency result for the review workflow. Audit continuity,
+ledger-specific semantics, authenticated provenance, and live restore
+authorization remain separate checks.
+
 `restore_preview.py` projects the restore workflow to a shared status view and
 renders the static HTML candidate for the [proposed ADR](UI-TECHNOLOGY-ADR.md).
 The view exercises current, stale and unavailable states and publishes

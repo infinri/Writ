@@ -1,7 +1,9 @@
 """Offline restore staging and recovery over verified backup fixture inputs."""
 
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
+import sqlite3
 
 from backup_fixture import BackupIdentity, RestorePlan, plan_restore, sha256
 from install_fixture import canonical
@@ -73,6 +75,28 @@ def verify_staged_backup(progress, raw, files):
         expected_manifest_sha256=progress.backup.manifest_sha256,
         target_schema_epoch=progress.destination.schema_epoch,
     )
+
+
+def verify_staged_sqlite(progress, *, observed_destination, raw, files):
+    """Check physical consistency and foreign keys in both exact staged SQLite streams."""
+    if progress.phase is not RestorePhase.STAGED or observed_destination != progress.destination:
+        raise ValueError("SQLite check differs from the staged restore destination")
+    verify_staged_backup(progress, raw, files)
+    for name in ("ledger.sqlite", "snapshots.sqlite"):
+        if not files[name].startswith(b"SQLite format 3\x00"):
+            return False
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("PRAGMA query_only = ON")
+            try:
+                db.deserialize(files[name])
+                if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    return False
+                if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    return False
+            except sqlite3.DatabaseError:
+                return False
+    return True
 
 
 def review_restore(progress, report):
