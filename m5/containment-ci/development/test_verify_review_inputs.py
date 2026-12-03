@@ -195,6 +195,18 @@ class ReviewInputTests(unittest.TestCase):
         absence = (incomplete_receipt, incomplete_signature, signers / "observer.allowed")
         signed(incomplete_receipt, absence_record(self.binding, None), incomplete_signature,
                "observer", ABSENCE_NAMESPACE)
+        reviewed = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval,
+             "--fault-package-copy", package, signers, "--incomplete-absence-copy", *absence],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("authenticated child report and absence receipt match the approved child plan", reviewed.stdout)
+        self.assertIn("ordinary absence receipt authenticates cleanup", reviewed.stdout)
+        self.assertNotIn("Unreported rows", reviewed.stdout)
+        with self.assertRaises(ValueError):
+            self.verify({"run_id": "0" * 64}, fault_package=(package, signers))
+        with self.assertRaisesRegex(ValueError, "differs from the expected attempt and evidence digest"):
+            self.verify({"run_id": "0" * 64}, incomplete_absence=absence)
         self.assertEqual(self.verify(incomplete_stopped_disk=stopped, fault_package=(package, signers),
                                      incomplete_absence=absence),
                          ["BROKER-CRASH"])
@@ -223,7 +235,7 @@ class ReviewInputTests(unittest.TestCase):
         result_path.write_bytes(result)
         broker_summary.write_bytes(original_summary)
         observed["deployment"] = deployment
-        with self.assertRaisesRegex(ValueError, "requires incomplete stopped-disk records"):
+        with self.assertRaisesRegex(ValueError, "standalone copies cannot be combined"):
             self.verify(stopped_disk=stopped, fault_package=(package, signers))
 
         observed["reference"]["fault_guest"]["report_sha256"] = "0" * 64

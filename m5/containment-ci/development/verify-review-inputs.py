@@ -62,7 +62,7 @@ def verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inpu
         })
 
 
-def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prepared_inputs, fault_package):
+def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prepared_inputs, fault_evidence):
     """Read the guest's reported rows without treating them as signed evidence."""
     raw = read_evidence_record(evidence / "stopped-disk-result.json")
     record = parse(raw)
@@ -92,17 +92,8 @@ def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prep
             pass
         else:
             raise ValueError("retained broker observation has no matching stopped-disk result")
-    if fault_package is not None:
-        package, signers = fault_package
-        records = read_fault_package(package)
-        report = records["report.json"]
-        rows = verify_authorized_fault_report(
-            records["plan.json"], records["plan.json.sig"], signers / "owner.allowed",
-            report, records["report.json.sig"], signers / "controller.allowed",
-            records["absence.json"], records["absence.json.sig"], signers / "observer.allowed",
-            parent_binding=binding,
-        )
-        verify_fault_claims(record, observed, report, rows)
+    if fault_evidence is not None:
+        verify_fault_claims(record, observed, *fault_evidence)
     return sorted(required - results.keys())
 
 
@@ -120,6 +111,18 @@ def read_fault_package(directory):
     if {path.name for path in directory.iterdir()} != set(PACKAGE_FILES):
         raise ValueError("fault package has missing or unexpected files")
     return {name: read_evidence_record(directory / name) for name in PACKAGE_FILES}
+
+
+def verify_child_copy(package, signers, binding):
+    records = read_fault_package(package)
+    report = records["report.json"]
+    rows = verify_authorized_fault_report(
+        records["plan.json"], records["plan.json.sig"], signers / "owner.allowed",
+        report, records["report.json.sig"], signers / "controller.allowed",
+        records["absence.json"], records["absence.json.sig"], signers / "observer.allowed",
+        parent_binding=binding,
+    )
+    return report, rows
 
 
 def verify_absence_copy(receipt_path, signature, signers, binding, evidence_digest):
@@ -152,12 +155,11 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
                   expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None,
                   owner_approval=None, incomplete_stopped_disk=None, fault_package=None,
                   incomplete_absence=None):
-    if fault_package is not None and incomplete_stopped_disk is None:
-        raise ValueError("a standalone fault package requires incomplete stopped-disk records")
+    if (fault_package is not None or incomplete_absence is not None) and (
+            stopped_disk is not None or publication is not None):
+        raise ValueError("standalone copies cannot be combined with complete or signed publication evidence")
     if incomplete_stopped_disk is not None and (stopped_disk is not None or publication is not None):
         raise ValueError("incomplete review cannot be combined with complete or signed publication evidence")
-    if incomplete_absence is not None and incomplete_stopped_disk is None:
-        raise ValueError("an absence receipt without a result digest requires incomplete stopped-disk records")
     if ((expected_deployment_inputs is not None or prepared_deployment_inputs is not None)
             and stopped_disk is None and incomplete_stopped_disk is None):
         raise ValueError("expected deployment inputs require stopped-disk records")
@@ -191,14 +193,14 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
         raise ValueError("canonical source archive differs from the bound digest")
     if image is not None and digest(image) != binding["image_sha256"]:
         raise ValueError("image digest differs from the binding")
+    child = verify_child_copy(*fault_package, binding) if fault_package is not None else None
+    if incomplete_absence is not None:
+        verify_absence_copy(*incomplete_absence, binding, None)
     if incomplete_stopped_disk is not None:
-        missing = verify_incomplete_records(
+        return verify_incomplete_records(
             incomplete_stopped_disk, binding, manifest, expected_deployment_inputs, prepared_deployment_inputs,
-            fault_package,
+            child,
         )
-        if incomplete_absence is not None:
-            verify_absence_copy(*incomplete_absence, binding, None)
-        return missing
     published = verify_publication_copy(*publication, binding, manifest) if publication is not None else None
     if stopped_disk is not None:
         # Both Git revisions above carry the identical pinned manifest digest.
@@ -235,7 +237,7 @@ def main():
                         help="authenticate a publication evidence copy with independently pinned public signers")
     parser.add_argument("--fault-package-copy", nargs=2, type=Path,
                         metavar=("FAULT_PACKAGE_DIRECTORY", "TRUSTED_SIGNERS"),
-                        help="authenticate fault claims in an incomplete stopped-disk result")
+                        help="authenticate a child fault package and compare any supplied incomplete result")
     parser.add_argument("--incomplete-absence-copy", nargs=3, type=Path,
                         metavar=("RECEIPT", "RECEIPT_SIGNATURE", "OBSERVER_ALLOWED_SIGNERS"),
                         help="authenticate the ordinary absence receipt for an attempt without a signed result")
@@ -265,7 +267,10 @@ def main():
     if args.publication_copy is not None:
         print("The signed ordinary result, both absence receipts and the authorized fault package match.")
     if args.fault_package_copy is not None:
-        print("The incomplete result's fault claims match the authenticated child report and absence receipt.")
+        if args.incomplete_stopped_disk is not None:
+            print("The incomplete result's fault claims match the authenticated child report and absence receipt.")
+        else:
+            print("The authenticated child report and absence receipt match the approved child plan.")
     if args.incomplete_absence_copy is not None:
         print("The ordinary absence receipt authenticates cleanup for the incomplete attempt.")
     if args.owner_approval is not None:
