@@ -6,8 +6,9 @@ use std::{
     io::{self, BufRead},
 };
 
+use writ_agent_runner_stub::{AgentRunner, RoutingFailure};
 use writ_kernel::json::{Map, Value};
-use writ_model_contract::{Capability, Proposal};
+use writ_model_contract::{Capability, Egress, Proposal, Request, Scope};
 
 use crate::tool_event::{
     correlate, decode_tool_object, field, parse_object, valid_optional_metadata, ToolEventError,
@@ -122,6 +123,62 @@ pub enum MeteredFailure {
     MeasurementMismatch,
     MeasurementExceedsReservation,
     ReportMismatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedFailure {
+    Routing(RoutingFailure),
+    NoEligibleProvider,
+    Attempts(MeteredFailure),
+}
+
+pub struct ManagedRequest<'a> {
+    pub scope: Scope<'a>,
+    pub request: Request<'a>,
+    pub limits: Limits,
+}
+
+/// Try eligible bindings in configured order, sharing one request-wide allowance.
+/// The transport receives the approved destination before it can access the prompt.
+/// It owns destination enforcement, including redirects, and interruption of blocked I/O.
+pub fn consume_managed_ndjson<'a, R: BufRead>(
+    runner: &AgentRunner<'a>,
+    input: ManagedRequest<'_>,
+    budget: &mut TokenBudget<'a>,
+    mut open: impl FnMut(TransportAttempt<'a>, Egress<'a>, Usage, &Request<'_>) -> io::Result<R>,
+    mut cancelled: impl FnMut() -> bool,
+    mut independently_measure: impl FnMut(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
+) -> Result<Completed, ManagedFailure> {
+    let providers = runner
+        .eligible_providers(input.scope, input.request.capability)
+        .map_err(ManagedFailure::Routing)?;
+    let mut failure = ManagedFailure::NoEligibleProvider;
+    for provider in providers {
+        let result = Stream::new(budget.request_id, input.request.capability, input.limits)
+            .consume_metered_ndjson(
+                budget,
+                provider.id,
+                |attempt, limit| open(attempt, provider.egress, limit, &input.request),
+                &mut cancelled,
+                &mut independently_measure,
+            );
+        match result {
+            Ok(output) => return Ok(output),
+            Err(error) => {
+                failure = ManagedFailure::Attempts(error);
+                if matches!(
+                    error,
+                    MeteredFailure::Stream(Failure::Cancelled)
+                        | MeteredFailure::InvalidAttempt
+                        | MeteredFailure::InsufficientAllowance
+                        | MeteredFailure::MeasurementExceedsReservation
+                ) {
+                    break;
+                }
+            }
+        }
+    }
+    Err(failure)
 }
 
 pub struct Stream<'a> {

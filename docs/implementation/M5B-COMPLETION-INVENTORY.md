@@ -1,0 +1,32 @@
+# M5b engineering and acceptance inventory
+
+The source baseline is `dc43a34548235eb43d9de9f11c15ddec5c350f98`,
+which contains the green dependency checkpoint `bac12a55`. This inventory
+includes the managed-stream routing change in the same review. The
+implementation column describes available components. The remaining work
+determines whether a task is ready for protected integration or acceptance.
+
+| Task | Implemented and conventionally exercised | Ordinary implementation and testing remaining | Protected integration, specialist qualification and owner actions |
+| --- | --- | --- | --- |
+| M5b-00 | Contract and integration sequencing recorded in D-047. | Track evidence against each downstream task. | M5a prerequisites apply independently to the features that consume them. |
+| M5b-01 | Proposed HostAdapter envelopes, coverage and outcome schemas, and Rust mapping and portability fixtures. The preserved review ran ten pinned schema cases. | Complete contract review and run the pinned schemas against the exact release input. | Pinned-host evidence is required for coverage claims. |
+| M5b-02 | Development MCP shim, lifecycle tests, strict effect-reply decoder and recording-peer forwarding. | Verify exact candidate lock, stdio regressions and protocol version. | Combined dependency review and separate D-048 release disposition. The Chrono exception has a defined scope and expiration. |
+| M5b-03 | Bounded native Claude hook reader, advisory projection, typed create-only envelope and development MCP forwarding. | Implement installed hook entry point and registration, trusted root selection and advisory output. Prepare service ingress normalization, sealing and effect dispatch behind the existing interfaces. Test malformed inputs, duplicate operations, timeout, failure and recovery. | Activate governed dispatch only after required M5a service, keys and filesystem-effect qualification. The installed authenticated path depends on J-2/J-8. Specialist review covers claimed identity, interleavings and end-to-end side effect boundaries. |
+| M5b-04 | Independent CLI argument normalization and reference command runner. A single authenticated exchange handles submission or scoped receipt readback, classifies uncertain results and retains the original idempotency key. Recording-peer tests cover these paths. | Provide executable wiring, operator-facing output and stable error handling. Exercise installation, installed transport and restart reconciliation on a reviewed endpoint. | Trusted endpoint selection and deployment remain bound to the J-2/J-8 disposition. Governed request processing also depends on M5b-03. |
+| M5b-05 | Closed tool arguments, eligible deterministic provider routing, bounded correlated streams and independent usage reconciliation. Managed streaming now combines eligibility, a transport callback and a shared fallback budget. | Implement trusted provider configuration, provider-specific translation, actual transport and streaming deadlines and cancellation, destination and redirect enforcement, provider-side limits and the independent meter. Test outage, redirect, cancellation and uncertain charge recovery using the production adapter. | Independent review of data egress and usage claims. The external-host path remains independent of managed providers. |
+| M5b-06 | Scoped exact-generation session and delegation replay, canonical chain fingerprint and isolated SQLite lifecycle persistence with exact-revision recovery. | Implement authoritative store placement and migration, authenticated lifecycle writers and lifecycle recovery. Implement reviewed versioned proof encoding, grant, approval and transition bindings, and use-time validation. Exercise these through trusted service entry points, including reissue and substituted parents. | Enforce authenticated delegation only after M5b-03, M5a-05 and proof review. Independent review covers lifecycle authority and all separation-dependent relying parties. |
+| M5b-07 | SR-06 preparation and evidence template. | Build and dry-run an executable harness for the reviewed production hookup. | Pin the host, adapter, guest and credential. Owner designates the environment and operator. |
+| M5b-08 | No completed live measurements recorded for this candidate. | Address ordinary product defects revealed by preflight and live trials. | Named operator runs the approved 69 priority cases and section 9 in the designated guest with a dedicated revocable credential. |
+| M5b-09 | Real-authenticator checklist and sanitized evidence index checks. The service has exclusive stopped-ledger admin bootstrap, a browser enrollment workflow and scoped trial readback. | Complete reviewed private browser delivery for the installed workflow, real-ledger rehearsal and fixture setup, and conventional installation and recovery coverage. | Verified M5a-04 service environment and approval channel. Owner supplies named devices and browser versions. |
+| M5b-10 | Hardware trial inputs prepared. | Complete the operator rehearsal and resolve demonstrated product defects. | Owner operates roaming FIDO2 and platform passkey in disposable state. Independent review validates host binding, loopback behavior and real user verification. |
+| M5b-11 | Architecture and boundary review inputs available. | Resolve engineering defects and record fixes against the reviewed candidate. | Independent SME reviews the adapter boundary and authenticated delegation. |
+| M5b-12 | Development evidence and open work inventoried. | Assemble exact-source build inputs, CI, test results, limitations and rollback instructions for the candidate. | Attach protected and independent results with exact artifact and attempt bindings. |
+| M5b-GATE | M5b remains unaccepted. | Finish ordinary implementation and testing above. | The M5a gate and M5b acceptance criteria require owner disposition. |
+
+The service worker startup remains an independent open question. Recover the
+private deployment evidence and attribute the reported in-unit `ENOSYS`
+failure before resuming the read-only J-2/J-8 observation.
+
+[Listener decision and startup evidence](M5B-LISTENER-DECISION.md) ·
+[Acceptance task register](TASKS.md) ·
+[Continuing engineering evidence](M5-CONTINUATION-REVIEW.md)

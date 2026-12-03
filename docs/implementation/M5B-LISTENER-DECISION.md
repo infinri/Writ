@@ -2,6 +2,52 @@
 
 Status is proposed for owner disposition after the pinned deployment observation.
 
+## Worker startup evidence
+
+The reported latest disposable-guest attempt stopped with `ENOSYS` during
+key-directory validation inside `writ.service`. The same operation reportedly
+succeeded under the service account outside the unit. The attempt ended before
+the first peer-credential sample and the worker-only restart. The private
+deployment record, installed-artifact manifest and startup journal were
+unavailable in the receiving workspace, so the precise deployed unit and the
+cause of the startup error are still unverified.
+
+At the `dc43a34548235eb43d9de9f11c15ddec5c350f98` source baseline the
+installer renders `RestrictSUIDSGID=yes` and `NoNewPrivileges=yes` into the
+worker unit. The worker opens its ledger and snapshot store, then calls
+`FileKeySource::load`. That source uses `openat2` for directory traversal
+with descriptor-relative resolution and refuses a failed open. A key-directory
+failure prevents the worker from beginning its accept loop.
+
+The November 21 launcher trial separately recorded errno 38 during a proc
+descriptor-directory open and identified the installed systemd 255
+`RestrictSUIDSGID` rule for `openat2`. The same unit directive and errno make
+that mechanism a plausible explanation for the worker failure. Establish
+applicability by matching the current guest's exact systemd package build with
+the setting actually applied to the failed invocation. Preserve the independent
+launcher finding and the reported worker observation as separate evidence.
+
+Recover the original attempt's boot and worker invocation IDs, selected
+journal entries and exit status, kernel and systemd package identities, and
+the unit fragment and drop-in hashes with effective restrictions. Match
+them to the private deployment record containing the source, image, and
+installed binary and configuration digests. Include the identity, timing
+and result of the out-of-unit control. If those inputs do not establish
+attribution, have the independent SME review the exact package behavior
+and applicable execution restrictions with the authorized owner before any
+live follow-up. A correction must preserve constrained filesystem resolution
+and equivalent enforcement of the unit's set-ID restriction.
+
+J-2 and J-8 are open. Resume the pinned credential observation below only
+after the worker reaches verified readiness on the approved disposable
+deployment. Bind both samples to that deployment and record the worker-only
+restart result.
+
+[Worker installer](../../m5/reference-vm/service-install.sh) ·
+[Historical launcher audit](../../m5/reference-vm/LAUNCHER-PATH-AUDIT.md)
+
+## Listener identity requirements
+
 J-2 requires a concrete non-root service UID from trusted installation
 configuration. A hook, CLI or shim must verify that UID through
 `SO_PEERCRED` before it sends a request. J-8 selects a systemd-held

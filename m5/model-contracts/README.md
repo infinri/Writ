@@ -44,3 +44,11 @@ It requires clean transport EOF after completion and discards all output
 on cancellation, a broken read, an unterminated final line, or trailing
 data. The underlying adapter owns deadlines and interruption of blocked
 I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. Provider-specific translation, a trusted independent meter, transport cancellation, provider-side limit enforcement, endpoint and redirect enforcement, and production routing remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
+
+The managed streaming entry point uses the same eligibility function as
+the proposal runner. It passes each selected binding's exact configured
+destination to the transport and preserves the request-wide budget across
+primary and fallback attempts. Cancellation, an exceeded reservation or
+insufficient remaining allowance stops fallback. The tests exercise this
+composition through the normalized stream boundary. A production adapter
+must enforce the destination and redirect policy at the I/O boundary.

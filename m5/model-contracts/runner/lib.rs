@@ -4,7 +4,8 @@
 
 use std::collections::HashSet;
 use writ_model_contract::{
-    Egress, Proposal, ProviderBinding, ProviderError, Request, Residency, RoutingPolicy, Scope,
+    Capability, Egress, Proposal, ProviderBinding, ProviderError, Request, Residency,
+    RoutingPolicy, Scope,
 };
 
 /// Agent-side runner outcomes.
@@ -34,6 +35,13 @@ pub struct Attempt<'a> {
     pub outcome: AttemptOutcome,
 }
 
+/// A routing failure before evaluating any provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutingFailure {
+    PolicyUnavailable,
+    ConfigurationInvalid,
+}
+
 /// Fixture runner with no policy evaluation or effect API.
 pub struct AgentRunner<'a> {
     pub policies: &'a [RoutingPolicy<'a>],
@@ -59,42 +67,13 @@ impl<'a> AgentRunner<'a> {
         request: &Request<'_>,
         mut record: impl FnMut(Attempt<'a>),
     ) -> Run {
-        if scope.tenant.is_empty() || scope.project.is_empty() {
-            return Run::RoutingPolicyUnavailable;
-        }
-        let mut matching = self.policies.iter().filter(|policy| policy.scope == scope);
-        let Some(policy) = matching.next() else {
-            return Run::RoutingPolicyUnavailable;
+        let providers = match self.eligible_providers(scope, request.capability) {
+            Ok(providers) => providers,
+            Err(RoutingFailure::PolicyUnavailable) => return Run::RoutingPolicyUnavailable,
+            Err(RoutingFailure::ConfigurationInvalid) => return Run::RoutingConfigurationInvalid,
         };
-        if matching.next().is_some() {
-            return Run::RoutingPolicyUnavailable;
-        }
-
-        let mut provider_ids = HashSet::new();
-        if self
-            .providers
-            .iter()
-            .any(|binding| binding.id.is_empty() || !provider_ids.insert(binding.id))
-        {
-            return Run::RoutingConfigurationInvalid;
-        }
-
         let mut eligible = false;
-        for binding in self.providers {
-            let egress_allowed = match (binding.residency, binding.egress) {
-                (Residency::Local, Egress::None) => true,
-                (Residency::HostedEu, Egress::Endpoint(endpoint)) => {
-                    !endpoint.is_empty() && policy.approved_endpoints.contains(&endpoint)
-                }
-                _ => false,
-            };
-            if !policy.allowed_providers.contains(&binding.id)
-                || !policy.allowed_residencies.contains(&binding.residency)
-                || !binding.capabilities.contains(&request.capability)
-                || !egress_allowed
-            {
-                continue;
-            }
+        for binding in providers {
             eligible = true;
             let outcome = match binding.adapter.propose(request) {
                 Ok(proposal) if proposal.conforms_to(request.capability) => {
@@ -118,5 +97,46 @@ impl<'a> AgentRunner<'a> {
         } else {
             Run::NoEligibleProvider
         }
+    }
+
+    /// Resolve configured providers in routing order before exposing a prompt.
+    pub fn eligible_providers(
+        &self,
+        scope: Scope<'_>,
+        capability: Capability,
+    ) -> Result<impl Iterator<Item = &ProviderBinding<'a>>, RoutingFailure> {
+        if scope.tenant.is_empty() || scope.project.is_empty() {
+            return Err(RoutingFailure::PolicyUnavailable);
+        }
+        let mut matching = self.policies.iter().filter(|policy| policy.scope == scope);
+        let Some(policy) = matching.next() else {
+            return Err(RoutingFailure::PolicyUnavailable);
+        };
+        if matching.next().is_some() {
+            return Err(RoutingFailure::PolicyUnavailable);
+        }
+
+        let mut provider_ids = HashSet::new();
+        if self
+            .providers
+            .iter()
+            .any(|binding| binding.id.is_empty() || !provider_ids.insert(binding.id))
+        {
+            return Err(RoutingFailure::ConfigurationInvalid);
+        }
+
+        Ok(self.providers.iter().filter(move |binding| {
+            let egress_allowed = match (binding.residency, binding.egress) {
+                (Residency::Local, Egress::None) => true,
+                (Residency::HostedEu, Egress::Endpoint(endpoint)) => {
+                    !endpoint.is_empty() && policy.approved_endpoints.contains(&endpoint)
+                }
+                _ => false,
+            };
+            policy.allowed_providers.contains(&binding.id)
+                && policy.allowed_residencies.contains(&binding.residency)
+                && binding.capabilities.contains(&capability)
+                && egress_allowed
+        }))
     }
 }

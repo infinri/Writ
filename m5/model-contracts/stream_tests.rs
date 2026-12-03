@@ -607,3 +607,138 @@ fn metered_open_refuses_a_budget_bound_to_another_request() {
     assert_eq!(result, Err(MeteredFailure::InvalidAttempt));
     assert_eq!(budget.remaining(), allowance);
 }
+
+#[test]
+fn managed_stream_routes_only_eligible_providers_and_shares_fallback_budget() {
+    use writ_model_contract::{ProviderBinding, Residency, RoutingPolicy, Task};
+    use writ_model_stub_b::HostedTools;
+
+    const ENDPOINT: &str = "https://reviewed.example.invalid";
+    let scope = Scope {
+        tenant: "tenant",
+        project: "project",
+    };
+    let policies = [RoutingPolicy {
+        scope,
+        allowed_providers: &["unapproved", "primary", "fallback"],
+        allowed_residencies: &[Residency::HostedEu],
+        approved_endpoints: &[ENDPOINT],
+    }];
+    let adapter = HostedTools { offline: true };
+    let bindings = [
+        ("unapproved", "https://unapproved.example.invalid"),
+        ("primary", ENDPOINT),
+        ("fallback", ENDPOINT),
+    ]
+    .map(|(id, endpoint)| ProviderBinding {
+        id,
+        residency: Residency::HostedEu,
+        egress: Egress::Endpoint(endpoint),
+        capabilities: &[Capability::Text],
+        adapter: &adapter,
+    });
+    let runner = AgentRunner {
+        policies: &policies,
+        providers: &bindings,
+    };
+    let input = |scope| ManagedRequest {
+        scope,
+        request: Request {
+            task: Task::Review,
+            prompt: "review input",
+            capability: Capability::Text,
+        },
+        limits: LIMITS,
+    };
+    let report = [text(0, "one", "result"), usage(1, 11, 12), completed(2)].join("\n") + "\n";
+    let allowance = Usage {
+        input_tokens: 45,
+        output_tokens: 35,
+    };
+    let mut budget = TokenBudget::new("request", allowance);
+    assert_eq!(
+        consume_managed_ndjson(
+            &runner,
+            input(Scope {
+                project: "other",
+                ..scope
+            }),
+            &mut budget,
+            |_, _, _, _| -> io::Result<&[u8]> { panic!("unbound scope opened a transport") },
+            || false,
+            |_| panic!("unbound scope reached the meter"),
+        ),
+        Err(ManagedFailure::Routing(RoutingFailure::PolicyUnavailable))
+    );
+    assert_eq!(budget.remaining(), allowance);
+
+    let mut opened = Vec::new();
+    let output = consume_managed_ndjson(
+        &runner,
+        input(scope),
+        &mut budget,
+        |attempt, endpoint, reserved, request| {
+            opened.push((attempt.provider_id, attempt.sequence));
+            assert_eq!(endpoint, Egress::Endpoint(ENDPOINT));
+            assert_eq!(request.prompt, "review input");
+            assert_eq!(reserved.input_tokens, LIMITS.input_tokens);
+            match attempt.provider_id {
+                "primary" => Err(io::ErrorKind::ConnectionReset.into()),
+                "fallback" => Ok(report.as_bytes()),
+                other => panic!("unexpected provider: {other}"),
+            }
+        },
+        || false,
+        |attempt| {
+            let usage = match attempt.sequence {
+                1 => Usage {
+                    input_tokens: 5,
+                    output_tokens: 3,
+                },
+                2 => Usage {
+                    input_tokens: 11,
+                    output_tokens: 12,
+                },
+                other => panic!("unexpected meter sequence: {other}"),
+            };
+            Some(MeterReading { attempt, usage })
+        },
+    )
+    .unwrap();
+    assert_eq!(opened, [("primary", 1), ("fallback", 2)]);
+    assert_eq!(output.proposals, [Proposal::Text("result".into())]);
+    assert_eq!(
+        budget.remaining(),
+        Usage {
+            input_tokens: 29,
+            output_tokens: 20
+        }
+    );
+
+    let opened = std::cell::Cell::new(0);
+    let mut budget = TokenBudget::new("request", allowance);
+    assert_eq!(
+        consume_managed_ndjson(
+            &runner,
+            input(scope),
+            &mut budget,
+            |_, _, _, _| {
+                opened.set(opened.get() + 1);
+                Ok(report.as_bytes())
+            },
+            || false,
+            |_| None,
+        ),
+        Err(ManagedFailure::Attempts(
+            MeteredFailure::InsufficientAllowance
+        ))
+    );
+    assert_eq!(opened.get(), 1);
+    assert_eq!(
+        budget.remaining(),
+        Usage {
+            input_tokens: 5,
+            output_tokens: 5
+        }
+    );
+}
