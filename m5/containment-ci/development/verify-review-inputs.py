@@ -12,6 +12,7 @@ CONTROL_DIR = Path(__file__).resolve().parents[1] / "host-supervised"
 sys.path.insert(0, str(CONTROL_DIR))
 
 from authority import APPROVAL_NAMESPACE, absence_record, read_evidence_record, verify_signature  # noqa: E402
+from fault_evidence import ABSENCE_NAMESPACE, verify_authorized_fault_report  # noqa: E402
 from fault_package import verify_fault_claims  # noqa: E402
 from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
@@ -59,7 +60,9 @@ def verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inpu
             path: hashlib.sha256(read_evidence_record(prepared_inputs / Path(path).name)).hexdigest()
             for path in sorted(DEPLOYMENT_INPUT_PATHS)
         })
-def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prepared_inputs):
+
+
+def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prepared_inputs, fault_package):
     """Read the guest's reported rows without treating them as signed evidence."""
     raw = read_evidence_record(evidence / "stopped-disk-result.json")
     record = parse(raw)
@@ -81,6 +84,17 @@ def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prep
     verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inputs)
     if "BROKER-CRASH" in results:
         validate_broker_observation(read_evidence_record(evidence / "broker-crash.json"), binding)
+    if fault_package is not None:
+        package, signers = fault_package
+        records = read_fault_package(package)
+        report = records["report.json"]
+        rows = verify_authorized_fault_report(
+            records["plan.json"], records["plan.json.sig"], signers / "owner.allowed",
+            report, records["report.json.sig"], signers / "controller.allowed",
+            records["absence.json"], records["absence.json.sig"], signers / "observer.allowed",
+            parent_binding=binding,
+        )
+        verify_fault_claims(record, observed, report, rows)
     return sorted(required - results.keys())
 
 
@@ -94,6 +108,19 @@ def compare_deployment_digests(deployment, expected):
                          + ", ".join(mismatched))
 
 
+def read_fault_package(directory):
+    if {path.name for path in directory.iterdir()} != set(PACKAGE_FILES):
+        raise ValueError("fault package has missing or unexpected files")
+    return {name: read_evidence_record(directory / name) for name in PACKAGE_FILES}
+
+
+def verify_absence_copy(receipt_path, signature, signers, binding, evidence_digest):
+    receipt = read_evidence_record(receipt_path)
+    if receipt != absence_record(binding, evidence_digest):
+        raise ValueError("ordinary absence receipt differs from the expected attempt and evidence digest")
+    verify_signature(signers, read_evidence_record(signature), receipt, "observer", ABSENCE_NAMESPACE)
+
+
 def verify_publication_copy(evidence, receipts, signers, binding, manifest):
     """Authenticate retained publication inputs without opening a ledger or contacting GitHub."""
     result = read_evidence_record(evidence / "result.json")
@@ -102,16 +129,10 @@ def verify_publication_copy(evidence, receipts, signers, binding, manifest):
                      result, "controller", "writ-m5a12-results-v1")
 
     run_id = binding["run_id"]
-    receipt = read_evidence_record(receipts / (run_id + ".json"))
-    if receipt != absence_record(binding, hashlib.sha256(result).hexdigest()):
-        raise ValueError("ordinary absence receipt differs from the signed result")
-    verify_signature(signers / "observer.allowed", read_evidence_record(receipts / (run_id + ".sig")),
-                     receipt, "observer", "writ-m5a12-absence-v1")
+    verify_absence_copy(receipts / (run_id + ".json"), receipts / (run_id + ".sig"),
+                        signers / "observer.allowed", binding, hashlib.sha256(result).hexdigest())
 
-    package = evidence / PACKAGE_DIR
-    if {path.name for path in package.iterdir()} != set(PACKAGE_FILES):
-        raise ValueError("publication fault package has missing or unexpected files")
-    records = {name: read_evidence_record(package / name) for name in PACKAGE_FILES}
+    records = read_fault_package(evidence / PACKAGE_DIR)
     report, rows = verify_signed_fault_link(
         binding, result, records, read_evidence_record(evidence / (RECORD_STEM + ".json")),
         read_evidence_record(evidence / (RECORD_STEM + ".sig")), signers,
@@ -121,9 +142,14 @@ def verify_publication_copy(evidence, receipts, signers, binding, manifest):
 
 def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None,
                   expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None,
-                  owner_approval=None, incomplete_stopped_disk=None):
+                  owner_approval=None, incomplete_stopped_disk=None, fault_package=None,
+                  incomplete_absence=None):
+    if fault_package is not None and incomplete_stopped_disk is None:
+        raise ValueError("a standalone fault package requires incomplete stopped-disk records")
     if incomplete_stopped_disk is not None and (stopped_disk is not None or publication is not None):
         raise ValueError("incomplete review cannot be combined with complete or signed publication evidence")
+    if incomplete_absence is not None and incomplete_stopped_disk is None:
+        raise ValueError("an absence receipt without a result digest requires incomplete stopped-disk records")
     if ((expected_deployment_inputs is not None or prepared_deployment_inputs is not None)
             and stopped_disk is None and incomplete_stopped_disk is None):
         raise ValueError("expected deployment inputs require stopped-disk records")
@@ -158,9 +184,13 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
     if image is not None and digest(image) != binding["image_sha256"]:
         raise ValueError("image digest differs from the binding")
     if incomplete_stopped_disk is not None:
-        return verify_incomplete_records(
+        missing = verify_incomplete_records(
             incomplete_stopped_disk, binding, manifest, expected_deployment_inputs, prepared_deployment_inputs,
+            fault_package,
         )
+        if incomplete_absence is not None:
+            verify_absence_copy(*incomplete_absence, binding, None)
+        return missing
     published = verify_publication_copy(*publication, binding, manifest) if publication is not None else None
     if stopped_disk is not None:
         # Both Git revisions above carry the identical pinned manifest digest.
@@ -195,6 +225,12 @@ def main():
     parser.add_argument("--publication-copy", nargs=3, type=Path,
                         metavar=("EVIDENCE_DIRECTORY", "RECEIPT_DIRECTORY", "TRUSTED_SIGNERS"),
                         help="authenticate a publication evidence copy with independently pinned public signers")
+    parser.add_argument("--fault-package-copy", nargs=2, type=Path,
+                        metavar=("FAULT_PACKAGE_DIRECTORY", "TRUSTED_SIGNERS"),
+                        help="authenticate fault claims in an incomplete stopped-disk result")
+    parser.add_argument("--incomplete-absence-copy", nargs=3, type=Path,
+                        metavar=("RECEIPT", "RECEIPT_SIGNATURE", "OBSERVER_ALLOWED_SIGNERS"),
+                        help="authenticate the ordinary absence receipt for an attempt without a signed result")
     args = parser.parse_args()
     try:
         missing = verify_inputs(
@@ -202,6 +238,8 @@ def main():
             stopped_disk=args.stopped_disk, expected_deployment_inputs=args.expected_deployment_inputs,
             prepared_deployment_inputs=args.prepared_deployment_inputs, publication=args.publication_copy,
             owner_approval=args.owner_approval, incomplete_stopped_disk=args.incomplete_stopped_disk,
+            fault_package=args.fault_package_copy,
+            incomplete_absence=args.incomplete_absence_copy,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
@@ -218,6 +256,10 @@ def main():
         print("The protected input digests match the independently retained input bytes.")
     if args.publication_copy is not None:
         print("The signed ordinary result, both absence receipts and the authorized fault package match.")
+    if args.fault_package_copy is not None:
+        print("The incomplete result's fault claims match the authenticated child report and absence receipt.")
+    if args.incomplete_absence_copy is not None:
+        print("The ordinary absence receipt authenticates cleanup for the incomplete attempt.")
     if args.owner_approval is not None:
         print("The owner signature authenticates the exact supplied attempt binding.")
     print("Live measurements and protected publication status require independent review.")

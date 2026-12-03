@@ -60,13 +60,14 @@ class ReviewInputTests(unittest.TestCase):
 
     def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None,
                prepared_deployment_inputs=None, publication=None, owner_approval=None,
-               incomplete_stopped_disk=None):
+               incomplete_stopped_disk=None, fault_package=None, incomplete_absence=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
         return VERIFY["verify_inputs"](
             self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
             expected_deployment_inputs=expected_deployment_inputs,
             prepared_deployment_inputs=prepared_deployment_inputs, publication=publication,
             owner_approval=owner_approval, incomplete_stopped_disk=incomplete_stopped_disk,
+            fault_package=fault_package, incomplete_absence=incomplete_absence,
         )
 
     def stopped_disk_records(self):
@@ -181,6 +182,45 @@ class ReviewInputTests(unittest.TestCase):
         observations.write_bytes(VERIFY["encode"](observed))
         paths = (publication, receipts, signers)
         self.verify(stopped_disk=stopped, publication=paths, owner_approval=owner_approval)
+
+        result_path = stopped / "stopped-disk-result.json"
+        incomplete = VERIFY["parse"](result)
+        del incomplete["results"]["BROKER-CRASH"]
+        result_path.write_bytes(VERIFY["encode"](incomplete))
+        incomplete_receipt = stopped.parent / "incomplete-receipt.json"
+        incomplete_signature = incomplete_receipt.with_suffix(".sig")
+        absence = (incomplete_receipt, incomplete_signature, signers / "observer.allowed")
+        signed(incomplete_receipt, absence_record(self.binding, None), incomplete_signature,
+               "observer", ABSENCE_NAMESPACE)
+        self.assertEqual(self.verify(incomplete_stopped_disk=stopped, fault_package=(package, signers),
+                                     incomplete_absence=absence),
+                         ["BROKER-CRASH"])
+        reviewed = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval,
+             "--incomplete-stopped-disk", stopped, "--fault-package-copy", package, signers,
+             "--incomplete-absence-copy", *absence],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("fault claims match the authenticated child report and absence receipt", reviewed.stdout)
+        self.assertIn("ordinary absence receipt authenticates cleanup", reviewed.stdout)
+        signed(incomplete_receipt, absence_record(self.binding, None), incomplete_signature,
+               "controller", ABSENCE_NAMESPACE)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify(incomplete_stopped_disk=stopped, incomplete_absence=absence)
+        signed(incomplete_receipt, ordinary_receipt, incomplete_signature, "observer", ABSENCE_NAMESPACE)
+        with self.assertRaisesRegex(ValueError, "differs from the expected attempt and evidence digest"):
+            self.verify(incomplete_stopped_disk=stopped, incomplete_absence=absence)
+        del incomplete["results"][next(iter(rows))]
+        result_path.write_bytes(VERIFY["encode"](incomplete))
+        deployment = observed["deployment"]
+        observed["deployment"] = {}
+        observations.write_bytes(VERIFY["encode"](observed))
+        with self.assertRaisesRegex(ValueError, "differs from independently verified fault evidence"):
+            self.verify(incomplete_stopped_disk=stopped, fault_package=(package, signers))
+        result_path.write_bytes(result)
+        observed["deployment"] = deployment
+        with self.assertRaisesRegex(ValueError, "requires incomplete stopped-disk records"):
+            self.verify(stopped_disk=stopped, fault_package=(package, signers))
 
         observed["reference"]["fault_guest"]["report_sha256"] = "0" * 64
         observations.write_bytes(VERIFY["encode"](observed))
