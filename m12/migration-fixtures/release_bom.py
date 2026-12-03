@@ -38,6 +38,8 @@ def cargo_input_bom(candidate, lockfile, *, expected_lock_sha256, toolchain, tar
         if checksum is not None and (type(checksum) is not str or not re.fullmatch(r"[0-9a-f]{64}", checksum)):
             raise ValueError("invalid Cargo package checksum")
         if source.startswith(("registry+", "sparse+")):
+            if not source.partition("+")[2]:
+                raise ValueError("registry package has no source location")
             if checksum is None:
                 raise ValueError("registry package has no checksum")
         elif source.startswith("git+"):

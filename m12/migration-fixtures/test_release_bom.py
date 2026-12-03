@@ -61,3 +61,9 @@ checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         pinned = self.lockfile.replace(b"registry+https://example.invalid",
                                        b"git+https://example.invalid#" + b"b" * 40)
         self.assertIn(b"git+", cargo_input_bom(**self.coordinates(pinned)))
+
+    def test_registry_checksum_requires_a_nonempty_source_location(self):
+        for source in (b"registry+", b"sparse+"):
+            raw = self.lockfile.replace(b"registry+https://example.invalid", source)
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "source location"):
+                cargo_input_bom(**self.coordinates(raw))
