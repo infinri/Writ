@@ -691,3 +691,21 @@ or permission to activate protected infrastructure. [Reviewed amendment](https:/
   independent observer and publisher roles, D-047, D-049, D-050, the 44-case
   readiness gate, and all 48 publication rows. Keep protected host deployment and
   credentials outside development. [Dependency graph](Writ-V2-sequencing-amendment.md)
+
+### D-049 lock fingerprint disposition (owner, 2026-11-29)
+
+In the Writ V2 M5 continuation instruction, the repository owner approved
+replacing only the lock fingerprint, conditional on verifying the reported
+single internal dependency edge and matching reviewed graph fingerprints.
+At `91173a618eccaeddfaee526d9462b3d08a122dba`, comparison with the approved
+`a1892464c360ed02d55592bb0044a34d07f772b7` lock across all 282 package entries
+found only `writ-service → writ-containment`. Registry sources, versions and
+checksums match. All four pinned shim graph digests emitted by the exact-SHA
+hosted run match the approved values. [Run 46310433150](https://github.com/infinri/Writ/actions/runs/46310433150)
+
+Replace D-049 `review_sha256.lock` from
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7` to
+`f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`. Preserve all graph checks,
+advisory visibility, the development-only Chrono scope and expiry at the
+start of 2026-12-18 UTC, and release refusal. D-047 and D-048 remain in force.
+The isolated M6 Dalek finding RUSTSEC-2026-0620 remains enforced.

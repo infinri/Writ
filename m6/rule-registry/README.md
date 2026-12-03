@@ -17,7 +17,28 @@ The draft registry validates the actual M3 `evaluator-registry-entry/1`
 document through `writ_broker::contracts::RegistryEntry`. It models exact
 tenant, project, evaluator and version lookup, append-only history, revision
 compare-and-set, and terminal revocation of an exact version. A revoked version
-remains in history and disappears from active lookup.
+remains in history and disappears from active lookup. Revision-specific lookup
+reconstructs the historical view for audit and comparison. Replay uses the same
+revision and event validation as incremental updates. Proposed pack rubrics use
+the broker's existing validator against the exact current evaluator version.
+A replayed revocation prevents the old rubric from remaining eligible, even
+after a successor version is registered. Audit and output comparison can
+evaluate the same rubric through a pinned historical revision. That view
+includes revocations through the chosen revision and excludes later events.
+The scoped history reader indexes
+events by tenant and project and returns at most 64 exact records per page.
+Use the same scope and upper registry revision throughout a readback.
+A continuation has to identify an event in that scope and revision prefix.
+Publications appended during readback stay outside the pinned prefix.
+After a lost acknowledgement, exact event confirmation can identify the
+stored document at the proposed revision using the expected prior revision.
+It checks the whole validated document, including scope, and remains valid
+for historical events after revocation. It does not advance the registry.
+
+A reviewer can record a canonical digest of the complete ordered global prefix.
+`replay_verified` validates every event, then checks that independently supplied
+digest before returning a reconstructed registry. A valid substituted event
+in another scope, a truncated prefix or an added event fails verification.
 
 `writ-waiver-approval-fixture/1` consumes the existing
 `AcceptanceRequirements`, `CurrentState` and `CriterionStatus` types.

@@ -14,15 +14,13 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
 use tokio::time::{timeout_at, Instant};
 use writ_hostsys::sock::{peer_credentials, recv_plain};
-use writ_kernel::{ids, json as wire};
+use writ_rpc::effect::{CreateWrite, EffectReply};
 use writ_rpc::frame::{self, Frame, FrameLimits, FrameType};
 
 use crate::lifecycle::Admission;
 
 const TOOL: &str = "fs.write";
 const RPC_TIMEOUT: Duration = Duration::from_secs(5);
-const PATH_LIMIT: usize = 4096;
-const KEY_LIMIT: usize = 200;
 const FIELDS: [&str; 6] = [
     "relative_path",
     "source_path",
@@ -276,56 +274,23 @@ fn proposal(request: CallToolRequestParams) -> Result<Vec<u8>, ErrorData> {
     else {
         return Err(invalid());
     };
-    if !relative_path(target)
-        || !relative_path(source)
-        || !source.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
-        || !snapshot.strip_prefix("snap-").is_some_and(lower_hex_64)
-        || !ids::is_digest(manifest)
-        || !ids::is_digest(content)
-        || key.is_empty()
-        || key.len() > KEY_LIMIT
-        || !key.bytes().all(|byte| byte.is_ascii_graphic())
-    {
-        return Err(invalid());
+    CreateWrite {
+        relative_path: target,
+        source_path: source,
+        snapshot_id: snapshot,
+        manifest_digest: manifest,
+        content_digest: content,
+        idempotency_key: key,
     }
-
-    let mut fields = wire::Map::from([
-        ("op".into(), wire::s("effect.request")),
-        ("action".into(), wire::s(TOOL)),
-        ("mode".into(), wire::s("create_only")),
-    ]);
-    for (name, value) in FIELDS
-        .into_iter()
-        .zip([target, source, snapshot, manifest, content, key])
-    {
-        fields.insert(name.into(), wire::s(value));
-    }
-    let canonical = wire::canonical(&wire::Value::Obj(fields)).map_err(|_| invalid())?;
-    frame::encode(FrameType::Control, canonical.as_bytes()).ok_or_else(invalid)
-}
-
-fn lower_hex_64(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-fn relative_path(path: &str) -> bool {
-    path.len() <= PATH_LIMIT
-        && !path.contains('\\')
-        && !path.chars().any(char::is_control)
-        && path.split('/').count() <= 64
-        && path
-            .split('/')
-            .all(|component| !matches!(component, "" | "." | "..") && component.len() <= 255)
+    .frame()
+    .ok_or_else(invalid)
 }
 
 enum Outcome {
     Disabled,
     NotSubmitted,
     Uncertain,
-    Refused(String),
+    ServiceCode(String),
     Receipt(String),
 }
 
@@ -335,9 +300,11 @@ impl Outcome {
             Self::Disabled => "Governed activation is unavailable.".into(),
             Self::NotSubmitted => "Writ request was not submitted.".into(),
             Self::Uncertain => {
-                "Writ submission outcome is uncertain. Check the receipt before retrying.".into()
+                "Writ submission outcome is uncertain. Check status using the original idempotency key before retrying.".into()
             }
-            Self::Refused(code) => format!("Writ refused the proposal: {code}."),
+            Self::ServiceCode(code) => format!(
+                "Writ returned {code} without a receipt. Check status using the original idempotency key before retrying."
+            ),
             Self::Receipt(id) => {
                 let object: JsonObject = [("receipt_id".into(), id.into())].into_iter().collect();
                 return CallToolResult::structured(object.into());
@@ -358,28 +325,15 @@ async fn read_reply(stream: &UnixStream) -> io::Result<Outcome> {
     let mut bytes = header.to_vec();
     bytes.resize(frame::HEADER_BYTES + len as usize, 0);
     receive_exact(stream, &mut bytes[frame::HEADER_BYTES..]).await?;
-    let Ok(Frame::Control(wire::Value::Obj(fields))) =
-        frame::read_frame(&mut bytes.as_slice(), &FrameLimits::admin())
+    let Ok(Frame::Control(value)) = frame::read_frame(&mut bytes.as_slice(), &FrameLimits::admin())
     else {
         return Err(invalid());
     };
-    if fields.len() != 2 {
-        return Err(invalid());
-    }
-    match fields.get("ok") {
-        Some(wire::Value::Bool(true)) => fields
-            .get("receipt_id")
-            .and_then(wire::Value::as_str)
-            .filter(|id| ids::is_id(id))
-            .map(|id| Outcome::Receipt(id.into()))
-            .ok_or_else(invalid),
-        Some(wire::Value::Bool(false)) => fields
-            .get("error")
-            .and_then(wire::Value::as_str)
-            .filter(|code| code.len() <= 64 && ids::is_reason_code(code))
-            .map(|code| Outcome::Refused(code.into()))
-            .ok_or_else(invalid),
-        _ => Err(invalid()),
+    match EffectReply::decode(&value) {
+        Some(EffectReply::Receipt(id)) => Ok(Outcome::Receipt(id)),
+        Some(EffectReply::Error(code)) if code == writ_rpc::GENERIC_ERROR => Ok(Outcome::Uncertain),
+        Some(EffectReply::Error(code)) => Ok(Outcome::ServiceCode(code)),
+        None => Err(invalid()),
     }
 }
 

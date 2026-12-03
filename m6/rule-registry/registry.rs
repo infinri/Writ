@@ -1,8 +1,15 @@
 //! Draft registry history over validated M3 evaluator documents.
 
 use std::collections::BTreeMap;
-use writ_broker::contracts::{ContractError, RegistryEntry};
-use writ_kernel::{json::Value, time::Timestamp};
+use writ_broker::{
+    contracts::{ContractError, RegistryEntry},
+    evaluator_rubric::{RubricBinding, RubricEligibility, RubricError},
+};
+use writ_kernel::{
+    ids::is_id,
+    json::{self, CanonicalError, Digest, Value},
+    time::Timestamp,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct EvaluatorKey<'a> {
@@ -29,11 +36,16 @@ impl EvaluatorKey<'_> {
 pub enum RegistryError {
     InvalidEntry(ContractError),
     RevisionConflict,
+    UnknownRevision,
+    InvalidHistoryRange,
+    InvalidHistoryEncoding(CanonicalError),
+    HistoryDigestMismatch,
     DuplicateVersion,
     MissingVersion,
     RevokedVersion,
     RevocationBinding,
     FutureEntry,
+    InvalidRubric(RubricError),
 }
 
 /// Draft-only compare-and-set model. Valid M3 document shape is the sole input
@@ -41,8 +53,20 @@ pub enum RegistryError {
 #[derive(Default)]
 pub struct DraftRegistry {
     revision: u64,
-    current: BTreeMap<StoredKey, usize>,
+    versions: BTreeMap<StoredKey, VersionHistory>,
     history: Vec<RegistryEntry>,
+    scoped_events: BTreeMap<(String, String), Vec<usize>>,
+}
+
+pub struct HistoryPage<'a> {
+    pub through_revision: u64,
+    pub entries: Vec<&'a RegistryEntry>,
+    pub next_after_revision: Option<u64>,
+}
+
+struct VersionHistory {
+    publication: usize,
+    revocation: Option<usize>,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -65,11 +89,201 @@ impl DraftRegistry {
         &self.history
     }
 
+    /// Discover whether an exact proposed document occupies its expected
+    /// revision after a lost acknowledgement.
+    pub fn confirms_event(
+        &self,
+        expected_previous_revision: u64,
+        document: &Value,
+    ) -> Result<bool, RegistryError> {
+        let candidate = RegistryEntry::validate(document).map_err(RegistryError::InvalidEntry)?;
+        Ok(usize::try_from(expected_previous_revision)
+            .ok()
+            .and_then(|index| self.history.get(index))
+            .is_some_and(|committed| committed.as_value() == candidate.as_value()))
+    }
+
     pub fn active(&self, key: EvaluatorKey<'_>) -> Option<&RegistryEntry> {
-        self.current
+        self.versions
             .get(&key.owned())
-            .map(|index| &self.history[*index])
-            .filter(|entry| field(entry.as_value(), "status") == "active")
+            .filter(|history| history.revocation.is_none())
+            .map(|history| &self.history[history.publication])
+    }
+
+    /// Reconstruct an exact draft revision for audit or output comparison.
+    /// Current consumers should use the current active view above.
+    pub fn active_at_revision(
+        &self,
+        key: EvaluatorKey<'_>,
+        revision: u64,
+    ) -> Result<Option<&RegistryEntry>, RegistryError> {
+        let count = usize::try_from(revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        Ok(self
+            .versions
+            .get(&key.owned())
+            .filter(|history| {
+                history.publication < count
+                    && history
+                        .revocation
+                        .is_none_or(|revocation| revocation >= count)
+            })
+            .map(|history| &self.history[history.publication]))
+    }
+
+    /// Read one project's immutable history through a pinned global revision.
+    /// Continue with the same scope and upper revision. A continuation must
+    /// identify an event of the requested scope and stay inside that prefix.
+    pub fn history_page(
+        &self,
+        tenant: &str,
+        project: &str,
+        through_revision: u64,
+        after_revision: u64,
+        limit: usize,
+    ) -> Result<HistoryPage<'_>, RegistryError> {
+        if !is_id(tenant) || !is_id(project) || !(1..=64).contains(&limit) {
+            return Err(RegistryError::InvalidHistoryRange);
+        }
+        let through = usize::try_from(through_revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        let after = usize::try_from(after_revision)
+            .ok()
+            .filter(|count| *count <= through)
+            .ok_or(RegistryError::InvalidHistoryRange)?;
+        let events = self
+            .scoped_events
+            .get(&(tenant.into(), project.into()))
+            .map_or(&[][..], Vec::as_slice);
+        let start = if after == 0 {
+            0
+        } else {
+            events
+                .binary_search(&(after - 1))
+                .map_err(|_| RegistryError::InvalidHistoryRange)?
+                + 1
+        };
+        let end = events.partition_point(|index| *index < through);
+        let stop = end.min(start + limit);
+        let indexes = &events[start..stop];
+        Ok(HistoryPage {
+            through_revision,
+            entries: indexes.iter().map(|index| &self.history[*index]).collect(),
+            next_after_revision: (stop < end).then(|| (events[stop - 1] + 1) as u64),
+        })
+    }
+
+    /// Rebuild a candidate from its ordered event documents. A gap, changed
+    /// revocation binding, or other rejected event invalidates the whole replay.
+    pub fn replay<'a>(
+        documents: impl IntoIterator<Item = &'a Value>,
+        now: Timestamp,
+    ) -> Result<Self, RegistryError> {
+        let mut registry = Self::default();
+        for document in documents {
+            registry.apply(registry.revision(), document, now)?;
+        }
+        Ok(registry)
+    }
+
+    /// Commit to the complete ordered history through an independently selected
+    /// review revision. The global draft revision includes every scope.
+    pub fn history_digest(&self, through_revision: u64) -> Result<Digest, RegistryError> {
+        let count = usize::try_from(through_revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        let document = json::obj([
+            ("contract", json::s("writ-evaluator-draft-history/1")),
+            (
+                "entries",
+                Value::Arr(
+                    self.history[..count]
+                        .iter()
+                        .map(|entry| entry.as_value().clone())
+                        .collect(),
+                ),
+            ),
+        ]);
+        let canonical =
+            json::canonical(&document).map_err(RegistryError::InvalidHistoryEncoding)?;
+        Ok(Digest::of_bytes(canonical.as_bytes()))
+    }
+
+    /// Replay exactly the ordered history covered by a separately reviewed
+    /// digest. The validated candidate is returned only after the digest check.
+    pub fn replay_verified<'a>(
+        documents: impl IntoIterator<Item = &'a Value>,
+        now: Timestamp,
+        expected_digest: &Digest,
+    ) -> Result<Self, RegistryError> {
+        let registry = Self::replay(documents, now)?;
+        if &registry.history_digest(registry.revision())? != expected_digest {
+            return Err(RegistryError::HistoryDigestMismatch);
+        }
+        Ok(registry)
+    }
+
+    /// Inspect a proposed pack rubric against the current exact-version entry.
+    /// Eligibility remains fixture metadata and supplies no acceptance evidence.
+    pub fn check_rubric(
+        &self,
+        tenant: &str,
+        project: &str,
+        proposal: &Value,
+    ) -> Result<RubricEligibility, RubricError> {
+        self.check_rubric_in_prefix(tenant, project, proposal, self.history.len())
+    }
+
+    /// Inspect draft eligibility as it stood at a pinned global revision.
+    /// Historical results are for audit and never supply acceptance evidence.
+    pub fn check_rubric_at_revision(
+        &self,
+        tenant: &str,
+        project: &str,
+        proposal: &Value,
+        through_revision: u64,
+    ) -> Result<RubricEligibility, RegistryError> {
+        let count = usize::try_from(through_revision)
+            .ok()
+            .filter(|count| *count <= self.history.len())
+            .ok_or(RegistryError::UnknownRevision)?;
+        self.check_rubric_in_prefix(tenant, project, proposal, count)
+            .map_err(RegistryError::InvalidRubric)
+    }
+
+    fn check_rubric_in_prefix(
+        &self,
+        tenant: &str,
+        project: &str,
+        proposal: &Value,
+        count: usize,
+    ) -> Result<RubricEligibility, RubricError> {
+        let binding = RubricBinding::validate(proposal)?;
+        let version = field(proposal, "evaluator_version");
+        binding.check(tenant, project, |tenant, project, evaluator| {
+            let key = EvaluatorKey {
+                tenant,
+                project,
+                evaluator,
+                version,
+            };
+            Ok(self
+                .versions
+                .get(&key.owned())
+                .filter(|history| history.publication < count)
+                .map(|history| {
+                    let index = history
+                        .revocation
+                        .filter(|revocation| *revocation < count)
+                        .unwrap_or(history.publication);
+                    self.history[index].clone()
+                }))
+        })
     }
 
     pub fn apply(
@@ -90,9 +304,11 @@ impl DraftRegistry {
             .ok_or(RegistryError::RevisionConflict)?;
 
         let scope = document.get("scope").expect("validated M3 scope");
+        let tenant = field(scope, "tenant_id");
+        let project = field(scope, "project_id");
         let key = EvaluatorKey {
-            tenant: field(scope, "tenant_id"),
-            project: field(scope, "project_id"),
+            tenant,
+            project,
             evaluator: field(document, "evaluator_id"),
             version: field(document, "evaluator_version"),
         }
@@ -100,18 +316,27 @@ impl DraftRegistry {
         if event_time(document, "published_at") > now {
             return Err(RegistryError::FutureEntry);
         }
-        match (field(document, "status"), self.current.get(&key)) {
-            ("active", None) => {}
+        let index = self.history.len();
+        match (field(document, "status"), self.versions.get_mut(&key)) {
+            ("active", None) => {
+                self.versions.insert(
+                    key,
+                    VersionHistory {
+                        publication: index,
+                        revocation: None,
+                    },
+                );
+            }
             ("active", Some(_)) => return Err(RegistryError::DuplicateVersion),
             (_, None) => return Err(RegistryError::MissingVersion),
-            (_, Some(index)) => {
-                let previous = self.history[*index].as_value();
-                if field(previous, "status") == "revoked" {
+            (_, Some(history)) => {
+                if history.revocation.is_some() {
                     return Err(RegistryError::RevokedVersion);
                 }
                 if event_time(document, "revoked_at") > now {
                     return Err(RegistryError::FutureEntry);
                 }
+                let previous = self.history[history.publication].as_value();
                 if document
                     .without("status")
                     .without("registry_revision")
@@ -120,10 +345,13 @@ impl DraftRegistry {
                 {
                     return Err(RegistryError::RevocationBinding);
                 }
+                history.revocation = Some(index);
             }
         }
-
-        self.current.insert(key, self.history.len());
+        self.scoped_events
+            .entry((tenant.into(), project.into()))
+            .or_default()
+            .push(index);
         self.history.push(entry);
         self.revision = next;
         Ok(())

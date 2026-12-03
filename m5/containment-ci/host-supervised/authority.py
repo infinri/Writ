@@ -11,20 +11,21 @@ import time
 
 from gate_evidence import DIGESTS, MANIFEST, REF, REPO, check_binding, check_facts, encode, parse, validate
 
+APPROVAL_NAMESPACE = "writ-m5a12-approval-v1"
 ATTEMPT_SECONDS = 3000
 RECORD_LIMIT = 65536
 
 
-def read_evidence_record(path, owner_uid=None):
+def read_evidence_record(path, owner_uid=None, *, limit=RECORD_LIMIT):
     """Read one stable regular record, optionally enforcing protected producer ownership."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         before = os.fstat(stream.fileno())
         if (not stat.S_ISREG(before.st_mode)
                 or (owner_uid is not None and (before.st_uid != owner_uid or before.st_mode & 0o027))
-                or before.st_nlink != 1 or not 0 < before.st_size <= RECORD_LIMIT):
+                or before.st_nlink != 1 or not 0 < before.st_size <= limit):
             raise ValueError("evidence record has unsafe metadata or size")
-        raw = stream.read(RECORD_LIMIT + 1)
+        raw = stream.read(limit + 1)
         after = os.fstat(stream.fileno())
         if (len(raw) != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
                 != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
@@ -75,7 +76,7 @@ def issue(db, facts, *, now=None):
 
 
 def consume(db, payload, signature, allowed_signers, current_facts, *, now=None):
-    verify_signature(allowed_signers, signature, payload, "owner", "writ-m5a12-approval-v1")
+    verify_signature(allowed_signers, signature, payload, "owner", APPROVAL_NAMESPACE)
     record = parse(payload)
     check_binding(record)
     now = int(time.time()) if now is None else now

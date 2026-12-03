@@ -1,0 +1,158 @@
+//! Operator-owned first-administrator maintenance session.
+
+use std::io::{self, BufRead, Read, Write};
+
+use writ_approval::listener::Limits;
+use writ_broker::human::SubjectId;
+use writ_broker::writ_kernel::json::{self, Value};
+
+use super::{browser, BootstrapError, PendingBootstrap};
+use crate::config::ServiceConfig;
+
+const MAX_BEGIN_BYTES: usize = 4096;
+
+/// Failure to complete a private maintenance session.
+#[derive(Debug)]
+pub enum MaintenanceError {
+    /// A bounded input record was malformed or absent.
+    Input,
+    /// The private operator channel could not be read or written.
+    Channel(io::Error),
+    /// The exclusive ledger or ceremony refused the operation.
+    Ceremony(BootstrapError),
+    /// The sequence committed but its acknowledgment could not be delivered.
+    AcknowledgmentLost,
+}
+
+/// Run a single first-administrator ceremony over a private operator channel.
+/// The caller must check the configured service identity before entering this
+/// function. Only the caller can transfer the browser assets to the operator
+/// browser at the configured origin and return its registration response.
+pub fn run(
+    config: &ServiceConfig,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), MaintenanceError> {
+    let begin = record(&mut input, MAX_BEGIN_BYTES)?;
+    let (subject, linked) = parse_begin(&begin).ok_or(MaintenanceError::Input)?;
+    let pending =
+        PendingBootstrap::begin(config, &subject, linked).map_err(MaintenanceError::Ceremony)?;
+    let page = pending.browser_page().map_err(MaintenanceError::Ceremony)?;
+    let headers = Value::Obj(
+        browser::HEADERS
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), json::s(value)))
+            .collect(),
+    );
+    send(
+        &mut output,
+        &json::obj([
+            ("contract", json::s("writ-bootstrap-browser/1")),
+            ("origin", json::s(&pending.origin)),
+            ("page", json::s(&page)),
+            ("script", json::s(browser::SCRIPT)),
+            ("headers", headers),
+        ]),
+    )?;
+
+    let response = record(&mut input, Limits::default().max_body_bytes)?;
+    let sequence = pending
+        .finish(&response)
+        .map_err(MaintenanceError::Ceremony)?;
+    send(
+        &mut output,
+        &json::obj([
+            ("contract", json::s("writ-bootstrap-result/1")),
+            ("sequence", json::s(&sequence.to_string())),
+        ]),
+    )
+    .map_err(|_| MaintenanceError::AcknowledgmentLost)
+}
+
+fn record(input: &mut impl BufRead, max_bytes: usize) -> Result<Vec<u8>, MaintenanceError> {
+    let mut bytes = Vec::new();
+    input
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut bytes)
+        .map_err(MaintenanceError::Channel)?;
+    if bytes.pop() != Some(b'\n') || bytes.is_empty() {
+        return Err(MaintenanceError::Input);
+    }
+    Ok(bytes)
+}
+
+fn send(output: &mut impl Write, value: &Value) -> Result<(), MaintenanceError> {
+    let serialized = json::canonical(value).map_err(|_| MaintenanceError::Input)?;
+    writeln!(output, "{serialized}").map_err(MaintenanceError::Channel)?;
+    output.flush().map_err(MaintenanceError::Channel)
+}
+
+fn parse_begin(bytes: &[u8]) -> Option<(String, Vec<SubjectId>)> {
+    let value = json::parse(bytes).ok()?;
+    let fields = value.as_obj()?;
+    if fields.len() != 3 || fields.get("contract")?.as_str()? != "writ-bootstrap-begin/1" {
+        return None;
+    }
+    let subject = fields.get("subject")?.as_str()?;
+    if subject.is_empty() {
+        return None;
+    }
+    let Value::Arr(links) = fields.get("linked_identities")? else {
+        return None;
+    };
+    let links = links
+        .iter()
+        .map(|link| {
+            let link = link.as_obj()?;
+            if link.len() != 2 {
+                return None;
+            }
+            let identity = SubjectId::new(
+                link.get("issuer")?.as_str()?,
+                link.get("subject")?.as_str()?,
+            );
+            identity.is_well_formed().then_some(identity)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((subject.to_owned(), links))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn begin_requires_exact_explicit_identity_fields() {
+        let (subject, links) = parse_begin(
+            br#"{"contract":"writ-bootstrap-begin/1","subject":"operator","linked_identities":[{"issuer":"realm","subject":"identity"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(subject, "operator");
+        assert_eq!(links, [SubjectId::new("realm", "identity")]);
+
+        for invalid in [
+            r#"{"contract":"writ-bootstrap-begin/1","subject":"operator"}"#,
+            r#"{"contract":"writ-bootstrap-begin/1","subject":"operator","linked_identities":[],"origin":"http://localhost:1234"}"#,
+            r#"{"contract":"writ-bootstrap-begin/1","subject":"operator","linked_identities":[{"issuer":"","subject":"identity"}]}"#,
+            r#"{"contract":"writ-bootstrap-begin/1","subject":"operator","subject":"other","linked_identities":[]}"#,
+        ] {
+            assert!(parse_begin(invalid.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn private_channel_reads_exactly_one_bounded_line_at_a_time() {
+        let mut available = &b"abcd\nsecond\n"[..];
+        assert_eq!(record(&mut available, 4).unwrap(), b"abcd");
+        assert_eq!(record(&mut available, 6).unwrap(), b"second");
+
+        for invalid in [&b""[..], b"\n", b"abcd", b"abcde\n"] {
+            let mut available = invalid;
+            assert!(matches!(
+                record(&mut available, 4),
+                Err(MaintenanceError::Input)
+            ));
+        }
+    }
+}

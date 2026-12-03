@@ -295,13 +295,19 @@ fn compile_and_diagnostics_are_invariant_under_all_three_rule_permutations() {
 fn coverage_digest_changes_when_fixture_implementation_changes() {
     let mut registrations = registrations();
     let first = compile(&[manifest("Alpha")], &registrations).unwrap();
-    let (_, digest) = coverage::report(&first).unwrap();
+    let (canonical, digest) = coverage::report(&first).unwrap();
+    assert!(coverage::verify(&first, canonical.as_bytes(), &digest).unwrap());
+    let noncanonical = format!("{canonical}\n");
+    assert!(!coverage::verify(&first, noncanonical.as_bytes(), &digest).unwrap());
+    let different_digest = Digest::of_bytes(b"different report");
+    assert!(!coverage::verify(&first, canonical.as_bytes(), &different_digest).unwrap());
     registrations
         .get_mut("write-policy")
         .unwrap()
         .implementation_digest = Digest::of_bytes(b"new evaluator");
     let second = compile(&[manifest("Alpha")], &registrations).unwrap();
     assert_ne!(digest, coverage::report(&second).unwrap().1);
+    assert!(!coverage::verify(&second, canonical.as_bytes(), &digest).unwrap());
 }
 
 fn entry(
@@ -351,6 +357,94 @@ fn entry(
         fields.insert("revoked_at".into(), json::s("2026-11-27T19:00:00Z"));
     }
     value
+}
+
+#[test]
+fn scoped_registry_history_pages_keep_a_pinned_revision() {
+    let published = entry(1, "1", "project", "first", false);
+    let unrelated = entry(2, "1", "other", "other", false);
+    let revoked = entry(3, "1", "project", "first", true);
+    let successor = entry(4, "2", "project", "successor", false);
+    let registry =
+        DraftRegistry::replay([&published, &unrelated, &revoked, &successor], time(20)).unwrap();
+    let first = registry.history_page("tenant", "project", 3, 0, 1).unwrap();
+    assert_eq!(first.through_revision, 3);
+    assert_eq!(first.entries[0].as_value(), &published);
+    assert_eq!(first.next_after_revision, Some(1));
+    let second = registry.history_page("tenant", "project", 3, 1, 1).unwrap();
+    assert_eq!(second.entries[0].as_value(), &revoked);
+    assert_eq!(second.next_after_revision, None);
+    let empty = registry.history_page("tenant", "project", 3, 3, 1).unwrap();
+    assert!(empty.entries.is_empty());
+    assert!(matches!(
+        registry.history_page("tenant", "project", 3, 2, 1),
+        Err(RegistryError::InvalidHistoryRange)
+    ));
+    assert!(matches!(
+        registry.history_page("tenant", "project", 3, 0, 65),
+        Err(RegistryError::InvalidHistoryRange)
+    ));
+    assert!(matches!(
+        registry.history_page("tenant", "project", 5, 0, 1),
+        Err(RegistryError::UnknownRevision)
+    ));
+}
+
+#[test]
+fn confirms_exact_registry_event_after_a_lost_acknowledgement() {
+    let original = entry(1, "1", "project", "original", false);
+    let revoked = entry(2, "1", "project", "original", true);
+    let mut registry = DraftRegistry::default();
+
+    assert!(!registry.confirms_event(0, &original).unwrap());
+    registry.apply(0, &original, time(18)).unwrap();
+    registry.apply(1, &revoked, time(19)).unwrap();
+    assert!(registry.confirms_event(0, &original).unwrap());
+    assert!(registry.confirms_event(1, &revoked).unwrap());
+    assert!(!registry.confirms_event(1, &original).unwrap());
+    assert!(!registry
+        .confirms_event(0, &entry(1, "1", "other", "original", false))
+        .unwrap());
+    assert!(!registry.confirms_event(u64::MAX, &original).unwrap());
+    assert_eq!(registry.revision(), 2);
+}
+
+#[test]
+fn evaluator_history_replay_binds_every_event_in_the_reviewed_prefix() {
+    let published = entry(1, "1", "project", "first", false);
+    let other_scope = entry(2, "1", "other", "other", false);
+    let revoked = entry(3, "1", "project", "first", true);
+    let successor = entry(4, "2", "project", "successor", false);
+    let source =
+        DraftRegistry::replay([&published, &other_scope, &revoked, &successor], time(20)).unwrap();
+    let reviewed = source.history_digest(3).unwrap();
+    let restored =
+        DraftRegistry::replay_verified([&published, &other_scope, &revoked], time(20), &reviewed)
+            .unwrap();
+    assert_eq!(restored.revision(), 3);
+    assert_eq!(restored.history_digest(3).unwrap(), reviewed);
+
+    let changed_scope_entry = entry(2, "1", "other", "changed", false);
+    assert!(matches!(
+        DraftRegistry::replay_verified(
+            [&published, &changed_scope_entry, &revoked],
+            time(20),
+            &reviewed
+        ),
+        Err(RegistryError::HistoryDigestMismatch)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay_verified([&published, &other_scope], time(20), &reviewed),
+        Err(RegistryError::HistoryDigestMismatch)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay_verified(
+            [&published, &other_scope, &revoked, &successor],
+            time(20),
+            &reviewed
+        ),
+        Err(RegistryError::HistoryDigestMismatch)
+    ));
 }
 
 #[test]
@@ -412,6 +506,102 @@ fn registry_history_enforces_scope_compare_and_set_and_terminal_revocation() {
         .is_some());
     assert_eq!(registry.history().len(), 3);
     assert!(registry.active(key).is_none());
+    assert!(registry.active_at_revision(key, 0).unwrap().is_none());
+    let historical = registry.active_at_revision(key, 1).unwrap().unwrap();
+    assert_eq!(historical.as_value(), &original);
+    assert!(registry.active_at_revision(key, 2).unwrap().is_none());
+    assert!(registry.active_at_revision(key, 3).unwrap().is_none());
+    assert!(registry
+        .active_at_revision(wrong_project, 1)
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        registry.active_at_revision(key, 4),
+        Err(RegistryError::UnknownRevision)
+    ));
+}
+
+fn rubric(revision: i64, version: &str, criterion: &str) -> Value {
+    json::obj([
+        ("contract_version", json::s("pack-rubric-binding/1")),
+        ("pack_id", json::s("fixture-pack")),
+        ("pack_version", json::s("1")),
+        ("rubric_id", json::s("check")),
+        ("rubric_version", json::s("1")),
+        ("tenant_id", json::s("tenant")),
+        ("project_id", json::s("project")),
+        ("evaluator_id", json::s("fixture")),
+        ("evaluator_version", json::s(version)),
+        ("class", json::s("evidence")),
+        ("registry_revision", Value::Int(revision)),
+        ("criteria", Value::Arr(vec![json::s(criterion)])),
+    ])
+}
+
+#[test]
+fn exact_rubric_eligibility_follows_revocation_and_replayed_history() {
+    use writ_broker::evaluator_rubric::{RubricEligibility, RubricError};
+
+    let original = entry(1, "1", "project", "original", false);
+    let revoked = entry(2, "1", "project", "original", true);
+    let successor = entry(3, "2", "project", "successor", false);
+    let initial = DraftRegistry::replay([&original], time(20)).unwrap();
+    let original_rubric = rubric(1, "1", "check");
+    assert_eq!(
+        initial.check_rubric("tenant", "project", &original_rubric),
+        Ok(RubricEligibility::Eligible)
+    );
+    assert_eq!(
+        initial.check_rubric("tenant", "other", &original_rubric),
+        Err(RubricError::ScopeMismatch)
+    );
+    assert_eq!(
+        initial.check_rubric("tenant", "project", &rubric(3, "1", "check")),
+        Err(RubricError::EvaluatorMismatch)
+    );
+    assert_eq!(
+        initial.check_rubric("tenant", "project", &rubric(1, "1", "missing")),
+        Err(RubricError::CriterionMismatch)
+    );
+
+    let restored = DraftRegistry::replay([&original, &revoked, &successor], time(20)).unwrap();
+    assert_eq!(restored.revision(), 3);
+    assert_eq!(
+        restored.check_rubric("tenant", "project", &original_rubric),
+        Err(RubricError::EvaluatorInactive)
+    );
+    assert_eq!(
+        restored.check_rubric("tenant", "project", &rubric(3, "2", "check")),
+        Ok(RubricEligibility::Eligible)
+    );
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &original_rubric, 1),
+        Ok(RubricEligibility::Eligible)
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &original_rubric, 2),
+        Err(RegistryError::InvalidRubric(RubricError::EvaluatorInactive))
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &rubric(3, "2", "check"), 2),
+        Err(RegistryError::InvalidRubric(RubricError::EvaluatorUnknown))
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "other", &original_rubric, 1),
+        Err(RegistryError::InvalidRubric(RubricError::ScopeMismatch))
+    ));
+    assert!(matches!(
+        restored.check_rubric_at_revision("tenant", "project", &original_rubric, 4),
+        Err(RegistryError::UnknownRevision)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay([&original, &successor], time(20)),
+        Err(RegistryError::RevisionConflict)
+    ));
+    assert!(matches!(
+        DraftRegistry::replay([&original, &revoked], time(18)),
+        Err(RegistryError::FutureEntry)
+    ));
 }
 
 fn requirements() -> AcceptanceRequirements {

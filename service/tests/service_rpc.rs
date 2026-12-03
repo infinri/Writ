@@ -226,16 +226,16 @@ fn an_admitted_agent_ingests_a_snapshot_and_admin_sock_refuses_it_unread() {
     let svc = run.service().clone();
     let read = svc.snapshots().read("acme", "web", &id).unwrap();
     assert!(read.is_some());
-    // status.receipt for an unknown client key: null (scoped to this uid and binding).
-    let r = call(
-        &mut h,
-        &json::obj([
-            ("op", json::s("status.receipt")),
-            ("idempotency_key", json::s("k1")),
-        ]),
-    );
-    assert_eq!(r.as_obj().unwrap()["status"], Value::Null);
     drop(h);
+    // Exercise the authenticated client against the service's scoped readback.
+    let receipt = writ_service::client::receipt_status(
+        connect(&env.host()),
+        me(),
+        "k1",
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(receipt, writ_service::client::ReceiptStatus::Missing);
     drop(svc);
     run.shutdown().unwrap();
 }
@@ -514,6 +514,21 @@ fn the_binary_refuses_to_run_outside_the_exact_service_identity() {
         // Without supplementary groups the check passes and the ledger is absent.
         assert_eq!(out.status.code(), Some(1), "{stderr}");
     }
+    let bootstrap = std::process::Command::new(bin)
+        .args([
+            "--bootstrap-admin",
+            "--config",
+            config_path.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let expected_bootstrap_status = if groups.iter().any(|g| *g != my_gid()) {
+        3
+    } else {
+        2
+    };
+    assert_eq!(bootstrap.status.code(), Some(expected_bootstrap_status));
+    assert!(bootstrap.stdout.is_empty());
     // Unknown arguments and a missing configuration refuse before anything is opened.
     for args in [
         vec!["--config"],
@@ -526,4 +541,195 @@ fn the_binary_refuses_to_run_outside_the_exact_service_identity() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
+    use writ_ledger_sqlite::SqliteLedger;
+    use writ_service::bootstrap::{maintenance, BootstrapError, PendingBootstrap};
+    use writ_service::config::ApprovalConfig;
+
+    let env = Env::new("passkey-bootstrap");
+    let mut config = env.config(OTHER_UID, me(), 2);
+    assert!(matches!(
+        PendingBootstrap::begin(&config, "trial-owner", Vec::new()),
+        Err(BootstrapError::ApprovalDisabled)
+    ));
+    config.approval = Some(ApprovalConfig {
+        port: 8844,
+        channel: "trial-approval".into(),
+        subject_issuer: "writ-local".into(),
+    });
+
+    let serving_ledger = SqliteLedger::create(&config.ledger).unwrap();
+    assert!(matches!(
+        PendingBootstrap::begin(&config, "trial-owner", Vec::new()),
+        Err(BootstrapError::Store(
+            writ_broker::store::StoreError::OwnedElsewhere
+        ))
+    ));
+    drop(serving_ledger);
+
+    let pending = PendingBootstrap::begin(&config, "trial-owner", Vec::new()).unwrap();
+    let options = json::parse(pending.client_options()).unwrap();
+    let public_key = options.get("publicKey").unwrap();
+    assert_eq!(
+        public_key.get("rp").unwrap().get("id").unwrap().as_str(),
+        Some("localhost")
+    );
+    assert!(matches!(
+        SqliteLedger::open(&config.ledger),
+        Err(writ_broker::store::StoreError::OwnedElsewhere)
+    ));
+    assert!(matches!(
+        pending.finish(b"{}"),
+        Err(BootstrapError::Refused(_))
+    ));
+    assert!(SqliteLedger::open(&config.ledger).is_ok());
+
+    let pending = PendingBootstrap::begin(&config, "trial-owner", Vec::new()).unwrap();
+    assert!(matches!(
+        pending.finish(b""),
+        Err(BootstrapError::ResponseSize)
+    ));
+    assert!(SqliteLedger::open(&config.ledger).is_ok());
+
+    let begin = concat!(
+        r#"{"contract":"writ-bootstrap-begin/1","subject":"trial-owner","linked_identities":[]}"#,
+        "\n"
+    );
+    let mut browser = Vec::new();
+    assert!(matches!(
+        maintenance::run(&config, begin.as_bytes(), &mut browser),
+        Err(maintenance::MaintenanceError::Input)
+    ));
+    let record = json::parse(&browser).unwrap();
+    assert_eq!(
+        record.get("contract").and_then(Value::as_str),
+        Some("writ-bootstrap-browser/1")
+    );
+    assert_eq!(
+        record.get("origin").and_then(Value::as_str),
+        Some("http://localhost:8844")
+    );
+    assert_eq!(
+        record.get("script").and_then(Value::as_str),
+        Some(writ_service::bootstrap::browser::SCRIPT)
+    );
+    let page = record.get("page").and_then(Value::as_str).unwrap();
+    assert!(page.contains(r#"<script src="bootstrap.js" defer></script>"#));
+    assert!(SqliteLedger::open(&config.ledger).is_ok());
+}
+
+#[test]
+fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
+    use writ_broker::approval::{ApprovalRequest, ApprovalStatus, NewApprovalRequest};
+    use writ_broker::human::SubjectId;
+    use writ_broker::store::{ExecuteLedger, StoreError};
+    use writ_broker::writ_kernel::{json::Digest, time::Timestamp};
+    use writ_ledger_sqlite::SqliteLedger;
+    use writ_service::trial_readback::{inspect, ExpectedRecord, InspectError, TrialReadback};
+
+    let env = Env::new("trial-readback");
+    let path = env.dir.join("ledger.db");
+    let ledger = SqliteLedger::create(&path).unwrap();
+    let digest = Digest::of_bytes(b"trial");
+    let request = ApprovalRequest::new(NewApprovalRequest {
+        request_id: "trial-approval".into(),
+        tenant_id: "trial-tenant".into(),
+        project_id: "trial-project".into(),
+        requester: SubjectId::new("trial-issuer", "trial-requester"),
+        agent: None,
+        action_kind: "synthetic.inspect".into(),
+        canonical_resource_id: "trial".into(),
+        action_digest: digest.to_string(),
+        action: json::obj([("target", json::s("trial"))]),
+        capabilities: vec![],
+        policy_bundle_sha: digest.to_string(),
+        request_fingerprint: digest.to_string(),
+        created_at: Timestamp::parse_strict("2026-11-28T12:00:00Z").unwrap(),
+        expires_at: Timestamp::parse_strict("2026-11-28T12:05:00Z").unwrap(),
+        required_approvers: 1,
+    })
+    .unwrap();
+    ledger.record_approval_request(&request).unwrap();
+    let readback_command = |project, kind| {
+        json::canonical(&json::obj([
+            ("contract", json::s("writ-trial-readback/1")),
+            ("kind", json::s(kind)),
+            ("tenant", json::s("trial-tenant")),
+            ("project", json::s(project)),
+            ("id", json::s("trial-approval")),
+            ("fingerprint", json::s(request.fingerprint().as_str())),
+        ]))
+        .unwrap()
+    };
+    let exact = readback_command("trial-project", "approval");
+    assert!(matches!(inspect(&path, b"{}"), Err(InspectError::Request)));
+    assert!(matches!(
+        inspect(&path, exact.as_bytes()),
+        Err(InspectError::Store(StoreError::OwnedElsewhere))
+    ));
+    assert!(matches!(
+        TrialReadback::open(&path),
+        Err(StoreError::OwnedElsewhere)
+    ));
+    drop(ledger);
+    let readback = TrialReadback::open(&path).unwrap();
+    let expected = || ExpectedRecord {
+        tenant: "trial-tenant",
+        project: "trial-project",
+        id: "trial-approval",
+        fingerprint: request.fingerprint(),
+    };
+    assert_eq!(
+        readback.approval(expected()).unwrap(),
+        Some(ApprovalStatus::Pending)
+    );
+    assert_eq!(
+        readback
+            .approval(ExpectedRecord {
+                project: "other",
+                ..expected()
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        readback
+            .approval(ExpectedRecord {
+                fingerprint: &digest,
+                ..expected()
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        readback
+            .approval(ExpectedRecord {
+                id: "absent",
+                ..expected()
+            })
+            .unwrap(),
+        None
+    );
+    assert_eq!(readback.signoff(expected()).unwrap(), None);
+    drop(readback);
+
+    let expect_output = |command: &str, outcome| {
+        assert_eq!(
+            inspect(&path, command.as_bytes()).unwrap(),
+            json::obj([
+                ("contract", json::s("writ-trial-readback-result/1")),
+                (
+                    "request_digest",
+                    json::s(Digest::of_bytes(command.as_bytes()).as_str())
+                ),
+                ("outcome", outcome),
+            ])
+        );
+    };
+    expect_output(&exact, json::s("pending"));
+    expect_output(&readback_command("other", "approval"), Value::Null);
+    expect_output(&readback_command("trial-project", "signoff"), Value::Null);
 }

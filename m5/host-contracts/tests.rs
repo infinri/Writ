@@ -334,3 +334,139 @@ mod kernel_boundary;
 
 #[path = "kernel_cases.rs"]
 mod kernel_cases;
+
+fn create_argv(target: &str) -> [&std::ffi::OsStr; 13] {
+    [
+        "create-file",
+        "--target",
+        target,
+        "--source",
+        "source.txt",
+        "--snapshot",
+        SNAPSHOT,
+        "--manifest",
+        MANIFEST,
+        "--content",
+        CONTENT,
+        "--idempotency-key",
+        "local-request-1",
+    ]
+    .map(std::ffi::OsStr::new)
+}
+
+#[test]
+fn command_line_has_the_same_proposal_as_both_structured_adapters() {
+    for target in ["docs/re\u{301}sume\u{301}.txt", "docs/space in name.txt"] {
+        let args = create_argv(target);
+        let actual = cli_create_command(&args).unwrap();
+        let generic = encode(&cli_request(target));
+        let claude = encode(&claude_request(target));
+        assert_eq!(
+            &cli_protected_write(generic.as_bytes()).unwrap(),
+            actual.proposal()
+        );
+        assert_eq!(
+            &claude_protected_write(claude.as_bytes(), ROOT).unwrap(),
+            actual.proposal()
+        );
+
+        let command = actual.request();
+        let hook = claude_protected_write(claude.as_bytes(), ROOT).unwrap();
+        assert_eq!(hook.request("local-request-1"), command);
+        let wire = command.frame().unwrap();
+        let writ_rpc::frame::Frame::Control(decoded) = writ_rpc::frame::read_frame(
+            &mut wire.as_slice(),
+            &writ_rpc::frame::FrameLimits::host(),
+        )
+        .unwrap() else {
+            panic!("expected control frame");
+        };
+        assert_eq!(
+            decoded,
+            obj([
+                ("op", s("effect.request")),
+                ("action", s("fs.write")),
+                ("mode", s("create_only")),
+                ("relative_path", s(target)),
+                ("source_path", s("source.txt")),
+                ("snapshot_id", s(SNAPSHOT)),
+                ("manifest_digest", s(MANIFEST)),
+                ("content_digest", s(CONTENT)),
+                ("idempotency_key", s("local-request-1")),
+            ])
+        );
+        assert_eq!(
+            writ_rpc::effect::CreateWrite::decode(&decoded),
+            Some(command)
+        );
+        let fields = decoded.as_obj().unwrap();
+        for (key, value) in [
+            ("op", s("snapshot.ingest.begin")),
+            ("action", s("runner.evaluate")),
+            ("mode", s("replace")),
+            ("source_path", s("../source.txt")),
+            ("idempotency_key", s("key with spaces")),
+            ("content_digest", writ_kernel::json::Value::Int(3)),
+            ("principal_id", s("untrusted-principal")),
+        ] {
+            let mut malformed = fields.clone();
+            malformed.insert(key.into(), value);
+            assert_eq!(
+                writ_rpc::effect::CreateWrite::decode(&writ_kernel::json::Value::Obj(malformed)),
+                None,
+                "{key}",
+            );
+        }
+        let mut reordered = args;
+        reordered[1..].rotate_left(2);
+        assert_eq!(cli_create_command(&reordered).unwrap(), actual);
+    }
+}
+
+#[test]
+fn command_line_rejects_incomplete_unknown_and_duplicate_forms() {
+    use std::ffi::OsStr;
+
+    let args = create_argv("docs/output.txt");
+    assert_eq!(cli_create_command(&[]), Err(InputError::Malformed));
+    assert_eq!(cli_create_command(&args[..12]), Err(InputError::Malformed));
+    let mut unknown = args;
+    unknown[0] = OsStr::new("replace-file");
+    assert_eq!(
+        cli_create_command(&unknown),
+        Err(InputError::UnknownOperation)
+    );
+
+    let mut duplicate = args;
+    duplicate[3] = duplicate[1];
+    assert_eq!(cli_create_command(&duplicate), Err(InputError::Malformed));
+    let mut unknown_flag = args;
+    unknown_flag[3] = OsStr::new("--other-flag");
+    assert_eq!(
+        cli_create_command(&unknown_flag),
+        Err(InputError::Malformed)
+    );
+
+    let mut invalid_key = args;
+    for key in ["", "contains space", "non-ascii-ü", &"x".repeat(201)] {
+        invalid_key[12] = OsStr::new(key);
+        assert_eq!(cli_create_command(&invalid_key), Err(InputError::Malformed));
+    }
+
+    let large = "x".repeat(MAX_CONTROL_BYTES as usize);
+    assert_eq!(
+        cli_create_command(&create_argv(&large)),
+        Err(InputError::Oversized)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn command_line_rejects_non_utf8_without_path_substitution() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut args = create_argv("docs/output.txt");
+    args[2] = OsStr::from_bytes(b"docs/\xff");
+    assert_eq!(cli_create_command(&args), Err(InputError::Malformed));
+}

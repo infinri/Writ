@@ -1,4 +1,7 @@
+use std::ffi::OsStr;
+
 use writ_kernel::ids;
+use writ_rpc::{effect::CreateWrite, frame::MAX_CONTROL_BYTES};
 
 use crate::{
     parse_control, snapshot_id_has_storage_shape, snapshot_source_has_storage_shape, text,
@@ -34,11 +37,104 @@ pub fn cli_protected_write(bytes: &[u8]) -> Result<CreateProposal, InputError> {
         return Err(InputError::UnknownOperation);
     }
 
-    let target = text(&fields, "target")?;
-    let source = text(&fields, "source")?;
-    let snapshot = text(&fields, "snapshot")?;
-    let manifest = text(&fields, "manifest")?;
-    let content = text(&fields, "content")?;
+    create_proposal(
+        text(&fields, "target")?,
+        text(&fields, "source")?,
+        text(&fields, "snapshot")?,
+        text(&fields, "manifest")?,
+        text(&fields, "content")?,
+    )
+}
+
+/// Local command and its caller-supplied correlation key. The service
+/// scopes this key to the admitted principal and project before use.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CreateCommand {
+    proposal: CreateProposal,
+    idempotency_key: String,
+}
+
+impl CreateCommand {
+    pub fn proposal(&self) -> &CreateProposal {
+        &self.proposal
+    }
+
+    /// Borrow the validated argv fields and original key for authenticated transport.
+    pub fn request(&self) -> CreateWrite<'_> {
+        self.proposal.request(&self.idempotency_key)
+    }
+}
+
+/// Parse a fixed command shape into an inert proposal. The input starts
+/// with the subcommand and excludes argv[0]. No shell or filesystem is used.
+pub fn cli_create_command(args: &[&OsStr]) -> Result<CreateCommand, InputError> {
+    let [command, rest @ ..] = args else {
+        return Err(InputError::Malformed);
+    };
+    let command = command.to_str().ok_or(InputError::Malformed)?;
+    if command != "create-file" {
+        return Err(InputError::UnknownOperation);
+    }
+    if rest.len() != 12 {
+        return Err(InputError::Malformed);
+    }
+
+    let mut bytes = command.len();
+    let mut target = None;
+    let mut source = None;
+    let mut snapshot = None;
+    let mut manifest = None;
+    let mut content = None;
+    let mut key = None;
+    for pair in rest.chunks_exact(2) {
+        let flag = pair[0].to_str().ok_or(InputError::Malformed)?;
+        let value = pair[1].to_str().ok_or(InputError::Malformed)?;
+        bytes = bytes.saturating_add(flag.len()).saturating_add(value.len());
+        if bytes > MAX_CONTROL_BYTES as usize {
+            return Err(InputError::Oversized);
+        }
+        let field = match flag {
+            "--target" => &mut target,
+            "--source" => &mut source,
+            "--snapshot" => &mut snapshot,
+            "--manifest" => &mut manifest,
+            "--content" => &mut content,
+            "--idempotency-key" => &mut key,
+            _ => return Err(InputError::Malformed),
+        };
+        if field.replace(value).is_some() {
+            return Err(InputError::Malformed);
+        }
+    }
+    let source = source.ok_or(InputError::Malformed)?;
+    let key = key.ok_or(InputError::Malformed)?;
+    if !is_relative(source)
+        || key.is_empty()
+        || key.len() > 200
+        || !key.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(InputError::Malformed);
+    }
+    let proposal = create_proposal(
+        target.ok_or(InputError::Malformed)?,
+        source,
+        snapshot.ok_or(InputError::Malformed)?,
+        manifest.ok_or(InputError::Malformed)?,
+        content.ok_or(InputError::Malformed)?,
+    )?;
+    Ok(CreateCommand {
+        proposal,
+        idempotency_key: key.to_owned(),
+    })
+}
+
+fn create_proposal(
+    target: &str,
+    source: &str,
+    snapshot: &str,
+    manifest: &str,
+    content: &str,
+) -> Result<CreateProposal, InputError> {
     if !(is_relative(target)
         && snapshot_source_has_storage_shape(source)
         && snapshot_id_has_storage_shape(snapshot)

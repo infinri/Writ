@@ -67,6 +67,17 @@ pub fn report(bindings: &[Binding<'_>]) -> Result<(String, Digest), CanonicalErr
     Ok((canonical, digest))
 }
 
+/// Recompute coverage for the supplied compilation and verify the exact
+/// canonical bytes and digest recorded by an earlier fixture run.
+pub fn verify(
+    bindings: &[Binding<'_>],
+    recorded_bytes: &[u8],
+    recorded_digest: &Digest,
+) -> Result<bool, CanonicalError> {
+    let (canonical, digest) = report(bindings)?;
+    Ok(canonical.as_bytes() == recorded_bytes && &digest == recorded_digest)
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum BindingChange<'a> {
     Added(&'a str),

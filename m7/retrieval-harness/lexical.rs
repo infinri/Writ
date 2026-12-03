@@ -1,9 +1,13 @@
 //! Offline adapter for the in-memory evidence catalog ranker.
 
 use evidence_catalog::{Catalog, CatalogError, Observation, Scope};
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::time::Instant;
+use writ_kernel::ids;
 use writ_kernel::json::{self, Digest, Map, Value};
+
+mod weighted;
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -55,25 +59,50 @@ fn peak_rss_kib() -> Value {
         .map_or(Value::Null, metrics_number)
 }
 
-fn run(raw: &[u8]) -> Result<Value, String> {
+enum Candidate {
+    Lexical,
+    Weighted(weighted::Mode),
+}
+
+impl Candidate {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Lexical => "v2-lexical-fixture",
+            Self::Weighted(weighted::Mode::Coverage) => "v2-weighted-coverage/1",
+            Self::Weighted(weighted::Mode::NoCutoff) => "v2-weighted-coverage-no-cutoff/1",
+            Self::Weighted(weighted::Mode::Frequency) => "v2-weighted-frequency/1",
+            Self::Weighted(weighted::Mode::FrequencyInflection) => {
+                "v2-weighted-frequency-inflection/1"
+            }
+            Self::Weighted(weighted::Mode::FrequencyInflectionFallback) => {
+                "v2-weighted-frequency-inflection-fallback/1"
+            }
+            Self::Weighted(weighted::Mode::CoverageFrequency) => "v2-weighted-coverage-frequency/1",
+        }
+    }
+}
+
+fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
     let input = json::parse(raw).map_err(|error| error.to_string())?;
     let fields = object(&input)?;
     if string(fields, "contract")? != "writ-retrieval-benchmark-input/1" {
         return Err("unsupported input contract".to_owned());
     }
     let tenant = string(fields, "tenant")?;
+    if !ids::is_id(tenant) {
+        return Err("invalid workload tenant".to_owned());
+    }
     let max_matches = integer(fields, "max_matches")?;
     let context_bytes = integer(fields, "context_bytes")?;
     let setup = Instant::now();
     let mut catalog = Catalog::new(MAX_INPUT_BYTES as usize);
+    let mut membership = BTreeMap::<_, Vec<_>>::new();
     for entry in array(fields, "corpus")? {
         let entry = object(entry)?;
-        catalog
+        let project = string(entry, "project")?;
+        let digest = catalog
             .record(
-                Scope {
-                    tenant,
-                    project: string(entry, "project")?,
-                },
+                Scope { tenant, project },
                 string(entry, "text")?.as_bytes().to_vec(),
                 Observation {
                     source_ref: string(entry, "id")?.to_owned(),
@@ -81,7 +110,25 @@ fn run(raw: &[u8]) -> Result<Value, String> {
                 },
             )
             .map_err(|error| format!("cannot record corpus entry: {error:?}"))?;
+        if matches!(candidate, Candidate::Weighted(_)) {
+            membership.entry(project).or_default().push(digest);
+        }
     }
+    let mut indexes = BTreeMap::new();
+    let mode = match candidate {
+        Candidate::Weighted(mode) => mode,
+        Candidate::Lexical => weighted::Mode::Coverage,
+    };
+    for (project, mut digests) in membership {
+        digests.sort_unstable();
+        digests.dedup();
+        let references: Vec<_> = digests.iter().map(Digest::as_str).collect();
+        let entries = catalog
+            .resolve_all(Scope { tenant, project }, &references)
+            .map_err(|error| format!("cannot index project {project}: {error:?}"))?;
+        indexes.insert(project, weighted::WeightedIndex::new(entries, mode));
+    }
+    let empty_index = weighted::WeightedIndex::new(Vec::new(), mode);
     let setup_ns = metrics_number(setup.elapsed().as_nanos());
     let mut results = Vec::new();
     for case in array(fields, "queries")? {
@@ -92,8 +139,20 @@ fn run(raw: &[u8]) -> Result<Value, String> {
             tenant,
             project: string(case, "project")?,
         };
+        if !ids::is_id(scope.project) {
+            return Err(format!("invalid project for case {id}"));
+        }
         let start = Instant::now();
-        let (status, matches) = match catalog.retrieve(scope, query, max_matches, context_bytes) {
+        let matches = if matches!(candidate, Candidate::Weighted(_)) {
+            indexes.get(scope.project).unwrap_or(&empty_index).retrieve(
+                query,
+                max_matches,
+                context_bytes,
+            )
+        } else {
+            catalog.retrieve(scope, query, max_matches, context_bytes)
+        };
+        let (status, matches) = match matches {
             Ok(matches) => ("completed", matches),
             Err(CatalogError::InvalidQuery) => ("query_limit", Vec::new()),
             Err(error) => return Err(format!("cannot rank case {id}: {error:?}")),
@@ -121,10 +180,7 @@ fn run(raw: &[u8]) -> Result<Value, String> {
             "contract".to_owned(),
             Value::Str("writ-retrieval-benchmark-run/1".to_owned()),
         ),
-        (
-            "engine".to_owned(),
-            Value::Str("v2-lexical-fixture".to_owned()),
-        ),
+        ("engine".to_owned(), Value::Str(candidate.name().to_owned())),
         (
             "input_digest".to_owned(),
             Value::Str(Digest::of_bytes(raw).as_str().to_owned()),
@@ -136,6 +192,33 @@ fn run(raw: &[u8]) -> Result<Value, String> {
 }
 
 fn main() -> Result<(), String> {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let candidate = match arguments.as_slice() {
+        [] => Candidate::Lexical,
+        [argument] if argument == "--weighted-coverage" => {
+            Candidate::Weighted(weighted::Mode::Coverage)
+        }
+        [argument] if argument == "--weighted-no-cutoff" => {
+            Candidate::Weighted(weighted::Mode::NoCutoff)
+        }
+        [argument] if argument == "--weighted-frequency" => {
+            Candidate::Weighted(weighted::Mode::Frequency)
+        }
+        [argument] if argument == "--weighted-frequency-inflection" => {
+            Candidate::Weighted(weighted::Mode::FrequencyInflection)
+        }
+        [argument] if argument == "--weighted-frequency-inflection-fallback" => {
+            Candidate::Weighted(weighted::Mode::FrequencyInflectionFallback)
+        }
+        [argument] if argument == "--weighted-coverage-frequency" => {
+            Candidate::Weighted(weighted::Mode::CoverageFrequency)
+        }
+        _ => {
+            return Err(
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback]".to_owned(),
+            );
+        }
+    };
     let mut raw = Vec::new();
     io::stdin()
         .take(MAX_INPUT_BYTES + 1)
@@ -144,7 +227,7 @@ fn main() -> Result<(), String> {
     if raw.len() as u64 > MAX_INPUT_BYTES {
         return Err("benchmark input is too large".to_owned());
     }
-    let output = run(&raw)?;
+    let output = run(&raw, candidate)?;
     println!(
         "{}",
         json::canonical(&output).map_err(|error| error.to_string())?

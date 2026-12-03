@@ -4,7 +4,8 @@ import os
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
 import re
-from subprocess import CompletedProcess, Popen, run
+import select
+from subprocess import PIPE, CompletedProcess, Popen, run
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -309,7 +310,7 @@ class LauncherMeasurementTest(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "requires Linux pidfds")
     def test_descriptor_observer_detects_real_inherited_synthetic_file(self):
-        command = [sys.executable, "-c", "import time; time.sleep(10)"]
+        command = [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read(1)"]
         expected = b"\0".join(map(os.fsencode, command)) + b"\0"
         group = Path("/cgroup/writ-job-launcher@test.service/job")
         with TemporaryDirectory() as directory, ExitStack() as opened:
@@ -317,8 +318,12 @@ class LauncherMeasurementTest(unittest.TestCase):
             with path.open("wb") as canary:
                 canary.write(b"qualification-only\n")
                 fd = canary.fileno()
-                with Popen(command, pass_fds=(fd,)) as child:
+                with Popen(command, stdin=PIPE, stdout=PIPE, pass_fds=(fd,)) as child:
                     try:
+                        # Python startup can open and close descriptors. Observe the stable workload.
+                        readable, _, _ = select.select([child.stdout], [], [], 5)
+                        self.assertTrue(readable, "synthetic workload did not become ready")
+                        self.assertEqual(child.stdout.readline(), b"ready\n")
                         with (patch("launcher_measure.child_identities", return_value={child.pid: ("55",)}),
                               patch("launcher_measure.DESCRIPTOR_BUSYBOX", Path(sys.executable))):
                             observed = live_descriptors(group, expected, opened)

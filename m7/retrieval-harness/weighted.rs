@@ -1,0 +1,403 @@
+//! Experimental lexical candidate for the frozen offline workload.
+
+use evidence_catalog::{AdvisoryMatch, CatalogError, Evidence};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Coverage,
+    NoCutoff,
+    Frequency,
+    CoverageFrequency,
+    FrequencyInflection,
+    FrequencyInflectionFallback,
+}
+
+struct Posting {
+    index: usize,
+    count: u8,
+}
+
+pub struct WeightedIndex<'a> {
+    entries: Vec<&'a Evidence>,
+    postings: BTreeMap<String, Vec<Posting>>,
+    inflection_fallback: Option<BTreeMap<String, Vec<Posting>>>,
+    mode: Mode,
+}
+
+impl<'a> WeightedIndex<'a> {
+    pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
+        let inflection_fallback = matches!(mode, Mode::FrequencyInflectionFallback)
+            .then(|| Self::build_postings(&entries, Mode::FrequencyInflection));
+        let postings = Self::build_postings(&entries, mode);
+        Self {
+            entries,
+            postings,
+            inflection_fallback,
+            mode,
+        }
+    }
+
+    fn build_postings(entries: &[&Evidence], mode: Mode) -> BTreeMap<String, Vec<Posting>> {
+        let mut postings = BTreeMap::<_, Vec<Posting>>::new();
+        for (index, evidence) in entries.iter().enumerate() {
+            if let Ok(text) = std::str::from_utf8(evidence.payload()) {
+                for term in terms(text, mode) {
+                    let term_postings = postings.entry(term).or_default();
+                    if let Some(previous) =
+                        term_postings.last_mut().filter(|item| item.index == index)
+                    {
+                        previous.count = (previous.count + 1).min(4);
+                    } else {
+                        term_postings.push(Posting { index, count: 1 });
+                    }
+                }
+            }
+        }
+        postings
+    }
+
+    pub fn retrieve(
+        &self,
+        query: &str,
+        max_matches: usize,
+        context_bytes: usize,
+    ) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
+        if query.len() > 256 {
+            return Err(CatalogError::InvalidQuery);
+        }
+        if max_matches == 0 || context_bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let primary = self.rank(&self.postings, self.mode, query, max_matches, context_bytes);
+        if let Some(postings) = self
+            .inflection_fallback
+            .as_ref()
+            .filter(|_| primary.is_empty())
+        {
+            return Ok(self.rank(
+                postings,
+                Mode::FrequencyInflection,
+                query,
+                max_matches,
+                context_bytes,
+            ));
+        }
+        Ok(primary)
+    }
+
+    fn rank(
+        &self,
+        index: &BTreeMap<String, Vec<Posting>>,
+        mode: Mode,
+        query: &str,
+        max_matches: usize,
+        context_bytes: usize,
+    ) -> Vec<AdvisoryMatch<'a>> {
+        let mut total_weight = 0;
+        let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
+        let use_frequency = matches!(
+            mode,
+            Mode::Frequency
+                | Mode::CoverageFrequency
+                | Mode::FrequencyInflection
+                | Mode::FrequencyInflectionFallback
+        );
+        let vocabulary: BTreeSet<_> = terms(query, mode).collect();
+        for term in vocabulary {
+            let postings = index.get(&term).map_or(&[][..], Vec::as_slice);
+            // Integer log weighting favors rare vocabulary and makes every
+            // ranking and cutoff deterministic. Unknown terms still contribute
+            // to the total weight used to measure query coverage.
+            let weight = 1 + (1 + self.entries.len() / (1 + postings.len())).ilog2() as usize;
+            total_weight += weight;
+            for posting in postings {
+                let (coverage, count, score) = matches.entry(posting.index).or_default();
+                *coverage += weight;
+                *count += 1;
+                // Repetition gives a bounded ranking boost and no extra coverage.
+                let boost = if use_frequency {
+                    8 - 8 / usize::from(posting.count)
+                } else {
+                    0
+                };
+                *score += weight * (16 + boost);
+            }
+        }
+
+        // Demand at least one quarter of the weighted query vocabulary from
+        // each result. This is an experimental candidate parameter.
+        let mut ranked: Vec<_> = matches
+            .into_iter()
+            .filter_map(|(index, (coverage, matched_terms, score))| {
+                let admitted = match mode {
+                    Mode::NoCutoff => true,
+                    Mode::Coverage | Mode::CoverageFrequency => coverage * 4 >= total_weight,
+                    Mode::Frequency
+                    | Mode::FrequencyInflection
+                    | Mode::FrequencyInflectionFallback => {
+                        coverage * 4 >= total_weight || matched_terms >= 3
+                    }
+                };
+                admitted.then_some((
+                    score,
+                    AdvisoryMatch {
+                        evidence: self.entries[index],
+                        matched_terms,
+                    },
+                ))
+            })
+            .collect();
+        ranked.sort_by(|(score_a, a), (score_b, b)| {
+            score_b
+                .cmp(score_a)
+                .then_with(|| a.evidence.digest().cmp(b.evidence.digest()))
+        });
+
+        let mut remaining = context_bytes;
+        ranked
+            .into_iter()
+            .filter_map(|(_, hit)| {
+                remaining = remaining.checked_sub(hit.evidence.payload().len())?;
+                Some(hit)
+            })
+            .take(max_matches)
+            .collect()
+    }
+}
+
+fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
+    let normalize_plurals = matches!(
+        mode,
+        Mode::Frequency | Mode::FrequencyInflection | Mode::FrequencyInflectionFallback
+    );
+    let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .filter(|term| {
+            !matches!(
+                term.as_str(),
+                "a" | "an"
+                    | "and"
+                    | "are"
+                    | "as"
+                    | "at"
+                    | "be"
+                    | "by"
+                    | "can"
+                    | "could"
+                    | "did"
+                    | "do"
+                    | "does"
+                    | "for"
+                    | "from"
+                    | "had"
+                    | "has"
+                    | "have"
+                    | "how"
+                    | "i"
+                    | "in"
+                    | "into"
+                    | "is"
+                    | "it"
+                    | "its"
+                    | "may"
+                    | "of"
+                    | "on"
+                    | "or"
+                    | "our"
+                    | "should"
+                    | "so"
+                    | "than"
+                    | "that"
+                    | "the"
+                    | "their"
+                    | "them"
+                    | "then"
+                    | "there"
+                    | "these"
+                    | "they"
+                    | "this"
+                    | "to"
+                    | "too"
+                    | "use"
+                    | "was"
+                    | "we"
+                    | "were"
+                    | "what"
+                    | "when"
+                    | "where"
+                    | "which"
+                    | "who"
+                    | "will"
+                    | "with"
+                    | "would"
+                    | "you"
+                    | "your"
+            )
+        })
+        .map(move |mut term| {
+            if normalize_plurals && term.is_ascii() {
+                if term.len() > 5 && term.ends_with("ies") {
+                    term.truncate(term.len() - 3);
+                    term.push('y');
+                } else if term.len() > 4
+                    && term.ends_with('s')
+                    && !["ss", "us", "is"]
+                        .iter()
+                        .any(|suffix| term.ends_with(suffix))
+                {
+                    term.pop();
+                }
+            }
+            if normalize_verbs && term.is_ascii() {
+                if term.len() > 6 && term.ends_with("ing") {
+                    term.truncate(term.len() - 3);
+                } else if term.len() > 5 && term.ends_with("ed") {
+                    term.truncate(term.len() - 2);
+                }
+            }
+            term
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use evidence_catalog::{Catalog, Observation, Scope};
+
+    const SCOPE: Scope<'_> = Scope {
+        tenant: "test",
+        project: "test",
+    };
+
+    #[test]
+    fn inflection_mode_uses_the_same_normalization_for_query_and_postings() {
+        let mut catalog = Catalog::new(1024);
+        let digest = catalog
+            .record(
+                SCOPE,
+                b"handlers redirect after a rollback".to_vec(),
+                Observation {
+                    source_ref: "fixture".into(),
+                    observed_at_unix_secs: 0,
+                },
+            )
+            .unwrap();
+        let entries = catalog.resolve_all(SCOPE, &[digest.as_str()]).unwrap();
+        let query = "redirected";
+        let prior = WeightedIndex::new(entries.clone(), Mode::Frequency);
+        let inflection = WeightedIndex::new(entries.clone(), Mode::FrequencyInflection);
+        let fallback = WeightedIndex::new(entries, Mode::FrequencyInflectionFallback);
+        assert!(prior.retrieve(query, 1, 1024).unwrap().is_empty());
+        let hits = inflection.retrieve(query, 1, 1024).unwrap();
+        assert_eq!(hits[0].evidence.digest(), &digest);
+        assert!(inflection.retrieve(query, 1, 2).unwrap().is_empty());
+        assert_eq!(fallback.retrieve(query, 1, 1024).unwrap(), hits);
+        assert!(fallback.retrieve(query, 1, 2).unwrap().is_empty());
+        let exact_query = "redirected rollback";
+        let exact = prior.retrieve(exact_query, 1, 1024).unwrap();
+        assert_eq!(exact[0].matched_terms, 1);
+        assert_eq!(
+            inflection.retrieve(exact_query, 1, 1024).unwrap()[0].matched_terms,
+            2
+        );
+        assert_eq!(fallback.retrieve(exact_query, 1, 1024).unwrap(), exact);
+    }
+
+    #[test]
+    fn retrieval_abstains_on_weak_overlap_and_preserves_byte_budget() {
+        let mut catalog = Catalog::new(1024);
+        let payloads = [
+            "the scheduler locks the transaction ledger",
+            "the ledger entry",
+            "zipper fastener repair",
+        ];
+        let digests: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                catalog
+                    .record(
+                        SCOPE,
+                        payload.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".to_owned(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
+        let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::Coverage);
+        for query in ["what is it", "ledger breakfast calories avocado recipe"] {
+            assert!(index.retrieve(query, 3, 1024).unwrap().is_empty());
+        }
+
+        let no_cutoff =
+            WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::NoCutoff)
+                .retrieve("ledger breakfast calories avocado recipe", 3, 1024)
+                .unwrap();
+        assert_eq!(no_cutoff.len(), 2);
+
+        let query = "ledger transaction scheduler";
+        let result = index.retrieve(query, 3, 1024).unwrap();
+        assert_eq!(result[0].evidence.digest(), &digests[0]);
+        assert_eq!(result[0].matched_terms, 3);
+        let result = index.retrieve(query, 3, payloads[1].len()).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].evidence.digest(), &digests[1]);
+        assert_eq!(
+            index.retrieve(&"é".repeat(129), 3, 1024),
+            Err(CatalogError::InvalidQuery)
+        );
+    }
+    #[test]
+    fn frequency_normalization_recovers_three_terms_without_counting_repetition_as_coverage() {
+        let mut catalog = Catalog::new(1024);
+        let payloads = [
+            "handler migration policies",
+            "handlers handlers handlers migration policies policies policies",
+            "handler handler handler handler handler handler handler",
+        ];
+        let digests: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                catalog
+                    .record(
+                        SCOPE,
+                        payload.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".into(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
+        let entries = catalog.resolve_all(SCOPE, &pins).unwrap();
+        let index = WeightedIndex::new(entries.clone(), Mode::Frequency);
+        let query = "handlers migrations policy avalanche bamboo citrus daffodil elm forest granite heather iris juniper kale linen";
+        let hits = index.retrieve(query, 3, 1024).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].matched_terms, 3);
+        assert_eq!(hits[0].evidence.digest(), &digests[1]);
+        assert_eq!(hits[1].evidence.digest(), &digests[0]);
+        assert!(index.retrieve(query, 3, 10).unwrap().is_empty());
+
+        let coverage = WeightedIndex::new(entries.clone(), Mode::Coverage);
+        let reranked = WeightedIndex::new(entries, Mode::CoverageFrequency);
+        assert!(reranked.retrieve(query, 3, 1024).unwrap().is_empty());
+        for limit in [10, 1024] {
+            for query in ["handler migration policies", "handler", "unrelated"] {
+                let admitted = coverage.retrieve(query, 3, limit).unwrap();
+                let hits = reranked.retrieve(query, 3, limit).unwrap();
+                assert_eq!(admitted.is_empty(), hits.is_empty());
+            }
+        }
+        let hits = reranked.retrieve("migration policies", 3, 1024).unwrap();
+        assert_eq!(hits[0].evidence.digest(), &digests[1]);
+    }
+}

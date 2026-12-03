@@ -71,3 +71,43 @@ D-049 approves the built Chrono maintenance advisory for development only throug
 - The dependency gate fingerprints the lock and the exact Cargo depth trees with names, versions, resolved features and edges. It covers Linux and all-target standalone plus all-target normal/build and all-features test workspace builds. It refuses changed fingerprints, incomplete graphs, out-of-scope Chrono or rmcp edges and the expired exception. In the ordinary scan, RUSTSEC-2026-0543 stays visible. New advisories fail, and the built candidate always fails the release check. D-048 is applied only when the Chrono package is unbuilt.
 - The release-age exception under D-032 applies here because 3.9.0 is the first release with the RUSTSEC-2026-0462 fix. The shim excludes the affected client transport. D-047 limits the Apache-2.0 package licence approval to rmcp 3.9.0. [Notices](../../../THIRD-PARTY-NOTICES.md)
 - The development executable has no live host RPC backend. The recording peer tests validate the actual handler and J-2 frame dispatch path. The service's existing refusal of `effect.request` remains in place until verified M5a foundations support governed activation. The shim supplies no approval or expiry clock. [Development shim](../../../m5/mcp-shim/README.md)
+
+## Integrated service edge review
+
+The owner-reviewed lock resides at
+`a1892464c360ed02d55592bb0044a34d07f772b7` with SHA-256
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`.
+The proposed integrated lock at
+`bdd765c03fe7f38a9899806b3b82a65beb674d31` has SHA-256
+`f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`.
+The source diff adds only the `writ-service → writ-containment` edge. Registry
+package versions and checksums are identical.
+
+Run [46296651794](https://github.com/infinri/Writ/actions/runs/46296651794/job/141452049023)
+emitted these exact pinned Cargo graph fingerprints. All four match the stored
+D-049 review.
+
+| Graph | SHA-256 |
+| --- | --- |
+| Standalone all targets | `e1781300ff4d7a1939d5a6a3da1b1ddde929831cd0b5362afd92c7500b327d6b` |
+| Standalone Linux | `233aae7d2964214f5679ec97311d68b7355046af78308a6fb3bd0cfcdae700db` |
+| Combined normal/build | `0824924afb8ef9d525cc767cbbfdf09361fc4a503c571858f1561b8777a883e4` |
+| Combined all-features tests | `4ba932920c9877066e98cf7e6eb4b37972aa968af11057b962ee2472cc23f22c` |
+
+**Owner decision requested.** Approve or reject replacing only the D-049
+`review_sha256.lock` with the integrated hash above. Approval is scoped to
+that exact lock and those four fingerprints. The existing checker still refuses
+the changed lock. Its expiry at the start of 2026-12-18 UTC, development shim
+scope, advisory visibility and release refusal continue to apply. Keep the
+M6 Dalek advisory disposition independent.
+
+The local sandbox recovered the pinned toolchain and base archive store.
+Full offline reconstruction needs the reviewed integration supplement.
+Retrieve the source-bound `writ-d049-review` and root dependency/SBOM artifacts
+from the run, or replay using the transferred archives and the
+[authenticated handoff procedure](../../../m5/containment-ci/development/RUST-VALIDATION.md#integration-dependency-supplement).
+
+The owner subsequently approved the exact lock-only replacement after
+independent verification against the 282-entry reviewed lock and the four
+matching graph fingerprints from the hosted run at `91173a6`.
+[Attributable D-049 disposition](../DECISION-LOG.md#d-049-lock-fingerprint-disposition-owner-2026-11-29)

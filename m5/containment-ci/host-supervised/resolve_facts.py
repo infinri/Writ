@@ -2,8 +2,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -18,15 +20,25 @@ def stream_digest(stream):
 
 
 def digest(path):
-    with path.open("rb") as stream:
-        return stream_digest(stream)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"artifact must be a regular file: {path}")
+        checksum = stream_digest(stream)
+        length = stream.tell()
+        after = os.fstat(stream.fileno())
+    if (length != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+            != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+        raise ValueError(f"artifact changed while hashing: {path}")
+    return checksum
 
 
 def verify_archive(checkout, source, sha):
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("invalid synthetic SHA")
     with tempfile.TemporaryFile() as canonical:
-        subprocess.run(["/usr/bin/git", "-C", checkout, "archive", "--format=tar", sha],
+        subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", checkout, "archive", "--format=tar", sha],
                        stdout=canonical, check=True, timeout=60)
         canonical.seek(0)
         expected = stream_digest(canonical)

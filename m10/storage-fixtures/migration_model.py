@@ -6,6 +6,7 @@ import json
 import re
 
 CONTRACT = "writ-postgresql-migration-fixture/1"
+ROW_PROJECTION = "writ-postgresql-fixture-stream/1"
 AUTHORITATIVE_STREAMS = (
     "approvals", "audit", "grants", "ownership", "permits", "quota", "receipts", "trusted-time",
 )
@@ -61,6 +62,45 @@ class Inventory:
         return hashlib.sha256(raw).hexdigest()
 
 
+def normalized_value(value):
+    """Require JSON data without lossy coercions or dialect-dependent floats."""
+    if type(value) is dict:
+        return all(type(key) is str and normalized_value(item) for key, item in value.items())
+    if type(value) is list:
+        return all(normalized_value(item) for item in value)
+    return value is None or type(value) in (str, bool, int)
+
+
+def inventory_from_rows(scope, schema, streams):
+    """Derive stream inventories from normalized, uniquely identified fixture rows."""
+    if (type(scope) is not tuple or len(scope) != 2
+            or any(type(value) is not str or not value for value in scope)):
+        raise ValueError("migration row export requires an exact scope")
+    if type(streams) is not dict or streams.keys() != set(AUTHORITATIVE_STREAMS):
+        raise ValueError("migration row export requires every authoritative stream")
+    expected_scope = list(scope)
+    inventory = []
+    for name in AUTHORITATIVE_STREAMS:
+        rows = streams[name]
+        if type(rows) is not list:
+            raise ValueError(f"invalid rows for {name}")
+        by_identity = {}
+        for row in rows:
+            if (type(row) is not dict or row.keys() != {"scope", "identity", "payload"}
+                    or type(row["scope"]) is not list or row["scope"] != expected_scope
+                    or type(row["identity"]) is not str or not row["identity"]
+                    or type(row["payload"]) is not dict or not normalized_value(row["payload"])):
+                raise ValueError(f"invalid normalized row in {name}")
+            identity = row["identity"]
+            if identity in by_identity:
+                raise ValueError(f"duplicate authoritative identity in {name}")
+            by_identity[identity] = row["payload"]
+        document = {"contract": ROW_PROJECTION, "scope": scope, "stream": name, "rows": by_identity}
+        raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("ascii")
+        inventory.append(Stream(name, len(rows), hashlib.sha256(raw).hexdigest()))
+    return Inventory(scope, schema, tuple(inventory))
+
+
 @dataclass(frozen=True)
 class MigrationPlan:
     source_digest: str
@@ -93,14 +133,32 @@ def plan_migration(source, staged, *, expected_source_digest, expected_target_sc
     ))
 
 
-def plan_rollback(plan, retained, staged, *, target_writer_admitted):
-    """Keep automatic fixture rollback before new writer admission only."""
+@dataclass(frozen=True)
+class WriterAdmissionReadback:
+    scope: tuple[str, str]
+    source_digest: str
+    staged_digest: str
+    observed_epoch: int
+    admitted_epoch: int | None
+
+
+def plan_rollback(plan, retained, staged, *, current_epoch, admission=None):
+    """Plan rollback after determining durable writer admission."""
     if (type(plan) is not MigrationPlan or type(retained) is not Inventory or type(staged) is not Inventory
-            or type(target_writer_admitted) is not bool
+            or type(current_epoch) is not int or current_epoch < 1
             or retained.digest != plan.source_digest or staged.scope != retained.scope
             or staged.schema != plan.target_schema):
         raise ValueError("rollback inventories differ from migration plan")
-    if target_writer_admitted:
+    if admission is None:
+        return ("discover-durable-writer-admission",)
+    if (type(admission) is not WriterAdmissionReadback
+            or admission.scope != retained.scope or admission.source_digest != plan.source_digest
+            or admission.staged_digest != plan.staged_digest
+            or type(admission.observed_epoch) is not int or admission.observed_epoch != current_epoch):
+        raise ValueError("writer admission readback differs from the migration or current fence")
+    if admission.admitted_epoch is not None:
+        if type(admission.admitted_epoch) is not int or not 1 <= admission.admitted_epoch <= current_epoch:
+            raise ValueError("invalid writer admission epoch")
         return ("request-reviewed-write-recovery",)
     if staged.digest != plan.staged_digest:
         raise ValueError("rollback inventories differ from migration plan")

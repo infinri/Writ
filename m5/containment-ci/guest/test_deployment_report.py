@@ -5,10 +5,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from deployment_report import (
-    ACTIVE_CONFIG, CANDIDATE, CASES, EXPECTED_PAIRS, PROVISION, REGISTRY, REPORT, SCENARIO, TEMPLATE,
+    ACTIVE_CONFIG, CANDIDATE, CASES, PROVISION, REGISTRY, REPORT, SCENARIO, SETTINGS, TEMPLATE,
     build_report, check_broker_inputs, prepare_governed_runner,
 )
-from gate_evidence import MANIFEST, REF, REPO, encode, parse
+from gate_evidence import EXPECTED_PAIRS, MANIFEST, REF, REPO, encode, parse, validate_deployment_proof
 
 
 class DeploymentReportTests(unittest.TestCase):
@@ -33,10 +33,29 @@ class DeploymentReportTests(unittest.TestCase):
         result = self.report()
         self.assertEqual(result["qualification_binding"], self.binding)
         self.assertEqual(result["static_facts"], self.static)
+        self.assertEqual(sum(len(row["measured_cases"]) for row in result["probes"]), 44)
         self.assertEqual({row["id"] for row in result["probes"]}, EXPECTED_PAIRS)
         self.assertEqual(
             {case for row in result["probes"] for case in row["measured_cases"]}, CASES
         )
+
+    def test_host_checks_every_readiness_pair_and_protected_input_digest(self):
+        inputs = {path: b"fixture" for path in (TEMPLATE, PROVISION, SCENARIO, REGISTRY, SETTINGS)}
+        report = parse(build_report(self.binding, self.manifest, self.results, self.static,
+                                    protected_inputs=inputs))
+        validate_deployment_proof(report, self.binding)
+        substituted = report["protected_input_sha256"].copy()
+        substituted["/etc/writ/other.json"] = substituted.pop(str(SETTINGS))
+        for change in (
+            {"protected_input_sha256": substituted},
+            {"qualification_binding": self.binding | {"source_sha": "f" * 40}},
+            {"probes": report["probes"][:-1]},
+            {"static_facts": {"contract": "writ-static-facts/1", "facts": {}}},
+            {"protected_input_sha256": {}},
+        ):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    validate_deployment_proof(report | change, self.binding)
 
     def test_missing_control_cannot_reach_privileged_preparation(self):
         del self.results["P-AGENT-DESKTOP-CONTROL"]
@@ -52,6 +71,19 @@ class DeploymentReportTests(unittest.TestCase):
         self.manifest = b"[]\n"
         with self.assertRaisesRegex(ValueError, "manifest differs"):
             self.report()
+
+    def test_candidate_rejects_unpinned_runner_before_reading_its_inputs(self):
+        advisory = encode({})
+        candidate = encode({"runner": "/etc/writ/other.json", "deployment": {"report": str(REPORT)},
+                            "ledger": "/var/lib/writ/ledger.db", "snapshots": "/var/lib/writ/snapshots.db"})
+        with (
+            patch("deployment_report.confirm_guest"),
+            patch("deployment_report.service_pid", return_value=101),
+            patch("deployment_report.read_control_file", side_effect=[advisory, candidate]) as read,
+        ):
+            with self.assertRaisesRegex(ValueError, "pinned runner-settings path"):
+                prepare_governed_runner(self.binding, self.manifest, self.results)
+        self.assertEqual([call.args[0] for call in read.call_args_list], [ACTIVE_CONFIG, TEMPLATE])
 
     def test_deployment_requires_live_static_fact_object(self):
         self.static["facts"] = {}
@@ -69,11 +101,11 @@ class DeploymentReportTests(unittest.TestCase):
             "ledger": "/var/lib/writ/governed/ledger.db",
             "snapshots": "/var/lib/writ/governed/snapshots.db",
             "sockets": {"activation": "systemd"},
-            "runner": "/etc/writ/runner.json",
+            "runner": str(SETTINGS),
             "deployment": {"report": str(REPORT), "report_digest": "sha256:" + "0" * 64},
         })
         inputs = {TEMPLATE: candidate, PROVISION: b"{}", SCENARIO: b"{}",
-                  REGISTRY: b"{}", pathlib.Path("/etc/writ/runner.json"): b"{}"}
+                  REGISTRY: b"{}", SETTINGS: b"{}"}
         reads = {ACTIVE_CONFIG: original, **inputs}
         writes = {}
 

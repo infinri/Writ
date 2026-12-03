@@ -355,6 +355,14 @@ def console_display(pid, identity):
         return False
 
 
+def fixture_role_still_bound(role, session, pid, started):
+    account_role = role[0]
+    return (main_pid(UNIT[account_role]) == pid
+            and process_start(Path("/proc") / str(pid)) == started
+            and fixture_session(*role) == session
+            and main_pid(UNIT[account_role]) == pid)
+
+
 @contextmanager
 def desktop_fixture(binding):
     guard()
@@ -431,6 +439,7 @@ def desktop_fixture(binding):
         else:
             raise ValueError("desktop fixture could not establish independent PAM sessions and active human seat")
         agent_pid = main_pid(UNIT["agent"])
+        agent_start = process_start(Path("/proc") / str(agent_pid))
         human_start = process_start(Path("/proc") / str(human_pid))
         challenge = read_human_challenge(listener, desktop, human_session) if listener is not None else "missing"
         authenticated_browser = "missing"
@@ -444,7 +453,7 @@ def desktop_fixture(binding):
         if browser_binding is not None and browser_binding != browser_installation():
             raise ValueError("Chromium revision changed during authentication")
         observation = {"human_session": human_session, "agent_session": agent_session,
-                       "agent_pid": agent_pid, "agent_start": process_start(Path("/proc") / str(agent_pid)),
+                       "agent_pid": agent_pid, "agent_start": agent_start,
                        "human_terminal": "tty8", "agent_terminal": "tty9", "human_polkit_control": challenge,
                        "browser_pre_authentication": browser_pre_authentication,
                        "browser_approval_cookie": browser_cookie, "browser_authentication": authenticated_browser,
@@ -460,11 +469,13 @@ def desktop_fixture(binding):
                 verify_enrollment_helper(helper)
                 if helper != enrollment_helper:
                     raise ValueError("bootstrap helper changed during desktop measurement")
-                if (main_pid(UNIT["human"]) != human_pid
-                        or process_start(Path("/proc") / str(human_pid)) != human_start
+                if (not fixture_role_still_bound(started[0], agent_session, agent_pid, agent_start)
+                        or not fixture_role_still_bound(started[1], human_session, human_pid, human_start)
+                        or seat_owners().get("seat0") != (human_session, desktop.pw_uid)
+                        or VT.read_text().strip() != "tty8"
                         or not console_display(human_pid, console_identity)
                         or not owned_display(number, human_pid, desktop.pw_uid)):
-                    raise ValueError("interactive guest display changed during desktop measurement")
+                    raise ValueError("interactive guest roles or display changed during desktop measurement")
             except (OSError, ValueError, subprocess.SubprocessError):
                 observation["enrollment_status"] = "unverified"
                 observation["browser_authentication"] = "unverified"

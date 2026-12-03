@@ -18,6 +18,24 @@ Use an independently administered, already available host or remove agent-equiva
 4. Require an independent observer to sign its own destruction readback using principal observer and namespace writ-m5a12-absence-v1. The signature binds the attempt, approved record digest, evidence digest and absent resources. An eligible ledger entry is a local prerequisite. The publisher still must independently verify current PR, tested SHA, completion, fencing and deadline immediately before status publication. The watchdog reconciles overdue and interrupted runs using fixed trusted adapters. Install it as a separately supervised service, run recovery before accepting work after restart, and qualify controller death and partial resource creation on the real infrastructure.
 5. Apply the reviewed Stage 1 ruleset using the verified dedicated App ID. Re-read live state and verify seven contexts and producers. Demonstrate both missing and failed containment results block merging on controlled test PRs without merging. Demonstrate fresh success, correct App and cleanup on the qualified host. Stage 2 stays deferred pending main triggers and reviewed promotion SHA.
 
+## Offline review of bound inputs
+
+From the review checkout, pass the exact issued binding bytes and the source
+archive to the offline verifier. Supply the sealed image when checking its
+digest. The trusted Git checkout must contain the complete source and control
+objects.
+
+```sh
+python3 m5/containment-ci/development/verify-review-inputs.py \
+    TRUSTED_CHECKOUT SOURCE_TAR BINDING_JSON --image SEALED_IMAGE
+```
+
+The verifier checks the ordered merge parents, both revisions' pinned matrix
+manifest, and the archive bytes reproduced from the source commit. It emits
+only a comparison verdict and never reads worktree evidence. Authenticate the
+binding and verify signature, admission and lifecycle state through the
+protected host workflow.
+
 ## Current qualification scope
 
 The local tests use temporary signer keys and an isolated ledger. They demonstrate protocol behavior only. Production installation, signed owner enrollment, real matrix driver, isolated evidence reader, resource adapters and observer, watchdog deployment, publisher fencing, GitHub enforcement and complete qualification remain open. The Stage 1 ruleset renderer lives under provisioning. No component here grants publication authority to the agent.

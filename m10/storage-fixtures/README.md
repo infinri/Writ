@@ -44,8 +44,29 @@ described in [the PostgreSQL contract draft](POSTGRESQL-CONTRACT.md).
 The `writ-postgresql-migration-fixture/1` inventory model checks explicit
 runtime/schema compatibility, same-store expansion versus staged
 cross-dialect conversion, exact scope, and a canonical digest and record
-count for each named synthetic authoritative stream. These projections
-require reviewed real export and schema mappings before use with a live
-store. Rollback planning verifies the retained source and the target
+count for each named synthetic authoritative stream. The `inventory_from_rows` builder derives these digests from fixture row
+exports. Require all eight streams, including empty streams, and use an exact
+tenant and project on every row. Supply a stable unique string identity and a
+normalized JSON object for each payload. The builder rejects duplicate
+identities and foreign scope, includes the scope and stream name in each
+digest, and produces the same digest regardless of row or key order. Represent
+sequence, permits, and receipt state in the normalized identities and
+payloads. Reviewed real export and schema mappings are required before use
+with a live store. Rollback planning verifies the retained source and the target
 boundary and routes any changes admitted by a new writer to reviewed
 recovery.
+
+
+The quota fixture models acknowledgement loss while committing observer
+reconciliation. On the committed branch, receipt finalization and quota
+release are visible together. On the rolled-back branch, the charge stays
+in place. `read_receipt` checks the current epoch, grant scope, idempotency
+key and request digest before returning the observed phase. A key committed
+under a different grant in the same tenant is an identity conflict even if
+the requested grant has no receipt. Each tenant has its own key namespace.
+Neither branch considers a dispatch-intent receipt eligible for redispatch.
+
+The [PostgreSQL benchmark plan](POSTGRESQL-BENCHMARK.md) defines the disposable
+cluster prerequisites, workload sizes, verification and measurement inputs for
+the future adapter. The existing Python benchmark exercises the same quota and
+receipt concepts in memory.

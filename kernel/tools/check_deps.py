@@ -700,23 +700,35 @@ def built_chrono_problems(entry: dict, graphs: tuple[dict, ...], lock: dict,
     return problems
 
 
-def shim_review_evidence() -> dict:
-    return {name: hashlib.sha256(content).hexdigest() for name, content in {
+def shim_review_inputs() -> dict[str, bytes]:
+    return {
         "lock": (ROOT / "Cargo.lock").read_bytes(),
         "standalone_all": shim_review_graph("all"),
         "standalone_linux": shim_review_graph("x86_64-unknown-linux-gnu"),
         "combined_all": shim_review_graph("all", workspace=True),
         "combined_test_all": shim_review_graph("all", workspace=True, test=True),
-    }.items()}
+    }
 
 
-def osv(pkgs: list[dict]) -> dict:
+def shim_review_evidence() -> dict:
+    return {name: hashlib.sha256(content).hexdigest()
+            for name, content in shim_review_inputs().items()}
+
+
+def osv(pkgs: list[dict], *, receipt: Path | None = None) -> dict:
     body = json.dumps({"queries": [{"package": {"ecosystem": "crates.io", "name": p["name"]}, "version": p["version"]}
                                    for p in pkgs]}).encode()
     req = urllib.request.Request("https://api.osv.dev/v1/querybatch", data=body,
                                  headers={"Content-Type": "application/json", "User-Agent": "writ-dependency-gate"})
     with urllib.request.urlopen(req, timeout=60) as r:
-        results = json.load(r)["results"]
+        response_bytes = r.read()
+        response_date = r.headers.get("Date") if receipt is not None else None
+    if receipt is not None:
+        receipt.mkdir(parents=True, exist_ok=True)
+        (receipt / "request.json").write_bytes(body)
+        (receipt / "response.json").write_bytes(response_bytes)
+        (receipt / "response-date.txt").write_text((response_date or "") + "\n")
+    results = json.loads(response_bytes)["results"]
     if not isinstance(results, list) or len(results) != len(pkgs) or not all(isinstance(res, dict) for res in results):
         raise ValueError("OSV batch response must contain one result object per locked package")
     return {(p["name"], p["version"]): sorted(v["id"] for v in res["vulns"])

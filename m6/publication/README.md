@@ -27,3 +27,22 @@ The host-contract result record covers the schema-fixture host at fixture-1.0. T
 For the immutable host-contract and corpus fixtures, “current” means that the exact fixture version, source hashes and required coverage or membership record still match. It makes no statement about elapsed time or a live host. A missing or changed link yields UNVERIFIED. For renewal of the time-limited broker record, rerun the named publication effect, grant, expiry and replay tests with the pinned toolchain against the new source manifest. Review their results before updating the seal, passed test record and validity window. The host fixture requires the named Rust portability and Python schema tests against its independently pinned sources.
 
 The fixture CLI opens a read-only registry for lifecycle inspection. Within the inspection snapshot it checks the SQLite page budget (32 MiB) and probes each publication, audit and management-intent primary key for a 257th row before running integrity checks or replaying history. A larger registry returns UNAVAILABLE for this fixture view. Publication, rollback and ordinary administrative recovery retain their existing capacity. Once open, the view fetches at most 51 audit rows for a requested page of 50.
+
+Run `python3 m6/publication/check_fixture_inputs.py` for a diagnostic of
+both committed evidence bindings. To prepare evidence for renewal, use
+the pinned Rust and SQLite inputs and the reviewed Python schema
+environment. Run the replay on an exact Git revision with a fresh report
+directory:
+
+```sh
+python3 m6/publication/replay_fixture_evidence.py HEAD /path/to/new-report \
+  --python /path/to/schema-env/bin/python
+```
+
+Replay applies provisional bindings in a private Git export and runs
+the publication enforcement and lifecycle integration tests, the
+standalone Rust host-contract suite and the Python host-contract schema
+suite. After a passing replay the report directory contains candidate
+seals and records alongside the source ID, source manifests and log.
+Review these together before renewing the committed fixtures. A failing
+replay leaves the source ID and available diagnostics for triage.

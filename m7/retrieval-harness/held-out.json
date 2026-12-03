@@ -1,0 +1,17 @@
+{
+  "contract": "writ-retrieval-held-out/1",
+  "cases": [
+    {"case_id":"held-out-ambiguous-1","set":"held-out/ambiguous","query":"One change spans request handlers, business services and the repository. Which parts may directly call each other?","expect":"rank","expected_ids":["ARCH-LAYER-001"]},
+    {"case_id":"held-out-ambiguous-2","set":"held-out/ambiguous","query":"Our product team wants to retire an experiment toggle once the new behavior ships. Who should own cleanup and how do we make it happen?","expect":"rank","expected_ids":["ARCH-FEATURE-001"]},
+    {"case_id":"held-out-ambiguous-3","set":"held-out/ambiguous","query":"Should an interface expose operations that most callers never use?","expect":"rank","expected_ids":["SOLID-ISP-001"]},
+    {"case_id":"held-out-symptom-1","set":"held-out/symptom","query":"During load, timers and unrelated requests stall whenever a handler reads a large file synchronously.","expect":"rank","expected_ids":["ARCH-ASYNC-002"]},
+    {"case_id":"held-out-symptom-2","set":"held-out/symptom","query":"If the caller retries after losing the reply, we create another copy of the record.","expect":"rank","expected_ids":["ARCH-IDEMPOTENT-001"]},
+    {"case_id":"held-out-symptom-3","set":"held-out/symptom","query":"The client requested 900000 rows and the list response exhausted the server's memory.","expect":"rank","expected_ids":["API-PAGINATION-002","API-PAGINATION-001"]},
+    {"case_id":"held-out-document-1","set":"held-out/documents","query":"Where is the decision to split documents and retrieve their sections recorded?","expect":"document","expected_ids":["docs/adr/ADR-document-retrieval.md"]},
+    {"case_id":"held-out-document-2","set":"held-out/documents","query":"Find the architecture decision for reloading configuration without restarting the daemon.","expect":"document","expected_ids":["docs/adr/ADR-live-reload.md"]},
+    {"case_id":"held-out-negative-1","set":"held-out/negative","query":"Why do sourdough starters need feeding when the kitchen is cold?","expect":"abstain","expected_ids":[]},
+    {"case_id":"held-out-negative-2","set":"held-out/negative","query":"Is offset printing suitable for a short run of fine art posters?","expect":"abstain","expected_ids":[]},
+    {"case_id":"held-out-negative-3","set":"held-out/negative","query":"Should I charge a flat rate for watercolor commissions or bill hourly?","expect":"abstain","expected_ids":[]},
+    {"case_id":"held-out-negative-4","set":"held-out/negative","query":"Evaluate whether summer mulch improves moisture retention in container gardens.","expect":"abstain","expected_ids":[]}
+  ]
+}

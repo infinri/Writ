@@ -1,0 +1,103 @@
+# Recall durable storage contract draft
+
+Recall is advisory. Its storage and graph interfaces carry observation,
+provenance and consent records. Access to those records depends on the
+caller scope and trusted time supplied at the reviewed service boundary.
+
+| Operation | Transaction and read boundary |
+| --- | --- |
+| Import | In one scope, bind each immutable revision to its exact evidence, content digest, consent and retention deadline. Compare the expected head and enforce contiguous revisions. Commit the new head with its exact revision and edge rows. An identical retry can return the existing import result. |
+| Revoke | Bind the event to exact scope and consent. Publish the revocation in the same transaction that advances the authoritative view. Reads using a previously cached graph projection must recheck current consent and scope before returning content. |
+| Retain | Advance a monotonic per-scope sweep watermark in the same transaction as payload removal and edge removal or invalidation. Preserve the minimal lineage and digest commitments needed for idempotent replay and successor checks. Refuse new payloads already covered by the watermark. |
+| Delete | Remove current and retained content, incident edges and now-unused consent details within the same visibility transaction as the lineage tombstone. Keep tombstone identifiers sufficient to refuse reimport and consent reuse. Apply the reviewed deletion policy to replicas, backups, indexes and queued projection updates as separate physical erasure checks. |
+| Traverse | Pin one authoritative scoped view. Start at the visible current revision and follow only visible current endpoints with exact revision-bound edges. Check budgets and response bindings before returning context. A graph outage reports unavailability. |
+
+When the graph adapter is a separate store, revision, revocation and deletion
+state must come from the authoritative store. A projection needs a scope and
+revision watermark before it can be used. Queued projection updates should
+carry the minimum identity and version information needed to fetch current
+authorized content, so retries after revocation or deletion cannot restore
+content from an old message. Advance visibility only after a durable commit
+and reconcile any lost reply using the scoped operation identity.
+
+Use disposable fixtures to check interruption around import, purge and
+delete commits, concurrent revisions, revocation while a projection is stale,
+and backup restore after deletion. Physical erasure, source digest
+verification and backend isolation require the applicable integration gates.
+
+## Projection read boundary
+
+The authenticated service resolves the caller's tenant and project, checks read
+authorization, and supplies trusted time. The projection returns a bounded
+advisory walk with its exact scope, authoritative store identity and applied
+revision. The service validates the response structure and then opens a fresh,
+read-consistent authoritative snapshot in the same scope and at the same
+trusted time. The snapshot read is the visibility decision point. This order
+covers a revocation or deletion that commits while the projection is answering.
+
+A different scope is a contract error. An absent backend or a different store
+identity or applied revision yields an unavailable observation with no content.
+An exact binding still requires the origin and every returned memory to match
+the authoritative current visible head, and every returned edge to match
+the authoritative revision-bound provenance. A legitimately missing origin
+is a successful empty observation. The service may omit other results according
+to its advisory ranking and budgets. Stale queued projection work and backup
+restore must never bypass the current authority check.
+
+The offline management fixture serializes graph changes and revision advances
+with snapshot acquisition. The durable adapter must pin the store identity, revision, authenticated scope and
+visibility queries in one storage read transaction, including after reconnect
+or restore. Real authentication, projection delivery, trusted time and durable
+store identity assignment require protected integration qualification.
+
+The `authorized_projected_walk` fixture models the service read entry point.
+Its session identity comes from the service's authenticated caller context.
+The injected authorization port resolves that session against the exact
+requested scope and supplies an authorization revision and observation time.
+A denial or a differently bound admission stops before either backend is
+called. Both backends use the admitted time. Before returning any advisory
+result, the service checks that the same scoped admission still holds. A
+permission change during graph processing withholds the result, independently
+of changes to Recall consent. The fixture tests this ordering with a synthetic
+authorization provider. Protected integration must bind the port to the actual
+session lifecycle, exact authorization revision and trusted time.
+
+## Independent SQLite adapter
+
+`SQLiteRecall` provides a local backing for the existing transition contract
+and implements `AuthorityReadPort`. A database belongs to one exact scope
+and store generation. It uses a versioned materialized state and SHA-256
+integrity check, with revision, visibility changes and cleanup receipt in
+one SQLite transaction. Import and revocation require the current expected revision. Exact replays
+against that revision leave the durable view revision unchanged, preserving
+the projection binding and outstanding cleanup previews.
+An identical cleanup plan returns the durable receipt after reconnect.
+Retention and deletion remove retained payloads and unavailable edges from
+the current state, preserving minimal revision and consent tombstones.
+The adapter creates its database exclusively and opens existing files without
+implicitly creating or replacing them. It also implements the local
+`ProjectionReadPort`. The graph traversal and its scope, generation and
+revision binding come from the same read transaction. The service can verify
+that result through a fresh `AuthorityReadPort` transaction and withhold it
+when a visibility change commits between the reads. Separate projection
+delivery and trusted service admission still require integration.
+
+This serializes a whole scope and is intended for controlled local replay.
+Tests cover concurrent writers, constraint-triggered transaction rollback,
+reopen, persisted cleanup receipts and stale projections after revocation.
+The state digest detects accidental corruption. File identity and access
+control, authorization and trusted time come from the caller boundary.
+The deployment design must assign a new store generation after restoring an
+older snapshot, invalidate older projections and apply the deletion policy to
+replicas, backups and physical storage before serving data.
+
+Import and revocation can carry a stable operation ID assigned by the
+caller boundary. The adapter commits the ID, exact scoped request
+fingerprint and resulting revision with the visibility change. A retry
+with the same ID and request returns the original receipt after reopen,
+even if a later operation advanced the view. A new operation ID for an
+already-applied observation records a receipt at the existing view revision. Reusing an ID for changed
+input or a different operation fails. The receipt stores a digest and
+revision without storing another copy of memory text. The read-side
+authentication contract still governs access. Governed callers need
+reviewed operation-ID allocation and authorization before use.

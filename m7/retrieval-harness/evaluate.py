@@ -6,11 +6,13 @@ from hashlib import sha256
 import json
 from math import ceil, log2
 from pathlib import Path
-from statistics import mean
+from statistics import mean, median
 import subprocess
 
 BASELINE = "ebdafe5450b201339f81e717ed104e6bcfd3fe3e"
 GOLDEN_DIGEST = "sha256:a9b387f2e47a4de13f6d2122c3b5fddfeeeb3f06506bb634cbbd10b9a67f2ee0"
+HELD_OUT_DIGEST = "sha256:279a1418c9a14340eb924999c0bf616d8c3df62b076afa9eb90b99f855347e58"
+HELD_OUT_EXPANSION_DIGEST = "sha256:f1136dd68cded7f783a528f6be364dce9ea28965ddbcaf127cedb2f802ead306"
 INPUT_CONTRACT = "writ-retrieval-benchmark-input/1"
 RUN_CONTRACT = "writ-retrieval-benchmark-run/1"
 PROJECTION = "v1-corpus-text-projection/1"
@@ -48,6 +50,24 @@ def read_golden(raw):
     if data["baseline_commit"] != BASELINE:
         raise ValueError("unexpected V1 source pin")
     return data
+
+
+def read_held_out(golden, raw):
+    workload_digest = digest(raw)
+    if workload_digest not in (HELD_OUT_DIGEST, HELD_OUT_EXPANSION_DIGEST):
+        raise ValueError("workload does not match the pinned held-out labels")
+    data = read_json(raw)
+    if data["contract"] != "writ-retrieval-held-out/1":
+        raise ValueError("unexpected held-out label contract")
+    golden_ids = {case["case_id"] for case in golden["cases"]}
+    golden_queries = {case["query"].strip().casefold() for case in golden["cases"]}
+    for case in data["cases"]:
+        query = case["query"].strip().casefold()
+        if case["case_id"] in golden_ids or query in golden_queries:
+            raise ValueError("held-out queries must have new identifiers and wording")
+        golden_ids.add(case["case_id"])
+        golden_queries.add(query)
+    return {**golden, "cases": data["cases"], "held_out_digest": workload_digest}
 
 
 def project_for(case):
@@ -97,6 +117,7 @@ def prepare(repo, golden):
         "contract": INPUT_CONTRACT,
         "baseline_commit": BASELINE,
         "golden_digest": GOLDEN_DIGEST,
+        **({"held_out_digest": golden["held_out_digest"]} if "held_out_digest" in golden else {}),
         "projection": PROJECTION,
         "tenant": "frozen-v1",
         "max_matches": 10,
@@ -109,7 +130,8 @@ def prepare(repo, golden):
 def validate_input(workload, golden):
     if (workload["contract"] != INPUT_CONTRACT or workload["golden_digest"] != GOLDEN_DIGEST
             or workload["baseline_commit"] != BASELINE or workload["projection"] != PROJECTION
-            or workload["queries"] != queries_for(golden)):
+            or workload["queries"] != queries_for(golden)
+            or workload.get("held_out_digest") != golden.get("held_out_digest")):
         raise ValueError("workload does not match the frozen query set")
     for key in ("max_matches", "context_bytes"):
         if type(workload[key]) is not int or workload[key] <= 0:
@@ -206,7 +228,27 @@ def run_summary(record, results, scores):
     }
 
 
-def score(workload_raw, golden, candidate, reference=None):
+def repeated_performance(record, results, repeats, input_digest, workload, corpus):
+    """Aggregate independent process samples only when ranking and refusal agree."""
+    samples = [performance(record, results)]
+    for repeat in repeats:
+        observed = validate_run(repeat, input_digest, workload, corpus)
+        if repeat["engine"] != record["engine"]:
+            raise ValueError("repeat engine differs from initial run")
+        if any((result["status"], result["ids"]) != (observed[case_id]["status"], observed[case_id]["ids"])
+               for case_id, result in results.items()):
+            raise ValueError("repeat ranking or refusal differs from initial run")
+        samples.append(performance(repeat, observed))
+    medians = {}
+    for metric in samples[0]:
+        values = [sample[metric] for sample in samples]
+        medians[metric] = median(values) if all(value is not None for value in values) else None
+    return {"samples": samples, "median": medians}
+
+
+def score(workload_raw, golden, candidate, reference=None, *, candidate_repeats=(), reference_repeats=()):
+    if reference is None and reference_repeats:
+        raise ValueError("reference repeats require an initial reference run")
     workload = read_json(workload_raw)
     corpus = validate_input(workload, golden)
     input_digest = digest(workload_raw)
@@ -224,22 +266,43 @@ def score(workload_raw, golden, candidate, reference=None):
         "reference": None,
         "paired_candidate_minus_reference": None,
     }
+    if candidate_repeats:
+        report["candidate"]["repeated_performance"] = repeated_performance(
+            candidate, candidate_results, candidate_repeats, input_digest, workload, corpus,
+        )
     if reference is not None:
         reference_results = validate_run(reference, input_digest, workload, corpus)
         reference_scores = [
             (case, quality(case, reference_results[case["case_id"]])) for case in cases
         ]
         report["reference"] = run_summary(reference, reference_results, reference_scores)
+        if reference_repeats:
+            report["reference"]["repeated_performance"] = repeated_performance(
+                reference, reference_results, reference_repeats, input_digest, workload, corpus,
+            )
         report["paired_candidate_minus_reference"] = summary(
             (case, {metric: value - previous[metric] for metric, value in current.items()})
             for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
         )
+        report["hit_at_5_changes"] = [
+            {
+                "case_id": case["case_id"],
+                "set": case["set"],
+                "candidate_ids": candidate_results[case["case_id"]]["ids"],
+                "reference_ids": reference_results[case["case_id"]]["ids"],
+                "expected_ids": case["expected_ids"],
+                "change": current["hit@5"] - previous["hit@5"],
+            }
+            for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
+            if current.get("hit@5") != previous.get("hit@5")
+        ]
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--golden", required=True, type=Path)
+    parser.add_argument("--held-out", type=Path)
     sub = parser.add_subparsers(dest="operation", required=True)
     prepare_parser = sub.add_parser("prepare")
     prepare_parser.add_argument("--repo", required=True, type=Path)
@@ -247,15 +310,23 @@ def main():
     score_parser.add_argument("--input", required=True, type=Path)
     score_parser.add_argument("--candidate", required=True, type=Path)
     score_parser.add_argument("--reference", type=Path)
+    score_parser.add_argument("--candidate-repeat", type=Path, action="append", default=[])
+    score_parser.add_argument("--reference-repeat", type=Path, action="append", default=[])
     args = parser.parse_args()
     try:
         golden = read_golden(args.golden.read_bytes())
+        if args.held_out:
+            golden = read_held_out(golden, args.held_out.read_bytes())
         if args.operation == "prepare":
             result = prepare(args.repo, golden)
             validate_input(result, golden)
         else:
             reference = read_json(args.reference.read_bytes()) if args.reference else None
-            result = score(args.input.read_bytes(), golden, read_json(args.candidate.read_bytes()), reference)
+            result = score(
+                args.input.read_bytes(), golden, read_json(args.candidate.read_bytes()), reference,
+                candidate_repeats=[read_json(path.read_bytes()) for path in args.candidate_repeat],
+                reference_repeats=[read_json(path.read_bytes()) for path in args.reference_repeat],
+            )
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(json.dumps(result, ensure_ascii=False, sort_keys=True, separators=(",", ":")))

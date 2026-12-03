@@ -58,3 +58,309 @@ This projection and timing describe the lexical development candidate. The
 parity gate still needs the actual V1 reference arm on identical inputs and
 controlled measurements across representative sizes. The historical V1
 benchmark uses distinct ranking, routing, and document ingestion semantics.
+
+## Weighted-coverage lexical candidate
+
+The optional `--weighted-coverage` arm indexes exact UTF-8 content in each
+project independently. It drops common function words, assigns integer
+weights based on document frequency and admits each result with at least a
+quarter of the weighted query vocabulary. Unknown terms count toward the
+coverage denominator. Ranking ties use the evidence digest, and both arms
+use the same result, context-byte and query-length limits.
+
+```sh
+"$WRIT_TEST_DIR/retrieval-lexical" --weighted-coverage < "$WRIT_TEST_DIR/retrieval-input.json" \
+  > "$WRIT_TEST_DIR/retrieval-weighted.json"
+python3 -B m7/retrieval-harness/evaluate.py --golden "$golden" score \
+  --input "$WRIT_TEST_DIR/retrieval-input.json" \
+  --candidate "$WRIT_TEST_DIR/retrieval-weighted.json" \
+  --reference "$WRIT_TEST_DIR/retrieval-candidate.json"
+```
+
+One sandbox run on the exact 265-query input above compared the following
+results. Both arms rejected the same nine overlength queries.
+
+| Measure | Plain lexical | Weighted coverage |
+| --- | ---: | ---: |
+| Negative abstention | 0/20 | 15/20 |
+| Document hit@5 | 8/12 | 8/12 |
+| Methodology direct hit@5 | 10/15 | 13/15 |
+| Methodology rationalization hit@5 | 6/9 | 8/9 |
+| Rule keyword hit@5 | 120/132 | 121/132 |
+| Rule ambiguous hit@5 | 12/47 | 10/47 |
+| Rule symptom hit@5 | 11/14 | 9/14 |
+| Query p95 | 27.086 ms | 0.019 ms |
+| Setup | 43.74 ms | 168.77 ms |
+| Peak RSS | 10.57 MiB | 12.91 MiB |
+
+The plain lexical arm scans and tokenizes the scoped texts per query. The
+weighted arm builds postings during setup, so compare both query and setup
+costs. The candidate parameters were explored on the golden workload.
+Independent held-out queries, representative sizes and the V1 reference arm
+remain necessary to evaluate generalization and parity. The comparison
+does not select a retrieval technology.
+
+## Held-out check and cutoff ablation
+
+The 12-query held-out set uses newly authored query wording, the same pinned
+V1 corpus and labels chosen before replay. It exercises ambiguous rules,
+symptoms, documents and unrelated queries with overlapping vocabulary.
+Its size and single author limit conclusions about generalization.
+
+Use `--held-out m7/retrieval-harness/held-out.json` before the `prepare`
+and `score` subcommands to run this set. Use
+`retrieval-lexical --weighted-no-cutoff` to isolate the effect of excluding
+results below the coverage threshold while keeping the same weighting,
+tie-breaking and budgets. Paired reports include ordered IDs and expected
+IDs for each hit@5 change. Neither ablation nor held-out replay changes
+the weighted candidate's threshold.
+
+The input digest was
+`sha256:6d5fa01075a6c11f5b3e9a85854fb0b1d787d50f53c9b076d9bd09f36220b58c`.
+Three separate process runs per arm produced the same ordered results.
+Timing and peak RSS are medians of those three local runs. Setup includes
+catalog construction and any postings. Query p95 is measured after setup.
+
+| Held-out measure | Plain | Weighted | Weighted without cutoff |
+| --- | ---: | ---: | ---: |
+| Ambiguous hit@5 | 2/3 | 1/3 | 1/3 |
+| Symptom hit@5 | 1/3 | 1/3 | 1/3 |
+| Document hit@5 | 0/2 | 2/2 | 2/2 |
+| Negative abstention | 0/4 | 4/4 | 0/4 |
+| Query p95 | 84.359 ms | 0.031 ms | 0.027 ms |
+| Setup | 46.22 ms | 174.00 ms | 170.68 ms |
+| Peak RSS | 9.73 MiB | 12.39 MiB | 12.36 MiB |
+
+On the original golden set, removing the cutoff moved ambiguous hit@5 from
+10/47 to 19/47 and symptom hit@5 from 9/14 to 11/14, and reduced negative
+abstention from 15/20 to 1/20. Of the five ambiguous and symptom queries
+where plain hit@5 became a weighted miss, four recovered without the cutoff.
+The fifth golden miss and the held-out ambiguous miss remained outside the
+first five with the cutoff removed. These results point to both admission
+and ranking as regression sources.
+
+## V1 keyword reference arm
+
+With an approved Tantivy wheel installed in a dedicated benchmark
+environment, run the exact V1 `KeywordIndex` module from the pinned Git blob.
+
+```sh
+python3 -B m7/retrieval-harness/v1_keyword.py --repo "$WRIT_REPO" \
+  --golden "$golden" --input "$WRIT_TEST_DIR/retrieval-input.json" \
+  > "$WRIT_TEST_DIR/retrieval-v1-keyword.json"
+```
+
+Pass the result to `score --reference`. For the held-out set, pass the same
+`--held-out` file to the V1 adapter. Both arms receive the same exact bytes
+and apply the same scope, query-length, count and context limits. The V1
+adapter puts each projected text in the original statement field. The report
+records the exact V1 commit and Tantivy version. This arm measures V1 keyword
+ranking on the common projection. The full V1 pipeline with its production
+field mapping, vector ranking, routing and document ingestion still needs an
+authenticated parity run. See the measured same-input keyword comparison below.
+
+## Bounded term-frequency comparison
+
+The optional `--weighted-frequency` arm folds simple ASCII plurals, gives
+repeated body terms a bounded ranking boost, and admits a document when it
+matches at least one quarter of weighted query vocabulary or three distinct
+terms. Repetitions contribute once to coverage. The weighted-coverage arm
+keeps its ranking and cutoff, and the adapter uses the same postings structure
+in both indexed arms. Both apply the existing scope, count, byte and
+query-length limits.
+
+The additional `held-out-expansion.json` contains eleven single-author cases
+labeled and pinned before replay. It uses the original V1 corpus and does not
+replace the original held-out set. Use it with `--held-out` in `prepare` and
+`score`, and use `--weighted-frequency` when running the candidate. The
+prepared expansion input digest is
+`sha256:b2468d63f10b9b2563372beec04536c5e14631fe4a1f1f282a99ebb6646ede87`.
+
+Each arm ran three times per input with identical ordered IDs and refusals
+within each set of repeats. Timings and peak RSS are medians of the three
+processes. Both indexed arms rejected the same nine overlength golden cases
+as plain lexical.
+
+| Workload and measure | Plain | Weighted coverage | Weighted frequency |
+| --- | ---: | ---: | ---: |
+| Golden ambiguous hit@5 | 12/47 | 10/47 | 18/47 |
+| Golden symptom hit@5 | 11/14 | 9/14 | 10/14 |
+| Golden document hit@5 | 8/12 | 8/12 | 10/12 |
+| Golden negative abstention | 0/20 | 15/20 | 11/20 |
+| Original held-out ambiguous hit@5 | 2/3 | 1/3 | 1/3 |
+| Original held-out symptom hit@5 | 1/3 | 1/3 | 1/3 |
+| Original held-out negative abstention | 0/4 | 4/4 | 4/4 |
+| Expansion ambiguous hit@5 | 2/4 | 1/4 | 2/4 |
+| Expansion symptom hit@5 | 1/4 | 1/4 | 1/4 |
+| Expansion negative abstention | 0/3 | 3/3 | 3/3 |
+| Expansion query p95 | 13.244 ms | 0.014 ms | 0.014 ms |
+| Expansion setup | 44.15 ms | 118.18 ms | 117.55 ms |
+| Expansion peak RSS | 9.28 MiB | 13.39 MiB | 13.01 MiB |
+
+The frequency variant improved reciprocal rank on the original held-out
+ambiguous set from 0.167 to 0.333 and symptom recall@10 from 0.167 to 0.333.
+The strongest ambiguity gains are on the golden set, and held-out symptom
+hit@5 remains weak. The golden abstention regression warrants keeping the
+candidate opt-in. An independently authored workload and the approved V1
+Tantivy arm are still needed before a selection.
+
+Capture each repeat in a fresh process. To validate and summarize repeats,
+pass a primary record and one or more `--candidate-repeat` or
+`--reference-repeat` records to `score`. Each repeat must match the input
+digest, arm identity, ordered IDs, and refusal status. The report retains
+each process's p95, setup time and peak RSS and includes their medians.
+A missing measurement leaves that median unavailable.
+
+The V1 source pin is present in the sandbox. A fresh request to the PyPI
+metadata endpoint for Tantivy returned HTTP 403 under the local network
+rule. The same-input V1 run still requires the approved wheel and recorded
+hash. Candidate runs and scoring can proceed independently.
+
+## Frequency ranking with unchanged coverage admission
+
+The optional `--weighted-coverage-frequency` arm isolates the bounded
+repetition boost. It uses the same tokens, 25% admission threshold, scopes
+and budgets as weighted coverage. It uses neither plural folding nor the
+three-term admission exception from weighted frequency. The boost changes
+only result order. An empty eligible result remains empty under the same
+byte budget because a result is admitted only if its full text fits.
+
+All three arms ran in three fresh processes per workload from the same
+Rust 1.99.1 fixture binary. Repeat analysis checked ordered IDs and refusal
+status. The frozen input digests are the ones recorded above.
+
+| Workload and measure | Weighted coverage | Frequency with unchanged admission | Weighted frequency |
+| --- | ---: | ---: | ---: |
+| Golden methodology direct hit@5 | 13/15 | 15/15 | 13/15 |
+| Golden methodology forbidden reciprocal rank at 5 | 0.833 | 0.444 | 0.361 |
+| Golden ambiguous hit@5 | 10/47 | 10/47 | 18/47 |
+| Golden symptom reciprocal rank at 5 | 0.488 | 0.536 | 0.532 |
+| Golden negative abstention | 15/20 | 15/20 | 11/20 |
+| Held-out document hit@5 | 2/2 | 1/2 | 2/2 |
+| Held-out negative abstention | 4/4 | 4/4 | 4/4 |
+| Expansion ambiguous hit@5 | 1/4 | 1/4 | 2/4 |
+| Expansion symptom hit@5 | 1/4 | 1/4 | 1/4 |
+| Expansion negative abstention | 3/3 | 3/3 | 3/3 |
+| Golden query p95 median | 20.268 µs | 19.387 µs | 23.324 µs |
+| Golden setup median | 134.12 ms | 127.86 ms | 126.49 ms |
+| Golden peak RSS median | 13.97 MiB | 13.92 MiB | 13.54 MiB |
+
+All arms refused the same nine overlength golden queries. The isolated
+repetition boost preserved the coverage arm's abstention on every case.
+Earlier direct methodology hits improved, while forbidden methodology
+ranking and held-out document ranking regressed. Keep this as a benchmark
+arm. The default, existing modes, and retrieval technology decision stay
+unchanged. These are fixture measurements against the frozen corpus.
+
+## Inflection comparison
+
+The optional `--weighted-frequency-inflection` arm adds bounded ASCII
+`-ing` and `-ed` suffix folding to both indexed text and queries. It applies
+the weighted-frequency admission rule, ranking and workload caps. The
+unmodified weighted-frequency arm provides the comparison.
+
+Three fresh Rust 1.99.1 processes per arm reproduced the same ranked IDs and
+refusals on each frozen workload. The golden, original held-out and expansion
+workloads contain 265, 12 and 11 queries, respectively, each over the same
+864 scoped records. The frozen input digests matched the previous runs.
+Both arms refused the same nine golden queries over the byte limit.
+
+| Workload and measure | Weighted frequency | Frequency with inflection |
+| --- | ---: | ---: |
+| Golden ambiguous hit@5 | 18/47 | 18/47 |
+| Golden ambiguous recall@10 | 0.447 | 0.468 |
+| Golden symptom hit@5 | 10/14 | 10/14 |
+| Golden symptom recall@10 | 0.786 | 0.714 |
+| Golden keyword hit@5 | 123/132 | 124/132 |
+| Golden document hit@5 and recall@10 | 10/12 | 9/12 |
+| Golden negative abstention | 11/20 | 11/20 |
+| Original held-out ambiguous hit@5 and recall@10 | 1/3 | 1/3 |
+| Original held-out symptom hit@5 and recall@10 | 1/3 | 1/3 |
+| Original held-out document hit@5 and recall@10 | 2/2 | 2/2 |
+| Original held-out document reciprocal rank at 5 | 0.417 | 0.292 |
+| Original held-out negative abstention | 4/4 | 4/4 |
+| Expansion ambiguous hit@5 and recall@10 | 2/4 | 2/4 |
+| Expansion symptom hit@5 and recall@10 | 1/4 | 2/4 |
+| Expansion negative abstention | 3/3 | 3/3 |
+| Golden query p95, median | 37.961 µs | 23.794 µs |
+| Original held-out query p95, median | 28.092 µs | 41.117 µs |
+| Expansion query p95, median | 15.849 µs | 19.677 µs |
+| Golden setup, median | 153.36 ms | 136.10 ms |
+| Golden peak RSS, median | 13,908 KiB | 13,696 KiB |
+
+The expansion gain is `expansion-symptom-2`, where the expected
+`ERR-RETRY-002` moved from an empty result to rank one. The golden gain is
+`v1:Q28`, while `v1:D10` became a miss. Original held-out rule quality is
+unchanged and document ordering regressed. The measurements support keeping
+this arm exploratory. A separately authored query set and the V1 comparison
+are still required before making a retrieval decision.
+
+## Inflection after an empty result
+
+`--weighted-frequency-inflection-fallback` preserves the complete
+weighted-frequency result when it returns any match. It consults the
+inflection index only after an empty result, using the same scope, byte and
+result limits. This recovers inflection-only matches without disturbing
+documents already ranked by weighted frequency.
+
+Three fresh processes per arm reproduced all ordered IDs and query-limit
+refusals on each of the three frozen inputs above. Expansion symptom hit@5
+improved from 1/4 to 2/4 because `expansion-symptom-2` returned the expected
+`ERR-RETRY-002` at rank one. Golden `v1:Q71` returned one unrelated rule and
+still missed its target. All other ordered results were identical to
+weighted frequency. Golden documents retained 10/12 hit@5, golden symptom
+recall@10 retained 0.786, and held-out document reciprocal rank at 5 retained
+0.417. Negative abstention stayed at 11/20, 4/4 and 3/3 across the three
+workloads. Both arms refused the same nine overlength golden queries.
+
+| Median across three process runs | Golden reference / fallback | Held-out reference / fallback | Expansion reference / fallback |
+| --- | ---: | ---: | ---: |
+| Query p95 | 22.052 / 22.903 µs | 21.110 / 24.356 µs | 12.293 / 13.776 µs |
+| Setup | 129.75 / 160.02 ms | 134.25 / 160.16 ms | 129.92 / 169.94 ms |
+| Peak RSS | 13,960 / 17,584 KiB | 13,304 / 16,932 KiB | 13,348 / 16,900 KiB |
+
+Replay with the same prepared input files and Rust 1.99.1 fixture. For each
+workload, capture three runs with `--weighted-frequency` and three with
+`--weighted-frequency-inflection-fallback`. Compare using
+`score --reference` and the paired repeat flags described above. The second
+postings index raises setup time and memory. Golden abstention and weak
+held-out ambiguity and symptom quality continue to limit selection.
+
+The pinned V1 KeywordIndex source verified against SHA-256
+`30544cae7793a908412eb9315d24a04e42cc185a9e775f3a6d5fc4e2c2fd803b`.
+The [V1 environment freeze](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/writ-v1-freeze.txt)
+records `tantivy==0.27.0`.
+
+## Measured same-input V1 comparison
+
+The authenticated Tantivy 0.27.0 wheel was installed offline in a dedicated
+Linux x86_64 CPython 3.14 environment. Its SHA-256 was
+`2d5d5ac2f16038b7ea4cfc10839d20dbec87b5a96076b0984b493e410c1a8415`.
+Each arm ran three times in fresh processes over the same 864-record
+projection. V2 used `--weighted-frequency-inflection-fallback`. Both arms
+refused the same nine overlength golden queries and completed every held-out
+case. The input digests match the existing golden, held-out and expansion
+digests above.
+
+| Measure | Golden V1 / V2 | Held-out V1 / V2 | Expansion V1 / V2 |
+| --- | ---: | ---: | ---: |
+| Negative abstention | 0/20 / 11/20 | 0/4 / 4/4 | 0/3 / 3/3 |
+| Ambiguous hit@5 | 23/47 / 18/47 | 3/3 / 1/3 | 2/4 / 2/4 |
+| Symptom hit@5 | 11/14 / 10/14 | 1/3 / 1/3 | 2/4 / 2/4 |
+| Document hit@5 | 11/12 / 10/12 | 2/2 / 2/2 | No document queries |
+| Keyword hit@5 | 123/132 / 123/132 | No keyword queries | No keyword queries |
+| Median query p95 | 16.32 ms / 26.69 µs | 13.55 ms / 33.63 µs | 13.77 ms / 25.91 µs |
+| Median setup | 327 / 738 ms | 244 / 1,094 ms | 270 / 1,014 ms |
+| Median peak RSS | 76,664 / 17,520 KiB | 76,528 / 16,932 KiB | 79,144 / 17,004 KiB |
+
+V1 ordered IDs varied on up to 14 golden queries and one held-out query
+relative to the first run. V2 ordered IDs were identical across repeats.
+The table's quality counts were stable across all three paired comparisons.
+Score each pair with `score --reference` to retain V1's returned ordering.
+The repeat flags require identical ordered results and reject these V1
+replays on the first two workloads. Timings are sandbox observations under
+concurrent development load. V2's stronger abstention and lower query cost
+coincide with lower golden ambiguous and document hit@5 and lower original
+held-out ambiguous hit@5. Retrieval selection still requires the broader
+parity and scale evidence, including production V1 routing, vector ranking
+and document ingestion.

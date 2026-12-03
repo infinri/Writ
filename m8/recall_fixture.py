@@ -121,6 +121,10 @@ class GraphUnavailable(RuntimeError):
     """The advisory graph backend could not answer a read."""
 
 
+class GraphContractError(ValueError):
+    """The backend returned a response outside the graph read contract."""
+
+
 class GraphReadPort(Protocol):
     def get(self, scope: Scope, memory_id: str, at: int) -> Memory | None: ...
 
@@ -143,7 +147,61 @@ def advisory_walk(graph: GraphReadPort, scope: Scope, origin: str, at: int, *,
                             max_nodes=max_nodes, max_edges=max_edges)
     except GraphUnavailable:
         return AdvisoryWalk(False, Walk((), (), False))
+    validate_walk_result(result, scope, origin, at, max_depth, max_nodes, max_edges)
     return AdvisoryWalk(True, result)
+
+
+def visible_interval(memory):
+    consent = memory.consent
+    return (max(consent.granted_at, consent.evidence.observed_at),
+            min(consent.expires_at, memory.retained_until))
+
+
+def validate_walk_result(result, scope, origin, at, max_depth, max_nodes, max_edges):
+    if (type(result) is not Walk or type(result.memories) is not tuple
+            or type(result.edges) is not tuple or type(result.truncated) is not bool
+            or len(result.memories) > max_nodes or len(result.edges) > max_edges):
+        raise GraphContractError("invalid graph response shape or budget")
+
+    revisions = {}
+    for memory in result.memories:
+        if type(memory) is not Memory or memory.consent.scope != scope:
+            raise GraphContractError("memory is outside the requested scope")
+        starts, ends = visible_interval(memory)
+        memory_id = memory.consent.memory_id
+        if not starts <= at < ends or memory_id in revisions:
+            raise GraphContractError("duplicate or time-ineligible memory")
+        revisions[memory_id] = memory.consent.revision
+    if revisions and next(iter(revisions)) != origin:
+        raise GraphContractError("graph response does not begin at the requested origin")
+
+    outgoing = {}
+    seen_edges = set()
+    for edge in result.edges:
+        if (type(edge) is not Edge or edge.scope != scope or edge.evidence.observed_at > at
+                or revisions.get(edge.origin) != edge.origin_revision
+                or revisions.get(edge.target) != edge.target_revision
+                or edge in seen_edges):
+            raise GraphContractError("duplicate, ineligible or unbound graph edge")
+        seen_edges.add(edge)
+        outgoing.setdefault(edge.origin, []).append(edge.target)
+
+    if not revisions:
+        if result.truncated:
+            raise GraphContractError("missing origin in truncated graph response")
+        return
+
+    distances = {origin: 0}
+    frontier = deque([origin])
+    while frontier:
+        node = frontier.popleft()
+        for target in outgoing.get(node, ()):
+            if target not in distances:
+                distances[target] = distances[node] + 1
+                frontier.append(target)
+    if (distances.keys() != revisions.keys()
+            or any(distances[source] >= max_depth for source in outgoing)):
+        raise GraphContractError("graph response exceeds the requested traversal")
 
 
 @dataclass(frozen=True)
@@ -167,7 +225,7 @@ class RecallFixture:
         self._outgoing = {}
 
     def reconcile(self, memories=(), edges=()):
-        """Import contiguous revisions and revision-bound edges atomically."""
+        """Import atomically and report whether visible authority state changed."""
         records = self._memories.copy()
         heads = self._heads.copy()
         consents = self._consents.copy()
@@ -210,7 +268,9 @@ class RecallFixture:
             additions.setdefault(origin, set()).add(edge)
         for origin, new_edges in additions.items():
             outgoing[origin] = tuple(sorted(new_edges.union(outgoing.get(origin, ()))))
+        changed = len(records) != len(self._memories) or outgoing != self._outgoing
         self._memories, self._heads, self._consents, self._outgoing = records, heads, consents, outgoing
+        return changed
 
     def revoke_consent(self, scope, consent_id, revoked_at):
         require_scope(scope)
@@ -219,9 +279,13 @@ class RecallFixture:
         consent = self._consents.get(key)
         if consent is None or revoked_at < consent.granted_at:
             raise ValueError("invalid consent revocation")
-        if key in self._revocations and self._revocations[key] != revoked_at:
-            raise ValueError("consent revocation is already recorded")
+        previous = self._revocations.get(key)
+        if previous is not None:
+            if previous != revoked_at:
+                raise ValueError("consent revocation is already recorded")
+            return False
         self._revocations[key] = revoked_at
+        return True
 
     def delete(self, scope, memory_id):
         require_scope(scope)
@@ -275,12 +339,19 @@ class RecallFixture:
         head = self._heads.get((scope, memory_id))
         memory = self._memories.get((scope, memory_id, head.revision)) if head else None
         if memory is not None:
-            consent = memory.consent
-            end = min(consent.expires_at, memory.retained_until,
-                      self._revocations.get((scope, consent.consent_id), consent.expires_at))
-            if max(consent.granted_at, consent.evidence.observed_at) <= at < end:
+            starts, ends = visible_interval(memory)
+            revoked_at = self._revocations.get((scope, memory.consent.consent_id), ends)
+            if starts <= at < min(ends, revoked_at):
                 return memory
         return None
+
+    def has_visible_edge(self, edge, at):
+        """Check a single edge against current visible endpoints and exact provenance."""
+        origin = self.get(edge.scope, edge.origin, at)
+        target = self.get(edge.scope, edge.target, at)
+        return (origin is not None and target is not None and edge.evidence.observed_at <= at
+                and edge in self._outgoing.get(origin.key, ())
+                and edge.target_revision == target.consent.revision)
 
     def walk(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
         """Return currently visible heads and edges bounded by depth, nodes and inspected edges."""

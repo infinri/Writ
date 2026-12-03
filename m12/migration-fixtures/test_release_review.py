@@ -1,0 +1,71 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from release_evidence import CATEGORIES, sha256
+from release_review import produce, verify
+
+
+class ReleaseReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.artifacts = {name: f"reviewed {name}".encode() for name in CATEGORIES}
+        self.lockfile = b'version = 4\n[[package]]\nname = "writ"\nversion = "2.0.0"\n'
+        source = "2" * 40
+        self.export = json.dumps({"source_commit": source, "relationships": [], "records": [
+            {"id": "legacy-approval", "kind": "approval", "tenant": "test", "project": "project"}
+        ]}).encode()
+        self.expected = {
+            "candidate": {"source_commit": "1" * 40, "profile": "local",
+                          "build_sha256": sha256(self.artifacts["code_artifact"])},
+            "cargo": {"lock_sha256": sha256(self.lockfile), "toolchain": "1.99.1",
+                      "target": "x86_64-unknown-linux-gnu"},
+            "migration": {"source_commit": source, "source_sha256": sha256(self.export),
+                          "tenant": "test", "project": "project"},
+            "artifact_sha256": {name: sha256(raw) for name, raw in self.artifacts.items()},
+        }
+        self.inputs = dict(artifacts=self.artifacts, lockfile=self.lockfile, export=self.export)
+
+    def binding(self):
+        return json.dumps(self.expected, sort_keys=True).encode()
+
+    def test_packet_binds_one_release_candidate_and_scoped_legacy_plan(self):
+        packet = produce(self.binding(), **self.inputs)
+        self.assertEqual(packet, produce(self.binding(), **self.inputs))
+        output = json.loads(packet)
+        self.assertEqual(output["release_evidence"]["candidate"], output["cargo_input_bom"]["candidate"])
+        self.assertEqual(output["migration_plan"]["records"],
+                         [{"legacy_id": "legacy-approval", "disposition": "archive"}])
+        verify(packet, expected_packet_sha256=sha256(packet), bindings=self.binding(), **self.inputs)
+
+    def test_rejects_repacked_packet_or_changed_bound_inputs(self):
+        packet = produce(self.binding(), **self.inputs)
+        self.expected["candidate"]["profile"] = "enterprise"
+        changed = self.binding()
+        with self.assertRaisesRegex(ValueError, "bound release"):
+            verify(packet, expected_packet_sha256=sha256(packet), bindings=changed, **self.inputs)
+        with self.assertRaisesRegex(ValueError, "reviewed digest"):
+            verify(packet + b" ", expected_packet_sha256=sha256(packet), bindings=changed, **self.inputs)
+        self.artifacts["rollback_procedure"] += b"!"
+        with self.assertRaisesRegex(ValueError, "rollback_procedure"):
+            produce(changed, **self.inputs)
+
+    def test_cli_produces_and_checks_exact_review_bytes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifacts = root / "artifacts"
+            artifacts.mkdir()
+            for name, raw in self.artifacts.items():
+                (artifacts / name).write_bytes(raw)
+            bindings, lockfile, export, packet = (root / name for name in ("binding", "lock", "export", "packet"))
+            for path, raw in ((bindings, self.binding()), (lockfile, self.lockfile), (export, self.export)):
+                path.write_bytes(raw)
+            argv = [sys.executable, "-B", str(Path(__file__).with_name("release_review.py")),
+                    "--bindings", str(bindings), "--artifacts", str(artifacts),
+                    "--lockfile", str(lockfile), "--export", str(export)]
+            raw = subprocess.check_output([*argv, "produce"])
+            packet.write_bytes(raw)
+            subprocess.run([*argv, "verify", "--packet", str(packet),
+                            "--packet-sha256", sha256(raw)], check=True)

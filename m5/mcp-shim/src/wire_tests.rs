@@ -384,7 +384,7 @@ fn cancel_disconnect_and_duplicates_revoke_pending_forward() {
 
 #[test]
 fn wrong_peer_denial_and_uncertain_never_replay() {
-    for case in ["wrong-peer", "deny", "uncertain"] {
+    for case in ["wrong-peer", "deny", "generic", "uncertain"] {
         run(async {
             let peer = Peer::bind();
             let admission = Admission::default();
@@ -402,15 +402,14 @@ fn wrong_peer_denial_and_uncertain_never_replay() {
                 peer.zero_bytes().await;
             } else {
                 let (mut stream, _) = peer.frame().await;
-                if case == "deny" {
+                let payload: Option<&[u8]> = match case {
+                    "deny" => Some(br#"{"ok":false,"error":"DENY"}"#),
+                    "generic" => Some(br#"{"ok":false,"error":"REQUEST_REFUSED"}"#),
+                    _ => None,
+                };
+                if let Some(payload) = payload {
                     stream
-                        .write_all(
-                            &writ_rpc::frame::encode(
-                                FrameType::Control,
-                                br#"{"ok":false,"error":"DENY"}"#,
-                            )
-                            .unwrap(),
-                        )
+                        .write_all(&writ_rpc::frame::encode(FrameType::Control, payload).unwrap())
                         .await
                         .unwrap();
                 }
@@ -421,7 +420,7 @@ fn wrong_peer_denial_and_uncertain_never_replay() {
             assert!(
                 text.starts_with(match case {
                     "wrong-peer" => "Writ request was not submitted.",
-                    "deny" => "Writ refused the proposal: DENY.",
+                    "deny" => "Writ returned DENY without a receipt. Check status using the original idempotency key before retrying.",
                     _ => "Writ submission outcome is uncertain.",
                 }),
                 "{response}"

@@ -7,7 +7,8 @@ import unittest
 from backup_fixture import inventory, plan_restore, sha256
 from install_fixture import Checkpoint, Observation, Phase, plan_install
 from operations_fixture import (
-    CONFIG_CONTRACT, AuditEvent, ConfigError, Operation, Status, operations_view, validate_config,
+    AUDIT_PAGE_CONTRACT, CONFIG_CONTRACT, MAX_AUDIT_EVENTS, MAX_AUDIT_PAGE_SIZE,
+    AuditEvent, ConfigError, Operation, Status, operations_view, page_audit, validate_config,
 )
 from restore_workflow import Destination, preview_restore
 from test_install_fixture import FILES, PACKAGE_A, installation
@@ -98,3 +99,40 @@ class OperationsFixtureTests(unittest.TestCase):
         plan = plan_install(other, PACKAGE_A, expected_release_manifest_sha256=other.release.manifest_sha256)
         with self.assertRaisesRegex(ValueError, "differ in scope"):
             operations_view(config, recovery=(plan, None, None), restore=restore)
+
+
+    def test_audit_pages_preserve_sparse_order_and_cli_api_parity(self):
+        config = validate_config(config_bytes())
+        events = tuple(AuditEvent(i * 3 + 1, Operation.BACKUP_CHECK, Status.VERIFIED)
+                       for i in range(MAX_AUDIT_EVENTS))
+        cursor = None
+        received = []
+        for _ in range(4):
+            page = page_audit(operations_view(config, audit=events), limit=MAX_AUDIT_PAGE_SIZE, cursor=cursor)
+            view = page.api_payload()
+            self.assertEqual(json.loads(page.cli_json()), view)
+            self.assertEqual(view["contract"], AUDIT_PAGE_CONTRACT)
+            self.assertEqual(set(view["events"][0]), {"sequence", "operation", "status"})
+            self.assertNotIn("private", page.cli_json())
+            received.extend(page.events)
+            cursor = page.next_cursor
+        self.assertEqual(tuple(received), events)
+        self.assertIsNone(cursor)
+        empty = page_audit(operations_view(config), limit=1)
+        self.assertEqual((empty.events, empty.next_cursor), ((), None))
+
+    def test_audit_cursor_refuses_changed_snapshot_and_invalid_boundary(self):
+        config = validate_config(config_bytes())
+        first = AuditEvent(10, Operation.CONFIG_CHECK, Status.VERIFIED)
+        second = AuditEvent(15, Operation.BACKUP_CHECK, Status.VERIFIED)
+        view = operations_view(config, audit=(first, second))
+        cursor = page_audit(view, limit=1).next_cursor
+        for changed in ((first, replace(second, status=Status.UNAVAILABLE)), (first, second, replace(second, sequence=16))):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "stale-audit-cursor"):
+                page_audit(operations_view(config, audit=changed), limit=1, cursor=cursor)
+        for boundary in (True, 11, 15):
+            with self.subTest(boundary=boundary), self.assertRaisesRegex(ValueError, "invalid-audit-cursor"):
+                page_audit(view, limit=1, cursor=replace(cursor, after_sequence=boundary))
+        for limit in (0, True, MAX_AUDIT_PAGE_SIZE + 1):
+            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "invalid-audit-page-size"):
+                page_audit(view, limit=limit)

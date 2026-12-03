@@ -25,6 +25,19 @@ jobs:
         run: python3 -m unittest discover -s m6/publication/contracts
       - name: M6 management v1 schemas and lifecycle fixtures
         run: python3 -m unittest discover -s docs/contracts/management
+      - name: Offline containment evidence and roadmap fixture regressions
+        run: |
+          python3 -B -m unittest discover -s m5/containment-ci/development
+          python3 -B -m unittest discover -s m5/containment-ci/host-supervised
+          PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_deployment_report.py
+          PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_run_matrix.py
+          PYTHONPATH=m5/containment-ci/guest:m5/containment-ci/host-supervised python3 -B -m unittest test_launcher_measure.LauncherMeasurementTest.test_descriptor_observer_detects_real_inherited_synthetic_file
+          python3 -B -m unittest discover -s m5/authenticator-trials
+          python3 -B -m unittest discover -s m7/retrieval-harness
+          python3 -B -m unittest discover -s m8
+          python3 -B -m unittest discover -s m9
+          python3 -B -m unittest discover -s m10/storage-fixtures
+          python3 -B -m unittest discover -s m12/migration-fixtures
   m2-kernel:
     name: Production Rust workspace (writ-kernel, writ-broker, writ-ledger-sqlite)
     runs-on: ubuntu-latest
@@ -49,16 +62,25 @@ jobs:
           cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings
           cargo test --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
           cargo build --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
-      - name: Host normalizers and kernel model boundary
+      - name: Host normalizers, scoped lifecycle and kernel model boundary
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
-          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc
+          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc -p writ-ledger-sqlite
           rustfmt --edition 2021 --check m5/host-contracts/lib.rs m5/model-contracts/kernel_boundary.rs
           rustc --edition 2021 -D warnings --test m5/host-contracts/lib.rs \
             -L "dependency=$check_dir/debug/deps" \
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
             --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" -o "$check_dir/host-tests"
           "$check_dir/host-tests"
+          rustfmt --edition 2021 --check m5/host-contracts/delegation_store_boundary.rs
+          set -- "$check_dir"/debug/deps/librusqlite-*.rlib
+          test "$#" -eq 1
+          test -f "$1"
+          rustc --edition 2021 -D warnings --test m5/host-contracts/delegation_store_boundary.rs \
+            -L "dependency=$check_dir/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "rusqlite=$1" -o "$check_dir/delegation-store-tests"
+          "$check_dir/delegation-store-tests"
           model_debug="$check_dir/model/debug"
           rustc --edition 2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
             -L "dependency=$check_dir/debug/deps" -L "dependency=$model_debug/deps" \
@@ -68,23 +90,133 @@ jobs:
             --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
             -o "$check_dir/model-boundary-tests"
           "$check_dir/model-boundary-tests"
+      - name: M6 offline rule coverage and evaluator registry fixtures
+        run: |
+          check_dir="$RUNNER_TEMP/writ-registry-check"
+          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-broker
+          rustfmt --edition 2021 --check m6/rule-registry/lib.rs
+          rustc --edition 2021 -D warnings --test m6/rule-registry/lib.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "writ_broker=$check_dir/debug/libwrit_broker.rlib" -o "$check_dir/rule-registry-tests"
+          "$check_dir/rule-registry-tests"
       - name: MCP lifecycle candidate fixtures
         run: |
           rustfmt --edition 2021 --check m5/mcp-contracts/lib.rs
           rustc --edition 2021 -D warnings --test m5/mcp-contracts/lib.rs -o "$RUNNER_TEMP/writ-mcp-contract-tests"
           "$RUNNER_TEMP/writ-mcp-contract-tests"
+      - name: Format, lint, build and test (locked)
+        id: locked-workspace
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo build --workspace --locked
+          # The runner sandbox refuses jobs while an inherited descriptor above 2 lacks
+          # close-on-exec (E-071); the CI runner provides such descriptors, so tests start clean.
+          m3/tools/run-with-clean-fds.sh cargo test --workspace --locked
       - name: M6 offline synthetic policy compiler, kernel proof and optional removal
         run: |
           cargo fmt --manifest-path m6/compiler/Cargo.toml --all --check
           cargo clippy --manifest-path m6/compiler/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path m6/compiler/Cargo.toml --locked
       - name: M6 disposable signed publication, verified selection and direct optional-removal controls
+        id: m6-publication
         run: |
           cargo fmt --manifest-path m6/publication/Cargo.toml --all --check
           cargo clippy --manifest-path m6/publication/Cargo.toml --all-targets --locked -- -D warnings
           m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked -- --skip quorum::signed_quorum_promotion_and_recovery
-          m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
-          python3 m6/publication/check_dependencies.py
+      - name: Prepare review evidence for stale M6 fixture bindings
+        id: m6-fixture-review
+        if: always() && steps.locked-workspace.outcome == 'success'
+        run: |
+          if python3 m6/publication/check_fixture_inputs.py; then
+            exit 0
+          fi
+          python3 -m venv "$RUNNER_TEMP/writ-fixture-python"
+          "$RUNNER_TEMP/writ-fixture-python/bin/python" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
+          python3 m6/publication/replay_fixture_evidence.py HEAD "$RUNNER_TEMP/writ-m6-fixture-review" \
+            --python "$RUNNER_TEMP/writ-fixture-python/bin/python"
+          report="$RUNNER_TEMP/writ-m6-fixture-review"
+          for profile in mediation host-coverage; do
+            echo "::notice title=M6 replayed $profile::$(cat "$report/$profile.seal")"
+          done
+          {
+            echo '### M6 disposable fixture replay passed'
+            echo 'Review the candidate records and named test results in the artifact before renewing the checked-in bindings.'
+            echo
+            echo '```'
+            cd "$RUNNER_TEMP/writ-m6-fixture-review"
+            cat source-id mediation.seal host-coverage.seal
+            sha256sum replay.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.m6-fixture-review.outcome == 'success'
+        with:
+          name: m6-fixture-evidence-review
+          path: ${{ runner.temp }}/writ-m6-fixture-review/
+          if-no-files-found: ignore
+      - name: M6 disposable publication example
+        id: m6-publication-example
+        run: m3/tools/run-with-clean-fds.sh cargo run --manifest-path m6/publication/Cargo.toml --locked --example disposable
+      - name: Scan the M6 isolated dependency graph and OSV
+        id: m6-dependency
+        if: always() && steps.locked-workspace.outcome == 'success'
+        run: |
+          report="$RUNNER_TEMP/writ-m6-dependency-review"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source-id"
+          log="$report/gate.log"
+          if python3 m6/publication/check_dependencies.py --osv-receipt "$report/osv" > "$log" 2>&1; then
+            echo "exit-code=0" >> "$GITHUB_OUTPUT"
+            cat "$log"
+          else
+            echo "exit-code=$?" >> "$GITHUB_OUTPUT"
+            cat "$log"
+            python3 - "$log" <<'PY'
+          import ast
+          import json
+          import re
+          from pathlib import Path
+          import sys
+
+          text = Path(sys.argv[1]).read_text()
+          changed = re.search(r"(?m)^D-051 dependency review required(?: for (?:publication|management))? \(lock [a-f0-9]{64}, graph [a-f0-9]{64}\)$", text)
+          if changed:
+              print(f"::error title=M6 dependency fingerprint changed::{changed.group()}")
+          elif match := re.search(r"(?m)^D-051 dependency advisories: (.+)$", text):
+              for (crate, version), ids in sorted(ast.literal_eval(match.group(1)).items()):
+                  if re.fullmatch(r"[A-Za-z0-9_.+-]+", crate) and re.fullmatch(r"[A-Za-z0-9_.+-]+", version):
+                      advisory_ids = [item for item in ids if re.fullmatch(r"[A-Za-z0-9-]+", item)]
+                      print(f"::error title=M6 dependency advisories::{crate} {version} {', '.join(advisory_ids)}")
+                      for item in advisory_ids:
+                          record = Path(sys.argv[1]).parent / "osv" / f"{item}.json"
+                          if not record.is_file():
+                              continue
+                          advisory = json.loads(record.read_text())
+                          fixed = set()
+                          for affected in advisory.get("affected", []):
+                              if affected.get("package", {}).get("name") == crate:
+                                  for interval in affected.get("ranges", []):
+                                      for event in interval.get("events", []):
+                                          value = event.get("fixed", "")
+                                          if re.fullmatch(r"[A-Za-z0-9_.+-]+", value):
+                                              fixed.add(value)
+                          modified = advisory.get("modified", "")
+                          severity = advisory.get("database_specific", {}).get("severity", "")
+                          if re.fullmatch(r"[0-9T:.+Z-]+", modified) and re.fullmatch(r"[A-Z_]*", severity):
+                              fixes = ", ".join(sorted(fixed)) or "none listed"
+                              print(f"::notice title=OSV advisory revision::{item} modified {modified}, severity {severity or 'unscored'}, fixed {fixes}")
+          else:
+              print("::error title=M6 dependency check unavailable::Review the isolated dependency log.")
+          PY
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.m6-dependency.outcome != 'skipped'
+        with:
+          name: writ-m6-dependency-report
+          path: ${{ runner.temp }}/writ-m6-dependency-review/
+          if-no-files-found: ignore
       - name: D-061 signed quorum, disagreement, omission, revocation and restart
         run: m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle quorum::signed_quorum_promotion_and_recovery -- --exact
       - name: M6 disposable evaluator registry, rubric and protected promotion
@@ -93,36 +225,6 @@ jobs:
         run: |
           m3/tools/run-with-clean-fds.sh cargo test --locked --manifest-path m6/publication/Cargo.toml --test lifecycle waiver_
           m3/tools/run-with-clean-fds.sh cargo test --locked -p writ-ledger-sqlite --lib waiver_
-      - name: Install the reviewed schema validator for the custom-contract lab
-        run: |
-          python3 -m venv "$RUNNER_TEMP/writ-contract-python"
-          "$RUNNER_TEMP/writ-contract-python/bin/python3" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
-      - name: M6 disposable /manage/v1 policy lifecycle, evaluator, waiver, custom-contract and pack CLI
-        run: |
-          export WRIT_CONTRACT_PYTHON="$RUNNER_TEMP/writ-contract-python/bin/python3"
-          cargo fmt --manifest-path m6/management/Cargo.toml --all --check
-          cargo clippy --manifest-path m6/management/Cargo.toml --all-targets --all-features --locked -- -D warnings
-          cargo test --manifest-path m6/management/Cargo.toml --no-default-features --locked
-          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked -- --skip complete_pack_lifecycle
-          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked --test pack_workflow complete_pack_lifecycle -- --exact --nocapture
-          cargo test --locked -p writ-broker --features disposable-waiver-fixture-ingress --doc
-          cargo build --manifest-path m6/management/Cargo.toml --features fixtures --locked --bins
-          python3 m6/management/run-publication-lab.py
-          python3 m6/management/run-retirement-lab.py
-          python3 m6/management/run-lifecycle-lab.py
-          python3 m6/management/run-isolation-lab.py
-          "$WRIT_CONTRACT_PYTHON" m6/management/run-contract-lab.py
-          WRIT_MANAGEMENT_FIXTURE_BIN="$PWD/m6/management/target/debug/writ-manage-fixture" \
-            m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle \
-              management_drafts_leave_signed_selection_grants_and_effects_unchanged -- --ignored --exact
-      - name: Format, lint, build and test (locked)
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo build --workspace --locked
-          # The runner sandbox refuses jobs while an inherited descriptor above 2 lacks
-          # close-on-exec (E-071); the CI runner provides such descriptors, so tests start clean.
-          m3/tools/run-with-clean-fds.sh cargo test --workspace --locked
       - name: Process-kill crash tests (M3-04), run alone and single-threaded
         run: m3/tools/run-with-clean-fds.sh cargo test -p writ-ledger-sqlite --locked --lib kill_tests -- --ignored --test-threads=1
       - name: fs.write adapter SIGKILL recovery at every J-7 boundary (M5a-09), run alone and single-threaded
@@ -151,6 +253,53 @@ jobs:
           python -m pip install --disable-pip-version-check -r m0/requirements.txt -r requirements-v2-docs.txt
           python kernel/tools/decision_schema_check.py --kernel "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter"
           python kernel/tools/m0_compare.py --kernel "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter"
+      - name: Install the reviewed schema validator for the custom-contract lab
+        run: |
+          python3 -m venv "$RUNNER_TEMP/writ-contract-python"
+          "$RUNNER_TEMP/writ-contract-python/bin/python3" -m pip install --disable-pip-version-check -r requirements-v2-docs.txt
+      - name: M6 disposable /manage/v1 policy lifecycle, evaluator, waiver, custom-contract and pack CLI
+        id: m6-management
+        shell: bash
+        run: |
+          set -E
+          log="$RUNNER_TEMP/writ-m6-management.log"
+          exec > >(tee "$log") 2>&1
+          phase=formatting
+          trap 'echo "::error title=M6 management failed::$phase"' ERR
+          export WRIT_CONTRACT_PYTHON="$RUNNER_TEMP/writ-contract-python/bin/python3"
+          cargo fmt --manifest-path m6/management/Cargo.toml --all --check
+          phase='lint'
+          cargo clippy --manifest-path m6/management/Cargo.toml --all-targets --all-features --locked -- -D warnings
+          phase='no-default-features tests'
+          cargo test --manifest-path m6/management/Cargo.toml --no-default-features --locked
+          phase='fixture tests'
+          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked -- --skip complete_pack_lifecycle
+          phase='pack lifecycle'
+          m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked --test pack_workflow complete_pack_lifecycle -- --exact --nocapture
+          phase='broker ingress documentation tests'
+          cargo test --locked -p writ-broker --features disposable-waiver-fixture-ingress --doc
+          phase='fixture binary build'
+          cargo build --manifest-path m6/management/Cargo.toml --features fixtures --locked --bins
+          phase='management publication lab'
+          python3 m6/management/run-publication-lab.py
+          phase='retirement lab'
+          python3 m6/management/run-retirement-lab.py
+          phase='lifecycle lab'
+          python3 m6/management/run-lifecycle-lab.py
+          phase='isolation lab'
+          python3 m6/management/run-isolation-lab.py
+          phase='custom-contract lab'
+          "$WRIT_CONTRACT_PYTHON" m6/management/run-contract-lab.py
+          phase='publication isolation regression'
+          WRIT_MANAGEMENT_FIXTURE_BIN="$PWD/m6/management/target/debug/writ-manage-fixture" \
+            m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/publication/Cargo.toml --locked --test lifecycle \
+              management_drafts_leave_signed_selection_grants_and_effects_unchanged -- --ignored --exact
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.m6-management.outcome == 'failure'
+        with:
+          name: writ-m6-management-report
+          path: ${{ runner.temp }}/writ-m6-management.log
+          if-no-files-found: ignore
       # D-044 item 2: the complete approval browser suite is a step of this required job (a new
       # job would not be a required check without a branch-protection change). It reuses the
       # pinned Rust and SQLite installed above. No continue-on-error and no reduced selection:
@@ -185,15 +334,51 @@ jobs:
             browser-suite-diagnostics.log
           if-no-files-found: warn
       - name: Dependency gate (allow-list, licences, OSV advisories) and SBOM
+        if: always() && steps.locked-workspace.outcome == 'success'
         run: |
           python3 -m unittest discover -s kernel/tools -v
           python3 -m unittest discover -s m3/closure -v
           python3 -m unittest discover -s m3/props -v
           python3 kernel/tools/check_deps.py --osv --sbom kernel-sbom.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: kernel-sbom
           path: kernel-sbom.json
+          if-no-files-found: ignore
+      - name: Enforce exact M6 fixture bindings
+        if: always() && steps.locked-workspace.outcome == 'success'
+        run: python3 m6/publication/check_fixture_inputs.py
+      - name: Enforce the M6 isolated dependency verdict
+        if: always() && steps.m6-dependency.outcome == 'success'
+        env:
+          M6_SCAN_EXIT: ${{ steps.m6-dependency.outputs.exit-code }}
+        run: test "$M6_SCAN_EXIT" = 0
+      - name: Record exact MCP dependency review inputs
+        if: always() && steps.locked-workspace.outcome == 'success'
+        env:
+          PYTHONPATH: kernel/tools
+        run: |
+          report="$RUNNER_TEMP/writ-d049-review"
+          mkdir -p "$report"
+          git rev-parse HEAD > "$report/source-id"
+          python3 - "$report" <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import sys
+          from check_deps import shim_review_inputs
+
+          report = Path(sys.argv[1])
+          for name, data in shim_review_inputs().items():
+              (report / name).write_bytes(data)
+              print(f"::notice title=D-049 review input {name}::{sha256(data).hexdigest()}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.locked-workspace.outcome == 'success'
+        with:
+          name: writ-d049-review
+          path: ${{ runner.temp }}/writ-d049-review/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -260,6 +445,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
+          cache-dependency-path: m1/go/go.sum
       - name: Shared pinned SQLite 3.54.1 (D-023; same static library for both prototypes)
         run: |
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
@@ -294,6 +480,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.3'
+          cache-dependency-path: m1/go/go.sum
       - name: Shared pinned SQLite 3.54.1 (D-023; same static library for both prototypes)
         run: |
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"

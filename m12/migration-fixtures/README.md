@@ -34,10 +34,29 @@ A different export digest for an existing identity is a conflict even if its
 disposition matches. A conflict makes all additions informational and
 suppresses the inverse for the batch. For a
 conflict-free batch, the inverse lists only new rows with their full expected
-lineage in reverse order. A future rollback executor must compare that lineage
-against current state before removing a row. Relationships are added after
-their endpoints and listed before them in the inverse. Receipt-backed durable
-rollback still requires implementation.
+lineage in reverse order. A rollback executor must compare that lineage against current state before
+removing a row. Relationships are added after their endpoints and listed
+before them in the inverse. `prepare_rollback` binds an independently pinned
+synthetic import receipt to the full reconciliation and checks exact creation
+receipt and lineage on every current row it would remove. Dependent rows
+created after import can block removal. The result is an ordered,
+read-only set of preconditions. The immutable `apply_rollback` model rechecks those preconditions against
+one state and returns the removals and committed rollback receipt together.
+Replay identifies the exact import and reviewed comparison and preserves
+rows created by later imports. A conflicting receipt or an incoming edge
+from a later import prevents a new rollback. The disposable [SQLite executor](durable_rollback.py) implements the same
+comparison, edge-first removal and receipt commit in one write transaction.
+It opens a caller-owned scope, serializes concurrent retries, and returns the
+stored receipt on exact replay after reopening. After an uncertain reply,
+`confirm` compares the independently retained plan and import receipt with
+durable state in a read-only transaction. An absent receipt returns no
+confirmation and a conflicting receipt fails the check. The fixture tests interrupt
+receipt insertion and verify that both the original rows and the ability to
+retry survive. The protected migration still needs a reviewed store adapter
+and exact release inputs.
+
+The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
+CO-M4X-04 and the exact records that must survive a collision recovery.
 
 ## Cargo input BOM fixture
 
@@ -50,3 +69,37 @@ reproduces the expected bytes. Cargo.lock describes the entire dependency
 resolution. A target-specific shipped SBOM also needs the actual feature
 graph, native and installation dependencies, license disposition and signed
 release provenance.
+
+## Reproducible release and migration review packet
+
+The offline producer assembles the release inventory, Cargo input BOM and
+scoped migration plan from one set of reviewed bindings. Prepare a JSON
+binding file with the following exact objects.
+
+| Object | Fields |
+| --- | --- |
+| `candidate` | `source_commit`, `build_sha256`, `profile` |
+| `cargo` | `lock_sha256`, `toolchain`, `target` |
+| `migration` | `source_commit`, `source_sha256`, `tenant`, `project` |
+| `artifact_sha256` | One SHA-256 digest per release evidence category |
+
+Place one regular file per category in a review directory, with the category
+as the complete filename. The migration source is the reviewed V1 commit,
+while the candidate source identifies the V2 release build. The binding file
+and its artifact digests belong to the reviewer. Verify a previously reviewed
+packet using its separately recorded digest and the same source bytes.
+
+```sh
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json produce > review-packet.json
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json verify --packet review-packet.json \
+  --packet-sha256 "$REVIEWED_PACKET_SHA256"
+```
+
+The packet records lineage and the proposed migration dispositions. The
+rollback procedure is verified as exact evidence bytes. Actual rollback
+execution, artifact signing, installation and protected release approval
+retain their existing reviews.

@@ -43,3 +43,29 @@ rustc --edition=2021 -D warnings --test m5/host-contracts/lib.rs \
 ```
 
 The paired kernel tests feed each normalizer's proposal through the same test-owned scope, snapshot fixture, clock, state revision and policy. They compare canonical ActionRequests and complete kernel Decisions for the covered cases. A callback counts allowed test dispatches. Intake refusals, mismatched snapshot fields, policy denial, approval requirements and policy unavailability leave both counters at zero. Protected tool registration, service sealing, effect dispatch and live host coverage remain open.
+
+## Command-line and delegation draft contracts
+
+The generic CLI accepts `create-file --target PATH --source PATH --snapshot ID --manifest DIGEST --content DIGEST --idempotency-key KEY`. Each flag takes one value and is required exactly once. The parser accepts direct OS arguments, requires UTF-8 without replacement, preserves Unicode bytes, and shares the generic JSON adapter's lexical checks. It returns the same inert proposal as the generic JSON adapter for common inputs. The CLI command and normalized Claude proposal both borrow into the shared typed create-only transport request. The command-line source path also meets the MCP path limits, and the key uses at most 200 printable non-space ASCII bytes. The authenticated client can frame the typed proposal. The reciprocal closed decoder refuses extra fields and local shape errors and is available for reviewed ingress composition. The service still routes only the protected runner envelope. Installed command dispatch, trusted endpoint selection and governed create-only service integration remain pending.
+
+The `writ-delegation-chain/2` draft derives root-to-leaf membership from one trusted lifecycle-store snapshot, starting at the exact service-admitted connection binding. Each record binds tenant, project, principal and agent to its session generation and the exact parent session generation. Reissued session IDs cannot replace the admitted connection or an ancestor. Missing, ambiguous, inactive, cyclic and cross-scope chains yield `Unavailable`. The draft limit is 32 members with labels bounded to 256 bytes. The canonical SHA-256 fingerprint commits to the version, scope, member order and each member binding. Consumers would compare that fingerprint inside an authenticated request proof. Lifecycle storage, versioned production ActionRequest and proof changes, use-time revalidation, and separation checks over actual authenticated members remain gated. Requests still report `delegation_chain: unavailable` through the current service, and no ancestor grant is inherited.
+
+### Installed client transport prerequisite
+
+J-2 requires the client to authenticate the configured service UID from
+`SO_PEERCRED` before sending an effect proposal. The reference units currently
+use systemd's `Accept=no` activation with `SocketUser=writ`. On Linux the
+returned credentials describe the process that called `listen`. In a
+disposable local probe the listener ran as UID 0 and changed the socket
+inode's owner to UID 65533 before listening. A connecting client observed
+peer UID 0 and inode UID 65533. Confirm the actual peer identity on the
+pinned systemd deployment before selecting the installed transport. If it is
+the system manager, J-2 and J-8 need a reviewed mechanism that authenticates
+the service while preserving restart ownership. The offline recording-peer
+test covers a listener owned and created by the expected UID.
+
+`writ-rpc::effect::EffectReply` provides the closed receipt/error decoder
+shared with the MCP shim. A future CLI caller still needs the approved
+connection binding, effect proposal envelope and status/retry handling. It
+must treat an uninterpretable response after submission as an uncertain
+outcome and check scoped receipt status before retrying.

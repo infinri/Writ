@@ -7,9 +7,80 @@
 1. Use a fresh, owner-designated Ubuntu 24.04 guest with a clean rollback point, separate guest users for the service, agent, job and human desktop, and a fresh browser profile under the human account. Use a distinct guest from live-host sessions and containment CI. Keep approval on the guest loopback only. Keep the workstation browser, personal profiles, platform accounts and their credentials outside the trial. [Reference provisioning](../reference-vm/PROVISIONING.md).
 2. Record the reviewed Writ SHA, image digest, guest/hypervisor and exact browser version. Treat USB passthrough or a platform authenticator as an owner-operated prerequisite. Verify that the intended device is available to the human browser and that the agent cannot reach the desktop, its approval state or the authenticator interface, as required by P-AGENT-DESKTOP. Record the device class and version without serial numbers or personal metadata. No model credential is required for this checklist.
 3. Follow the [reference setup and service commands](../reference-vm/README.md#commands). The approval listener is optional and requires `--approval-port`. The example below uses `8844` and the browser origin `http://localhost:8844`. Confirm the service runs with the production `PasskeyVerifier` and the socket is held by systemd. Keep one ledger owner.
-4. Prepare a reviewed bootstrap and fixture procedure before enrolling a user. `writ-serviced --init` creates the ledger and snapshot store only. The serving listener requires an existing operator for `/enroll` and has no HTTP bootstrap route. The one-shot `BootstrapSession` must open the empty ledger under the ownership lock with the approved verifier, with the service stopped, and close before the service opens the ledger. The existing browser fixture creates and seeds its own test ledger with a virtual browser driver. It does not provide a reviewed operator workflow for bootstrapping this service ledger with a real key. The bootstrap workflow and controlled staging of pending approval and signoff records are open implementation gaps. [Enrollment ceremony](../../docs/implementation/M4-ENROLLMENT-CEREMONY.md#2-bootstrap-the-first-administrator) · [Service startup](../../service/src/lib.rs) · [Browser fixture](../../approval-server/README.md#end-to-end-browser-suite-approvalbrowser-tests).
+4. Prepare a reviewed bootstrap and fixture procedure before enrolling a user. `writ-serviced --init` creates the ledger and snapshot store. The serving listener requires an existing operator for `/enroll`. Use the stopped-ledger maintenance command below with the reviewed operator browser channel. Controlled staging of pending approval and signoff records and real browser and authenticator verification remain required. The virtual-authenticator browser fixture uses a separate test ledger. [Enrollment ceremony](../../docs/implementation/M4-ENROLLMENT-CEREMONY.md#2-bootstrap-the-first-administrator) · [Bootstrap coordinator](../../service/src/bootstrap.rs) · [Browser fixture](../../approval-server/README.md#end-to-end-browser-suite-approvalbrowser-tests).
 
-Use synthetic subjects and tenant/project scopes. Stage separate pending request IDs for approve, deny, and each refusal, a promotion with a pending signoff, a second scope, and an unaffected operator credential for revocation. The service owns the ledger during the trial. Use an approved readback to verify outcomes and relevant event provenance. The production listener exposes scoped views, so a separate trusted readback is needed wherever the ledger outcome cannot be verified in the browser. A non-shipping test harness cannot substitute for the reviewed service/fixture path.
+## First administrator on the stopped ledger
+
+Run `writ-serviced --bootstrap-admin --config /etc/writ/service.json` in the
+approved maintenance context for the configured service UID and GID, with
+private bidirectional standard input and output and the serving process
+stopped. The command acquires the normal owner lock. Send one compact,
+newline-terminated JSON document with the fixed subject and explicit links.
+Use an empty list when there are no links.
+
+```json
+{"contract":"writ-bootstrap-begin/1","subject":"approved-operator","linked_identities":[]}
+```
+
+Each link has exactly the string fields `issuer` and `subject`. The command
+returns one `writ-bootstrap-browser/1` record. The separately reviewed
+operator browser channel delivers its `page` and `script` at the record's
+configured `origin`, with its `headers` and the script beside the page at
+the relative path `bootstrap.js`.
+The page begins WebAuthn on the operator's click and keeps the bounded
+registration response in memory. Return the displayed response as one
+newline-terminated JSON record to the same maintenance process. The command
+checks it with the configured passkey verifier, creates the global operator
+and revoker, and returns `writ-bootstrap-result/1` with the decimal audit
+sequence encoded as a string. Keep browser records and registration responses
+off ordinary logs. Close the input channel to abandon a pending ceremony. If
+the maintenance process reports an unavailable acknowledgment or uncertain
+ledger state, review the stopped ledger before any retry.
+
+The [candidate asset delivery helper](bootstrap_delivery.py) consumes that
+single browser bundle on private standard input. It binds IPv4 loopback on the
+exact configured port, prints a private, short-lived URL and serves only the
+page and script. The operator enters the full URL in the isolated browser's
+address bar. The server accepts only the exact Host and the browser's expected
+Fetch Metadata for a direct navigation and a same-origin script request.
+The response to the WebAuthn ceremony still travels over the private
+maintenance channel. Close the delivery helper after the page is loaded, or
+let its 120-second lifetime expire. The helper requires its own review on
+the isolated desktop and the approved maintenance port must already be
+available. It does not change socket units or displace a held approval port.
+The disposable HTTP regression uses synthetic bytes and an ephemeral socket.
+
+Use synthetic subjects and tenant/project scopes. Stage separate pending request IDs for approve, deny, and each refusal, a promotion with a pending signoff, a second scope, and an unaffected operator credential for revocation. The service owns the ledger during the trial. Use an approved readback to verify outcomes and relevant event provenance. The production listener exposes scoped views, so a separate trusted readback is needed wherever the ledger outcome cannot be verified in the browser. The trusted maintenance API `TrialReadback` opens the stopped ledger under its
+normal exclusive owner lock and compares the expected tenant, project and
+displayed-context digest. It returns the bound approval status or signoff
+expiry, consumption and revocation flags. Ownership acquisition advances
+the owner epoch, so complete readback before sealing the immutable export.
+In a designated disposable guest, the trusted operator can run
+`writ-serviced --trial-readback --config /etc/writ/service.json` under the
+configured service identity with no supplementary groups, while the
+service is stopped. Supply a reviewed JSON document of at most 4096 bytes
+on standard input, then close it. Use the exact displayed-context
+fingerprint and keep the request in the private trial evidence.
+
+```json
+{
+  "contract": "writ-trial-readback/1",
+  "kind": "approval",
+  "tenant": "trial-tenant",
+  "project": "trial-project",
+  "id": "trial-approval",
+  "fingerprint": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+}
+```
+
+Set `kind` to `signoff` for signoff readback. A successful execution emits
+`writ-trial-readback-result/1` with a SHA-256 digest of the exact input and
+an `outcome`. For approvals the outcome is the stored status. For signoffs
+it contains `expires_at`, `consumed` and `revoked`. A missing or mismatched
+record produces a null outcome. Malformed input or unavailable ownership
+exits unsuccessfully. Verify the request digest before recording results.
+The command opens no browser or host socket.
+A non-shipping test harness cannot substitute for the reviewed service/fixture path.
 
 ## Listener and host boundary
 

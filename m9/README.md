@@ -17,6 +17,14 @@ The operational integration must supply authenticated manifest provenance,
 coordinated store snapshots, encryption, audit continuity verification,
 and operator authorization for actual restore.
 
+The framework-neutral retention planner consumes verified fixture backup
+generations within one scope. It retains the configured newest generations
+and exact recovery pins, and produces a digest bound to the complete
+inventory, scope, retention setting and pins. The shared API and CLI
+projection reports counts. Applying the plan requires an authoritative
+inventory and confirmation of the same inputs within the eventual storage
+operation under the management service's authority.
+
 ## Installation, updates and rollback
 
 The synthetic release manifest binds the source revision, release generation,
@@ -45,8 +53,12 @@ resolution.
 `writ-m9-operations-view-fixture/1` provides the same status values and ordered
 audit projection to CLI JSON and structured API consumers. Each view emits
 only enumerated statuses and audit operation codes with sequence numbers.
-The caller supplies the scoped audit projection. It remains distinct from
-durable audit records. Conflicting recovery observations produce a
+The caller supplies the scoped audit projection. The paged CLI and API view
+uses the same event projection and emits at most 64 events per page. A
+continuation is bound to the exact projected snapshot and last sequence. If
+the snapshot changes, restart from the first page. Production scope and
+authorization belong to the authenticated management service. The projection
+remains distinct from durable audit records. Conflicting recovery observations produce a
 reconciliation-required state. [UI technology ADR draft](UI-TECHNOLOGY-ADR.md)
 
 The restore workflow binds preview and stage verification to an exact managed
@@ -54,3 +66,28 @@ destination, backup and schema. Staging re-verifies read-back bytes. A
 synthetic report must match the plan and affirm store consistency and audit
 continuity to reach operator review. Recovery checks the presence and
 binding of staged inventory and preserves the staged backup on retry.
+
+`restore_preview.py` projects the restore workflow to a shared status view and
+renders the static HTML candidate for the [proposed ADR](UI-TECHNOLOGY-ADR.md).
+The view exercises current, stale and unavailable states and publishes
+enumerated statuses only. Offline tests cover parity between the projection
+and HTML, a main landmark, status text, and absence of private input and asset
+dependencies. The three runnable prototypes and the first browser comparison
+are documented in the [UI technology ADR](UI-TECHNOLOGY-ADR.md).
+
+## Offline configuration check
+
+On the Linux offline profile, validate one configuration file with the same
+bounded parser as the management fixture.
+
+```sh
+python3 -B m9/check_config.py path/to/local-config.json
+```
+
+The command accepts a regular file up to 8,192 bytes and emits one
+`writ-m9-config-check-fixture/1` record. Exit 0 means the configuration
+passed validation. Exit 1 includes a stable diagnostic code. Output contains
+neither the source filename nor configuration values. A final symlink or a
+special file is refused. Deployment still needs the installer to resolve and
+verify the configured managed directories with production ownership and
+permissions.

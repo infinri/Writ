@@ -302,3 +302,118 @@ The standalone reference trial still uses a placeholder for some service
 endpoints. Keep those results attached to the reference run. Protected
 acceptance requires the exact production endpoints and measured controls in
 the approved guest, and independently collected stopped-disk evidence.
+
+## Integration dependency supplement
+
+The [consolidated owner handoff](OWNER-DEPENDENCY-HANDOFF.md) batches the
+Cargo supplements, coordinated Dalek candidate and both wheelhouses.
+
+The base handoff supplies 266 registry archives. The integrated lock adds
+four crates.io archives: `rmcp 3.9.0`, `pastey 0.2.3`,
+`schemars_derive 1.2.3`, and `serde_derive_internals 0.30.0`. Use the
+exact reviewed integration revision for the supplement. The downloader
+verifies the archive from the official crates.io distribution endpoint
+against its Cargo.lock SHA-256. [D-047/D-049 review and checksums](../../../docs/implementation/m5-deps/d047-rmcp-review.md)
+
+The HostAdapter schema tests need `jsonschema==4.23.0` and its default
+dependency closure. The resolution includes `attrs`,
+`jsonschema-specifications`, `referencing`, `rpds-py`, and any extra
+dependencies selected by their environment markers. Select wheels for the
+sandbox's Python version and architecture. Use a matching Linux Python
+environment with authorized PyPI access. It records exact versions and
+SHA-256 values from PyPI distribution metadata before downloading. Transfer
+the Cargo supplements and Python wheelhouse together via the existing owner
+handoff. Keep the archive digest with the transfer record. The separately
+locked M6 disposable publication fixture needs eight additional archives
+for conventional replay: `curve25519-dalek 4.1.3`,
+`curve25519-dalek-derive 0.1.1`, `ed25519 2.2.3`, `ed25519-dalek 2.2.0`,
+`fiat-crypto 0.2.9`, `rustc_version 0.4.1`, `semver 1.0.28`, and
+`signature 2.2.0`. Its own lock supplies the exact archive digests.
+
+```sh
+set -eu
+# Set WRIT_REVIEWED to the approved integration checkout first.
+cd "${WRIT_REVIEWED:?set to reviewed integration checkout}"
+git rev-parse HEAD
+inputs=$(mktemp -d)
+git show f3e17050858ceab69ac50559e536abec00b3c5d1:Cargo.lock > "$inputs/base-Cargo.lock"
+cp Cargo.lock "$inputs/Cargo.lock"
+python3 m5/containment-ci/development/prepare-crates.py \
+  download "$inputs/Cargo.lock" "$inputs/crates" --base-lock "$inputs/base-Cargo.lock"
+cp m6/publication/Cargo.lock "$inputs/m6-publication-Cargo.lock"
+python3 m5/containment-ci/development/prepare-crates.py \
+  download "$inputs/m6-publication-Cargo.lock" "$inputs/m6-crates" --base-lock "$inputs/base-Cargo.lock"
+python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all: \
+  --index-url https://pypi.org/simple --report "$inputs/pypi-report.json" \
+  -r requirements-v2-docs.txt
+python3 m5/containment-ci/development/prepare-wheel-lock.py \
+  "$inputs/pypi-report.json" "$inputs/wheel-lock.txt" --require jsonschema==4.23.0
+python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes \
+  --index-url https://pypi.org/simple -r "$inputs/wheel-lock.txt" --dest "$inputs/wheels"
+tar -C "$inputs" -cf "$inputs.tar" Cargo.lock crates m6-publication-Cargo.lock \
+  m6-crates pypi-report.json wheel-lock.txt wheels
+sha256sum "$inputs.tar"
+```
+
+In the sandbox, compare the transfer digest, extract into a private
+directory, and compare the transferred lock with the checked-out lock.
+Use the base owner's archive directory as `base_crates` and the extracted
+supplement as `inputs`. Create a fresh vendor directory and point a fresh
+Cargo home at it using the source replacement in
+`verify-pinned-rust.sh`.
+
+```sh
+cmp Cargo.lock "$inputs/Cargo.lock"
+python3 m5/containment-ci/development/prepare-crates.py vendor \
+  Cargo.lock "$base_crates" --supplement "$inputs/crates" --vendor-dir "$vendor"
+python3 -m venv "$scratch/schema-env"
+"$scratch/schema-env/bin/python" -m pip --isolated install --no-index \
+  --find-links "$inputs/wheels" --require-hashes -r "$inputs/wheel-lock.txt"
+"$scratch/schema-env/bin/python" -m unittest discover -s docs/contracts/proposed \
+  -p test_host_adapter_contract.py
+```
+
+The vendor step should verify 270 archives on the reviewed integration
+lock. Follow the pinned workspace and targeted checks above with the fresh
+vendor configuration. For the M6 fixture, compare
+`m6/publication/Cargo.lock` with the transferred `m6-publication-Cargo.lock`,
+then repeat the vendor step with that lock, `m6-crates` as the supplement,
+and a separate vendor directory and Cargo home. Preserve the D-049 development-only Chrono
+disposition, pinned MCP protocol review, and the separate D-048 release
+gate. The transfer supplies build inputs for conventional verification.
+
+### Separate V1 retrieval wheelhouse
+
+The V1 baseline declares `tantivy>=0.22,<1`. Set
+`WRIT_TANTIVY_VERSION` to the exact version reviewed for the benchmark's
+Linux Python ABI and architecture. Keep its lock, resolver report and wheel
+closure separate from the schema environment. From the authorized matching
+Linux environment, prepare and verify the transfer with the same procedure.
+
+```sh
+requirement="tantivy==${WRIT_TANTIVY_VERSION:?set to the reviewed version}"
+python3 -m pip --isolated install --dry-run --ignore-installed --only-binary=:all: \
+  --index-url https://pypi.org/simple --report "$inputs/tantivy-report.json" "$requirement"
+python3 m5/containment-ci/development/prepare-wheel-lock.py \
+  "$inputs/tantivy-report.json" "$inputs/tantivy-lock.txt" --require "$requirement"
+python3 -m pip --isolated download --no-deps --only-binary=:all: --require-hashes \
+  --index-url https://pypi.org/simple -r "$inputs/tantivy-lock.txt" --dest "$inputs/tantivy-wheels"
+tar -C "$inputs" -cf "$inputs-tantivy.tar" tantivy-report.json tantivy-lock.txt tantivy-wheels
+sha256sum "$inputs-tantivy.tar"
+```
+
+After verifying the transfer digest, install only into a dedicated environment
+with `--isolated --no-index --require-hashes` and the extracted wheel path.
+Record the approved wheel version and hashes with the exact retrieval replay.
+
+The `a01a7b0` lock differs from its launcher first parent by the
+`writ-service -> writ-containment` workspace edge. Its SHA-256 is
+`f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`.
+The original D-049 review was bound to lock SHA-256
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7`.
+As part of the separate dependency review, regenerate the exact
+standalone and combined graphs with the received crates and review the
+lock and graph differences, advisory result, notices, and SBOM. The
+owner approved only the exact integrated lock fingerprint after verification
+against the retained exact-SHA hosted graph output. A separate release
+disposition remains required. [D-049 lock disposition](../../../docs/implementation/DECISION-LOG.md#d-049-lock-fingerprint-disposition-owner-2026-11-29)

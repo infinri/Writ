@@ -3213,6 +3213,16 @@ impl BootstrapSession {
         })
     }
 
+    /// Start the host clock against the exclusively owned ledger's persisted floor.
+    pub fn start_host_clock(
+        &self,
+    ) -> Result<writ_broker::clock::HostClock, writ_broker::clock::ClockError> {
+        use writ_broker::clock::{Boottime, HostClock, SystemWall};
+
+        let mut store: &SqliteLedger = &self.ledger;
+        HostClock::start(SystemWall, Boottime, &mut store)
+    }
+
     /// Trusted time for this session's operations (raises the ledger's persisted floor).
     pub fn observe(
         &self,

@@ -4,7 +4,9 @@ from dataclasses import replace
 from itertools import permutations
 import unittest
 
-from quota_model import commit_dispatch, new_ledger, recover_pending, reserve_with_quota
+from quota_model import (
+    commit_dispatch, new_ledger, read_receipt, recover_ownership, recover_pending, reserve_with_quota,
+)
 from transaction_model import Commit, EffectObservation, Outcome, Phase, Scope
 
 
@@ -39,6 +41,24 @@ class QuotaTests(unittest.TestCase):
                          (ledger, Outcome.OUT_OF_SCOPE))
         self.assertEqual(reserve_with_quota(ledger, True, ALPHA, "a", "key", "digest"), (ledger, Outcome.FENCED))
 
+    def test_invalid_receipt_identity_never_consumes_grant_or_quota(self):
+        initial = initial_ledger()
+        for key, digest in (("", "digest"), ("key", ""), (True, "digest"), ("key", None)):
+            with self.subTest(key=key, digest=digest):
+                durable, outcome = reserve_with_quota(
+                    initial, 1, ALPHA, "a", key, digest, commit=Commit.LOST_AFTER_COMMIT,
+                )
+                self.assertEqual(durable, initial)
+                self.assertIs(outcome, Outcome.INVALID_RECEIPT)
+                self.assertEqual(read_receipt(initial, 1, ALPHA, "a", key, digest),
+                                 (None, Outcome.INVALID_RECEIPT))
+                self.assertEqual(read_receipt(initial, 2, ALPHA, "a", key, digest),
+                                 (None, Outcome.FENCED))
+        successor, outcome = recover_ownership(initial, 1, {"acme": 0, "other": 0})
+        self.assertIs(outcome, Outcome.OWNERSHIP_RECOVERED)
+        self.assertIs(reserve_with_quota(successor, 2, ALPHA, "a", "key", "digest")[1],
+                      Outcome.RESERVED)
+
     def test_lost_reservation_reply_and_retry_account_only_the_durable_branch(self):
         initial = initial_ledger()
         for commit, usage, retry in (
@@ -51,6 +71,22 @@ class QuotaTests(unittest.TestCase):
             ledger, outcome = reserve_with_quota(ledger, 1, ALPHA, "a", "key", "digest")
             self.assertIs(outcome, retry)
             self.assertEqual(ledger.tenants[0].in_flight, 1)
+
+    def test_lost_reservation_discovery_distinguishes_foreign_grant_from_absence(self):
+        for commit, other_project in (
+            (Commit.LOST_BEFORE_COMMIT, Outcome.RECEIPT_ABSENT),
+            (Commit.LOST_AFTER_COMMIT, Outcome.IDENTITY_CONFLICT),
+        ):
+            with self.subTest(commit=commit):
+                ledger, outcome = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "key", "digest", commit=commit)
+                self.assertIs(outcome, Outcome.COMMIT_UNKNOWN)
+                ledger = ledger.next_epoch()
+                self.assertEqual(read_receipt(ledger, 1, BETA, "b", "key", "digest"),
+                                 (None, Outcome.FENCED))
+                self.assertEqual(read_receipt(ledger, 2, BETA, "b", "key", "digest"),
+                                 (None, other_project))
+                self.assertEqual(read_receipt(ledger, 2, OTHER, "a", "key", "digest"),
+                                 (None, Outcome.RECEIPT_ABSENT))
 
     def test_unknown_dispatch_and_stale_worker_cannot_release_quota(self):
         ledger, _ = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "key", "digest")
@@ -88,3 +124,74 @@ class QuotaTests(unittest.TestCase):
         ledger, outcome = commit_dispatch(ledger, 2, BETA, "b", reservation)
         self.assertIs(outcome, Outcome.DISPATCH_INTENT)
         self.assertEqual(ledger.tenants[0].grants[1].state.attempt.permit, 2)
+
+    def test_lost_observer_commit_requires_exact_state_discovery_under_current_fence(self):
+        start = initial_ledger()
+        self.assertEqual(read_receipt(start, 1, ALPHA, "a", "key", "digest"),
+                         (None, Outcome.RECEIPT_ABSENT))
+        ledger, _ = reserve_with_quota(start, 1, ALPHA, "a", "key", "digest")
+        reservation, found = read_receipt(ledger, 1, ALPHA, "a", "key", "digest")
+        self.assertIs(found, Outcome.RECEIPT_FOUND)
+        ledger, _ = commit_dispatch(ledger, 1, ALPHA, "a", reservation)
+        observation = EffectObservation(ALPHA, "key", "digest", 1)
+
+        for commit, usage, phase in (
+            (Commit.LOST_BEFORE_COMMIT, 1, Phase.DISPATCH_INTENT),
+            (Commit.LOST_AFTER_COMMIT, 0, Phase.CONFIRMED),
+        ):
+            durable, outcome = recover_pending(ledger, 1, ALPHA, "a", observation, commit=commit)
+            self.assertIs(outcome, Outcome.COMMIT_UNKNOWN)
+            self.assertEqual(durable.tenants[0].in_flight, usage)
+            durable = durable.next_epoch()
+            self.assertEqual(read_receipt(durable, 1, ALPHA, "a", "key", "digest"),
+                             (None, Outcome.FENCED))
+            self.assertEqual(read_receipt(durable, 2, ALPHA, "a", "key", "other"),
+                             (None, Outcome.IDENTITY_CONFLICT))
+            self.assertEqual(read_receipt(durable, 2, OTHER, "a", "key", "digest"),
+                             (None, Outcome.RECEIPT_ABSENT))
+            attempt, outcome = read_receipt(durable, 2, ALPHA, "a", "key", "digest")
+            self.assertIs(outcome, Outcome.RECEIPT_FOUND)
+            self.assertIs(attempt.phase, phase)
+            # Even the branch that still holds a charge has already committed dispatch.
+            self.assertEqual(commit_dispatch(durable, 2, ALPHA, "a", reservation),
+                             (durable, Outcome.STATE_CONFLICT))
+
+    def test_recovery_reconciles_charges_and_fences_previous_epoch(self):
+        ledger, _ = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "a", "digest")
+        reserved, _ = read_receipt(ledger, 1, ALPHA, "a", "a", "digest")
+        ledger, _ = commit_dispatch(ledger, 1, ALPHA, "a", reserved, commit=Commit.LOST_AFTER_COMMIT)
+        ledger, _ = recover_pending(ledger, 1, ALPHA, "a")
+        recovered, outcome = recover_ownership(ledger, 1, {"acme": 1, "other": 0})
+        self.assertIs(outcome, Outcome.OWNERSHIP_RECOVERED)
+        self.assertEqual(recovered.epoch, 2)
+        self.assertEqual(recovered.next_permit, ledger.next_permit)
+        self.assertEqual(recover_ownership(recovered, 1, {}), (recovered, Outcome.FENCED))
+        self.assertEqual(reserve_with_quota(recovered, 2, BETA, "b", "b", "digest"),
+                         (recovered, Outcome.QUOTA_EXHAUSTED))
+        receipt, outcome = read_receipt(recovered, 2, ALPHA, "a", "a", "digest")
+        self.assertIs(outcome, Outcome.RECEIPT_FOUND)
+        self.assertIs(receipt.phase, Phase.UNKNOWN_RECONCILE)
+        observation = EffectObservation(ALPHA, "a", "digest", receipt.permit)
+        completed, outcome = recover_pending(recovered, 2, ALPHA, "a", observation)
+        self.assertIs(outcome, Outcome.CONFIRMED)
+        finalized, outcome = recover_ownership(completed, 2, {"acme": 0, "other": 0})
+        self.assertIs(outcome, Outcome.OWNERSHIP_RECOVERED)
+        self.assertIs(reserve_with_quota(finalized, 3, BETA, "b", "b", "digest")[1], Outcome.RESERVED)
+
+    def test_recovery_refuses_count_mismatch_and_reused_permits(self):
+        ledger = initial_ledger()
+        for scope in (ALPHA, OTHER):
+            ledger, _ = reserve_with_quota(ledger, 1, scope, "a", "key", "digest")
+            reserved, _ = read_receipt(ledger, 1, scope, "a", "key", "digest")
+            ledger, _ = commit_dispatch(ledger, 1, scope, "a", reserved)
+        for recorded in ({"acme": 0, "other": 1}, {"acme": True, "other": 1}, {"acme": 1}):
+            with self.subTest(recorded=recorded), self.assertRaisesRegex(ValueError, "durable quota charges"):
+                recover_ownership(ledger, 1, recorded)
+        acme, other = ledger.tenants
+        slot, = other.grants
+        invalid_state = replace(slot.state, attempt=replace(slot.state.attempt, permit=1))
+        invalid = replace(ledger, tenants=(acme, replace(other, grants=(replace(slot, state=invalid_state),))))
+        with self.assertRaisesRegex(ValueError, "duplicate receipt permit"):
+            recover_ownership(invalid, 1, {"acme": 1, "other": 1})
+        with self.assertRaisesRegex(ValueError, "receipt permit"):
+            recover_ownership(replace(ledger, next_permit=2), 1, {"acme": 1, "other": 1})

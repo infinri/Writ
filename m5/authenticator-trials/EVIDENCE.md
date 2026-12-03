@@ -32,3 +32,13 @@ Repeat by device class when more than one run is needed. Include request context
 | RA-09 Unaffected credential and cleanup | Pending | Pending | Pending | Pending | Pending |
 
 Record pass, fail, blocked or inconclusive per case after observation. Name any browser-only refusal, missing device or evidence gap. CO-M4X-02 remains open until the device and host-boundary evidence has been reviewed.
+
+## Optional offline evidence index
+
+The operator may keep a sanitized JSON index alongside this full record and run `python3 m5/authenticator-trials/evidence_index.py INDEX.json`. The index contains exactly:
+
+- `run_id` as an opaque local label, `source_sha` as the reviewed full 40-character lowercase Git SHA, and `device_class` as `roaming_fido2` or `platform_passkey`.
+- `cases` as an object with one row per RA-01 through RA-09. Each row contains `status` (`pending`, `pass`, `fail`, `blocked`, or `inconclusive`), `assertion_delivered` and `fresh_uv` (each `yes`, `no`, or `unknown`), and `evidence_ref`. Pending rows have both observations `unknown` and a null evidence reference. Other rows use an opaque local reference into the operator's sanitized evidence inventory.
+- `verifier` as an object with `non_uv_refusal` (RA-06) and `origin_refusal` (RA-07). Each is `observed`, `not_reached`, or `unknown`. A verifier observation requires confirmed delivery in the corresponding row. Use `not_reached` when a browser or other boundary prevented delivery to the verifier.
+
+Local labels use 1–80 ASCII letters, digits, underscores, or hyphens. The checker reports case counts and the distinct verifier observations. Evidence interpretation and gate disposition remain with the reviewer of the source-bound run record and the referenced observations.

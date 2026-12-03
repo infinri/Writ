@@ -230,7 +230,8 @@ sys.stdin.readline()
             ):
                 with (self.subTest(mode=mode),
                       subprocess.Popen(["/usr/bin/python3", "-c", child_script, profile / "inside", path, mode],
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child):
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True) as child):
                     try:
                         self.assertEqual(child.stdout.readline().strip(), "ready")
                         self.assertEqual(writable_browser_files(Path("/proc") / str(child.pid), profile), expected)
