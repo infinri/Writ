@@ -102,6 +102,55 @@ pub fn append(
             transition,
         }]),
     )?;
+    insert_event(&tx, scope, revision, transition)?;
+    set_revision(&tx, scope, revision)?;
+    tx.commit().map_err(StoreError::Commit)?;
+    Ok(revision)
+}
+
+/// Outcome of importing an exact ordered history into the isolated store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Import {
+    Applied,
+    AlreadyPresent,
+}
+
+/// Import one whole scope atomically from a caller-verified source snapshot.
+/// A retry compares every supplied row against the verified destination
+/// history, including when later transitions have already been appended.
+pub fn import_history(
+    db: &mut Connection,
+    scope: SessionScope<'_>,
+    through: u64,
+    rows: &[Row<'_>],
+) -> Result<Import, StoreError> {
+    Snapshot::replay(scope, through, MAX_REVISIONS, rows.iter().copied())?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let log = load(&tx, scope)?;
+    log.snapshot(scope)?;
+    if log.through >= through && rows.iter().copied().eq(log.rows(scope).take(rows.len())) {
+        tx.commit()?;
+        return Ok(Import::AlreadyPresent);
+    }
+    if log.through != 0 {
+        return Err(StoreError::RevisionConflict {
+            current: log.through,
+        });
+    }
+    for row in rows {
+        insert_event(&tx, scope, row.revision, row.transition)?;
+    }
+    set_revision(&tx, scope, through)?;
+    tx.commit().map_err(StoreError::Commit)?;
+    Ok(Import::Applied)
+}
+
+fn insert_event(
+    db: &Connection,
+    scope: SessionScope<'_>,
+    revision: u64,
+    transition: Transition<'_>,
+) -> Result<(), StoreError> {
     let stored_revision = u32::try_from(revision).map_err(|_| StoreError::InvalidRow)?;
     let (session, principal, agent, parent) = match transition {
         Transition::Open { binding, parent } => (
@@ -112,7 +161,7 @@ pub fn append(
         ),
         Transition::Close(session) => (session, None, None, None),
     };
-    tx.execute(
+    db.execute(
         "INSERT INTO delegation_events
          (tenant, project, revision, session, generation, principal, agent, parent, parent_generation)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -121,13 +170,17 @@ pub fn append(
             principal, agent, parent.map(|value| value.id), parent.map(|value| value.generation),
         ],
     )?;
-    tx.execute(
+    Ok(())
+}
+
+fn set_revision(db: &Connection, scope: SessionScope<'_>, revision: u64) -> Result<(), StoreError> {
+    let stored_revision = u32::try_from(revision).map_err(|_| StoreError::InvalidRow)?;
+    db.execute(
         "INSERT INTO delegation_scopes (tenant, project, through) VALUES (?1, ?2, ?3)
          ON CONFLICT (tenant, project) DO UPDATE SET through = excluded.through",
         params![scope.tenant, scope.project, stored_revision],
     )?;
-    tx.commit().map_err(StoreError::Commit)?;
-    Ok(revision)
+    Ok(())
 }
 
 /// Read high-water mark and all events under one read transaction. The

@@ -9,6 +9,13 @@ before exposing a borrowed view. A stale generation cannot replace an
 ancestor. A failed commit must be reconciled against the scoped log before
 another write attempt.
 
+The isolated migration entry point accepts an ordered, caller-verified scope
+history. Replay validates the source high-water mark and every generation
+before writing. The destination imports the whole history and high-water mark
+in one transaction. Exact-prefix readback recognizes retries even when the
+destination has advanced. An existing incomplete or conflicting history
+requires explicit reconciliation.
+
 Run the store boundary under the approved offline Cargo and pinned SQLite
 environment. Use a fresh target directory to keep the selected rusqlite
 artifact unambiguous.

@@ -221,3 +221,87 @@ fn reconcile_compares_exact_revision_even_after_later_transitions() {
         Err(StoreError::Replay(ReplayError::Revision)),
     ));
 }
+
+#[test]
+fn import_preserves_exact_lineage_and_recovers_after_later_updates() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db).unwrap();
+    let root = binding("root", 3);
+    let child = binding("child", 1);
+    let rows = [
+        Row {
+            revision: 1,
+            scope: SCOPE,
+            transition: open(root, None),
+        },
+        Row {
+            revision: 2,
+            scope: SCOPE,
+            transition: open(child, Some(root.session)),
+        },
+    ];
+
+    assert_eq!(
+        import_history(&mut db, SCOPE, 2, &rows).unwrap(),
+        Import::Applied
+    );
+    assert!(inspect(&mut db, SCOPE, |revision, snapshot| {
+        revision == 2 && matches!(derive_delegation(child, snapshot), Delegation::Available(_))
+    })
+    .unwrap());
+    append(&mut db, SCOPE, 2, Transition::Close(root.session)).unwrap();
+    assert_eq!(
+        import_history(&mut db, SCOPE, 2, &rows).unwrap(),
+        Import::AlreadyPresent
+    );
+    assert!(inspect(&mut db, SCOPE, |revision, snapshot| {
+        revision == 3 && matches!(derive_delegation(child, snapshot), Delegation::Unavailable)
+    })
+    .unwrap());
+
+    let competing = [Row {
+        transition: open(binding("substitute", 3), None),
+        ..rows[0]
+    }];
+    assert!(matches!(
+        import_history(&mut db, SCOPE, 1, &competing),
+        Err(StoreError::RevisionConflict { current: 3 })
+    ));
+}
+
+#[test]
+fn import_validates_transitions_and_rolls_back_a_mid_batch_failure() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db).unwrap();
+    let parent = binding("root", 1);
+    let mut rows = [
+        Row {
+            revision: 1,
+            scope: SCOPE,
+            transition: open(parent, None),
+        },
+        Row {
+            revision: 2,
+            scope: SCOPE,
+            transition: open(binding("child", 1), Some(binding("root", 2).session)),
+        },
+    ];
+    assert!(matches!(
+        import_history(&mut db, SCOPE, 2, &rows),
+        Err(StoreError::Replay(ReplayError::Parent))
+    ));
+    rows[1].transition = open(binding("child", 1), Some(parent.session));
+    db.execute_batch(
+        "CREATE TRIGGER test_import_refusal BEFORE INSERT ON delegation_events
+         WHEN NEW.revision = 2 BEGIN SELECT RAISE(ABORT, 'test failure'); END;",
+    )
+    .unwrap();
+    assert!(import_history(&mut db, SCOPE, 2, &rows).is_err());
+    assert_eq!(inspect(&mut db, SCOPE, |revision, _| revision).unwrap(), 0);
+    db.execute_batch("DROP TRIGGER test_import_refusal")
+        .unwrap();
+    assert_eq!(
+        import_history(&mut db, SCOPE, 2, &rows).unwrap(),
+        Import::Applied
+    );
+}
