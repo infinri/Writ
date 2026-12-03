@@ -31,7 +31,7 @@ impl<'a> WeightedIndex<'a> {
     pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
         let postings = Self::build_postings(&entries, mode);
         let inflection_fallback = matches!(mode, Mode::FrequencyInflectionFallback)
-            .then(|| Self::fold_postings(&postings));
+            .then(|| Self::folded_overrides(&postings));
         Self {
             entries,
             postings,
@@ -59,16 +59,29 @@ impl<'a> WeightedIndex<'a> {
         postings
     }
 
-    fn fold_postings(primary: &BTreeMap<String, Vec<Posting>>) -> BTreeMap<String, Vec<Posting>> {
+    fn folded_overrides(
+        primary: &BTreeMap<String, Vec<Posting>>,
+    ) -> BTreeMap<String, Vec<Posting>> {
         // The primary index has already folded plurals. Verb folding can
         // merge terms, so combine their capped counts once per document.
         let mut folded = BTreeMap::<_, Vec<Posting>>::new();
         for (term, postings) in primary {
-            let mut stem = term.clone();
-            fold_verbs(&mut stem);
-            folded.entry(stem).or_default().extend_from_slice(postings);
+            let stem = verb_stem(term);
+            if stem != term {
+                // Suppress the original term unless another term folds into it.
+                folded.entry(term.clone()).or_default();
+                folded
+                    .entry(stem.to_owned())
+                    .or_default()
+                    .extend_from_slice(postings);
+            }
         }
-        for postings in folded.values_mut() {
+        for (term, postings) in &mut folded {
+            if verb_stem(term) == term {
+                if let Some(primary_postings) = primary.get(term) {
+                    postings.extend_from_slice(primary_postings);
+                }
+            }
             postings.sort_unstable_by_key(|posting| posting.index);
             postings.dedup_by(|duplicate, previous| {
                 if duplicate.index != previous.index {
@@ -93,14 +106,14 @@ impl<'a> WeightedIndex<'a> {
         if max_matches == 0 || context_bytes == 0 {
             return Ok(Vec::new());
         }
-        let primary = self.rank(&self.postings, self.mode, query, max_matches, context_bytes);
+        let primary = self.rank(None, self.mode, query, max_matches, context_bytes);
         if let Some(postings) = self
             .inflection_fallback
             .as_ref()
             .filter(|_| primary.is_empty())
         {
             return Ok(self.rank(
-                postings,
+                Some(postings),
                 Mode::FrequencyInflection,
                 query,
                 max_matches,
@@ -112,7 +125,7 @@ impl<'a> WeightedIndex<'a> {
 
     fn rank(
         &self,
-        index: &BTreeMap<String, Vec<Posting>>,
+        overrides: Option<&BTreeMap<String, Vec<Posting>>>,
         mode: Mode,
         query: &str,
         max_matches: usize,
@@ -129,7 +142,10 @@ impl<'a> WeightedIndex<'a> {
         );
         let vocabulary: BTreeSet<_> = terms(query, mode).collect();
         for term in vocabulary {
-            let postings = index.get(&term).map_or(&[][..], Vec::as_slice);
+            let postings = overrides
+                .and_then(|overrides| overrides.get(&term))
+                .or_else(|| self.postings.get(&term))
+                .map_or(&[][..], Vec::as_slice);
             // Integer log weighting favors rare vocabulary and makes every
             // ranking and cutoff deterministic. Unknown terms still contribute
             // to the total weight used to measure query coverage.
@@ -276,20 +292,22 @@ fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
                 }
             }
             if normalize_verbs {
-                fold_verbs(&mut term);
+                term.truncate(verb_stem(&term).len());
             }
             term
         })
 }
 
-fn fold_verbs(term: &mut String) {
+fn verb_stem(term: &str) -> &str {
     if term.is_ascii() {
         if term.len() > 6 && term.ends_with("ing") {
-            term.truncate(term.len() - 3);
-        } else if term.len() > 5 && term.ends_with("ed") {
-            term.truncate(term.len() - 2);
+            return &term[..term.len() - 3];
+        }
+        if term.len() > 5 && term.ends_with("ed") {
+            return &term[..term.len() - 2];
         }
     }
+    term
 }
 
 #[cfg(test)]
@@ -307,7 +325,7 @@ mod tests {
         let mut catalog = Catalog::new(1024);
         let payloads = [
             "redirect redirected redirected redirecting redirecting redirects",
-            "redirected migration policies testing tested",
+            "redirected migration policies testing testinged tested",
             "redirecting redirects décorating and",
         ];
         let digests: Vec<_> = payloads
@@ -329,7 +347,17 @@ mod tests {
         let entries = catalog.resolve_all(SCOPE, &pins).unwrap();
         let direct = WeightedIndex::build_postings(&entries, Mode::FrequencyInflection);
         let candidate = WeightedIndex::new(entries, Mode::FrequencyInflectionFallback);
-        assert_eq!(candidate.inflection_fallback.unwrap(), direct);
+        let overrides = candidate.inflection_fallback.unwrap();
+        assert!(!overrides.contains_key("migration"));
+        let mut reconstructed = candidate.postings;
+        for (term, postings) in overrides {
+            if postings.is_empty() {
+                reconstructed.remove(&term);
+            } else {
+                reconstructed.insert(term, postings);
+            }
+        }
+        assert_eq!(reconstructed, direct);
     }
 
     #[test]

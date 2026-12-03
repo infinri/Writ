@@ -2,8 +2,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
@@ -48,6 +50,28 @@ class SQLiteRecallTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             SQLiteRecall.create(target, SCOPE, "other-store")
         self.assertEqual(SQLiteRecall(target, SCOPE, STORE).read_view(SCOPE, 0).binding.revision, 0)
+
+    def test_create_syncs_published_directory_before_returning(self):
+        target = self.path.with_name("new.sqlite")
+        real_sync = os.fsync
+
+        def check_published(fd):
+            self.assertTrue(stat.S_ISDIR(os.fstat(fd).st_mode))
+            self.assertEqual(SQLiteRecall(target, SCOPE, STORE).read_view(SCOPE, 0).binding.revision, 0)
+            real_sync(fd)
+
+        with patch("durable_recall.os.fsync", side_effect=check_published) as sync:
+            SQLiteRecall.create(target, SCOPE, STORE)
+        sync.assert_called_once()
+
+    def test_create_can_recover_published_store_after_directory_sync_failure(self):
+        target = self.path.with_name("new.sqlite")
+        with patch("durable_recall.os.fsync", side_effect=OSError("directory sync failed")):
+            with self.assertRaisesRegex(OSError, "directory sync failed"):
+                SQLiteRecall.create(target, SCOPE, STORE)
+        self.assertEqual(SQLiteRecall(target, SCOPE, STORE).read_view(SCOPE, 0).binding.revision, 0)
+        with self.assertRaises(FileExistsError):
+            SQLiteRecall.create(target, SCOPE, "other-store")
 
     def test_local_projection_binds_persisted_graph_and_rechecks_fresh_visibility(self):
         first, second = memory(), memory("second")

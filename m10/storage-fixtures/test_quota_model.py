@@ -5,7 +5,8 @@ from itertools import permutations
 import unittest
 
 from quota_model import (
-    commit_dispatch, new_ledger, read_receipt, recover_ownership, recover_pending, reserve_with_quota,
+    commit_dispatch, new_ledger, read_ownership_receipt, read_receipt, recover_ownership,
+    recover_pending, reserve_with_quota,
 )
 from transaction_model import Commit, EffectObservation, Outcome, Phase, Scope
 
@@ -155,6 +156,39 @@ class QuotaTests(unittest.TestCase):
             # Even the branch that still holds a charge has already committed dispatch.
             self.assertEqual(commit_dispatch(durable, 2, ALPHA, "a", reservation),
                              (durable, Outcome.STATE_CONFLICT))
+
+    def test_takeover_lost_reply_distinguishes_exact_commit_from_competing_takeover(self):
+        initial, _ = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "key", "digest")
+        charges = {"acme": 1, "other": 0}
+        before, outcome = recover_ownership(initial, 1, charges, takeover_id="takeover-a",
+                                            commit=Commit.LOST_BEFORE_COMMIT)
+        self.assertEqual((before, outcome), (initial, Outcome.COMMIT_UNKNOWN))
+        self.assertEqual(read_ownership_receipt(before, 1, "takeover-a", 1),
+                         (None, Outcome.RECEIPT_ABSENT))
+
+        after, outcome = recover_ownership(initial, 1, charges, takeover_id="takeover-a",
+                                           commit=Commit.LOST_AFTER_COMMIT)
+        self.assertIs(outcome, Outcome.COMMIT_UNKNOWN)
+        self.assertEqual(read_ownership_receipt(after, 1, "takeover-a", 1), (None, Outcome.FENCED))
+        receipt, outcome = read_ownership_receipt(after, 2, "takeover-a", 1)
+        self.assertIs(outcome, Outcome.RECEIPT_FOUND)
+        self.assertEqual(receipt.committed_epoch, 2)
+        self.assertEqual(receipt.charges, (("acme", 1), ("other", 0)))
+
+        competing, outcome = recover_ownership(initial, 1, charges, takeover_id="takeover-b")
+        self.assertIs(outcome, Outcome.OWNERSHIP_RECOVERED)
+        self.assertEqual(competing.epoch, after.epoch)
+        self.assertEqual(read_ownership_receipt(competing, 2, "takeover-a", 1),
+                         (None, Outcome.RECEIPT_ABSENT))
+        self.assertEqual(recover_ownership(after, 2, charges, takeover_id="takeover-a"),
+                         (after, Outcome.IDENTITY_CONFLICT))
+        self.assertEqual(read_ownership_receipt(after, 2, "takeover-a", 2),
+                         (None, Outcome.IDENTITY_CONFLICT))
+
+        later, outcome = recover_ownership(after, 2, charges, takeover_id="takeover-c")
+        self.assertIs(outcome, Outcome.OWNERSHIP_RECOVERED)
+        self.assertEqual(read_ownership_receipt(later, 3, "takeover-a", 1),
+                         (receipt, Outcome.RECEIPT_FOUND))
 
     def test_recovery_reconciles_charges_and_fences_previous_epoch(self):
         ledger, _ = reserve_with_quota(initial_ledger(), 1, ALPHA, "a", "a", "digest")

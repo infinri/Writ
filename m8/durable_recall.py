@@ -146,7 +146,12 @@ class SQLiteRecall:
                 state = _encode(RecallManagement(scope, store_id), scope)
                 sql.execute("INSERT INTO recall_state VALUES (1, 1, ?, ?, ?, 0, ?, ?)",
                             (scope.tenant, scope.project, store_id, state, _state_digest(store._binding, state)))
-            os.link(staging, destination)
+            parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.link(staging, destination.name, dst_dir_fd=parent_fd)
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
         return cls(destination, scope, store_id)
 
     @contextmanager

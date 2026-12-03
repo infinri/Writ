@@ -85,3 +85,11 @@ charge, scope binding, receipt identity or permit leaves the ownership epoch
 unchanged. Closing an unresolved receipt still requires the observer evidence
 for that exact receipt and permit. Record the accounting result and new
 ownership epoch in one durable transaction.
+
+The independent takeover model can bind the transition to an exact caller
+operation ID. The recorded result includes that ID, the predecessor epoch,
+the committed successor epoch, and the reconciled quota counts. A fresh
+snapshot under the current fence can read the result after a lost reply
+or a subsequent takeover. An advanced epoch alone cannot identify which
+takeover committed. The PostgreSQL design still needs to review operation
+ID allocation, authenticated owner binding and receipt retention.

@@ -75,7 +75,11 @@ An identical cleanup plan returns the durable receipt after reconnect.
 Retention and deletion remove retained payloads and unavailable edges from
 the current state, preserving minimal revision and consent tombstones.
 The adapter initializes the database in a temporary directory on the same
-filesystem and publishes the committed file exclusively at the requested path.
+filesystem, publishes the committed file exclusively at the requested path,
+and syncs the destination directory before reporting successful creation. A
+directory sync error leaves publication uncertain. Reopen the requested path
+and verify its exact scope and store generation before deciding whether to
+resume initialization. Creation remains exclusive on retry.
 It opens existing files in explicit read or read-write mode. It also implements the local
 `ProjectionReadPort`. The graph traversal and its scope, generation and
 revision binding come from the same read transaction. The service can verify

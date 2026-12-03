@@ -30,10 +30,19 @@ class Tenant:
 
 
 @dataclass(frozen=True)
+class OwnershipReceipt:
+    takeover_id: str
+    previous_epoch: int
+    committed_epoch: int
+    charges: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
 class Ledger:
     epoch: int
     tenants: tuple[Tenant, ...]
     next_permit: int = 1
+    ownership_receipts: tuple[OwnershipReceipt, ...] = ()
 
     def next_epoch(self):
         return replace(self, epoch=self.epoch + 1)
@@ -165,13 +174,21 @@ def read_receipt(ledger, epoch, scope, label, key, digest):
     return attempt, Outcome.RECEIPT_FOUND
 
 
-def recover_ownership(ledger, observed_epoch, recorded_charges):
+def recover_ownership(ledger, observed_epoch, recorded_charges, *, takeover_id=None,
+                      commit=Commit.CONFIRMED):
     """Model fenced takeover after reconciling durable quotas and receipt identities."""
     if (type(ledger) is not Ledger or type(ledger.epoch) is not int or ledger.epoch < 1
             or type(ledger.next_permit) is not int or ledger.next_permit < 1):
         raise ValueError("invalid ledger ownership or permit counter")
     if type(observed_epoch) is not int or observed_epoch != ledger.epoch:
         return ledger, Outcome.FENCED
+    if type(commit) is not Commit or (takeover_id is None and commit is not Commit.CONFIRMED):
+        raise ValueError("uncertain ownership commit requires an exact takeover identity")
+    if takeover_id is not None:
+        if type(takeover_id) is not str or not takeover_id:
+            return ledger, Outcome.INVALID_RECEIPT
+        if any(receipt.takeover_id == takeover_id for receipt in ledger.ownership_receipts):
+            return ledger, Outcome.IDENTITY_CONFLICT
     charges = {}
     permits = set()
     for tenant in ledger.tenants:
@@ -189,7 +206,31 @@ def recover_ownership(ledger, observed_epoch, recorded_charges):
             or any(type(value) is not int or value < 0 for value in recorded_charges.values())
             or recorded_charges != charges):
         raise ValueError("durable quota charges differ from receipt states")
-    return ledger.next_epoch(), Outcome.OWNERSHIP_RECOVERED
+    if commit is Commit.LOST_BEFORE_COMMIT:
+        return ledger, Outcome.COMMIT_UNKNOWN
+    successor = ledger.next_epoch()
+    if takeover_id is not None:
+        receipt = OwnershipReceipt(takeover_id, ledger.epoch, successor.epoch,
+                                   tuple(sorted(charges.items())))
+        successor = replace(successor, ownership_receipts=ledger.ownership_receipts + (receipt,))
+    if commit is Commit.LOST_AFTER_COMMIT:
+        return successor, Outcome.COMMIT_UNKNOWN
+    return successor, Outcome.OWNERSHIP_RECOVERED
+
+
+def read_ownership_receipt(ledger, observed_epoch, takeover_id, previous_epoch):
+    """Discover an exact takeover result in a freshly fenced ledger snapshot."""
+    if type(observed_epoch) is not int or observed_epoch != ledger.epoch:
+        return None, Outcome.FENCED
+    if (type(takeover_id) is not str or not takeover_id
+            or type(previous_epoch) is not int or not 1 <= previous_epoch <= observed_epoch):
+        return None, Outcome.INVALID_RECEIPT
+    for receipt in ledger.ownership_receipts:
+        if receipt.takeover_id == takeover_id:
+            if receipt.previous_epoch != previous_epoch:
+                return None, Outcome.IDENTITY_CONFLICT
+            return receipt, Outcome.RECEIPT_FOUND
+    return None, Outcome.RECEIPT_ABSENT
 
 
 def validate_recovered_slot(slot, tenant, ledger, keys, labels, permits):

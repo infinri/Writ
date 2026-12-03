@@ -440,3 +440,23 @@ These measurements cover the common text projection in the sandbox during
 concurrent development. The V1 arm uses the pinned keyword module. The
 production V1 pipeline, representative scales and independently authored
 quality judgments remain necessary for a retrieval technology decision.
+
+The next replay compared `4f6a765` with a fallback that shares unaffected
+primary postings. It stores replacements only for terms whose document
+lists change and empty replacements for terms removed by folding. The
+independent direct-index comparison covers terms that fold into a token
+whose own postings must move to a different stem.
+
+Three alternating runs per arm under Rust 1.99.1 preserved ordered result
+IDs and completion status across all 288 exact-input cases. The scorer
+verified both repeats per arm against the corresponding first run.
+
+| Median of three before / after samples | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Setup | 128.53 / 120.07 ms | 127.91 / 122.38 ms | 127.27 / 119.33 ms |
+| Query p95 | 21.991 / 20.679 µs | 40.546 / 23.534 µs | 11.912 / 13.175 µs |
+| Peak RSS | 17,556 / 14,952 KiB | 16,876 / 14,376 KiB | 16,852 / 14,360 KiB |
+
+The measurement compares two V2 implementations on frozen offline
+inputs. The expanded held-out workload had a higher median query p95
+with shared postings.
