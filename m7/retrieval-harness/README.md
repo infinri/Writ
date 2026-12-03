@@ -400,3 +400,43 @@ normalization, so its results do not isolate the cutoff by itself. Use
 `--weighted-frequency-inflection-fallback` on the modified inputs for the
 three budget ablations. The normal same-input comparison retains the
 original caps.
+
+## Fallback index construction replay
+
+The fallback arm now builds its verb-folded postings from the existing
+plural-normalized postings. It combines overlapping document counts and
+applies the existing count cap. The regression test compares the resulting
+index with an independent direct-tokenization build.
+
+Rebuild the fixture with pinned Rust 1.99.1 as above. Build the previous
+version at `dc43a34` with the same compiler and kernel library. Run both
+binaries with `--weighted-frequency-inflection-fallback` against each of
+the three prepared frozen inputs. Alternate the binaries three times per
+input and pass the prior arm as `score --reference`. Use the repeat flags
+for both arms to check per-arm determinism. The paired replay preserved
+ordered IDs and completion status for all 288 cases, including the nine
+query-limit refusals. All inputs retained their recorded digests.
+
+| Median of three before / after samples | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Setup | 143.31 / 126.77 ms | 141.89 / 124.46 ms | 155.86 / 127.81 ms |
+| Query p95 | 22.853 / 20.369 µs | 22.362 / 21.159 µs | 13.205 / 14.447 µs |
+| Peak RSS | 17,636 / 17,372 KiB | 16,920 / 16,832 KiB | 16,896 / 16,920 KiB |
+
+A separate same-input replay alternated the authenticated Tantivy 0.27.0
+V1 keyword arm and the updated candidate three times per workload. The
+quality counts in the earlier comparison table reproduced. V1 led golden
+ambiguity (23/47 to 18/47), symptom (11/14 to 10/14), and document hit@5
+(11/12 to 10/12). V2 abstained on 11/20 negative golden queries, compared
+with 0/20 for V1.
+
+| Median of three V1 / V2 samples | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Setup | 64.09 / 128.67 ms | 46.15 / 131.06 ms | 51.78 / 160.15 ms |
+| Query p95 | 960.131 / 20.639 µs | 1,245.957 / 21.521 µs | 1,332.740 / 12.864 µs |
+| Peak RSS | 80,656 / 17,516 KiB | 79,956 / 16,860 KiB | 80,060 / 16,876 KiB |
+
+These measurements cover the common text projection in the sandbox during
+concurrent development. The V1 arm uses the pinned keyword module. The
+production V1 pipeline, representative scales and independently authored
+quality judgments remain necessary for a retrieval technology decision.

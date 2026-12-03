@@ -13,6 +13,8 @@ pub enum Mode {
     FrequencyInflectionFallback,
 }
 
+#[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct Posting {
     index: usize,
     count: u8,
@@ -27,9 +29,9 @@ pub struct WeightedIndex<'a> {
 
 impl<'a> WeightedIndex<'a> {
     pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
-        let inflection_fallback = matches!(mode, Mode::FrequencyInflectionFallback)
-            .then(|| Self::build_postings(&entries, Mode::FrequencyInflection));
         let postings = Self::build_postings(&entries, mode);
+        let inflection_fallback = matches!(mode, Mode::FrequencyInflectionFallback)
+            .then(|| Self::fold_postings(&postings));
         Self {
             entries,
             postings,
@@ -55,6 +57,28 @@ impl<'a> WeightedIndex<'a> {
             }
         }
         postings
+    }
+
+    fn fold_postings(primary: &BTreeMap<String, Vec<Posting>>) -> BTreeMap<String, Vec<Posting>> {
+        // The primary index has already folded plurals. Verb folding can
+        // merge terms, so combine their capped counts once per document.
+        let mut folded = BTreeMap::<_, Vec<Posting>>::new();
+        for (term, postings) in primary {
+            let mut stem = term.clone();
+            fold_verbs(&mut stem);
+            folded.entry(stem).or_default().extend_from_slice(postings);
+        }
+        for postings in folded.values_mut() {
+            postings.sort_unstable_by_key(|posting| posting.index);
+            postings.dedup_by(|duplicate, previous| {
+                if duplicate.index != previous.index {
+                    return false;
+                }
+                previous.count = (previous.count + duplicate.count).min(4);
+                true
+            });
+        }
+        folded
     }
 
     pub fn retrieve(
@@ -251,15 +275,21 @@ fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
                     term.pop();
                 }
             }
-            if normalize_verbs && term.is_ascii() {
-                if term.len() > 6 && term.ends_with("ing") {
-                    term.truncate(term.len() - 3);
-                } else if term.len() > 5 && term.ends_with("ed") {
-                    term.truncate(term.len() - 2);
-                }
+            if normalize_verbs {
+                fold_verbs(&mut term);
             }
             term
         })
+}
+
+fn fold_verbs(term: &mut String) {
+    if term.is_ascii() {
+        if term.len() > 6 && term.ends_with("ing") {
+            term.truncate(term.len() - 3);
+        } else if term.len() > 5 && term.ends_with("ed") {
+            term.truncate(term.len() - 2);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -271,6 +301,36 @@ mod tests {
         tenant: "test",
         project: "test",
     };
+
+    #[test]
+    fn fallback_postings_equal_a_direct_inflection_index() {
+        let mut catalog = Catalog::new(1024);
+        let payloads = [
+            "redirect redirected redirected redirecting redirecting redirects",
+            "redirected migration policies testing tested",
+            "redirecting redirects décorating and",
+        ];
+        let digests: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                catalog
+                    .record(
+                        SCOPE,
+                        payload.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".to_owned(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
+        let entries = catalog.resolve_all(SCOPE, &pins).unwrap();
+        let direct = WeightedIndex::build_postings(&entries, Mode::FrequencyInflection);
+        let candidate = WeightedIndex::new(entries, Mode::FrequencyInflectionFallback);
+        assert_eq!(candidate.inflection_fallback.unwrap(), direct);
+    }
 
     #[test]
     fn inflection_mode_uses_the_same_normalization_for_query_and_postings() {
