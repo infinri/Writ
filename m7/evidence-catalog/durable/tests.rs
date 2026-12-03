@@ -1,0 +1,189 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Barrier;
+use std::thread;
+
+const SCOPE: Scope<'static> = Scope {
+    tenant: "tenant",
+    project: "project",
+};
+const OTHER_SCOPE: Scope<'static> = Scope {
+    project: "other",
+    ..SCOPE
+};
+static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn create() -> Self {
+        let sequence = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("writ-m7-catalog-{}-{sequence}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn observation(source: &str) -> Observation {
+    Observation {
+        source_ref: source.to_owned(),
+        observed_at_unix_secs: u64::MAX,
+    }
+}
+
+#[test]
+fn reopens_scoped_payloads_and_generation_history() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 20).unwrap();
+    assert!(matches!(
+        DurableCatalog::create(&directory.0, 50),
+        Err(DurableError::AlreadyInitialized)
+    ));
+    let bytes = b"exact \xff bytes";
+    let (checkpoint, digest) = store
+        .record(0, SCOPE, bytes.to_vec(), observation("first"))
+        .unwrap();
+    let (checkpoint, _) = store
+        .record(checkpoint, SCOPE, bytes.to_vec(), observation("second"))
+        .unwrap();
+    let (checkpoint, first) = store
+        .refresh_generation(checkpoint, SCOPE, None, &[digest.as_str()])
+        .unwrap();
+    let (checkpoint, second) = store
+        .refresh_generation(checkpoint, SCOPE, Some(first), &[])
+        .unwrap();
+    let (checkpoint, third) = store
+        .rollback_generation(checkpoint, SCOPE, second, first)
+        .unwrap();
+    let checkpoint = store
+        .retire_generation(checkpoint, SCOPE, third, first)
+        .unwrap();
+    drop(store);
+
+    let reopened = DurableCatalog::open(&directory.0).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), checkpoint);
+    let catalog = snapshot.catalog();
+    assert_eq!(catalog.active_revision(SCOPE), Ok(Some(third)));
+    assert_eq!(
+        catalog.manifest(SCOPE, first),
+        Err(GenerationError::UnknownRevision)
+    );
+    assert_eq!(catalog.manifest(SCOPE, second), Ok([].as_slice()));
+    assert_eq!(catalog.manifest(SCOPE, third).unwrap(), &[digest.as_str()]);
+    let payload = catalog.resolve_all(SCOPE, &[digest.as_str()]).unwrap()[0];
+    assert_eq!(payload.payload(), bytes);
+    assert_eq!(
+        payload.observations(),
+        &["first", "second"].into_iter().map(observation).collect()
+    );
+    assert_eq!(
+        catalog.resolve_all(OTHER_SCOPE, &[digest.as_str()]),
+        Err(CatalogError::Unavailable)
+    );
+    assert!(matches!(
+        reopened.record(checkpoint, SCOPE, vec![0; 21], observation("too long")),
+        Err(DurableError::Catalog(CatalogError::SizeLimit))
+    ));
+    assert_eq!(reopened.snapshot().unwrap().revision(), checkpoint);
+}
+
+#[test]
+fn competing_handles_publish_only_one_update_from_an_expected_checkpoint() {
+    let directory = TestDirectory::create();
+    let left = DurableCatalog::create(&directory.0, 20).unwrap();
+    let right = DurableCatalog::open(&directory.0).unwrap();
+    let start = Barrier::new(2);
+    let results = thread::scope(|scope| {
+        let attempt = |store: &DurableCatalog, bytes: &[u8]| {
+            start.wait();
+            store.record(0, SCOPE, bytes.to_vec(), observation("source"))
+        };
+        let left = &left;
+        let right = &right;
+        let one = scope.spawn(move || attempt(left, b"left"));
+        let two = scope.spawn(move || attempt(right, b"right"));
+        [one.join().unwrap(), two.join().unwrap()]
+    });
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Ok((1, _))))
+            .count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Err(DurableError::StaleRevision { current: 1 })))
+            .count(),
+        1
+    );
+    let snapshot = left.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), 1);
+    assert_eq!(snapshot.catalog().tenants["tenant"]["project"].len(), 1);
+}
+
+#[test]
+fn incomplete_staging_is_ignored_and_corrupt_commits_fail_closed() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 20).unwrap();
+    fs::write(directory.0.join(STAGING), b"interrupted writer").unwrap();
+    let reopened = DurableCatalog::open(&directory.0).unwrap();
+    assert_eq!(reopened.snapshot().unwrap().revision(), 0);
+    let (revision, _) = store
+        .record(0, SCOPE, b"ready".to_vec(), observation("source"))
+        .unwrap();
+    assert!(!directory.0.join(STAGING).exists());
+    assert_eq!(reopened.snapshot().unwrap().revision(), revision);
+    let committed = directory.0.join(CHECKPOINT);
+    let mut bytes = fs::read(&committed).unwrap();
+    bytes[30] ^= 1;
+    fs::write(&committed, &bytes).unwrap();
+    assert!(matches!(
+        reopened.snapshot(),
+        Err(DurableError::InvalidCheckpoint)
+    ));
+    assert!(matches!(
+        store.record(revision, SCOPE, vec![], observation("retry")),
+        Err(DurableError::InvalidCheckpoint)
+    ));
+    assert_eq!(fs::read(committed).unwrap(), bytes);
+}
+
+#[test]
+fn checksum_valid_checkpoint_with_wrong_payload_digest_is_rejected() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 20).unwrap();
+    store
+        .record(
+            0,
+            SCOPE,
+            b"original payload".to_vec(),
+            observation("source"),
+        )
+        .unwrap();
+    let commit = directory.0.join(CHECKPOINT);
+    let mut bytes = fs::read(&commit).unwrap();
+    let checksum_start = bytes.len() - Digest::of_bytes(&[]).as_str().len();
+    bytes.truncate(checksum_start);
+    let offset = bytes
+        .windows(b"original payload".len())
+        .position(|window| window == b"original payload")
+        .unwrap();
+    bytes[offset] ^= 1;
+    let checksum = Digest::of_bytes(&bytes);
+    bytes.extend_from_slice(checksum.as_str().as_bytes());
+    fs::write(commit, bytes).unwrap();
+    assert!(matches!(
+        DurableCatalog::open(&directory.0),
+        Err(DurableError::InvalidCheckpoint)
+    ));
+}

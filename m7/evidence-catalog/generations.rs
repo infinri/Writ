@@ -17,13 +17,13 @@ impl From<CatalogError> for GenerationError {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Generations(BTreeMap<(String, String), History>);
+#[derive(Debug, Default)]
+pub(super) struct Generations(pub(super) BTreeMap<(String, String), History>);
 
-#[derive(Default)]
-struct History {
-    active: Option<u64>,
-    manifests: BTreeMap<u64, Vec<String>>,
+#[derive(Debug, Default)]
+pub(super) struct History {
+    pub(super) active: Option<u64>,
+    pub(super) manifests: BTreeMap<u64, Vec<String>>,
 }
 
 impl Generations {

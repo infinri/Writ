@@ -6,7 +6,11 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use writ_kernel::{ids, json::Digest};
 
+#[cfg(unix)]
+mod durable;
 mod generations;
+#[cfg(unix)]
+pub use durable::{DurableCatalog, DurableError, Snapshot};
 pub use generations::GenerationError;
 
 pub const CONTRACT: &str = "writ-evidence-catalog-fixture/1";
@@ -30,6 +34,12 @@ impl Scope<'_> {
 pub struct Observation {
     pub source_ref: String,
     pub observed_at_unix_secs: u64,
+}
+
+impl Observation {
+    fn is_valid(&self) -> bool {
+        !self.source_ref.trim().is_empty() && self.source_ref.len() <= MAX_SOURCE_REF_BYTES
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +88,7 @@ pub struct AdvisoryMatch<'a> {
 type ProjectCatalog = BTreeMap<String, Evidence>;
 type TenantCatalog = BTreeMap<String, ProjectCatalog>;
 
+#[derive(Debug)]
 pub struct Catalog {
     tenants: BTreeMap<String, TenantCatalog>,
     max_evidence_bytes: usize,
@@ -102,9 +113,7 @@ impl Catalog {
         if !scope.is_valid() {
             return Err(CatalogError::InvalidScope);
         }
-        if observation.source_ref.trim().is_empty()
-            || observation.source_ref.len() > MAX_SOURCE_REF_BYTES
-        {
+        if !observation.is_valid() {
             return Err(CatalogError::InvalidObservation);
         }
         if payload.len() > self.max_evidence_bytes {

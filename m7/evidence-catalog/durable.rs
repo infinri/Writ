@@ -1,0 +1,208 @@
+//! Local checkpoint store. The caller supplies a private, trusted directory.
+
+use super::{Catalog, CatalogError, Digest, GenerationError, Observation, Scope};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+mod codec;
+
+const CHECKPOINT: &str = "catalog.checkpoint";
+const STAGING: &str = "catalog.staging";
+const LOCK: &str = "catalog.lock";
+
+#[derive(Debug)]
+pub enum DurableError {
+    Io(io::Error),
+    AlreadyInitialized,
+    StaleRevision { current: u64 },
+    RevisionExhausted,
+    InvalidCheckpoint,
+    CheckpointLimit,
+    CommitUncertain { revision: u64, source: io::Error },
+    Catalog(CatalogError),
+    Generation(GenerationError),
+}
+
+impl From<io::Error> for DurableError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug)]
+pub struct Snapshot {
+    revision: u64,
+    catalog: Catalog,
+}
+
+impl Snapshot {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+}
+
+pub struct DurableCatalog {
+    directory: PathBuf,
+}
+
+impl DurableCatalog {
+    /// Initialize an empty checkpoint in an existing directory.
+    pub fn create(directory: &Path, max_evidence_bytes: usize) -> Result<Self, DurableError> {
+        let store = Self::at(directory)?;
+        let _lock = store.lock()?;
+        if store.directory.join(CHECKPOINT).try_exists()? {
+            return Err(DurableError::AlreadyInitialized);
+        }
+        store.publish(&Snapshot {
+            revision: 0,
+            catalog: Catalog::new(max_evidence_bytes),
+        })?;
+        Ok(store)
+    }
+
+    pub fn open(directory: &Path) -> Result<Self, DurableError> {
+        let store = Self::at(directory)?;
+        store.snapshot()?;
+        Ok(store)
+    }
+
+    /// All scoped evidence and generation reads use one verified checkpoint.
+    pub fn snapshot(&self) -> Result<Snapshot, DurableError> {
+        let file = File::open(self.directory.join(CHECKPOINT))?;
+        let mut bytes = Vec::new();
+        file.take(codec::MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        codec::decode(&bytes)
+    }
+
+    pub fn record(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        payload: Vec<u8>,
+        observation: Observation,
+    ) -> Result<(u64, Digest), DurableError> {
+        self.update(expected_checkpoint, |catalog| {
+            catalog
+                .record(scope, payload, observation)
+                .map_err(DurableError::Catalog)
+        })
+    }
+
+    pub fn refresh_generation(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        expected_active: Option<u64>,
+        digests: &[&str],
+    ) -> Result<(u64, u64), DurableError> {
+        self.update(expected_checkpoint, |catalog| {
+            catalog
+                .refresh_generation(scope, expected_active, digests)
+                .map_err(DurableError::Generation)
+        })
+    }
+
+    pub fn rollback_generation(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        expected_active: u64,
+        restore_revision: u64,
+    ) -> Result<(u64, u64), DurableError> {
+        self.update(expected_checkpoint, |catalog| {
+            catalog
+                .rollback_generation(scope, expected_active, restore_revision)
+                .map_err(DurableError::Generation)
+        })
+    }
+
+    pub fn retire_generation(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        expected_active: u64,
+        retired_revision: u64,
+    ) -> Result<u64, DurableError> {
+        self.update(expected_checkpoint, |catalog| {
+            catalog
+                .retire_generation(scope, expected_active, retired_revision)
+                .map_err(DurableError::Generation)
+        })
+        .map(|(revision, ())| revision)
+    }
+
+    fn at(directory: &Path) -> Result<Self, DurableError> {
+        Ok(Self {
+            directory: directory.canonicalize()?,
+        })
+    }
+
+    fn lock(&self) -> Result<File, DurableError> {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.directory.join(LOCK))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    fn update<T>(
+        &self,
+        expected_checkpoint: u64,
+        apply: impl FnOnce(&mut Catalog) -> Result<T, DurableError>,
+    ) -> Result<(u64, T), DurableError> {
+        let _lock = self.lock()?;
+        let mut snapshot = self.snapshot()?;
+        if snapshot.revision != expected_checkpoint {
+            return Err(DurableError::StaleRevision {
+                current: snapshot.revision,
+            });
+        }
+        snapshot.revision = snapshot
+            .revision
+            .checked_add(1)
+            .ok_or(DurableError::RevisionExhausted)?;
+        let result = apply(&mut snapshot.catalog)?;
+        self.publish(&snapshot)?;
+        Ok((snapshot.revision, result))
+    }
+
+    // Hold the lock before entering this method. A retry can discard a staging
+    // file left by a writer that stopped before publication.
+    fn publish(&self, snapshot: &Snapshot) -> Result<(), DurableError> {
+        let bytes = codec::encode(snapshot)?;
+        let directory = File::open(&self.directory)?;
+        let staging = self.directory.join(STAGING);
+        match fs::remove_file(&staging) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staging)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(staging, self.directory.join(CHECKPOINT))?;
+        directory
+            .sync_all()
+            .map_err(|source| DurableError::CommitUncertain {
+                revision: snapshot.revision,
+                source,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests;

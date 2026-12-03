@@ -6,7 +6,31 @@ Advisory text retrieval ranks UTF-8 evidence by the number of distinct case-inse
 
 Each exact scope can activate a digest manifest using the expected active revision. Refresh validates every scoped digest before activation. Rollback revalidates prior membership and activates it under a new revision, so stale updates cannot succeed after rollback. Retiring an inactive manifest removes its rollback target while keeping the cataloged bytes and source observations. Active reads return the revision even when the ranked result is empty. Manifests pin payload membership. Source observations remain additive.
 
-Durable storage, caller authentication, Evidence 2.0 serialization, freshness decisions, and ranker acceptance remain separate integration work. See the [offline V1 golden-query harness](../retrieval-harness/README.md).
+On Unix, `DurableCatalog` persists these same records and generation
+transitions in an existing private directory. `create` initializes the
+checkpoint once. After `open`, use `snapshot` for a verified read and pass
+its checkpoint revision to any mutation. Generation mutations additionally
+require the expected active revision for the exact scope. Independent
+writer handles serialize through an advisory file lock. Readers pin one
+checkpoint across atomic file replacement. The checksum covers the
+checkpoint revision, evidence bytes, observations and all retained
+generations. Opening verifies each content digest and validates all
+retained generation references.
+
+A successful write syncs the staging file and directory. If directory
+sync fails after replacement, the outcome is uncertain. Reopen and
+inspect the checkpoint revision and exact expected change before
+retrying. A later cooperating writer can discard a staging file left by
+an interrupted writer. Keep the directory and lock file under the same
+trusted owner for the life of the store. This adapter rewrites a bounded
+64 MiB checkpoint and requires local filesystem support for locking,
+atomic rename and directory sync.
+
+The checksum detects storage corruption. Caller authentication,
+authoritative freshness, Evidence 2.0 serialization, physical retention
+and restore fencing still require their applicable integration. Ranker
+acceptance and storage sizing remain separate evaluations.
+See the [offline V1 golden-query harness](../retrieval-harness/README.md).
 
 See [M7 and CO-M7-01](../../docs/implementation/TASKS.md).
 
