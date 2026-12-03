@@ -108,3 +108,11 @@ one read-only transaction. It returns the original committed revision and
 request fingerprint after later updates or reopen. An initialized store with
 no matching operation, including a store without an operation receipt table,
 returns no receipt.
+
+Retention and deletion can use the same caller-assigned operation IDs. The
+fingerprint binds the exact cleanup plan, including the expected view revision
+and, for retention, the cutoff and measured impact. An identified cleanup
+commits its receipt with the cleanup transaction. Readback after an interrupted
+reply requires only the operation ID. An exact legacy plan replay can register
+an operation ID for recovery and retains the original cleanup revision. An
+unidentified cleanup still returns the existing plan receipt.

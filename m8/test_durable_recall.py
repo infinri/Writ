@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 import sqlite3
@@ -108,7 +110,7 @@ class SQLiteRecallTests(unittest.TestCase):
         self.assertEqual(receipt, self.reopen().apply_cleanup(plan))
         with self.assertRaisesRegex(ValueError, "deleted memory"):
             self.reopen().reconcile(4, [memory(revision=3, until=31)])
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             raw, = sql.execute("SELECT state FROM recall_state").fetchone()
         self.assertNotIn(first.text, raw)
         self.assertNotIn(memory(revision=2, until=29).text, raw)
@@ -132,7 +134,7 @@ class SQLiteRecallTests(unittest.TestCase):
         first = memory()
         self.store.reconcile(0, [first])
         plan = self.store.preview_deletion("first")
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("CREATE TRIGGER block_write BEFORE UPDATE ON recall_state "
                         "BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
         with self.assertRaises(sqlite3.IntegrityError):
@@ -140,7 +142,7 @@ class SQLiteRecallTests(unittest.TestCase):
         view = self.reopen().read_view(SCOPE, 8)
         self.assertEqual(view.binding.revision, 1)
         self.assertEqual(view.get("first"), first)
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("DROP TRIGGER block_write")
         self.assertEqual(self.store.apply_cleanup(plan).committed_revision, 2)
 
@@ -204,10 +206,54 @@ class SQLiteRecallTests(unittest.TestCase):
         self.store.reconcile(0, [memory("first")], operation_id="import-1")
         self.assertIsNone(self.reopen().read_operation_receipt("missing"))
 
+    def test_cleanup_receipts_recover_original_revision_after_later_changes(self):
+        first, other = memory(), memory("other", until=25)
+        self.store.reconcile(0, [first, other])
+        retention = self.store.preview_retention(20)
+        retained = self.store.apply_cleanup(retention, operation_id="retention")
+        deletion = self.reopen().preview_deletion("other")
+        deleted = self.reopen().apply_cleanup(deletion, operation_id="deletion")
+
+        self.assertEqual(retained.binding.revision, 2)
+        self.assertEqual(deleted.binding.revision, 3)
+        self.assertEqual(self.reopen().read_operation_receipt("retention"), retained)
+        self.assertEqual(self.reopen().read_operation_receipt("deletion"), deleted)
+        self.assertEqual(self.reopen().apply_cleanup(retention, operation_id="retention"), retained)
+        recovered = self.reopen().apply_cleanup(retention, operation_id="retention-recovery")
+        self.assertEqual(recovered.binding, retained.binding)
+
+        for changed in (deletion, replace(retention, at=21)):
+            with self.assertRaisesRegex(ValueError, "different binding"):
+                self.reopen().apply_cleanup(changed, operation_id="retention")
+        with self.assertRaisesRegex(ValueError, "scope or store"):
+            self.reopen().apply_cleanup(replace(retention, store_id="another"),
+                                        operation_id="retention")
+        view = self.reopen().read_view(SCOPE, 21)
+        self.assertEqual(view.binding.revision, 3)
+        self.assertIsNone(view.get("first"))
+        self.assertIsNone(view.get("other"))
+
+    def test_cleanup_receipt_insert_failure_rolls_back_deletion(self):
+        first = memory()
+        self.store.reconcile(0, [first], operation_id="import")
+        deletion = self.store.preview_deletion("first")
+        with closing(sqlite3.connect(self.path)) as sql, sql:
+            sql.execute("CREATE TRIGGER block_receipt BEFORE INSERT ON recall_operation "
+                        "BEGIN SELECT RAISE(ABORT, 'receipt failure'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "receipt failure"):
+            self.reopen().apply_cleanup(deletion, operation_id="deletion")
+        self.assertIsNone(self.reopen().read_operation_receipt("deletion"))
+        self.assertEqual(self.reopen().read_view(SCOPE, 8).get("first"), first)
+        self.assertEqual(self.reopen().preview_deletion("first"), deletion)
+        with closing(sqlite3.connect(self.path)) as sql, sql:
+            sql.execute("DROP TRIGGER block_receipt")
+        self.assertEqual(self.reopen().apply_cleanup(deletion, operation_id="deletion")
+                         .binding.revision, 2)
+
     def test_operation_receipt_failure_does_not_apply_import(self):
         first = memory()
         self.store.reconcile(0, [first], operation_id="import-1")
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("CREATE TRIGGER block_receipt BEFORE INSERT ON recall_operation "
                         "BEGIN SELECT RAISE(ABORT, 'receipt failure'); END")
         with self.assertRaisesRegex(sqlite3.IntegrityError, "receipt failure"):
@@ -215,7 +261,7 @@ class SQLiteRecallTests(unittest.TestCase):
         view = self.reopen().read_view(SCOPE, 8)
         self.assertEqual(view.binding.revision, 1)
         self.assertIsNone(view.get("second"))
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("DROP TRIGGER block_receipt")
         self.assertEqual(self.reopen().reconcile(1, [memory("second")],
                                                 operation_id="import-2").binding.revision, 2)
@@ -226,11 +272,11 @@ class SQLiteRecallTests(unittest.TestCase):
         for scope, store_id in ((Scope("other", "recall"), STORE), (SCOPE, "restored")):
             with self.assertRaises(GraphUnavailable):
                 SQLiteRecall(self.path, scope, store_id).read_view(scope, 8)
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("UPDATE recall_state SET revision = 1")
         with self.assertRaises(GraphUnavailable):
             self.reopen().read_view(SCOPE, 8)
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("UPDATE recall_state SET revision = 0, state = '{}'")
         with self.assertRaises(GraphUnavailable):
             self.reopen().read_view(SCOPE, 8)

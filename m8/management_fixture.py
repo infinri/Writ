@@ -31,6 +31,21 @@ class CleanupReceipt:
     committed_revision: int
 
 
+def validate_cleanup_plan(plan, scope, store_id):
+    if (type(plan) not in (RetentionPlan, DeletionPlan) or plan.scope != scope
+            or plan.store_id != store_id):
+        raise ValueError("cleanup plan differs from the management scope or store")
+    timestamp(plan.revision)
+    if type(plan) is RetentionPlan:
+        timestamp(plan.at)
+        if type(plan.report) is not RetentionReport:
+            raise ValueError("expected exact retention impact")
+        timestamp(plan.report.removed_revisions)
+        timestamp(plan.report.removed_edges)
+    else:
+        identifier(plan.memory_id)
+
+
 @dataclass(frozen=True)
 class RecallReadView:
     binding: ViewBinding
@@ -112,18 +127,7 @@ class RecallManagement:
             return DeletionPlan(self._scope, self._store_id, self._revision, memory_id)
 
     def apply_cleanup(self, plan):
-        if (type(plan) not in (RetentionPlan, DeletionPlan) or plan.scope != self._scope
-                or plan.store_id != self._store_id):
-            raise ValueError("cleanup plan differs from the management scope or store")
-        timestamp(plan.revision)
-        if type(plan) is RetentionPlan:
-            timestamp(plan.at)
-            if type(plan.report) is not RetentionReport:
-                raise ValueError("expected exact retention impact")
-            timestamp(plan.report.removed_revisions)
-            timestamp(plan.report.removed_edges)
-        else:
-            identifier(plan.memory_id)
+        validate_cleanup_plan(plan, self._scope, self._store_id)
         with self._lock:
             if plan in self._receipts:
                 return self._receipts[plan]

@@ -9,7 +9,9 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 
-from management_fixture import CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan
+from management_fixture import (
+    CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan, validate_cleanup_plan,
+)
 from projection_fixture import ViewBinding
 from recall_fixture import (
     Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, identifier, timestamp,
@@ -212,9 +214,11 @@ class SQLiteRecall:
                 sql.execute("UPDATE recall_state SET revision = ?, state = ?, state_sha256 = ? "
                             "WHERE row_id = 1", (state.revision, raw, _state_digest(binding, raw)))
             if operation_id is not None:
+                committed_revision = (result.committed_revision if isinstance(result, CleanupReceipt)
+                                      else state.revision)
                 sql.execute("INSERT INTO recall_operation VALUES (?, ?, ?)",
-                            (operation_id, fingerprint, state.revision))
-                return self._operation_receipt(operation_id, state.revision, fingerprint)
+                            (operation_id, fingerprint, committed_revision))
+                return self._operation_receipt(operation_id, committed_revision, fingerprint)
             return result
 
     def _operation_receipt(self, operation_id, revision, fingerprint):
@@ -222,7 +226,7 @@ class SQLiteRecall:
         return OperationReceipt(operation_id, binding, fingerprint)
 
     def read_operation_receipt(self, operation_id):
-        """Read a committed import or revocation receipt without replaying the mutation."""
+        """Read a committed mutation receipt without replaying the mutation."""
         identifier(operation_id)
         try:
             with self._connection(write=False) as sql:
@@ -298,6 +302,11 @@ class SQLiteRecall:
     def preview_deletion(self, memory_id):
         return self._read(RecallManagement.preview_deletion, memory_id)
 
-    def apply_cleanup(self, plan):
-        # Plan validation and exact receipt replay happen inside the write transaction.
-        return self._write(None, RecallManagement.apply_cleanup, plan)
+    def apply_cleanup(self, plan, *, operation_id=None):
+        fingerprint = None
+        if operation_id is not None:
+            validate_cleanup_plan(plan, self._binding.scope, self._binding.store_id)
+            kind = "retain" if type(plan) is RetentionPlan else "delete"
+            fingerprint = self._fingerprint(operation_id, kind, plan.revision, asdict(plan))
+        return self._write(None, RecallManagement.apply_cleanup, plan,
+                           operation_id=operation_id, fingerprint=fingerprint)
