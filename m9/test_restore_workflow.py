@@ -114,6 +114,9 @@ class RestoreWorkflowTests(unittest.TestCase):
             (self.destination, None),
             (self.destination, (self.raw, FILES | {"audit.jsonl": b"changed"})),
             (self.destination, (self.raw + b" ", FILES)),
+            (self.destination, (self.raw,)),
+            (self.destination, (self.raw, None)),
+            (self.destination, (self.raw, tuple(FILES))),
             (replace(self.destination, restore_target="other"), (self.raw, FILES)),
         ):
             with self.subTest(destination=destination, backup=backup is not None):

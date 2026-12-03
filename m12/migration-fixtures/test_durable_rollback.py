@@ -2,11 +2,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 from durable_rollback import SQLiteRollback, encode
 from reconciliation import ImportReceipt, ProjectedRow, RollbackState, plan_digest, reconcile_export
@@ -123,6 +126,20 @@ class DurableRollbackTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             SQLiteRollback.create(destination, replace(original, rows=()))
         self.assertEqual(SQLiteRollback(destination).read(), original)
+
+    def test_initialization_syncs_the_directory_after_publishing(self):
+        destination = self.path.with_name("published.sqlite")
+        original = self.store.read()
+        sync = os.fsync
+
+        def sync_published_directory(descriptor):
+            self.assertTrue(stat.S_ISDIR(os.fstat(descriptor).st_mode))
+            self.assertEqual(SQLiteRollback(destination).read(), original)
+            sync(descriptor)
+
+        with patch("durable_rollback.os.fsync", side_effect=sync_published_directory) as fsync:
+            self.assertEqual(SQLiteRollback.create(destination, original).read(), original)
+        fsync.assert_called_once()
 
     def test_read_only_confirmation_distinguishes_pending_exact_and_conflicting_receipts(self):
         store = SQLiteRollback(self.path)

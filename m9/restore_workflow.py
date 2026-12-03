@@ -1,5 +1,6 @@
 """Offline restore staging and recovery over verified backup fixture inputs."""
 
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
@@ -130,7 +131,11 @@ def restore_recovery_from_readback(progress, *, observed_destination, staged_bac
         return ("reconcile-staging-inventory",)
     if staged_backup is None:
         return restore_recovery(progress, observed_binding=None, staged_present=False)
+    if not isinstance(staged_backup, (tuple, list)) or len(staged_backup) != 2:
+        return ("reconcile-staging-inventory",)
     raw, files = staged_backup
+    if not isinstance(files, Mapping):
+        return ("reconcile-staging-inventory",)
     try:
         verify_staged_backup(progress, raw, files)
     except ValueError:

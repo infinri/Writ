@@ -53,8 +53,13 @@ class SQLiteRollback:
                     (encode(asdict(row.lineage.key)), encode(asdict(row.lineage)), row.created_by_receipt)
                     for row in state.rows
                 ))
-            # Publish only the committed database, exclusively at the requested path.
-            os.link(staging, destination)
+            # Publish only the committed database and persist its directory entry.
+            parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.link(staging, destination.name, dst_dir_fd=parent_fd)
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
         return cls(destination)
 
     @contextmanager

@@ -151,18 +151,22 @@ class MigrationModelTests(unittest.TestCase):
 class BenchmarkTests(unittest.TestCase):
     def test_workload_reports_declared_operation_mix(self):
         report = run_workload(3)
-        self.assertEqual(report["transitions"], 21)
+        self.assertEqual(report["transitions"], 33)
         self.assertEqual(report["outcomes"], {
-            "RESERVED": 6, "QUOTA_EXHAUSTED": 3, "COMMIT_UNKNOWN": 3, "FENCED": 3,
-            "UNKNOWN_RECONCILE": 3, "CONFIRMED": 3,
+            "RESERVED": 6, "QUOTA_EXHAUSTED": 3, "COMMIT_UNKNOWN": 6, "FENCED": 3,
+            "UNKNOWN_RECONCILE": 3, "CONFIRMED": 3, "RECEIPT_FOUND": 9,
         })
         self.assertEqual(report["profile"], "python-in-memory-serial")
+        self.assertEqual(report["workload"], "quota-takeover-readback/1")
         self.assertGreater(report["peak_process_rss_bytes"], 0)
         self.assertGreaterEqual(report["setup_ns"], 0)
         timings = report["latency_by_operation_and_outcome"]
         self.assertEqual(sum(entry["samples"] for entry in timings.values()), report["transitions"])
         self.assertEqual(timings["reserve_with_quota/RESERVED"]["samples"], 6)
         self.assertEqual(timings["recover_pending/FENCED"]["samples"], 3)
+        self.assertEqual(timings["recover_ownership/COMMIT_UNKNOWN"]["samples"], 3)
+        self.assertEqual(timings["read_receipt/RECEIPT_FOUND"]["samples"], 6)
+        self.assertEqual(timings["read_ownership_receipt/RECEIPT_FOUND"]["samples"], 3)
         for entry in timings.values():
             self.assertLessEqual(entry["p50_ns"], entry["p95_ns"])
             self.assertLessEqual(entry["p95_ns"], entry["p99_ns"])

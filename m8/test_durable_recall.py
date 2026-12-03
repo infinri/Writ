@@ -230,6 +230,15 @@ class SQLiteRecallTests(unittest.TestCase):
         self.store.reconcile(0, [memory("first")], operation_id="import-1")
         self.assertIsNone(self.reopen().read_operation_receipt("missing"))
 
+    def test_malformed_stored_receipt_is_unavailable_for_readback_and_retry(self):
+        self.store.reconcile(0, [memory()], operation_id="import-1")
+        with closing(sqlite3.connect(self.path)) as sql, sql:
+            sql.execute("UPDATE recall_operation SET fingerprint = 'invalid'")
+        with self.assertRaisesRegex(GraphUnavailable, "invalid stored Recall operation receipt"):
+            self.reopen().read_operation_receipt("import-1")
+        with self.assertRaisesRegex(GraphUnavailable, "invalid stored Recall operation receipt"):
+            self.reopen().reconcile(0, [memory()], operation_id="import-1")
+
     def test_cleanup_receipts_recover_original_revision_after_later_changes(self):
         first, other = memory(), memory("other", until=25)
         self.store.reconcile(0, [first, other])

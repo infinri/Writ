@@ -32,26 +32,32 @@ def run(raw, golden, keyword_index, dependency_version):
     start = perf_counter_ns()
     projects = defaultdict(list)
     for entry in workload["corpus"]:
-        projects[entry["project"]].append({"rule_id": entry["id"], "statement": entry["text"]})
+        projects[entry["project"]].append(entry)
     indexes = {}
-    for project, records in projects.items():
+    for project, entries in projects.items():
         index = keyword_index()
-        if index.build(records) != len(records):
+        count = len(entries)
+        indexed_count = index.build([
+            {"rule_id": entry["id"], "statement": entry["text"]} for entry in entries
+        ])
+        if indexed_count != count:
             raise ValueError(f"V1 did not index the full {project} projection")
-        indexes[project] = index
+        indexes[project] = index, count
+    projects.clear()
     setup_ns = perf_counter_ns() - start
     results = []
     for case in workload["queries"]:
         start = perf_counter_ns()
         query = case["query"]
-        index = indexes.get(case["project"])
+        indexed = indexes.get(case["project"])
         ids = []
         status = "completed"
         if len(query.encode("utf-8")) > QUERY_BYTES:
             status = "query_limit"
-        elif index is not None:
+        elif indexed is not None:
+            index, count = indexed
             remaining = workload["context_bytes"]
-            for hit in index.search(query, limit=len(projects[case["project"]])):
+            for hit in index.search(query, limit=count):
                 source = hit["rule_id"]
                 size = corpus[case["project"], source]
                 if size <= remaining:

@@ -14,7 +14,7 @@ from management_fixture import (
 )
 from projection_fixture import ViewBinding
 from recall_fixture import (
-    Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, identifier, timestamp,
+    Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier, timestamp,
 )
 
 _SCHEMA = """
@@ -200,12 +200,10 @@ class SQLiteRecall:
                     (operation_id,),
                 ).fetchone()
                 if prior is not None:
-                    prior_fingerprint, committed_revision = prior
-                    if prior_fingerprint != fingerprint:
+                    receipt = self._read_receipt_row(operation_id, prior, state.revision)
+                    if receipt.fingerprint != fingerprint:
                         raise ValueError("Recall operation identity already has a different binding")
-                    if committed_revision > state.revision:
-                        raise GraphUnavailable("Recall operation receipt is ahead of the current state")
-                    return self._operation_receipt(operation_id, committed_revision, fingerprint)
+                    return receipt
             if expected_revision is not None:
                 timestamp(expected_revision)
                 if expected_revision != state.revision:
@@ -230,6 +228,17 @@ class SQLiteRecall:
         binding = ViewBinding(self._binding.scope, self._binding.store_id, revision)
         return OperationReceipt(operation_id, binding, fingerprint)
 
+    def _read_receipt_row(self, operation_id, row, current_revision):
+        fingerprint, revision = row
+        try:
+            digest(fingerprint)
+            timestamp(revision)
+        except ValueError as error:
+            raise GraphUnavailable("invalid stored Recall operation receipt") from error
+        if revision > current_revision:
+            raise GraphUnavailable("Recall operation receipt is ahead of the current state")
+        return self._operation_receipt(operation_id, revision, fingerprint)
+
     def read_operation_receipt(self, operation_id):
         """Read a committed mutation receipt without replaying the mutation."""
         identifier(operation_id)
@@ -247,10 +256,7 @@ class SQLiteRecall:
                 ).fetchone()
                 if row is None:
                     return None
-                fingerprint, revision = row
-                if revision > state.revision:
-                    raise GraphUnavailable("Recall operation receipt is ahead of the current state")
-                return self._operation_receipt(operation_id, revision, fingerprint)
+                return self._read_receipt_row(operation_id, row, state.revision)
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall authority unavailable") from error
 
