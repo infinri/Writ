@@ -28,7 +28,10 @@ python3 -B m5/host-contracts/test_command_main.py "$host_check"
 
 The test builds three variants under a private directory as a non-root
 user. It exercises a recording peer, a mismatched UID, a missing binding,
-a full socket queue, a lost reply and a lost stdout acknowledgment.
+a full socket queue, a lost reply, explicit readback after a listener
+restart and a lost stdout acknowledgment. The restart test also verifies that
+runtime environment variables and the working directory cannot select a
+separate listening socket.
 The unbound build refuses to connect. A reviewed bound release uses these
 compiler inputs:
 

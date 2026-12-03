@@ -67,8 +67,10 @@ class HostCommandProcess(unittest.TestCase):
         self.listener.listen(1)
         self.listener.settimeout(3)
 
-    def spawn(self, binary, args, output=subprocess.PIPE):
-        process = subprocess.Popen([binary, *args], stdout=output, stderr=subprocess.PIPE)
+    def spawn(self, binary, args, output=subprocess.PIPE, **options):
+        process = subprocess.Popen(
+            [binary, *args], stdout=output, stderr=subprocess.PIPE, **options
+        )
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         return process
@@ -173,6 +175,60 @@ class HostCommandProcess(unittest.TestCase):
         report = json.loads(output)
         self.assertEqual(report["outcome"], "submission_uncertain")
         self.assertEqual(report["idempotency_key"], KEY)
+
+    def test_lost_reply_can_be_reconciled_after_listener_restart(self):
+        create = self.spawn(self.bound, self.create_args())
+        with self.listener.accept()[0] as original:
+            self.assertEqual(self.receive(original)["idempotency_key"], KEY)
+        output, diagnostic = create.communicate(timeout=3)
+        self.assertEqual((create.returncode, diagnostic), (3, b""))
+        original_key = json.loads(output)["idempotency_key"]
+
+        self.listener.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            self.listener.accept()
+        self.listener.close()
+        self.endpoint.unlink()
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as restarted:
+            restarted.bind(str(self.endpoint))
+            restarted.listen()
+            restarted.settimeout(3)
+            with tempfile.TemporaryDirectory(dir=self.directory) as alternate:
+                decoy_path = str(Path(alternate) / "override.sock")
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as decoy:
+                    decoy.bind(decoy_path)
+                    decoy.listen()
+                    readback = self.spawn(
+                        self.bound,
+                        ["receipt-status", "--idempotency-key", original_key],
+                        cwd=alternate,
+                        env=dict(
+                            os.environ,
+                            WRIT_HOST_SOCKET=decoy_path,
+                            WRIT_HOST_SERVICE_UID="0",
+                        ),
+                    )
+                    with restarted.accept()[0] as client:
+                        self.assertEqual(
+                            self.receive(client),
+                            {"op": "status.receipt", "idempotency_key": KEY},
+                        )
+                        self.send(client, {"ok": True, "status": "observed_success"})
+                    decoy.setblocking(False)
+                    with self.assertRaises(BlockingIOError):
+                        decoy.accept()
+
+        output, diagnostic = readback.communicate(timeout=3)
+        self.assertEqual((readback.returncode, diagnostic), (0, b""))
+        self.assertEqual(
+            json.loads(output),
+            {
+                "contract": "writ-host-command-result/1",
+                "outcome": "receipt_status",
+                "status": "observed_success",
+            },
+        )
 
     def test_lost_stdout_after_receipt_requires_readback(self):
         read_end, write_end = os.pipe()
