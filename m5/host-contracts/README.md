@@ -69,3 +69,18 @@ shared with the MCP shim. A future CLI caller still needs the approved
 connection binding, effect proposal envelope and status/retry handling. It
 must treat an uninterpretable response after submission as an uncertain
 outcome and check scoped receipt status before retrying.
+
+The command runner in [command.rs](command.rs) composes the generic argument
+parser with the existing authenticated client. It accepts a separate
+`receipt-status --idempotency-key KEY` command and retains the original key
+when a create reply is lost. It opens one connection per valid command through
+the installation's connector. Invalid arguments never invoke the connector.
+A missing status is an observation only and never triggers a retry.
+Conventional CI runs the command against a recording peer. Installed endpoint
+selection, the executable entry point and governed service dispatch require
+the pinned listener disposition and the task dependencies above.
+
+The advisory hook reader consumes a bounded hook input stream before calling
+the native write normalizer. It returns a phase and relative path. The process
+deadline, trusted root and diagnostic destination are supplied by the caller.
+Hook registration and pinned-host validation remain part of M5b-03 and M5b-07.

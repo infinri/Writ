@@ -9,12 +9,25 @@ import { assert, get, httpLogin, refusalReference, assertRefused, signIn, until 
 
 /** Fill the page's `form#prepare` with `fields`, submit it and wait for the `/view` page. */
 async function prepare(t, fields) {
-  await t.page.evaluate(`(() => {
+  const submissions = await t.page.evaluate(`(() => {
     window.__wfPrepared = true; // gone once the new /view document loads
     const f = document.getElementById("prepare");
     for (const [k, v] of Object.entries(${JSON.stringify(fields)})) { f.elements[k].value = v; }
-    f.requestSubmit();
+    const originalFetch = window.fetch;
+    let submissions = 0;
+    window.fetch = function (path, options) {
+      if (path === "/prepare") { submissions += 1; }
+      return originalFetch.call(window, path, options);
+    };
+    try {
+      f.requestSubmit();
+      f.requestSubmit();
+      return submissions;
+    } finally {
+      window.fetch = originalFetch;
+    }
   })()`);
+  assert(submissions === 1, `prepare posted ${submissions} times for overlapping submissions`);
   await until(t, `!window.__wfPrepared && location.pathname === "/view" && document.readyState === "complete" && !!document.getElementById("decide")`, "/view");
   return t.page.evaluate(`({ title: document.querySelector("h1").textContent,
     fingerprint: document.getElementById("page").dataset.fingerprint,

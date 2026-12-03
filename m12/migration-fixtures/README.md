@@ -55,6 +55,15 @@ receipt insertion and verify that both the original rows and the ability to
 retry survive. The protected migration still needs a reviewed store adapter
 and exact release inputs.
 
+`apply_import` runs a reviewed synthetic migration against the current
+SQLite projection. It verifies the pinned export and comparison digest,
+recomputes the comparison inside the write transaction, and commits new rows
+and the import receipt together. An exact retry after reopening returns the
+receipt while its owned projection remains intact. Rollback checks the
+durable import binding where present and a rolled-back receipt ID cannot
+import again. The fixture covers stale review inputs and transaction
+interruption before the import receipt commits.
+
 The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
 CO-M4X-04 and the exact records that must survive a collision recovery.
 

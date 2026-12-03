@@ -8,6 +8,32 @@ review branch commit and artifact manifest for engineering results. Use a
 separately issued attempt and the approved canonical archive for any live
 qualification. [Sequencing authority](Writ-V2-sequencing-amendment.md)
 
+## Continuation from `aee5523`
+
+- M5a can review unsigned incomplete stopped-disk records against the
+  exact attempt, list unreported rows, and compare retained deployment
+  evidence against independently prepared inputs once all 44 readiness
+  cases are present. The six specialist-associated rows below still
+  need qualification engineering and live observation. The 48-row
+  publication requirement remains in force. [Independent SME handoff](M5A-SME-QUALIFICATION.md)
+- M5b has a bounded native Claude hook input reader and a generic command
+  runner that authenticates an already selected Unix connection before
+  create-only submission or explicit scoped receipt readback. Installed
+  command and hook registration, endpoint identity and governed dispatch
+  still depend on the listener disposition and pinned deployment. Approval
+  pages serialize concurrent browser actions and let the user recover
+  from an interrupted prepare request. [Host adapter](../../m5/host-contracts/README.md) · [Owner listener procedure](M5B-LISTENER-DECISION.md)
+- The root workspace update needs the authenticated `url 2.5.9` and
+  `form_urlencoded 1.2.3` registry records, candidate lock and archives.
+  Both isolated M6 locks keep the verified Dalek updates. The previous
+  D-049 disposition covered a different lock delta. Review and disposition
+  the exact new dependency fingerprints after acquisition. [Targeted acquisition](../../m5/containment-ci/development/URL-ADVISORY-HANDOFF.md)
+- The same-input M7 replay confirmed ambiguous-query and document-ranking
+  losses against V1. M8 can recover a committed import or revocation receipt
+  through a read-only SQLite query, M9 revalidates staged bytes for restore
+  recovery, M10 checks cross-engine migration text, and M12 can apply and
+  roll back receipt-bound synthetic imports in SQLite. [Retrieval](../../m7/retrieval-harness/README.md) · [Recall](../../m8/STORAGE-CONTRACT.md) · [Operations](../../m9/README.md) · [Storage](../../m10/storage-fixtures/README.md) · [Migration](../../m12/migration-fixtures/README.md)
+
 ## M5a
 
 The candidate contains the ordinary service-to-launcher route, key and

@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from dataclasses import asdict
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,8 +10,9 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from reconciliation import (
-    Lineage, ProjectedRow, RollbackReceipt, RollbackState, ScopedRecord,
-    ScopedRelationship, apply_rollback, confirmed_rollback, index_lineage,
+    ImportReceipt, Lineage, ProjectedRow, Reconciliation, RollbackReceipt, RollbackState, ScopedRecord,
+    ScopedRelationship, apply_rollback, confirmed_rollback, index_lineage, plan_digest,
+    reconcile_export, validate_rollback_binding,
 )
 
 
@@ -86,15 +88,67 @@ class SQLiteRollback:
         with self._transaction(write=False) as sql:
             return self._load(sql)
 
+    @staticmethod
+    def _verify_stored_import(sql, receipt):
+        # The original rollback fixture can also consume externally retained import receipts.
+        table = sql.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'import_receipt'",
+        ).fetchone()
+        if table is not None:
+            prior = sql.execute("SELECT plan FROM import_receipt WHERE id = ?", (receipt.receipt_id,)).fetchone()
+            if prior is not None and prior[0] != receipt.plan_sha256:
+                raise ValueError("rollback receipt differs from durable import binding")
+
     def confirm(self, plan, receipt, *, expected_receipt):
         """Discover a completed rollback after reconnecting, using a read-only transaction."""
         with self._transaction(write=False) as sql:
-            return confirmed_rollback(self._load(sql), plan, receipt, expected_receipt=expected_receipt)
+            result = confirmed_rollback(self._load(sql), plan, receipt, expected_receipt=expected_receipt)
+            self._verify_stored_import(sql, receipt)
+            return result
+
+    def apply_import(self, raw, plan, *, receipt_id, expected_plan_sha256):
+        """Commit reviewed synthetic additions and their import receipt together."""
+        if (type(raw) is not bytes or type(plan) is not Reconciliation
+                or sha256(raw).hexdigest() != plan.source_sha256
+                or plan_digest(plan) != expected_plan_sha256):
+            raise ValueError("import differs from the reviewed source or plan digest")
+        receipt = ImportReceipt(receipt_id, expected_plan_sha256, plan.additions)
+        validate_rollback_binding(plan, receipt, receipt_id)
+        with self._transaction(write=True) as sql:
+            current = self._load(sql)
+            if (current.tenant, current.project) != (plan.tenant, plan.project):
+                raise ValueError("import store differs from reviewed scope")
+            if any(prior.import_receipt == receipt_id for prior in current.receipts):
+                raise ValueError("reviewed import receipt has already been rolled back")
+            sql.execute("CREATE TABLE IF NOT EXISTS import_receipt (id TEXT PRIMARY KEY, "
+                        "plan TEXT NOT NULL) STRICT")
+            prior = sql.execute("SELECT plan FROM import_receipt WHERE id = ?", (receipt_id,)).fetchone()
+            if prior is not None:
+                if prior[0] != expected_plan_sha256:
+                    raise ValueError("import receipt has a different reviewed plan")
+                owned = {row.lineage for row in current.rows if row.created_by_receipt == receipt_id}
+                if owned != set(receipt.created):
+                    raise ValueError("import projection differs from committed additions")
+                return receipt
+            if any(row.created_by_receipt == receipt_id for row in current.rows):
+                raise ValueError("import receipt identity is already present in the projection")
+            observed = reconcile_export(
+                raw, existing=(row.lineage for row in current.rows), source_commit=plan.source_commit,
+                source_digest=plan.source_sha256, tenant=plan.tenant, project=plan.project,
+            )
+            if observed != plan:
+                raise ValueError("import projection has changed since review")
+            sql.executemany("INSERT INTO projected VALUES (?, ?, ?)", (
+                (encode(asdict(row.key)), encode(asdict(row)), receipt_id) for row in receipt.created
+            ))
+            sql.execute("INSERT INTO import_receipt VALUES (?, ?)", (receipt_id, expected_plan_sha256))
+            return receipt
 
     def apply(self, plan, receipt, *, expected_receipt):
         with self._transaction(write=True) as sql:
             current = self._load(sql)
             updated, result = apply_rollback(current, plan, receipt, expected_receipt=expected_receipt)
+            self._verify_stored_import(sql, receipt)
             if updated is current:
                 return result
             for entry in result.removed:

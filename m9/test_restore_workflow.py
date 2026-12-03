@@ -6,7 +6,7 @@ import unittest
 from backup_fixture import inventory, sha256
 from restore_workflow import (
     Destination, RestorePhase, VerificationReport, preview_restore, restore_recovery,
-    review_restore, stage_restore,
+    restore_recovery_from_readback, review_restore, stage_restore,
 )
 from test_install_fixture import FILES, PACKAGE_A, installation
 
@@ -61,3 +61,21 @@ class RestoreWorkflowTests(unittest.TestCase):
             with self.subTest(phase=phase.phase):
                 self.assertEqual(restore_recovery(phase, observed_binding=binding, staged_present=presence),
                                  ("reconcile-staging-inventory",))
+
+    def test_recovery_reverifies_destination_and_readback_bytes_after_review(self):
+        preview = self.preview()
+        staged = stage_restore(preview, preview.binding, self.raw, FILES)
+        ready = review_restore(staged, VerificationReport(staged.binding, True, True))
+        self.assertEqual(restore_recovery_from_readback(
+            ready, observed_destination=self.destination, staged_backup=(self.raw, FILES),
+        ), ("preserve-staged-backup", "request-operator-review"))
+        for destination, backup in (
+            (self.destination, None),
+            (self.destination, (self.raw, FILES | {"audit.jsonl": b"changed"})),
+            (self.destination, (self.raw + b" ", FILES)),
+            (replace(self.destination, restore_target="other"), (self.raw, FILES)),
+        ):
+            with self.subTest(destination=destination, backup=backup is not None):
+                self.assertEqual(restore_recovery_from_readback(
+                    ready, observed_destination=destination, staged_backup=backup,
+                ), ("reconcile-staging-inventory",))

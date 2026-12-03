@@ -1,4 +1,7 @@
+use std::io::{self, Read};
+
 use writ_kernel::{ids, json::Value};
+use writ_rpc::frame::MAX_CONTROL_BYTES;
 
 use crate::{
     parse_control, snapshot_id_has_storage_shape, snapshot_source_has_storage_shape, text,
@@ -30,6 +33,28 @@ pub fn claude_observation(
         phase,
         relative_path: relative_path.to_owned(),
     })
+}
+
+/// Failure to collect an advisory observation from a hook input stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookReadError {
+    Input(InputError),
+    Read(io::ErrorKind),
+}
+
+/// Read at most one J-2 control payload plus one overflow byte from a native
+/// hook's stdin. The caller controls the hook process deadline and supplies
+/// the configured project root. The result is a local advisory observation.
+pub fn read_claude_hook(
+    input: impl Read,
+    configured_root: &str,
+) -> Result<WriteObservation, HookReadError> {
+    let mut bytes = Vec::new();
+    input
+        .take(u64::from(MAX_CONTROL_BYTES) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| HookReadError::Read(error.kind()))?;
+    claude_observation(&bytes, configured_root).map_err(HookReadError::Input)
 }
 
 /// Accept only the synthetic protected tool shape. Native hooks and native

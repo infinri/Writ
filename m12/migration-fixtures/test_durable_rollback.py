@@ -26,6 +26,7 @@ class DurableRollbackTests(unittest.TestCase):
             ],
             "relationships": [{"type": "SUPPORTS", "source": "first", "target": "second"}],
         }).encode()
+        self.raw = raw
         source = {"source_commit": commit, "source_digest": sha256(raw).hexdigest(),
                   "tenant": "t", "project": "p"}
         prior = reconcile_export(raw, existing=(), **source).additions[0]
@@ -37,6 +38,53 @@ class DurableRollbackTests(unittest.TestCase):
 
     def apply(self):
         return SQLiteRollback(self.path).apply(self.plan, self.receipt, expected_receipt="import-1")
+
+    def test_reviewed_import_commits_a_receipt_and_rolls_back_after_reopen(self):
+        destination = self.path.with_name("import.sqlite")
+        original = RollbackState("t", "p", (self.prior_row,))
+        store = SQLiteRollback.create(destination, original)
+        binding = {"receipt_id": "import-1", "expected_plan_sha256": plan_digest(self.plan)}
+        with self.assertRaisesRegex(ValueError, "reviewed source"):
+            store.apply_import(self.raw + b" ", self.plan, **binding)
+        self.assertEqual(store.read(), original)
+        receipt = store.apply_import(self.raw, self.plan, **binding)
+        self.assertEqual(receipt, self.receipt)
+        reopened = SQLiteRollback(destination)
+        self.assertEqual(reopened.apply_import(self.raw, self.plan, **binding), receipt)
+        with sqlite3.connect(destination) as sql:
+            sql.execute("UPDATE import_receipt SET plan = ?", ("f" * 64,))
+        with self.assertRaisesRegex(ValueError, "differs from durable import binding"):
+            reopened.apply(self.plan, receipt, expected_receipt="import-1")
+        with sqlite3.connect(destination) as sql:
+            sql.execute("UPDATE import_receipt SET plan = ?", (receipt.plan_sha256,))
+        self.assertEqual(reopened.apply(self.plan, receipt, expected_receipt="import-1").removed,
+                         self.plan.rollback_removals)
+        with self.assertRaisesRegex(ValueError, "already been rolled back"):
+            reopened.apply_import(self.raw, self.plan, **binding)
+        self.assertEqual(reopened.read().rows, original.rows)
+
+    def test_import_checks_the_before_state_and_rolls_back_on_receipt_write_failure(self):
+        destination = self.path.with_name("import.sqlite")
+        empty = RollbackState("t", "p", ())
+        store = SQLiteRollback.create(destination, empty)
+        digest = plan_digest(self.plan)
+        with self.assertRaisesRegex(ValueError, "projection has changed"):
+            store.apply_import(self.raw, self.plan, receipt_id="import-1", expected_plan_sha256=digest)
+        self.assertEqual(store.read(), empty)
+        destination = self.path.with_name("import-retry.sqlite")
+        original = RollbackState("t", "p", (self.prior_row,))
+        store = SQLiteRollback.create(destination, original)
+        with sqlite3.connect(destination) as sql:
+            sql.execute("CREATE TABLE import_receipt (id TEXT PRIMARY KEY, plan TEXT NOT NULL) STRICT")
+            sql.execute("CREATE TRIGGER interrupt_import BEFORE INSERT ON import_receipt "
+                        "BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture interruption"):
+            store.apply_import(self.raw, self.plan, receipt_id="import-1", expected_plan_sha256=digest)
+        self.assertEqual(SQLiteRollback(destination).read(), original)
+        with sqlite3.connect(destination) as sql:
+            sql.execute("DROP TRIGGER interrupt_import")
+        self.assertEqual(store.apply_import(self.raw, self.plan, receipt_id="import-1",
+                                            expected_plan_sha256=digest), self.receipt)
 
     def test_failed_initialization_leaves_path_available_for_retry(self):
         destination = self.path.with_name("retry.sqlite")

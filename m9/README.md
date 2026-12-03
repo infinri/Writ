@@ -66,6 +66,10 @@ destination, backup and schema. Staging re-verifies read-back bytes. A
 synthetic report must match the plan and affirm store consistency and audit
 continuity to reach operator review. Recovery checks the presence and
 binding of staged inventory and preserves the staged backup on retry.
+`restore_recovery_from_readback` compares the observed destination and
+verifies the newly read manifest and authoritative file bytes before
+preserving a previously staged or reviewed backup. Changed bytes, a
+different destination or inconsistent staging presence require reconciliation.
 
 `restore_preview.py` projects the restore workflow to a shared status view and
 renders the static HTML candidate for the [proposed ADR](UI-TECHNOLOGY-ADR.md).

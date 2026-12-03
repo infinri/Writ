@@ -74,8 +74,9 @@ the projection binding and outstanding cleanup previews.
 An identical cleanup plan returns the durable receipt after reconnect.
 Retention and deletion remove retained payloads and unavailable edges from
 the current state, preserving minimal revision and consent tombstones.
-The adapter creates its database exclusively and opens existing files without
-implicitly creating or replacing them. It also implements the local
+The adapter initializes the database in a temporary directory on the same
+filesystem and publishes the committed file exclusively at the requested path.
+It opens existing files in explicit read or read-write mode. It also implements the local
 `ProjectionReadPort`. The graph traversal and its scope, generation and
 revision binding come from the same read transaction. The service can verify
 that result through a fresh `AuthorityReadPort` transaction and withhold it
@@ -101,3 +102,9 @@ input or a different operation fails. The receipt stores a digest and
 revision without storing another copy of memory text. The read-side
 authentication contract still governs access. Governed callers need
 reviewed operation-ID allocation and authorization before use.
+
+`read_operation_receipt` reads the scope, store generation and receipt in
+one read-only transaction. It returns the original committed revision and
+request fingerprint after later updates or reopen. An initialized store with
+no matching operation, including a store without an operation receipt table,
+returns no receipt.

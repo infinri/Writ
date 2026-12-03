@@ -65,7 +65,7 @@ jobs:
       - name: Host normalizers, scoped lifecycle and kernel model boundary
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
-          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc -p writ-ledger-sqlite
+          cargo build --locked --target-dir "$check_dir" -p writ-kernel -p writ-rpc -p writ-ledger-sqlite -p writ-service -p writ-hostsys
           rustfmt --edition 2021 --check m5/host-contracts/lib.rs m5/model-contracts/kernel_boundary.rs
           rustc --edition 2021 -D warnings --test m5/host-contracts/lib.rs \
             -L "dependency=$check_dir/debug/deps" \
@@ -81,6 +81,19 @@ jobs:
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
             --extern "rusqlite=$1" -o "$check_dir/delegation-store-tests"
           "$check_dir/delegation-store-tests"
+          rustfmt --edition 2021 --check m5/host-contracts/command.rs
+          rustc --edition 2021 -D warnings --crate-name writ_host_adapter --crate-type lib m5/host-contracts/lib.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" -o "$check_dir/libwrit_host_adapter.rlib"
+          rustc --edition 2021 -D warnings --test m5/host-contracts/command.rs \
+            -L "dependency=$check_dir/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
+            --extern "writ_host_adapter=$check_dir/libwrit_host_adapter.rlib" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
+            --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" \
+            --extern "writ_hostsys=$check_dir/debug/libwrit_hostsys.rlib" \
+            --extern "writ_service=$check_dir/debug/libwrit_service.rlib" -o "$check_dir/host-command-tests"
+          "$check_dir/host-command-tests"
           model_debug="$check_dir/model/debug"
           rustc --edition 2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
             -L "dependency=$check_dir/debug/deps" -L "dependency=$model_debug/deps" \

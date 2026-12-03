@@ -48,7 +48,8 @@ count for each named synthetic authoritative stream. The `inventory_from_rows` b
 exports. Require all eight streams, including empty streams, and use an exact
 tenant and project on every row. Supply a stable unique string identity and a
 normalized JSON object for each payload. The builder rejects duplicate
-identities and foreign scope, includes the scope and stream name in each
+identities, foreign scope, NUL and unpaired surrogate code points in text
+fields and nested objects. It includes the scope and stream name in each
 digest, and produces the same digest regardless of row or key order. Represent
 sequence, permits, and receipt state in the normalized identities and
 payloads. Reviewed real export and schema mappings are required before use

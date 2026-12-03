@@ -59,13 +59,14 @@ class ReviewInputTests(unittest.TestCase):
         return subprocess.check_output(["git", "-C", self.checkout, *args])
 
     def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None,
-               prepared_deployment_inputs=None, publication=None, owner_approval=None):
+               prepared_deployment_inputs=None, publication=None, owner_approval=None,
+               incomplete_stopped_disk=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
         return VERIFY["verify_inputs"](
             self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
             expected_deployment_inputs=expected_deployment_inputs,
             prepared_deployment_inputs=prepared_deployment_inputs, publication=publication,
-            owner_approval=owner_approval,
+            owner_approval=owner_approval, incomplete_stopped_disk=incomplete_stopped_disk,
         )
 
     def stopped_disk_records(self):
@@ -200,6 +201,61 @@ class ReviewInputTests(unittest.TestCase):
         proof.write_bytes(VERIFY["encode"](observations))
         with self.assertRaisesRegex(ValueError, "invalid deployment proof"):
             self.verify(stopped_disk=evidence)
+
+    def test_incomplete_stopped_disk_review_lists_missing_rows_without_awarding_a_gate(self):
+        evidence = self.stopped_disk_records()
+        result_path = evidence / "stopped-disk-result.json"
+        observations_path = evidence / "observations.json"
+        result = json.loads(result_path.read_bytes())
+        observations = json.loads(observations_path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "strict subset"):
+            self.verify(incomplete_stopped_disk=evidence)
+
+        del result["results"]["BROKER-CRASH"]
+        result_path.write_bytes(VERIFY["encode"](result))
+        (evidence / "broker-crash.json").unlink()
+        self.assertEqual(self.verify(incomplete_stopped_disk=evidence), ["BROKER-CRASH"])
+        inventory = evidence.parent / "input-digests.json"
+        expected = {"binding": self.binding,
+                    "protected_input_sha256": observations["deployment"]["protected_input_sha256"].copy()}
+        inventory.write_bytes(VERIFY["encode"](expected))
+        self.assertEqual(self.verify(incomplete_stopped_disk=evidence, expected_deployment_inputs=inventory),
+                         ["BROKER-CRASH"])
+        expected["protected_input_sha256"]["/etc/writ/runner-settings.json"] = "e" * 64
+        inventory.write_bytes(VERIFY["encode"](expected))
+        with self.assertRaisesRegex(ValueError, "differ from the independent digest inventory"):
+            self.verify(incomplete_stopped_disk=evidence, expected_deployment_inputs=inventory)
+        with self.assertRaisesRegex(ValueError, "incomplete or unsuccessful matrix"):
+            self.verify(stopped_disk=evidence)
+        with self.assertRaisesRegex(ValueError, "cannot be combined"):
+            self.verify(incomplete_stopped_disk=evidence, publication=(None, None, None))
+
+        del result["results"]["P-FD-CONTROL"]
+        result_path.write_bytes(VERIFY["encode"](result))
+        with self.assertRaisesRegex(ValueError, "precedes the complete readiness matrix"):
+            self.verify(incomplete_stopped_disk=evidence)
+        observations["deployment"] = {}
+        observations_path.write_bytes(VERIFY["encode"](observations))
+        self.assertEqual(self.verify(incomplete_stopped_disk=evidence), ["BROKER-CRASH", "P-FD-CONTROL"])
+        with self.assertRaisesRegex(ValueError, "require a retained deployment proof"):
+            self.verify(incomplete_stopped_disk=evidence, expected_deployment_inputs=inventory)
+        binding = evidence.parent / "binding.json"
+        binding.write_bytes(VERIFY["encode"](self.binding))
+        reviewed = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, binding,
+             "--incomplete-stopped-disk", evidence], capture_output=True, text=True, check=True,
+        )
+        self.assertIn("incomplete, unsigned stopped-disk records", reviewed.stdout)
+        self.assertIn("Unreported rows: BROKER-CRASH, P-FD-CONTROL", reviewed.stdout)
+
+        for name, row in (("EXTRA-ROW", {"outcome": "pass", "exit_code": 0}),
+                          ("P-FD-CONTROL", {"outcome": "pass", "exit_code": False})):
+            with self.subTest(name=name):
+                result["results"][name] = row
+                result_path.write_bytes(VERIFY["encode"](result))
+                with self.assertRaisesRegex(ValueError, "strict subset"):
+                    self.verify(incomplete_stopped_disk=evidence)
+                del result["results"][name]
 
     def test_rejects_changed_deployment_digest_against_independent_inventory(self):
         evidence = self.stopped_disk_records()

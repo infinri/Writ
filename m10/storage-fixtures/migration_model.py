@@ -16,6 +16,11 @@ def is_digest(value):
     return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
+def portable_text(value):
+    """Match the text representable in both SQLite and PostgreSQL UTF-8 projections."""
+    return type(value) is str and re.search(r"[\x00\ud800-\udfff]", value) is None
+
+
 @dataclass(frozen=True)
 class Schema:
     dialect: str
@@ -49,7 +54,7 @@ class Inventory:
 
     def __post_init__(self):
         if (type(self.scope) is not tuple or len(self.scope) != 2
-                or any(type(value) is not str or not value for value in self.scope)
+                or any(not portable_text(value) or not value for value in self.scope)
                 or type(self.schema) is not Schema or type(self.streams) is not tuple
                 or any(type(stream) is not Stream for stream in self.streams)
                 or tuple(stream.name for stream in self.streams) != AUTHORITATIVE_STREAMS):
@@ -65,16 +70,16 @@ class Inventory:
 def normalized_value(value):
     """Require JSON data without lossy coercions or dialect-dependent floats."""
     if type(value) is dict:
-        return all(type(key) is str and normalized_value(item) for key, item in value.items())
+        return all(portable_text(key) and normalized_value(item) for key, item in value.items())
     if type(value) is list:
         return all(normalized_value(item) for item in value)
-    return value is None or type(value) in (str, bool, int)
+    return value is None or type(value) in (bool, int) or portable_text(value)
 
 
 def inventory_from_rows(scope, schema, streams):
     """Derive stream inventories from normalized, uniquely identified fixture rows."""
     if (type(scope) is not tuple or len(scope) != 2
-            or any(type(value) is not str or not value for value in scope)):
+            or any(not portable_text(value) or not value for value in scope)):
         raise ValueError("migration row export requires an exact scope")
     if type(streams) is not dict or streams.keys() != set(AUTHORITATIVE_STREAMS):
         raise ValueError("migration row export requires every authoritative stream")
@@ -88,7 +93,7 @@ def inventory_from_rows(scope, schema, streams):
         for row in rows:
             if (type(row) is not dict or row.keys() != {"scope", "identity", "payload"}
                     or type(row["scope"]) is not list or row["scope"] != expected_scope
-                    or type(row["identity"]) is not str or not row["identity"]
+                    or not portable_text(row["identity"]) or not row["identity"]
                     or type(row["payload"]) is not dict or not normalized_value(row["payload"])):
                 raise ValueError(f"invalid normalized row in {name}")
             identity = row["identity"]

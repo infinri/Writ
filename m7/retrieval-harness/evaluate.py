@@ -197,6 +197,11 @@ def quality(case, result):
     }
 
 
+def first_relevant_rank(case, result):
+    relevant = set(case["expected_ids"])
+    return next((rank for rank, item in enumerate(result["ids"], 1) if item in relevant), None)
+
+
 def summary(per_case):
     groups = defaultdict(lambda: defaultdict(list))
     for case, scores in per_case:
@@ -296,6 +301,25 @@ def score(workload_raw, golden, candidate, reference=None, *, candidate_repeats=
             for (case, current), (_, previous) in zip(candidate_scores, reference_scores, strict=True)
             if current.get("hit@5") != previous.get("hit@5")
         ]
+        rank_changes = []
+        for case in cases:
+            if case["expect"] == "abstain":
+                continue
+            case_id = case["case_id"]
+            candidate_row, reference_row = candidate_results[case_id], reference_results[case_id]
+            candidate_rank = first_relevant_rank(case, candidate_row)
+            reference_rank = first_relevant_rank(case, reference_row)
+            if (candidate_rank, candidate_row["status"]) == (reference_rank, reference_row["status"]):
+                continue
+            rank_changes.append({
+                "case_id": case_id,
+                "set": case["set"],
+                "candidate_rank": candidate_rank,
+                "reference_rank": reference_rank,
+                "candidate_status": candidate_row["status"],
+                "reference_status": reference_row["status"],
+            })
+        report["first_relevant_rank_changes"] = rank_changes
     return report
 
 
