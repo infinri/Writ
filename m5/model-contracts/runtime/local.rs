@@ -49,6 +49,19 @@ pub struct ChargeObservation<'a> {
 }
 
 impl Config {
+    /// Read the independent meter's final usage for a previously recorded attempt.
+    /// The trusted caller supplies the original identity and retains its reservation
+    /// on any error. Reconciliation never opens a provider connection or changes a
+    /// live request budget. Use the installation configuration for the same meter
+    /// namespace, including when a previously used provider has since been removed.
+    pub fn reconcile_charge(
+        &self,
+        attempt: TransportAttempt<'_>,
+        timeout: Duration,
+    ) -> io::Result<Usage> {
+        lookup_charge(&self.meter, timeout, attempt)
+    }
+
     /// Run one scoped request through eligible local peers in configured order.
     /// The generation deadline is shared by all attempts; each attempted
     /// generation receives a separate bounded meter lookup, even after cancellation.
@@ -106,12 +119,12 @@ impl Config {
             },
             || cancellation.load(Ordering::Acquire),
             |attempt| {
-                let reading = measure(&self.meter, meter_timeout, attempt).ok();
+                let reading = self.reconcile_charge(attempt, meter_timeout).ok();
                 observe_charge(ChargeObservation {
                     attempt,
-                    measured: reading.as_ref().map(|reading| reading.usage),
+                    measured: reading,
                 });
-                reading
+                reading.map(|usage| MeterReading { attempt, usage })
             },
         );
         match result {
@@ -174,15 +187,19 @@ fn open_provider<'a>(
     exchange(&provider.peer, control, message).map(BufReader::new)
 }
 
-fn measure<'a>(
+fn lookup_charge(
     meter: &LocalPeer,
     timeout: Duration,
-    attempt: TransportAttempt<'a>,
-) -> io::Result<MeterReading<'a>> {
+    attempt: TransportAttempt<'_>,
+) -> io::Result<Usage> {
+    if !valid_request_id(attempt.request_id)
+        || !crate::config::valid_identifier(attempt.provider_id)
+        || attempt.sequence == 0
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let control = Control {
-        deadline: Instant::now()
-            .checked_add(timeout)
-            .ok_or(io::ErrorKind::InvalidInput)?,
+        deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
         cancellation: None,
         timed_out: None,
     };
@@ -213,7 +230,7 @@ fn measure<'a>(
     if response != Value::Obj(expected) {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(MeterReading { attempt, usage })
+    Ok(usage)
 }
 
 fn valid_request_id(id: &str) -> bool {
@@ -543,13 +560,107 @@ mod tests {
                     .write_all(Value::Obj(response).to_json_text().as_bytes())
                     .unwrap();
             });
-            let observed = measure(&socket.peer(), Duration::from_secs(1), ATTEMPT);
-            assert_eq!(
-                observed.ok().map(|reading| reading.usage),
-                accepted.then_some(LIMIT)
-            );
+            let observed = lookup_charge(&socket.peer(), Duration::from_secs(1), ATTEMPT);
+            if accepted {
+                assert_eq!(observed.unwrap(), LIMIT);
+            } else {
+                assert_eq!(observed.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn reconciles_after_restart_without_the_original_provider() {
+        let (socket, listener) = TestSocket::bind();
+        let meter = socket.peer();
+        let settings = format!(
+            r#"{{"version":1,"providers":[],"policies":[],
+                "meter":{{"socket":"{}","peer_uid":{}}}}}"#,
+            meter.socket, meter.uid
+        );
+        let server = thread::spawn(move || {
+            for final_charge in [false, true, true] {
+                let (mut client, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                client.read_to_end(&mut request).unwrap();
+                let mut response = attempt_message(ATTEMPT).unwrap();
+                assert_eq!(json::parse(&request), Ok(Value::Obj(response.clone())));
+                if final_charge {
+                    response.insert("input_tokens".into(), Value::Int(8));
+                    response.insert("output_tokens".into(), Value::Int(6));
+                    client
+                        .write_all(Value::Obj(response).to_json_text().as_bytes())
+                        .unwrap();
+                }
+            }
+        });
+        for final_charge in [false, true, true] {
+            let config = Config::load(settings.as_bytes()).unwrap();
+            let result = config.reconcile_charge(ATTEMPT, Duration::from_secs(1));
+            if final_charge {
+                assert_eq!(result.unwrap(), LIMIT);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            }
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn invalid_charge_identity_and_deadline_are_refused_before_connecting() {
+        let (socket, listener) = TestSocket::bind();
+        listener.set_nonblocking(true).unwrap();
+        let meter = socket.peer();
+        let settings = format!(
+            r#"{{"version":1,"providers":[],"policies":[],
+                "meter":{{"socket":"{}","peer_uid":{}}}}}"#,
+            meter.socket, meter.uid
+        );
+        let config = Config::load(settings.as_bytes()).unwrap();
+        for (attempt, timeout) in [
+            (
+                TransportAttempt {
+                    request_id: "",
+                    ..ATTEMPT
+                },
+                Duration::from_secs(1),
+            ),
+            (
+                TransportAttempt {
+                    provider_id: "bad/provider",
+                    ..ATTEMPT
+                },
+                Duration::from_secs(1),
+            ),
+            (
+                TransportAttempt {
+                    sequence: 0,
+                    ..ATTEMPT
+                },
+                Duration::from_secs(1),
+            ),
+            (
+                TransportAttempt {
+                    sequence: u64::MAX,
+                    ..ATTEMPT
+                },
+                Duration::from_secs(1),
+            ),
+            (ATTEMPT, Duration::ZERO),
+        ] {
+            assert_eq!(
+                config
+                    .reconcile_charge(attempt, timeout)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

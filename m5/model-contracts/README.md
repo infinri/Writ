@@ -109,13 +109,17 @@ The independent meter receives one JSON line containing only `version`,
 containing those exact fields plus `input_tokens` and `output_tokens`, then
 closes the response. It must resolve the exact attempt from independently
 recorded final charges. Give each generation request a globally unique ID
-within the meter's namespace, including after restarts. Reconcile uncertain
-attempts by their original identities. The adapter keeps the original
+within the meter's namespace, including after restarts. The trusted caller
+can retry a ledgered charge through `Config::reconcile_charge` using the
+original attempt identity and the same meter namespace, even after the
+provider leaves configuration. This opens only a meter connection. The
+caller applies a verified reading idempotently to its accounting record.
+The adapter keeps the original
 reservation charged when the meter cannot provide a verified reading. A
 deadline error preserves the final metering disposition, and the charge
 observer retains the identities of earlier attempts when fallback runs.
 
 The Linux client and wire protocol require an installation-provisioned
 inference peer and an independent usage producer. Writ currently supplies
-the client. Hosted HTTPS translation, provider-side token enforcement and
-retryable charge reconciliation require provider and deployment integration.
+the client. The durable accounting caller, hosted HTTPS translation, and
+provider-side token enforcement require provider and deployment integration.

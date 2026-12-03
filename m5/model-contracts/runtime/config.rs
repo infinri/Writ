@@ -218,14 +218,16 @@ fn parse_policy(value: &Value) -> Result<Policy, ConfigError> {
 fn identifier(value: Option<&Value>) -> Result<String, ConfigError> {
     value
         .and_then(Value::as_str)
-        .filter(|value| {
-            (1..=128).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
-        })
+        .filter(|value| valid_identifier(value))
         .map(str::to_owned)
         .ok_or(ConfigError::Schema)
+}
+
+pub(crate) fn valid_identifier(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
 }
 
 fn object<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a Map, ConfigError> {
