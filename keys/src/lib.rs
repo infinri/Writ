@@ -75,7 +75,7 @@ use std::fmt;
 use std::io::Read as _;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use writ_broker::keys::{
     lookup, overwrite, select_issuing, Admission, KeyId, KeyPurpose, KeyRegistry, KeyRevocation,
@@ -673,7 +673,7 @@ impl FileKeySource {
         registry
             .revoke(revocation.clone())
             .map_err(|_| RevokeError::Unavailable)?;
-        self.mark_revoked(id);
+        self.revoked_keys().insert(id.clone());
         Ok(revocation)
     }
 
@@ -686,28 +686,22 @@ impl FileKeySource {
         &self,
         revocations: &dyn KeyRevocations,
     ) -> Result<usize, KeysUnavailable> {
-        let mut newly = 0;
-        for (id, (m, _)) in &self.keys {
-            if !self.is_marked(id) && revocations.is_revoked(id, m.digest())? {
-                self.mark_revoked(id);
-                newly += 1;
+        // Commit the cache update only after the ledger answers every lookup.
+        let mut pending = Vec::new();
+        for (id, (material, _)) in &self.keys {
+            let marked = self.revoked_keys().contains(id);
+            if !marked && revocations.is_revoked(id, material.digest())? {
+                pending.push(id);
             }
         }
-        Ok(newly)
+        let mut revoked = self.revoked_keys();
+        let before = revoked.len();
+        revoked.extend(pending.into_iter().cloned());
+        Ok(revoked.len() - before)
     }
 
-    fn mark_revoked(&self, id: &KeyId) {
-        self.revoked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone());
-    }
-
-    fn is_marked(&self, id: &KeyId) -> bool {
-        self.revoked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(id)
+    fn revoked_keys(&self) -> MutexGuard<'_, BTreeSet<KeyId>> {
+        self.revoked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -720,7 +714,7 @@ impl KeySource for FileKeySource {
     ) -> Result<KeyStatus<'_, Material>, KeysUnavailable> {
         Ok(lookup(
             self.keys.get(id).map(|(m, v)| (m, v)),
-            self.is_marked(id),
+            self.revoked_keys().contains(id),
             purpose,
             now,
         ))
@@ -732,10 +726,11 @@ impl KeySource for FileKeySource {
         now: Timestamp,
         lifetime: Duration,
     ) -> Result<(KeyId, &Material), KeysUnavailable> {
+        let revoked = self.revoked_keys();
         select_issuing(
             self.keys
                 .iter()
-                .map(|(id, (m, v))| (id, m, v, self.is_marked(id))),
+                .map(|(id, (m, v))| (id, m, v, revoked.contains(id))),
             purpose,
             now,
             lifetime,
@@ -750,10 +745,11 @@ impl KeySource for FileKeySource {
         now: Timestamp,
         lifetime: Duration,
     ) -> Result<&Material, KeysUnavailable> {
+        let revoked = self.revoked_keys();
         select_issuing(
             self.keys
                 .get_key_value(id)
-                .map(|(id, (m, v))| (id, m, v, self.is_marked(id))),
+                .map(|(id, (m, v))| (id, m, v, revoked.contains(id))),
             purpose,
             now,
             lifetime,
