@@ -137,6 +137,19 @@ class SQLiteRollback:
         with self._transaction(write=False) as sql:
             return self._confirmed_import(sql, self._load(sql), plan, receipt)
 
+    def read_outcome(self, plan, *, receipt_id, expected_plan_sha256):
+        """Read the exact final rollback or current import receipt from one transaction."""
+        if type(plan) is not Reconciliation:
+            raise ValueError("expected reviewed reconciliation")
+        receipt = ImportReceipt(receipt_id, expected_plan_sha256, plan.additions)
+        with self._transaction(write=False) as sql:
+            current = self._load(sql)
+            rollback = confirmed_rollback(current, plan, receipt, expected_receipt=receipt_id)
+            if rollback is not None:
+                self._verify_stored_import(sql, receipt)
+                return rollback
+            return self._confirmed_import(sql, current, plan, receipt)
+
     def confirm(self, plan, receipt, *, expected_receipt):
         """Discover a completed rollback after reconnecting, using a read-only transaction."""
         with self._transaction(write=False) as sql:

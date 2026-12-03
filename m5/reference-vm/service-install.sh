@@ -48,14 +48,32 @@ job_user=$(state_setting job_user)
 for v in "$tenant" "$project"; do
   printf '%s' "$v" | grep -Eqx '[a-z0-9][a-z0-9._-]{0,63}' || { echo "invalid tenant or project $v" >&2; exit 2; }
 done
-[ -z "$approval_port" ] || printf '%s' "$approval_port" | grep -Eqx '[1-9][0-9]{0,4}' || { echo "invalid --approval-port" >&2; exit 2; }
-for p in /usr/local/libexec/writ/writ-serviced /etc/writ/service.json /etc/systemd/system/writ.service \
-         /etc/systemd/system/writ-host.socket /etc/systemd/system/writ-admin.socket \
-         /etc/systemd/system/writ-approval.socket \
-         /var/lib/writ/ledger/ledger.db /var/lib/writ/stores/snapshots.db; do
-  [ ! -e "$p" ] || { echo "$p already exists; install only once per setup" >&2; exit 2; }
+if [ -n "$approval_port" ]; then
+  if ! [[ "$approval_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$approval_port" -gt 65535 ]; then
+    echo "invalid --approval-port: expected 1 through 65535" >&2
+    exit 2
+  fi
+fi
+service_files=(
+  /usr/local/libexec/writ/writ-serviced
+  /etc/writ/service.json
+  /var/lib/writ/keys/ingress_vm-1.json
+  /var/lib/writ/keys/.ingress_vm-1.json.tmp
+  /var/lib/writ/keys/permit_vm-1.json
+  /var/lib/writ/keys/.permit_vm-1.json.tmp
+  /var/lib/writ/ledger/ledger.db{,-wal,-shm,.owner}
+  /var/lib/writ/stores/snapshots.db{,-wal,-shm,.owner}
+  /etc/systemd/system/writ-host.socket
+  /etc/systemd/system/writ-admin.socket
+  /etc/systemd/system/writ-approval.socket
+  /etc/systemd/system/writ.service
+)
+for p in "${service_files[@]}"; do
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    echo "$p already exists; install only once per setup" >&2
+    exit 2
+  fi
 done
-state() { echo "$1" >> "$WRIT_STATE_FILE"; }
 ev=$(evidence_dir service-install)
 
 uid_of() { id -u "$1"; }
@@ -64,9 +82,24 @@ agents_gid=$(getent group writ-agents | cut -d: -f3)
 [ -n "$agents_gid" ] || { echo "group writ-agents missing" >&2; exit 3; }
 agent_uid=$(uid_of "$agent_user"); job_uid=$(uid_of "$job_user"); desktop_uid=$(uid_of "$desktop_user")
 
+# Journal teardown paths before writing them so a partial file or failed --init is recoverable.
+# Units come last in the journal so reverse replay stops the service and sockets first.
+{
+  for p in "${service_files[@]}"; do
+    if [ "$p" != /etc/systemd/system/writ-approval.socket ] || [ -n "$approval_port" ]; then
+      printf 'file %s\n' "$p"
+    fi
+  done
+  printf 'unit %s\n' writ-host.socket writ-admin.socket
+  if [ -n "$approval_port" ]; then
+    printf 'unit %s\n' writ-approval.socket
+  fi
+  printf 'unit %s\n' writ.service
+} >> "$WRIT_STATE_FILE"
+sync "$WRIT_STATE_FILE"
+
 # 1. Binary (root-owned; writ cannot replace it).
 install -m 0755 -o root -g root "$serviced" /usr/local/libexec/writ/writ-serviced
-state "file /usr/local/libexec/writ/writ-serviced"
 
 # 2. Configuration (no secret). admin_uids defaults to [0] (J-11.8).
 approval=""
@@ -84,7 +117,6 @@ cat > /etc/writ/service.json <<EOF
  "host_bindings":[{"uid":$agent_uid,"tenant_id":"$tenant","project_id":"$project","principal_id":"agent:$agent_user","roles":["agent"],"adapter_id":"writ-host-adapter:cli","ingress_key_id":"ingress/vm-1"}]$approval}
 EOF
 chown root:writ /etc/writ/service.json; chmod 0640 /etc/writ/service.json
-state "file /etc/writ/service.json"
 
 # 3. Keys, provisioned as writ (J-3). The material never leaves the key directory.
 provision() {
@@ -105,32 +137,21 @@ provision() {
     mv "$3" "$4"
     sync .
   ' sh "$purpose" "$label" "$tmp" "$name"
-  state "file /var/lib/writ/keys/$name"
 }
 provision ingress vm-1
 provision permit vm-1
 
 # 4. Ledger and snapshot store, created by the service user (J-1 single owner).
 runuser -u writ -- /usr/local/libexec/writ/writ-serviced --init --config /etc/writ/service.json
-for f in ledger/ledger.db ledger/ledger.db-wal ledger/ledger.db-shm ledger/ledger.db.owner \
-         stores/snapshots.db stores/snapshots.db-wal stores/snapshots.db-shm stores/snapshots.db.owner; do
-  state "file /var/lib/writ/$f"
-done
 
 # 5. Socket units (J-8, M5a-11) and writ.service (J-1 hardening, revision 4). Not enabled or
 #    started here.
 install -m 0644 -o root -g root "$here/service/writ-host.socket" /etc/systemd/system/writ-host.socket
-state "file /etc/systemd/system/writ-host.socket"
-state "unit writ-host.socket"
 install -m 0644 -o root -g root "$here/service/writ-admin.socket" /etc/systemd/system/writ-admin.socket
-state "file /etc/systemd/system/writ-admin.socket"
-state "unit writ-admin.socket"
 sockets="writ-host.socket writ-admin.socket"
 if [ -n "$approval_port" ]; then
   sed "s/@PORT@/$approval_port/g" "$here/service/writ-approval.socket.in" > /etc/systemd/system/writ-approval.socket
   chown root:root /etc/systemd/system/writ-approval.socket; chmod 0644 /etc/systemd/system/writ-approval.socket
-  state "file /etc/systemd/system/writ-approval.socket"
-  state "unit writ-approval.socket"
   sockets="$sockets writ-approval.socket"
 fi
 cat > /etc/systemd/system/writ.service <<EOF
@@ -179,8 +200,6 @@ Restart=on-failure
 WantedBy=multi-user.target
 EOF
 chmod 0644 /etc/systemd/system/writ.service
-state "file /etc/systemd/system/writ.service"
-state "unit writ.service"
 systemctl daemon-reload
 
 # 6. Static facts for the readiness report (J-9): printed by writ-serviced as writ for the

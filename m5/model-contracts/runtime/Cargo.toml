@@ -1,0 +1,21 @@
+[package]
+name = "writ-managed-model"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+writ-agent-runner-stub = { path = "../runner" }
+writ-kernel = { path = "../../../kernel" }
+writ-model-contract = { path = "../contract" }
+
+[dev-dependencies]
+writ-model-stub-b = { path = "../stub-b" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["net", "event", "process"] }

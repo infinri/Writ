@@ -91,6 +91,30 @@ class DurableRollbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "projection differs from committed additions"):
             reopened.confirm_import(self.plan, **binding)
 
+    def test_reconnect_classifies_exact_migration_outcome_without_source_replay(self):
+        destination = self.path.with_name("migration-outcome.sqlite")
+        original = RollbackState("t", "p", (self.prior_row,))
+        store = SQLiteRollback.create(destination, original)
+        binding = {"receipt_id": "import-1", "expected_plan_sha256": plan_digest(self.plan)}
+
+        self.assertIsNone(SQLiteRollback(destination).read_outcome(self.plan, **binding))
+        receipt = store.apply_import(self.raw, self.plan, **binding)
+        self.assertEqual(SQLiteRollback(destination).read_outcome(self.plan, **binding), receipt)
+        rollback = store.apply(self.plan, receipt, expected_receipt="import-1")
+        self.assertEqual(SQLiteRollback(destination).read_outcome(self.plan, **binding), rollback)
+
+        with sqlite3.connect(destination) as sql:
+            sql.execute("UPDATE import_receipt SET plan = ?", ("f" * 64,))
+        with self.assertRaisesRegex(ValueError, "differs from durable import binding"):
+            SQLiteRollback(destination).read_outcome(self.plan, **binding)
+
+    def test_outcome_supports_legacy_rollback_from_external_import_receipt(self):
+        binding = {"receipt_id": "import-1", "expected_plan_sha256": plan_digest(self.plan)}
+        with self.assertRaisesRegex(ValueError, "already present in the projection"):
+            self.store.read_outcome(self.plan, **binding)
+        rollback = self.apply()
+        self.assertEqual(SQLiteRollback(self.path).read_outcome(self.plan, **binding), rollback)
+
     def test_import_checks_the_before_state_and_rolls_back_on_receipt_write_failure(self):
         destination = self.path.with_name("import.sqlite")
         empty = RollbackState("t", "p", ())

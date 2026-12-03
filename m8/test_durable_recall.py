@@ -170,6 +170,28 @@ class SQLiteRecallTests(unittest.TestCase):
             sql.execute("DROP TRIGGER block_write")
         self.assertEqual(self.store.apply_cleanup(plan).committed_revision, 2)
 
+    def test_ignored_state_and_receipt_statements_fail_the_entire_mutation(self):
+        self.store.reconcile(0, operation_id="initialize")
+        for statement, message in (
+            ("UPDATE ON recall_state", "expected revision"),
+            ("INSERT ON recall_operation", "operation receipt"),
+        ):
+            with self.subTest(statement=statement):
+                with closing(sqlite3.connect(self.path)) as sql, sql:
+                    sql.execute(f"CREATE TRIGGER ignore_write BEFORE {statement} "
+                                "BEGIN SELECT RAISE(IGNORE); END")
+                with self.assertRaisesRegex(GraphUnavailable, message):
+                    self.reopen().reconcile(0, [memory()], operation_id="import")
+                view = self.reopen().read_view(SCOPE, 8)
+                self.assertEqual(view.binding.revision, 0)
+                self.assertIsNone(view.get("first"))
+                self.assertIsNone(self.reopen().read_operation_receipt("import"))
+                with closing(sqlite3.connect(self.path)) as sql, sql:
+                    sql.execute("DROP TRIGGER ignore_write")
+        committed = self.reopen().reconcile(0, [memory()], operation_id="import")
+        self.assertEqual(committed.binding.revision, 1)
+        self.assertEqual(self.reopen().read_operation_receipt("import"), committed)
+
     def test_concurrent_writers_serialize_and_reject_stale_expected_revision(self):
         start = Barrier(2)
 

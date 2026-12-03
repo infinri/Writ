@@ -42,6 +42,14 @@ pub enum RoutingFailure {
     ConfigurationInvalid,
 }
 
+/// Eligibility facts shared by synchronous fixtures and streaming bindings.
+pub struct Route<'a> {
+    pub id: &'a str,
+    pub residency: Residency,
+    pub egress: Egress<'a>,
+    pub capabilities: &'a [Capability],
+}
+
 /// Fixture runner with no policy evaluation or effect API.
 pub struct AgentRunner<'a> {
     pub policies: &'a [RoutingPolicy<'a>],
@@ -105,38 +113,64 @@ impl<'a> AgentRunner<'a> {
         scope: Scope<'_>,
         capability: Capability,
     ) -> Result<impl Iterator<Item = &ProviderBinding<'a>>, RoutingFailure> {
-        if scope.tenant.is_empty() || scope.project.is_empty() {
-            return Err(RoutingFailure::PolicyUnavailable);
-        }
-        let mut matching = self.policies.iter().filter(|policy| policy.scope == scope);
-        let Some(policy) = matching.next() else {
-            return Err(RoutingFailure::PolicyUnavailable);
-        };
-        if matching.next().is_some() {
-            return Err(RoutingFailure::PolicyUnavailable);
-        }
-
-        let mut provider_ids = HashSet::new();
-        if self
-            .providers
-            .iter()
-            .any(|binding| binding.id.is_empty() || !provider_ids.insert(binding.id))
-        {
-            return Err(RoutingFailure::ConfigurationInvalid);
-        }
-
-        Ok(self.providers.iter().filter(move |binding| {
-            let egress_allowed = match (binding.residency, binding.egress) {
-                (Residency::Local, Egress::None) => true,
-                (Residency::HostedEu, Egress::Endpoint(endpoint)) => {
-                    !endpoint.is_empty() && policy.approved_endpoints.contains(&endpoint)
-                }
-                _ => false,
-            };
-            policy.allowed_providers.contains(&binding.id)
-                && policy.allowed_residencies.contains(&binding.residency)
-                && binding.capabilities.contains(&capability)
-                && egress_allowed
-        }))
+        eligible_routes(
+            self.policies,
+            self.providers,
+            scope,
+            capability,
+            |binding| Route {
+                id: binding.id,
+                residency: binding.residency,
+                egress: binding.egress,
+                capabilities: binding.capabilities,
+            },
+        )
     }
+}
+
+/// Select providers in the configured order without exposing a model prompt.
+pub fn eligible_routes<'a, 'config, 'providers, P>(
+    policies: &'a [RoutingPolicy<'config>],
+    providers: &'providers [P],
+    scope: Scope<'_>,
+    capability: Capability,
+    route: impl Fn(&'providers P) -> Route<'a> + 'a,
+) -> Result<impl Iterator<Item = &'providers P> + 'a, RoutingFailure>
+where
+    'config: 'a,
+    'providers: 'a,
+{
+    if scope.tenant.is_empty() || scope.project.is_empty() {
+        return Err(RoutingFailure::PolicyUnavailable);
+    }
+    let mut matching = policies.iter().filter(|policy| policy.scope == scope);
+    let Some(policy) = matching.next() else {
+        return Err(RoutingFailure::PolicyUnavailable);
+    };
+    if matching.next().is_some() {
+        return Err(RoutingFailure::PolicyUnavailable);
+    }
+
+    let mut provider_ids = HashSet::new();
+    if providers.iter().any(|provider| {
+        let id = route(provider).id;
+        id.is_empty() || !provider_ids.insert(id)
+    }) {
+        return Err(RoutingFailure::ConfigurationInvalid);
+    }
+
+    Ok(providers.iter().filter(move |provider| {
+        let binding = route(provider);
+        let egress_allowed = match (binding.residency, binding.egress) {
+            (Residency::Local, Egress::None) => true,
+            (Residency::HostedEu, Egress::Endpoint(endpoint)) => {
+                !endpoint.is_empty() && policy.approved_endpoints.contains(&endpoint)
+            }
+            _ => false,
+        };
+        policy.allowed_providers.contains(&binding.id)
+            && policy.allowed_residencies.contains(&binding.residency)
+            && binding.capabilities.contains(&capability)
+            && egress_allowed
+    }))
 }

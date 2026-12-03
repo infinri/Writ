@@ -57,7 +57,9 @@ def read_bundle(stream):
 class DeliveryServer(http.server.HTTPServer):
     """A single-connection-at-a-time loopback asset server."""
 
-    allow_reuse_address = False
+    # A closed delivery can leave HTTP connections in TIME_WAIT. The next
+    # ceremony can reuse the port while an active listener still excludes it.
+    allow_reuse_address = True
 
     def __init__(self, bundle):
         self.origin, port, self.page, self.script = bundle

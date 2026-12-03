@@ -113,6 +113,31 @@ class DeliveryTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_next_ceremony_can_bind_immediately_after_delivery(self):
+        with DeliveryServer(("http://localhost", 0, b"page", b"script")) as server:
+            port = server.server_port
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    conn.request(
+                        "GET",
+                        server.path,
+                        headers={"Host": server.host, "Sec-Fetch-Site": "none"},
+                    )
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), b"page")
+                finally:
+                    conn.close()
+            finally:
+                server.shutdown()
+                thread.join()
+        with DeliveryServer((f"http://localhost:{port}", port, b"next", b"script")) as next_server:
+            self.assertEqual(next_server.server_port, port)
+            self.assertNotEqual(next_server.path, server.path)
+
 
 if __name__ == "__main__":
     unittest.main()

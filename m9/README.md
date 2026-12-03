@@ -71,6 +71,21 @@ verifies the newly read manifest and authoritative file bytes before
 preserving a previously staged or reviewed backup. Changed bytes, a
 different destination or inconsistent staging presence require reconciliation.
 
+`durable_restore.stage_backup` publishes a verified preview to a caller-owned
+offline staging path on Linux. It commits the exact preview binding, manifest
+and backup streams together in a private SQLite file and publishes the
+committed file exclusively. The staged phase requires exact readback and a
+successful directory sync. An exact concurrent retry returns the same staged
+phase. A divergent or unreadable existing file requires reconciliation.
+
+After an interrupted reply, `recover_staged_restore` takes the independently
+retained preview and reads the staged file without requiring the original
+streams. It returns the staged phase after exact verification and directory
+sync, or returns no result if publication did not occur. Use
+`read_staged_backup` to supply freshly verified bytes to the consistency and
+audit-continuity checks. The deployment boundary selects and protects the
+staging path and supplies the trusted destination and audit evidence.
+
 `verify_staged_sqlite` runs SQLite integrity and foreign-key checks against
 the exact staged ledger and snapshot bytes in isolated in-memory connections.
 The offline check needs Python's SQLite deserialization support and supplies

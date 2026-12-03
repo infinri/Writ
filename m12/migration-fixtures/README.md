@@ -66,6 +66,11 @@ owned rows. It returns no confirmation for an absent receipt and rejects
 conflicting or rolled-back state. Rollback checks the durable import binding
 where present. A rolled-back receipt ID cannot import again. The fixture
 covers stale review inputs and interruption before the import receipt commits.
+When recovery needs to discover either outcome, `read_outcome` reads both
+receipt stages and the owned projection in one read transaction. It returns
+the exact rollback receipt when present, the exact active import receipt when
+still committed, or no receipt when neither stage has a durable result.
+Conflicting bindings or a mismatched projection require reconciliation.
 
 The [legacy approval recovery design](LEGACY-APPROVAL-RECOVERY.md) covers
 CO-M4X-04 and the exact records that must survive a collision recovery.

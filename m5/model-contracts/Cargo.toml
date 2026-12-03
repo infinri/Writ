@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["contract", "runner", "stub-a", "stub-b"]
+members = ["contract", "runner", "runtime", "stub-a", "stub-b"]
 
 [workspace.package]
 edition = "2021"

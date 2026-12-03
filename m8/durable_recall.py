@@ -214,13 +214,20 @@ class SQLiteRecall:
                 scope, store_id = self._binding.scope, self._binding.store_id
                 raw = _encode(state, scope)
                 binding = ViewBinding(scope, store_id, state.revision)
-                sql.execute("UPDATE recall_state SET revision = ?, state = ?, state_sha256 = ? "
-                            "WHERE row_id = 1", (state.revision, raw, _state_digest(binding, raw)))
+                changed = sql.execute(
+                    "UPDATE recall_state SET revision = ?, state = ?, state_sha256 = ? "
+                    "WHERE row_id = 1 AND revision = ?",
+                    (state.revision, raw, _state_digest(binding, raw), previous_revision),
+                )
+                if changed.rowcount != 1:
+                    raise GraphUnavailable("Recall write did not persist the expected revision")
             if operation_id is not None:
                 committed_revision = (result.committed_revision if isinstance(result, CleanupReceipt)
                                       else state.revision)
-                sql.execute("INSERT INTO recall_operation VALUES (?, ?, ?)",
-                            (operation_id, fingerprint, committed_revision))
+                recorded = sql.execute("INSERT INTO recall_operation VALUES (?, ?, ?)",
+                                       (operation_id, fingerprint, committed_revision))
+                if recorded.rowcount != 1:
+                    raise GraphUnavailable("Recall write did not persist the operation receipt")
                 return self._operation_receipt(operation_id, committed_revision, fingerprint)
             return result
 

@@ -67,6 +67,10 @@ impl<'a> TokenBudget<'a> {
         }
     }
 
+    pub(crate) fn request_id(&self) -> &'a str {
+        self.request_id
+    }
+
     pub fn remaining(&self) -> Usage {
         self.remaining
     }
@@ -152,13 +156,33 @@ pub fn consume_managed_ndjson<'a, R: BufRead>(
     let providers = runner
         .eligible_providers(input.scope, input.request.capability)
         .map_err(ManagedFailure::Routing)?;
+    consume_eligible_ndjson(
+        providers.map(|provider| (provider.id, provider.egress)),
+        input,
+        budget,
+        &mut open,
+        &mut cancelled,
+        &mut independently_measure,
+    )
+}
+
+/// The production adapter passes only routes already resolved against its
+/// trusted configuration. Each eligible route shares the same token budget.
+pub(crate) fn consume_eligible_ndjson<'a, P, R: BufRead>(
+    providers: impl Iterator<Item = (&'a str, P)>,
+    input: ManagedRequest<'_>,
+    budget: &mut TokenBudget<'a>,
+    mut open: impl FnMut(TransportAttempt<'a>, P, Usage, &Request<'_>) -> io::Result<R>,
+    mut cancelled: impl FnMut() -> bool,
+    mut independently_measure: impl FnMut(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
+) -> Result<Completed, ManagedFailure> {
     let mut failure = ManagedFailure::NoEligibleProvider;
-    for provider in providers {
-        let result = Stream::new(budget.request_id, input.request.capability, input.limits)
+    for (provider_id, provider) in providers {
+        let result = Stream::new(budget.request_id(), input.request.capability, input.limits)
             .consume_metered_ndjson(
                 budget,
-                provider.id,
-                |attempt, limit| open(attempt, provider.egress, limit, &input.request),
+                provider_id,
+                |attempt, limit| open(attempt, provider, limit, &input.request),
                 &mut cancelled,
                 &mut independently_measure,
             );
@@ -237,7 +261,7 @@ impl<'a> Stream<'a> {
             return Err(MeteredFailure::StreamAlreadyStarted);
         }
         if self.request_id.is_empty()
-            || self.request_id != budget.request_id
+            || self.request_id != budget.request_id()
             || provider_id.is_empty()
         {
             return Err(MeteredFailure::InvalidAttempt);

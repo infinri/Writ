@@ -32,18 +32,22 @@ a full socket queue, a lost reply, explicit readback after a listener
 restart and a lost stdout acknowledgment. The restart test also verifies that
 runtime environment variables and the working directory cannot select a
 separate listening socket.
-The unbound build refuses to connect. A reviewed bound release uses these
-compiler inputs:
+The unbound build refuses to connect. For release staging, build the
+locked workspace dependencies and supply the installation socket and UID
+to the packager. The destination parent must already exist. The packager
+publishes the executable only after both compiler invocations succeed.
 
 ```bash
-WRIT_HOST_SOCKET="$reviewed_socket" WRIT_HOST_SERVICE_UID="$reviewed_service_uid" \
-  rustc --edition=2021 -D warnings m5/host-contracts/command_main.rs \
-  -L "dependency=$host_check/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
-  --extern "writ_host_adapter=$host_check/libwrit_host_adapter.rlib" \
-  --extern "writ_kernel=$host_check/debug/libwrit_kernel.rlib" \
-  --extern "writ_service=$host_check/debug/libwrit_service.rlib" \
-  -o "$host_check/writ-host"
+cargo build --release --locked --target-dir "$host_check" \
+  -p writ-kernel -p writ-rpc -p writ-service
+m5/host-contracts/package-command.sh "$host_check" release \
+  "$reviewed_socket" "$reviewed_service_uid" "$staging_dir/writ-host"
 ```
+
+The process tests use the same packager for the bound executable. To use
+release build outputs, build `libwrit_host_adapter.rlib` against the release
+libraries at the same target-root path and append `release` to the Python
+test command.
 
 The command prints one `writ-host-command-result/1` JSON record on stdout.
 A receipt confirms the exchange. Use its status to learn the effect

@@ -34,6 +34,7 @@ jobs:
           PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_launcher_admission.py
           PYTHONPATH=m5/containment-ci/guest:m5/containment-ci/host-supervised python3 -B -m unittest test_launcher_measure.LauncherMeasurementTest.test_descriptor_observer_detects_real_inherited_synthetic_file
           python3 -B -m unittest discover -s m5/authenticator-trials
+          python3 -B -m unittest discover -s m5/reference-vm -p test_service_install.py
           python3 -B -m unittest discover -s m7/retrieval-harness
           python3 -B -m unittest discover -s m8
           python3 -B -m unittest discover -s m9
@@ -60,6 +61,7 @@ jobs:
           model_manifest=m5/model-contracts/Cargo.toml
           model_target="$RUNNER_TEMP/writ-adapter-check/model"
           cargo fmt --manifest-path "$model_manifest" --all --check
+          cargo fetch --manifest-path "$model_manifest" --locked
           cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings
           cargo test --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
           cargo build --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline

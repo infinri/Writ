@@ -1,6 +1,6 @@
-# Model adapter contract fixtures (M5b-05)
+# Model adapters (M5b-05)
 
-This standalone Rust workspace contains the shared model contract, the agent-side runner, a local text stub and a hosted structured-tool stub. The four crates use only local dependencies. The production workspace does not depend on them. The external-host path takes no model binding. The managed path uses a locally configured tenant and project policy. Before any adapter receives a prompt, the runner checks the configured provider ID, residency, capability and exact egress endpoint. It repeats the same checks at each fallback and refuses incomplete scope, missing or ambiguous policy bindings and duplicate provider IDs. A hosted binding requires an approved endpoint. The model request carries only task, prompt and capability.
+This standalone Rust workspace contains the shared model contract, the agent-side runner, a local text stub, a hosted structured-tool stub and the optional Linux managed-model runtime. The main workspace has no dependency on these crates. The external-host path takes no model binding. The managed path uses a locally configured tenant and project policy. Before any adapter receives a prompt, the runner checks the configured provider ID, residency, capability and exact egress endpoint. It repeats the same checks at each fallback and refuses incomplete scope, missing or ambiguous policy bindings and duplicate provider IDs. A hosted binding requires an approved endpoint. The model request carries only task, prompt and capability.
 
 Synthetic coding, research and review tasks produce text or tool proposals. Providers can return owned generated data. The deterministic stubs use fixed values. Proposals carry no authorization decisions, grants, permits or receipts. The tests cover incompatible output and providers that lack eligibility, including forbidden endpoint and region. The boundary test calls the actual kernel with existing golden fixtures while the model is unavailable and after it offers a tool proposal. Allow, deny, approval-required and unavailable decisions remain identical. The test uses no model SDK or network. [M5 start plan](../../docs/implementation/M5-START-PLAN.md)
 
@@ -11,6 +11,7 @@ source m1/tools/env.sh
 test_dir=$(mktemp -d)
 manifest=m5/model-contracts/Cargo.toml
 model_debug="$test_dir/model/debug"
+cargo fetch --manifest-path "$manifest" --locked
 cargo test --manifest-path "$manifest" --target-dir "$test_dir/model" --workspace --locked --offline
 cargo build --manifest-path "$manifest" --target-dir "$test_dir/model" --workspace --locked --offline
 cargo build --locked -p writ-kernel --target-dir "$test_dir/target"
@@ -24,7 +25,7 @@ rustc --edition=2021 -D warnings --test m5/model-contracts/kernel_boundary.rs \
 "$test_dir/kernel-boundary-tests"
 ```
 
-Production adoption still requires trusted provider configuration, transport enforcement of the actual destination including redirects, and verification of the kernel, broker and service dependency closures.
+The fixture runner and the optional runtime share eligibility and stream validation.
 
 The fixture runner also exposes a caller-local attempt observer for diagnostic
 projections. It reports the configured provider ID and outcome for each
@@ -43,12 +44,78 @@ checks byte, line, and event ceilings before retaining a partial frame.
 It requires clean transport EOF after completion and discards all output
 on cancellation, a broken read, an unterminated final line, or trailing
 data. The underlying adapter owns deadlines and interruption of blocked
-I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. Provider-specific translation, a trusted independent meter, transport cancellation, provider-side limit enforcement, endpoint and redirect enforcement, and production routing remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
+I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. Hosted provider protocol and transport, the metering producer and deployment integration remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
 
 The managed streaming entry point uses the same eligibility function as
 the proposal runner. It passes each selected binding's exact configured
 destination to the transport and preserves the request-wide budget across
 primary and fallback attempts. Cancellation, an exceeded reservation or
 insufficient remaining allowance stops fallback. The tests exercise this
-composition through the normalized stream boundary. A production adapter
-must enforce the destination and redirect policy at the I/O boundary.
+composition through the normalized stream boundary.
+
+## Managed Linux transport
+
+`writ_managed_model::Config::load` reads at most 64 KiB of exact version 1
+JSON from a source opened by the installation launcher. Pass only
+installation-owned settings and an authenticated tenant/project scope. Neither
+the model request nor the model response selects the socket, UID or model.
+
+```json
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "local-review",
+      "model": "review-model",
+      "socket": "/run/writ-model/review.sock",
+      "peer_uid": 2401,
+      "capabilities": ["text", "structured_tools"]
+    }
+  ],
+  "policies": [
+    {
+      "tenant": "example",
+      "project": "review",
+      "providers": ["local-review"]
+    }
+  ],
+  "meter": {
+    "socket": "/run/writ-meter/usage.sock",
+    "peer_uid": 2402
+  }
+}
+```
+
+A policy lists eligible provider IDs. The provider array supplies fallback
+order. The runner authenticates the kernel-reported peer UID before sending
+any bytes on an absolute filesystem Unix socket. The meter must use a
+different socket and UID than each provider. This transport has no HTTP
+connection or redirect handling. Provision the sockets in directories
+controlled by the installation or their dedicated service owners. The
+provider must be provisioned as local inference for that residency claim.
+
+Each provider exchange sends one JSON line and closes the write half of the
+socket. Its fields are `version`, `request_id`, `provider_id`, `attempt`,
+`tenant`, `project`, `model`, `task`, `capability`, `prompt`,
+`max_input_tokens` and `max_output_tokens`. The peer must enforce the supplied
+token ceilings, normalize provider-specific output to the existing ModelEvent
+NDJSON protocol, close the response after completion, and stop generation
+when its peer disconnects. The runtime bounds request size and response
+processing, observes cancellation during blocked I/O and shares a single
+generation deadline among fallback attempts.
+
+The independent meter receives one JSON line containing only `version`,
+`request_id`, `provider_id` and `attempt`. It returns one JSON object
+containing those exact fields plus `input_tokens` and `output_tokens`, then
+closes the response. It must resolve the exact attempt from independently
+recorded final charges. Give each generation request a globally unique ID
+within the meter's namespace, including after restarts. Reconcile uncertain
+attempts by their original identities. The adapter keeps the original
+reservation charged when the meter cannot provide a verified reading. A
+deadline error preserves the final metering disposition, and the charge
+observer retains the identities of earlier attempts when fallback runs.
+
+The Linux client and wire protocol require an installation-provisioned
+inference peer and an independent usage producer. Writ currently supplies
+the client. Hosted HTTPS translation, provider-side token enforcement and
+retryable charge reconciliation require provider and deployment integration.

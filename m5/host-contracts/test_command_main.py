@@ -12,7 +12,8 @@ import unittest
 
 
 BUILD = Path(sys.argv.pop(1)).resolve()
-DEBUG = BUILD / "debug"
+PROFILE = sys.argv.pop(1) if sys.argv[1:2] == ["release"] else "debug"
+DEPS_BUILD = BUILD / PROFILE
 SOURCE = Path(__file__).resolve().with_name("command_main.rs")
 KEY = "test-result-key"
 
@@ -27,7 +28,14 @@ class HostCommandProcess(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.directory = Path(directory.name)
         cls.endpoint = cls.directory / "host.sock"
-        cls.bound = cls.compile("bound", uid)
+        cls.bound = cls.directory / "writ-host"
+        subprocess.run(
+            [
+                SOURCE.with_name("package-command.sh"), BUILD, PROFILE,
+                cls.endpoint, str(uid), cls.bound,
+            ],
+            check=True,
+        )
         cls.wrong = cls.compile("wrong", uid ^ (1 << 30))
         cls.unbound = cls.compile("unbound", None)
 
@@ -47,17 +55,52 @@ class HostCommandProcess(unittest.TestCase):
                 "--edition=2021",
                 "-D", "warnings",
                 SOURCE,
-                "-L", f"dependency={DEBUG / 'deps'}",
+                "-L", f"dependency={DEPS_BUILD / 'deps'}",
                 "-L", f"native={os.environ['SQLITE3_LIB_DIR']}",
                 "--extern", f"writ_host_adapter={BUILD / 'libwrit_host_adapter.rlib'}",
-                "--extern", f"writ_kernel={DEBUG / 'libwrit_kernel.rlib'}",
-                "--extern", f"writ_service={DEBUG / 'libwrit_service.rlib'}",
+                "--extern", f"writ_kernel={DEPS_BUILD / 'libwrit_kernel.rlib'}",
+                "--extern", f"writ_service={DEPS_BUILD / 'libwrit_service.rlib'}",
                 "-o", binary,
             ],
             env=env,
             check=True,
         )
         return binary
+
+    def test_packager_refuses_invalid_bindings_without_replacing_existing_output(self):
+        original = self.bound.stat()
+        for endpoint, uid in (
+            ("relative.sock", "1000"),
+            ("/" + "x" * 107, "1000"),
+            (self.endpoint, "0"),
+            (self.endpoint, "4294967295"),
+        ):
+            with self.subTest(endpoint=endpoint, uid=uid):
+                result = subprocess.run(
+                    [
+                        SOURCE.with_name("package-command.sh"), BUILD, PROFILE,
+                        endpoint, uid, self.bound,
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(self.bound.stat(), original)
+
+    def test_packager_preserves_existing_output_on_compiler_failure(self):
+        original = self.bound.stat()
+        missing_build = self.directory / "missing-build"
+        result = subprocess.run(
+            [
+                SOURCE.with_name("package-command.sh"), missing_build, PROFILE,
+                self.endpoint, str(os.geteuid()), self.bound,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.bound.stat(), original)
+        self.assertEqual(list(self.directory.glob(".writ-host.*")), [])
 
     def setUp(self):
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
