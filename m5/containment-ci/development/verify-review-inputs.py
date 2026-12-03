@@ -82,8 +82,16 @@ def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prep
             raise ValueError("cutover proof or broker result precedes the complete readiness matrix")
         validate_deployment_proof(deployment, binding)
     verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inputs)
+    broker_path = evidence / "broker-crash.json"
     if "BROKER-CRASH" in results:
-        validate_broker_observation(read_evidence_record(evidence / "broker-crash.json"), binding)
+        validate_broker_observation(read_evidence_record(broker_path), binding)
+    else:
+        try:
+            broker_path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("retained broker observation has no matching stopped-disk result")
     if fault_package is not None:
         package, signers = fault_package
         records = read_fault_package(package)

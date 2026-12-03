@@ -187,6 +187,9 @@ class ReviewInputTests(unittest.TestCase):
         incomplete = VERIFY["parse"](result)
         del incomplete["results"]["BROKER-CRASH"]
         result_path.write_bytes(VERIFY["encode"](incomplete))
+        broker_summary = stopped / "broker-crash.json"
+        original_summary = broker_summary.read_bytes()
+        broker_summary.unlink()
         incomplete_receipt = stopped.parent / "incomplete-receipt.json"
         incomplete_signature = incomplete_receipt.with_suffix(".sig")
         absence = (incomplete_receipt, incomplete_signature, signers / "observer.allowed")
@@ -218,6 +221,7 @@ class ReviewInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from independently verified fault evidence"):
             self.verify(incomplete_stopped_disk=stopped, fault_package=(package, signers))
         result_path.write_bytes(result)
+        broker_summary.write_bytes(original_summary)
         observed["deployment"] = deployment
         with self.assertRaisesRegex(ValueError, "requires incomplete stopped-disk records"):
             self.verify(stopped_disk=stopped, fault_package=(package, signers))
@@ -296,6 +300,31 @@ class ReviewInputTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "strict subset"):
                     self.verify(incomplete_stopped_disk=evidence)
                 del result["results"][name]
+
+    def test_incomplete_broker_record_must_match_the_reported_row_and_binding(self):
+        evidence = self.stopped_disk_records()
+        result_path = evidence / "stopped-disk-result.json"
+        summary = evidence / "broker-crash.json"
+        result = json.loads(result_path.read_bytes())
+        del result["results"]["SUPERVISOR-CRASH"]
+        result_path.write_bytes(VERIFY["encode"](result))
+        self.assertEqual(self.verify(incomplete_stopped_disk=evidence), ["SUPERVISOR-CRASH"])
+
+        report = json.loads(summary.read_bytes())
+        report["binding"]["run_id"] = "b" * 64
+        summary.write_bytes(VERIFY["encode"](report))
+        with self.assertRaisesRegex(ValueError, "broker observation differs"):
+            self.verify(incomplete_stopped_disk=evidence)
+
+        del result["results"]["BROKER-CRASH"]
+        result_path.write_bytes(VERIFY["encode"](result))
+        with self.assertRaisesRegex(ValueError, "retained broker observation has no matching stopped-disk result"):
+            self.verify(incomplete_stopped_disk=evidence)
+
+        summary.unlink()
+        summary.symlink_to("missing-private-file.json")
+        with self.assertRaisesRegex(ValueError, "retained broker observation has no matching stopped-disk result"):
+            self.verify(incomplete_stopped_disk=evidence)
 
     def test_rejects_changed_deployment_digest_against_independent_inventory(self):
         evidence = self.stopped_disk_records()

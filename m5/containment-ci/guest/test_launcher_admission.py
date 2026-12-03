@@ -243,6 +243,10 @@ class LauncherAdmissionTest(unittest.TestCase):
         for change in ({"transition_jobs_root_events": [{"action": "created"}]},
                        {"restored_state": listening | {"SocketGroup": "other"}},
                        {"restored_socket": endpoint | {"directory_inode": 41}},
+                       {"restored_socket": endpoint | {"socket_inode": True}},
+                       {"original_socket": {key: value for key, value in endpoint.items() if key != "socket_inode"}},
+                       {"original_socket": endpoint | {"socket_device": None},
+                        "restored_socket": endpoint | {"socket_device": None}},
                        {"restored_inventory": admission.EMPTY | {"job_pids": [20]}}):
             with self.subTest(change=change):
                 report["failed_socket_observation"] = restored | change

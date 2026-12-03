@@ -230,8 +230,19 @@ runuser -u wr -- bash "$bundle/development/verify-pinned-rust.sh" --guest-source
 
 Save the work directory's `source-id`, `preflight.log`, `gates.tsv`,
 individual gate logs, JSON reports and `SHA256SUMS` through the owner
-handoff. Verify the transferred files together with `sha256sum -c
-SHA256SUMS`. The property and parity reports may leave their internal
+handoff. Verify the transferred directory from the trusted review checkout
+with the independently recorded commit and archive digest.
+
+```sh
+python3 m5/containment-ci/development/verify-rust-regression-results.py \
+  REVIEW_DIRECTORY REVIEWED_COMMIT REVIEWED_SOURCE_TAR_SHA256
+```
+
+The verifier checks the sealed file digests, source identity and full gate
+inventory. It returns 1 for incomplete or failed gates and 2 for malformed
+or mismatched evidence. Review the underlying logs for the measurements and
+use the established owner transfer to establish provenance. The property and
+parity reports may leave their internal
 repository commit fields unset because the verified archive has no Git
 metadata. The checksum manifest binds those reports to the separately
 verified commit and archive digest in `source-id`. A failed preflight

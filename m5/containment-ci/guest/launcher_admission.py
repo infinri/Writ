@@ -168,6 +168,22 @@ def socket_metadata(group):
             "socket_uid": endpoint.st_uid, "socket_gid": endpoint.st_gid, "socket_mode": "0660"}
 
 
+def complete_socket_metadata(record):
+    if type(record) is not dict or record.keys() != {
+        "socket_mode", "socket_uid", "socket_gid", "socket_inode",
+        "directory_inode", "directory_device", "socket_device",
+    }:
+        return False
+    return (record["socket_mode"] == "0660"
+            and type(record["socket_uid"]) is int and record["socket_uid"] == 0
+            and type(record["socket_gid"]) is int and record["socket_gid"] >= 0
+            and all(type(record[field]) is int and record[field] > 0
+                    for field in ("socket_inode", "directory_inode"))
+            and all(type(record[field]) is list and len(record[field]) == 2
+                    and all(type(part) is int and part >= 0 for part in record[field])
+                    for field in ("directory_device", "socket_device")))
+
+
 def connect_as(account_name, account):
     raw = capture(["/usr/sbin/runuser", "-u", account_name, "--", "/usr/bin/python3",
                    "-I", "-c", CONNECT_ERRNO, SOCKET])
@@ -551,10 +567,8 @@ def _ordinary_admission_checks(binding, root_peer, report):
                 and type(failed.get("trigger_connections_closed")) is int
                 and 0 < failed["trigger_connections_closed"] <= 26
                 and encode(failed.get("restored_inventory")) == encode(EMPTY)
-                and original_socket.get("socket_mode") == restored_socket.get("socket_mode") == "0660"
-                and original_socket.get("socket_uid") == 0
-                and all(field in original_socket and original_socket[field] == restored_socket.get(field)
-                        for field in stable_endpoint_fields))
+                and complete_socket_metadata(original_socket) and complete_socket_metadata(restored_socket)
+                and all(original_socket[field] == restored_socket[field] for field in stable_endpoint_fields))
     dropins = report["effective_dropins"]
     return {
         "root_peer": root, "request_refusals": requests, "configured_peer_dac": dac,
