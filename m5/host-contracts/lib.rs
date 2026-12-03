@@ -10,7 +10,9 @@ mod outcome;
 use writ_kernel::json::{self, Map, Value};
 use writ_rpc::{effect::CreateWrite, frame::MAX_CONTROL_BYTES};
 
-pub use claude::{claude_observation, claude_protected_write, read_claude_hook, HookReadError};
+pub use claude::{
+    claude_observation, claude_protected_write, read_claude_hook, valid_claude_root, HookReadError,
+};
 pub use cli::{cli_create_command, cli_observation, cli_protected_write, CreateCommand};
 pub use outcome::{AdapterRefusal, BrokerStatus, HostOutcome, Mode};
 

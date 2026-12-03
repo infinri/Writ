@@ -4,44 +4,41 @@ Status is proposed for owner disposition after the pinned deployment observation
 
 ## Worker startup evidence
 
-The reported latest disposable-guest attempt stopped with `ENOSYS` during
-key-directory validation inside `writ.service`. The same operation reportedly
-succeeded under the service account outside the unit. The attempt ended before
-the first peer-credential sample and the worker-only restart. The private
-deployment record, installed-artifact manifest and startup journal were
-unavailable in the receiving workspace, so the precise deployed unit and the
-cause of the startup error are still unverified.
+The recovered December 3 archive matched the owner-verified digest and all
+nine inner records passed their checksums. The deployment and build records
+identify the same source, and the build record's installed binary digest
+matches the installed artifact manifest. The installed check passed for the
+binary, configuration, worker fragment and all three recorded socket files.
+Rendering the worker fragment from the identified source installer with its
+default host and admin socket list reproduced the recorded installed worker
+fragment digest. The fragment sets `RestrictSUIDSGID=yes` and
+`NoNewPrivileges=yes`. The recorded unit state lists an empty `DropInPaths`
+and `SystemCallFilter=~`.
 
-At the `dc43a34548235eb43d9de9f11c15ddec5c350f98` source baseline the
-installer renders `RestrictSUIDSGID=yes` and `NoNewPrivileges=yes` into the
-worker unit. The worker opens its ledger and snapshot store, then calls
-`FileKeySource::load`. That source uses `openat2` for directory traversal
-with descriptor-relative resolution and refuses a failed open. A key-directory
-failure prevents the worker from beginning its accept loop.
+On the recorded x86-64 Linux 6.8 guest, the journal shows five worker
+processes failing at the root key-directory open with errno 38 and exit
+status 1, followed by the host socket hitting the service start limit.
+The separate preflight records a successful root `openat2` call under the
+service account outside the worker unit. That record gives no control
+timestamp or syscall flags. The worker loads keys with descriptor-relative
+`openat2` traversal and fails closed before accepting requests if that
+open fails.
 
-The November 21 launcher trial separately recorded errno 38 during a proc
-descriptor-directory open and identified the installed systemd 255
-`RestrictSUIDSGID` rule for `openat2`. The same unit directive and errno make
-that mechanism a plausible explanation for the worker failure. Establish
-applicability by matching the current guest's exact systemd package build with
-the setting actually applied to the failed invocation. Preserve the independent
-launcher finding and the reported worker observation as separate evidence.
+The November 21 launcher investigation identified a dedicated
+`RestrictSUIDSGID` seccomp rule in systemd 255 that returns errno 38 for
+`openat2`, independently of the explicit syscall filter. The worker records
+are consistent with that mechanism. They omit the exact December 3 systemd
+package build and invocation IDs needed to bind the implementation and
+applied restrictions to the failed processes. The owner or independent
+reviewer needs the guest package version and build provenance and invocation-
+scoped evidence of the restrictions to establish attribution. Any correction
+requires review of equivalent set-ID enforcement and must preserve constrained
+filesystem resolution and the other worker restrictions.
 
-Recover the original attempt's boot and worker invocation IDs, selected
-journal entries and exit status, kernel and systemd package identities, and
-the unit fragment and drop-in hashes with effective restrictions. Match
-them to the private deployment record containing the source, image, and
-installed binary and configuration digests. Include the identity, timing
-and result of the out-of-unit control. If those inputs do not establish
-attribution, have the independent SME review the exact package behavior
-and applicable execution restrictions with the authorized owner before any
-live follow-up. A correction must preserve constrained filesystem resolution
-and equivalent enforcement of the unit's set-ID restriction.
-
-J-2 and J-8 are open. Resume the pinned credential observation below only
-after the worker reaches verified readiness on the approved disposable
-deployment. Bind both samples to that deployment and record the worker-only
-restart result.
+J-2 and J-8 remain open. The failed attempt ended before the first peer
+sample and no observation restart was issued. Resume the pinned observation
+below after verified worker readiness on the approved disposable deployment.
+Bind both samples and the worker-only restart to that deployment.
 
 [Worker installer](../../m5/reference-vm/service-install.sh) ·
 [Historical launcher audit](../../m5/reference-vm/LAUNCHER-PATH-AUDIT.md)

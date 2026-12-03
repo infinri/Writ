@@ -76,11 +76,52 @@ parser with the existing authenticated client. It accepts a separate
 when a create reply is lost. It opens one connection per valid command through
 the installation's connector. Invalid arguments never invoke the connector.
 A missing status is an observation only and never triggers a retry.
+The command result uses the closed `writ-host-command-result/1` report.
+Exit code 0 indicates a receipt or a completed status exchange, which can
+report a missing or failed effect. Code 1 reports a connection, pre-submission
+or readback failure, code 2 an invalid command, and code 3 an uncertain
+submission with the exact key retained for readback.
 Conventional CI runs the command against a recording peer. Installed endpoint
 selection, the executable entry point and governed service dispatch require
 the pinned listener disposition and the task dependencies above.
 
-The advisory hook reader consumes a bounded hook input stream before calling
-the native write normalizer. It returns a phase and relative path. The process
-deadline, trusted root and diagnostic destination are supplied by the caller.
-Hook registration and pinned-host validation remain part of M5b-03 and M5b-07.
+### Advisory hook executable
+
+Build the hook against the same locked kernel and RPC libraries as the
+normalizer tests. From the repository root, with the pinned toolchain and
+`host_check` created by the commands above:
+
+```bash
+rustc --edition=2021 -D warnings --crate-name writ_host_adapter --crate-type lib \
+  m5/host-contracts/lib.rs -L "dependency=$host_check/debug/deps" \
+  --extern "writ_kernel=$host_check/debug/libwrit_kernel.rlib" \
+  --extern "writ_rpc=$host_check/debug/libwrit_rpc.rlib" \
+  -o "$host_check/libwrit_host_adapter.rlib"
+rustc --edition=2021 -D warnings m5/host-contracts/hook.rs \
+  -L "dependency=$host_check/debug/deps" \
+  --extern "writ_host_adapter=$host_check/libwrit_host_adapter.rlib" \
+  --extern "writ_kernel=$host_check/debug/libwrit_kernel.rlib" \
+  -o "$host_check/writ-claude-hook"
+python3 m5/host-contracts/test_hook.py "$host_check/writ-claude-hook"
+```
+
+The installation operator places the reviewed binary and selects the project
+root in configuration the agent cannot edit. Generate the candidate Claude
+Code settings fragment with the installed absolute paths:
+
+```bash
+/opt/writ/bin/writ-claude-hook --registration /opt/writ/bin/writ-claude-hook /srv/writ/project
+```
+
+The fragment registers exact `Write` matchers for `PreToolUse` and
+`PermissionRequest` with a two-second host deadline. Review and merge the
+fragment into the installation-owned settings using the pinned host procedure.
+The generator does not edit existing host settings. The hook projects one
+bounded stdin payload into a single advisory JSON diagnostic on stderr. Only
+the phase and lexical project-relative path are reported. Project scope comes
+from the installed registration. The hook discards malformed, unsupported and
+out-of-root input, writes no stdout and exits successfully for observations.
+It performs no host RPC, filesystem operation or authorization decision.
+Keep diagnostics in approved evidence because they can contain project paths.
+Pinned-host validation must confirm hook invocation, deadline and stderr
+handling before counting a coverage row.

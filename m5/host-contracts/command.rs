@@ -8,6 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use writ_host_adapter::{cli_create_command, InputError};
+use writ_kernel::json::{self, Value};
 use writ_service::client::{
     self, ReadbackError, ReceiptStatus, Submission, SubmitError, Uncertainty,
 };
@@ -33,6 +34,97 @@ pub enum Outcome {
         idempotency_key: String,
     },
     Status(Result<ReceiptStatus, ReadbackError>),
+}
+
+impl Outcome {
+    /// Render the local command result without internal transport diagnostics.
+    /// Uncertain submissions retain the exact key for a separate readback.
+    pub fn report(&self) -> Value {
+        let (outcome, details) = match self {
+            Self::InvalidCommand(_) => ("invalid_command", vec![]),
+            Self::Unavailable(_) => ("endpoint_unavailable", vec![]),
+            Self::NotSubmitted(error) => {
+                let reason = match error {
+                    SubmitError::InvalidInput => "invalid_input",
+                    SubmitError::Peer => "peer_identity",
+                    SubmitError::Write(_) => "write_failed",
+                };
+                ("not_submitted", vec![("reason", json::s(reason))])
+            }
+            Self::Receipt {
+                receipt_id,
+                idempotency_key,
+            } => (
+                "receipt",
+                vec![
+                    ("receipt_id", json::s(receipt_id)),
+                    ("idempotency_key", json::s(idempotency_key)),
+                ],
+            ),
+            Self::Uncertain {
+                reason,
+                idempotency_key,
+            } => {
+                let reason = match reason {
+                    Uncertainty::Write(_) => "partial_write",
+                    Uncertainty::Read(_) => "reply_unavailable",
+                    Uncertainty::ServiceCode(_) => "service_code_without_receipt",
+                    Uncertainty::Reply => "invalid_reply",
+                };
+                (
+                    "submission_uncertain",
+                    vec![
+                        ("reason", json::s(reason)),
+                        ("idempotency_key", json::s(idempotency_key)),
+                    ],
+                )
+            }
+            Self::Status(Ok(status)) => {
+                let status = match status {
+                    ReceiptStatus::Missing => Value::Null,
+                    ReceiptStatus::Reserved => json::s("reserved"),
+                    ReceiptStatus::Dispatched => json::s("dispatched"),
+                    ReceiptStatus::UnknownReconcile => json::s("unknown_reconcile"),
+                    ReceiptStatus::ObservedSuccess => json::s("observed_success"),
+                    ReceiptStatus::ObservedFailure => json::s("observed_failure"),
+                };
+                ("receipt_status", vec![("status", status)])
+            }
+            Self::Status(Err(error)) => {
+                let reason = match error {
+                    ReadbackError::InvalidInput => "invalid_input",
+                    ReadbackError::Peer => "peer_identity",
+                    ReadbackError::Write(_) => "write_failed",
+                    ReadbackError::Read(_) => "reply_unavailable",
+                    ReadbackError::Refused(_) => "service_refused",
+                    ReadbackError::Reply => "invalid_reply",
+                };
+                ("readback_failed", vec![("reason", json::s(reason))])
+            }
+        };
+        Value::Obj(
+            [
+                ("contract", json::s("writ-host-command-result/1")),
+                ("outcome", json::s(outcome)),
+            ]
+            .into_iter()
+            .chain(details)
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+        )
+    }
+
+    /// Exit status for a command that has successfully published its report.
+    /// Zero for a receipt or successful readback describes the exchange.
+    /// Consumers must inspect the report to learn a receipt's state.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Receipt { .. } | Self::Status(Ok(_)) => 0,
+            Self::InvalidCommand(_) => 2,
+            Self::Uncertain { .. } => 3,
+            _ => 1,
+        }
+    }
 }
 
 impl HostCommand {
@@ -119,7 +211,6 @@ mod tests {
     use super::*;
     use std::io::Read;
 
-    use writ_kernel::json;
     use writ_rpc::frame::{read_frame, write_control, Frame, FrameLimits};
 
     fn args<'a>(values: &[&'a str]) -> Vec<&'a OsStr> {
@@ -131,6 +222,40 @@ mod tests {
         let uid = writ_hostsys::sock::peer_credentials(&client).unwrap().uid;
         let command = HostCommand::new(uid, Duration::from_secs(2)).unwrap();
         (command, client, server)
+    }
+
+    #[test]
+    fn reports_keep_receipts_and_status_separate_from_uncertain_submissions() {
+        let key = "original-key";
+        let uncertain = Outcome::Uncertain {
+            reason: Uncertainty::ServiceCode("NOT_READY".into()),
+            idempotency_key: key.into(),
+        };
+        assert_eq!(uncertain.exit_code(), 3);
+        assert_eq!(
+            uncertain.report(),
+            json::parse(br#"{"contract":"writ-host-command-result/1","idempotency_key":"original-key","outcome":"submission_uncertain","reason":"service_code_without_receipt"}"#).unwrap()
+        );
+        let receipt = Outcome::Receipt {
+            receipt_id: "receipt-one".into(),
+            idempotency_key: key.into(),
+        };
+        assert_eq!(receipt.exit_code(), 0);
+        assert_eq!(
+            receipt.report(),
+            json::parse(br#"{"contract":"writ-host-command-result/1","idempotency_key":"original-key","outcome":"receipt","receipt_id":"receipt-one"}"#).unwrap()
+        );
+        let missing = Outcome::Status(Ok(ReceiptStatus::Missing));
+        assert_eq!(missing.exit_code(), 0);
+        assert_eq!(
+            missing.report(),
+            json::parse(br#"{"contract":"writ-host-command-result/1","outcome":"receipt_status","status":null}"#).unwrap()
+        );
+        assert_eq!(Outcome::Status(Err(ReadbackError::Peer)).exit_code(), 1);
+        assert_eq!(
+            Outcome::InvalidCommand(InputError::Malformed).exit_code(),
+            2
+        );
     }
 
     #[test]

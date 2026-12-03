@@ -98,6 +98,12 @@ pub fn claude_protected_write(
     })
 }
 
+/// Validate a configured absolute root with the observation's lexical path rules.
+pub fn valid_claude_root(root: &str) -> bool {
+    root.strip_prefix('/')
+        .is_some_and(|relative| check_relative_path(relative).is_ok())
+}
+
 fn path_under_root<'a>(path: &'a str, root: &str) -> Result<&'a str, InputError> {
     check_relative_path(root.strip_prefix('/').ok_or(InputError::Malformed)?)?;
     let relative_path = path

@@ -31,6 +31,7 @@ jobs:
           python3 -B -m unittest discover -s m5/containment-ci/host-supervised
           PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_deployment_report.py
           PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_run_matrix.py
+          PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_launcher_admission.py
           PYTHONPATH=m5/containment-ci/guest:m5/containment-ci/host-supervised python3 -B -m unittest test_launcher_measure.LauncherMeasurementTest.test_descriptor_observer_detects_real_inherited_synthetic_file
           python3 -B -m unittest discover -s m5/authenticator-trials
           python3 -B -m unittest discover -s m7/retrieval-harness
@@ -86,6 +87,12 @@ jobs:
             -L "dependency=$check_dir/debug/deps" \
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" \
             --extern "writ_rpc=$check_dir/debug/libwrit_rpc.rlib" -o "$check_dir/libwrit_host_adapter.rlib"
+          rustfmt --edition 2021 --check m5/host-contracts/hook.rs
+          rustc --edition 2021 -D warnings m5/host-contracts/hook.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_host_adapter=$check_dir/libwrit_host_adapter.rlib" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" -o "$check_dir/writ-claude-hook"
+          python3 -B m5/host-contracts/test_hook.py "$check_dir/writ-claude-hook"
           rustc --edition 2021 -D warnings --test m5/host-contracts/command.rs \
             -L "dependency=$check_dir/debug/deps" -L "native=$SQLITE3_LIB_DIR" \
             --extern "writ_host_adapter=$check_dir/libwrit_host_adapter.rlib" \
@@ -103,6 +110,17 @@ jobs:
             --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
             -o "$check_dir/model-boundary-tests"
           "$check_dir/model-boundary-tests"
+      - name: M7 weighted retrieval regressions
+        run: |
+          check_dir="$RUNNER_TEMP/writ-adapter-check"
+          rustfmt --edition 2021 --check m7/retrieval-harness/weighted.rs
+          rustc --edition 2021 -D warnings --crate-type rlib --crate-name evidence_catalog m7/evidence-catalog/lib.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" -o "$check_dir/libevidence_catalog.rlib"
+          rustc --edition 2021 -D warnings --test m7/retrieval-harness/weighted.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "evidence_catalog=$check_dir/libevidence_catalog.rlib" -o "$check_dir/weighted-tests"
+          "$check_dir/weighted-tests"
       - name: M6 offline rule coverage and evaluator registry fixtures
         run: |
           check_dir="$RUNNER_TEMP/writ-registry-check"
