@@ -39,6 +39,24 @@ is unavailable, record the known commit and recover its audit evidence. If the
 enrollment commit outcome is unknown, reconcile the stopped ledger before any
 retry. Both conditions use a failure exit status and distinct diagnostics.
 
+In the same approved maintenance context with the service stopped, run
+`writ-serviced --bootstrap-status --config /etc/writ/service.json` and provide
+one bounded, newline-terminated JSON request on private standard input:
+
+```json
+{"contract":"writ-bootstrap-status/1","subject":"approved-operator"}
+```
+
+The command takes the issuer from the configured approval channel and
+acquires the normal exclusive ledger lock without advancing the owner epoch. A
+`writ-bootstrap-status-result/1` record contains a digest of the exact input
+line excluding its newline, and the committed bootstrap audit sequence as
+a decimal string or null. A matching sequence establishes historical
+enrollment for that subject. A null result means there was no matching
+bootstrap audit record. Check the expected ledger and subject before any
+retry. This readback supplies no authorization and reports no existing
+passkey material or current role state.
+
 The [candidate asset delivery helper](bootstrap_delivery.py) consumes that
 single browser bundle on private standard input. It binds IPv4 loopback on the
 exact configured port, prints a private, short-lived URL and serves only the

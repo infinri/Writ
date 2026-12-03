@@ -9,7 +9,8 @@
 //! standard input and reads a scoped record from the stopped ledger. No key is passed
 //! on the command line.
 //! The `--bootstrap-admin` mode runs one offline enrollment over private operator
-//! standard input and output while the service ledger is stopped.
+//! standard input and output while the service ledger is stopped. The
+//! `--bootstrap-status` mode reads the committed enrollment audit sequence.
 //!
 //! Order when serving, each step failing closed with a non-zero exit before the next:
 //! 1. umask 0077 (J-2);
@@ -34,7 +35,7 @@ use writ_hostsys::sock::{check_service_identity, process_identity, restrict_umas
 use writ_service::config::ServiceConfig;
 use writ_service::{bootstrap::maintenance, daemon, shutdown, trial_readback, Service};
 
-const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin] --config <path>";
+const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin | --bootstrap-status] --config <path>";
 
 enum Mode {
     Serve,
@@ -43,6 +44,7 @@ enum Mode {
     PrintFacts,
     TrialReadback,
     BootstrapAdmin,
+    BootstrapStatus,
 }
 
 fn args() -> Option<(Mode, PathBuf)> {
@@ -67,6 +69,10 @@ fn args() -> Option<(Mode, PathBuf)> {
             }
             "--bootstrap-admin" if !mode_set => {
                 mode = Mode::BootstrapAdmin;
+                mode_set = true;
+            }
+            "--bootstrap-status" if !mode_set => {
+                mode = Mode::BootstrapStatus;
                 mode_set = true;
             }
             "--print-static-facts" if !mode_set => {
@@ -133,6 +139,19 @@ fn main() -> ExitCode {
     }
     if let Mode::BootstrapAdmin = mode {
         return bootstrap_admin(&config);
+    }
+    if let Mode::BootstrapStatus = mode {
+        return match maintenance::status(&config, io::stdin().lock(), io::stdout().lock()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(maintenance::MaintenanceError::Input) => {
+                eprintln!("writ-serviced: bootstrap status input refused");
+                ExitCode::from(2)
+            }
+            Err(_) => {
+                eprintln!("writ-serviced: bootstrap status unavailable");
+                ExitCode::from(1)
+            }
+        };
     }
     let initialized = match mode {
         Mode::Init => Some(Service::initialize(&config)),

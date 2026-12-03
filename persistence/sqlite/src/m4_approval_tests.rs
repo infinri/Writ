@@ -1218,6 +1218,10 @@ fn bootstrap_is_exclusive_against_service_and_happens_once() {
         BootstrapSession::open(&path),
         Err(StoreError::OwnedElsewhere)
     ));
+    assert!(matches!(
+        SqliteLedger::bootstrap_sequence(&path, &root()),
+        Err(StoreError::OwnedElsewhere)
+    ));
     // The serving ledger never registers for a bootstrap or before one.
     let early = session_register(
         &service,
@@ -1230,6 +1234,10 @@ fn bootstrap_is_exclusive_against_service_and_happens_once() {
     );
     assert_eq!(early, Err(ap(ApprovalCode::EnrollmentUnsupported)));
     drop(service);
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &root()).unwrap(),
+        None
+    );
     // While a bootstrap session owns it, the service cannot open it.
     let session = match BootstrapSession::open(&path) {
         Ok(Ok(s)) => s.with_approval_channel(channel_of(&v)).unwrap(),
@@ -1275,7 +1283,25 @@ fn bootstrap_is_exclusive_against_service_and_happens_once() {
         count("SELECT count(*) FROM approval_events WHERE kind = 'bootstrap'"),
         1
     );
+    let previous_epoch = l.owner_epoch();
     drop(l);
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &root()).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &human("someone-else")).unwrap(),
+        None
+    );
+    let substituted = SubjectId::new("another-issuer", &root().subject);
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &substituted).unwrap(),
+        None
+    );
+    assert_eq!(
+        SqliteLedger::open(&path).unwrap().owner_epoch(),
+        previous_epoch + 1
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

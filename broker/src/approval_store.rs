@@ -657,9 +657,14 @@ pub struct NewEnrollment {
 impl NewEnrollment {
     /// The challenge target: `enroll:` plus the subject's revocation target id.
     pub fn target_id(&self) -> String {
+        Self::target_id_for(&self.subject)
+    }
+
+    /// The enrollment target of an exact issuer and subject.
+    pub fn target_id_for(subject: &SubjectId) -> String {
         format!(
             "enroll:{}",
-            RevocationTarget::Subject(self.subject.clone()).target_id()
+            RevocationTarget::Subject(subject.clone()).target_id()
         )
     }
 

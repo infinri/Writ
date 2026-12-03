@@ -22,7 +22,7 @@
 //! challenge is rebuilt with that presented value when the texts are equal and with a fixed
 //! sentinel digest otherwise, so `Challenge::check` refuses in its own order.
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 use writ_broker::acceptance::SignoffUse;
 use writ_broker::approval::context_fingerprint;
 use writ_broker::approval::{
@@ -62,7 +62,10 @@ use writ_broker::writ_kernel::time::Timestamp;
 
 use crate::waiver_store;
 use crate::workflow::read_workflow;
-use crate::{code_name, stored_grant, unavailable, BodyError, End, SqliteLedger};
+use crate::{
+    code_name, connect, existing_identity, stored_grant, take_ownership, unavailable, verify,
+    BodyError, End, SqliteLedger, SCHEMA, SCHEMA_VERSION,
+};
 
 /// A transaction body's answer: a refusal rolls back, a store failure fails closed.
 pub(crate) type Outcome<T> = Result<Result<T, Refusal>, BodyError>;
@@ -3022,6 +3025,38 @@ impl SqliteLedger {
             Ok(End::Commit(Ok(reg)))
         });
         self.audited(result)
+    }
+
+    /// Read the committed first-administrator audit sequence for an exact subject.
+    /// Takes the normal exclusive lock without advancing the owner epoch.
+    /// This observes the historical enrollment only. It conveys no current authority.
+    pub fn bootstrap_sequence(
+        path: &std::path::Path,
+        subject: &SubjectId,
+    ) -> Result<Option<i64>, StoreError> {
+        if !subject.is_well_formed() {
+            return Ok(None);
+        }
+        let canonical = existing_identity(path)?;
+        let _lock = take_ownership(&canonical)?;
+        let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        verify(&conn, SCHEMA, SCHEMA_VERSION)?;
+        conn.query_row(
+            "SELECT s.seq FROM ledger_sequence s JOIN approval_events e ON e.ledger_seq = s.seq
+                 WHERE s.kind = 'bootstrap' AND e.kind = 'bootstrap'
+                   AND s.reference = ?1 AND e.target_id = ?1
+                   AND e.tenant_id = ?2 AND e.project_id = ?2
+                   AND e.actor_issuer = ?3 AND e.actor_subject = ?4",
+            (
+                NewEnrollment::target_id_for(subject),
+                GLOBAL_SCOPE,
+                BOOTSTRAP_ISSUER,
+                BOOTSTRAP_SUBJECT,
+            ),
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| unavailable("bootstrap readback", code_name(&error)))
     }
 
     /// The bootstrap enrollment of the first administrator

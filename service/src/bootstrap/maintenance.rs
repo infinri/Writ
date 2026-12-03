@@ -4,7 +4,8 @@ use std::io::{self, BufRead, Read, Write};
 
 use writ_approval::listener::Limits;
 use writ_broker::human::SubjectId;
-use writ_broker::writ_kernel::json::{self, Value};
+use writ_broker::writ_kernel::json::{self, Digest, Value};
+use writ_ledger_sqlite::SqliteLedger;
 
 use super::{browser, BootstrapError, PendingBootstrap};
 use crate::config::ServiceConfig;
@@ -67,6 +68,51 @@ pub fn run(
         ]),
     )
     .map_err(|_| MaintenanceError::AcknowledgmentLost)
+}
+
+/// Inspect the committed bootstrap sequence for the expected subject while
+/// the service is stopped. The issuer is taken from the configured approval
+/// channel. The caller must first check the service identity.
+pub fn status(
+    config: &ServiceConfig,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), MaintenanceError> {
+    let request = record(&mut input, MAX_BEGIN_BYTES)?;
+    let expected = json::parse(&request).map_err(|_| MaintenanceError::Input)?;
+    let subject = parse_expected_subject(&expected).ok_or(MaintenanceError::Input)?;
+    let approval = config
+        .approval
+        .as_ref()
+        .ok_or(MaintenanceError::Ceremony(BootstrapError::ApprovalDisabled))?;
+    let subject = SubjectId::new(&approval.subject_issuer, subject);
+    let sequence = SqliteLedger::bootstrap_sequence(&config.ledger, &subject)
+        .map_err(|error| MaintenanceError::Ceremony(BootstrapError::Store(error)))?;
+    send(
+        &mut output,
+        &json::obj([
+            ("contract", json::s("writ-bootstrap-status-result/1")),
+            (
+                "request_digest",
+                json::s(Digest::of_bytes(&request).as_str()),
+            ),
+            (
+                "sequence",
+                sequence.map_or(Value::Null, |sequence| json::s(&sequence.to_string())),
+            ),
+        ]),
+    )
+}
+
+fn parse_expected_subject(value: &Value) -> Option<&str> {
+    let fields = value.as_obj()?;
+    if fields.len() != 2 || fields.get("contract")?.as_str()? != "writ-bootstrap-status/1" {
+        return None;
+    }
+    fields
+        .get("subject")?
+        .as_str()
+        .filter(|subject| !subject.is_empty())
 }
 
 fn finish_error(error: BootstrapError) -> MaintenanceError {
@@ -172,6 +218,23 @@ mod tests {
             r#"{"contract":"writ-bootstrap-begin/1","subject":"operator","subject":"other","linked_identities":[]}"#,
         ] {
             assert!(parse_begin(invalid.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn status_requires_explicit_subject_and_uses_the_configured_issuer() {
+        let exact =
+            json::parse(br#"{"contract":"writ-bootstrap-status/1","subject":"operator"}"#).unwrap();
+        assert_eq!(parse_expected_subject(&exact), Some("operator"));
+        for invalid in [
+            r#"{"contract":"writ-bootstrap-status/1","subject":""}"#,
+            r#"{"contract":"writ-bootstrap-status/1","subject":"operator","issuer":"other"}"#,
+            r#"{"contract":"writ-bootstrap-begin/1","subject":"operator"}"#,
+        ] {
+            assert_eq!(
+                parse_expected_subject(&json::parse(invalid.as_bytes()).unwrap()),
+                None
+            );
         }
     }
 
