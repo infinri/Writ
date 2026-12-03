@@ -39,8 +39,10 @@ pub enum BootstrapError {
     BrowserOptions,
     /// The browser response is empty or exceeds the approval channel's limit.
     ResponseSize,
-    /// A ledger transaction failed. Interpret its outcome before retrying.
+    /// A registration transaction failed. This attempted no administrator enrollment.
     Transaction(TxFailure),
+    /// The administrator enrollment transaction failed. Its outcome may be unknown.
+    EnrollmentTransaction(TxFailure),
 }
 
 /// A single pending first-administrator ceremony. Dropping it releases
@@ -153,7 +155,7 @@ impl PendingBootstrap {
                 },
                 now,
             )
-            .map_err(BootstrapError::Transaction)?
+            .map_err(BootstrapError::EnrollmentTransaction)?
             .map_err(BootstrapError::Refused)
     }
 }

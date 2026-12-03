@@ -20,6 +20,8 @@ pub enum MaintenanceError {
     Channel(io::Error),
     /// The exclusive ledger or ceremony refused the operation.
     Ceremony(BootstrapError),
+    /// The administrator enrollment commit may have succeeded. Reconcile the stopped ledger.
+    EnrollmentOutcomeUnknown,
     /// The sequence committed but its acknowledgment could not be delivered.
     AcknowledgmentLost,
 }
@@ -56,9 +58,7 @@ pub fn run(
     )?;
 
     let response = record(&mut input, Limits::default().max_body_bytes)?;
-    let sequence = pending
-        .finish(&response)
-        .map_err(MaintenanceError::Ceremony)?;
+    let sequence = pending.finish(&response).map_err(finish_error)?;
     send(
         &mut output,
         &json::obj([
@@ -67,6 +67,15 @@ pub fn run(
         ]),
     )
     .map_err(|_| MaintenanceError::AcknowledgmentLost)
+}
+
+fn finish_error(error: BootstrapError) -> MaintenanceError {
+    match error {
+        BootstrapError::EnrollmentTransaction(failure) if failure.outcome_unknown => {
+            MaintenanceError::EnrollmentOutcomeUnknown
+        }
+        error => MaintenanceError::Ceremony(error),
+    }
 }
 
 fn record(input: &mut impl BufRead, max_bytes: usize) -> Result<Vec<u8>, MaintenanceError> {
@@ -121,6 +130,31 @@ fn parse_begin(bytes: &[u8]) -> Option<(String, Vec<SubjectId>)> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use writ_broker::store::{StoreError, TxFailure, TxStage};
+
+    #[test]
+    fn distinguishes_uncertain_enrollment_from_other_ceremony_failures() {
+        let error = || StoreError::Unavailable {
+            category: "bootstrap".into(),
+            code: "SQLITE_IOERR".into(),
+        };
+        let unknown = || TxFailure::commit_unknown(error());
+        assert!(matches!(
+            finish_error(BootstrapError::EnrollmentTransaction(unknown())),
+            MaintenanceError::EnrollmentOutcomeUnknown
+        ));
+        assert!(matches!(
+            finish_error(BootstrapError::EnrollmentTransaction(TxFailure::new(
+                TxStage::Body,
+                error(),
+            ))),
+            MaintenanceError::Ceremony(BootstrapError::EnrollmentTransaction(_))
+        ));
+        assert!(matches!(
+            finish_error(BootstrapError::Transaction(unknown())),
+            MaintenanceError::Ceremony(BootstrapError::Transaction(_))
+        ));
+    }
 
     #[test]
     fn begin_requires_exact_explicit_identity_fields() {

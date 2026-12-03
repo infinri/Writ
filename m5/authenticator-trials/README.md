@@ -34,8 +34,10 @@ checks it with the configured passkey verifier, creates the global operator
 and revoker, and returns `writ-bootstrap-result/1` with the decimal audit
 sequence encoded as a string. Keep browser records and registration responses
 off ordinary logs. Close the input channel to abandon a pending ceremony. If
-the maintenance process reports an unavailable acknowledgment or uncertain
-ledger state, review the stopped ledger before any retry.
+the maintenance process reports that enrollment committed but acknowledgment
+is unavailable, record the known commit and recover its audit evidence. If the
+enrollment commit outcome is unknown, reconcile the stopped ledger before any
+retry. Both conditions use a failure exit status and distinct diagnostics.
 
 The [candidate asset delivery helper](bootstrap_delivery.py) consumes that
 single browser bundle on private standard input. It binds IPv4 loopback on the

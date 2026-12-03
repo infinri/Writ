@@ -165,6 +165,10 @@ fn bootstrap_admin(config: &ServiceConfig) -> ExitCode {
             eprintln!("writ-serviced: bootstrap committed, acknowledgment unavailable");
             ExitCode::from(1)
         }
+        Err(maintenance::MaintenanceError::EnrollmentOutcomeUnknown) => {
+            eprintln!("writ-serviced: bootstrap commit outcome unknown, reconcile the stopped ledger before retrying");
+            ExitCode::from(1)
+        }
         Err(_) => {
             eprintln!("writ-serviced: bootstrap did not complete, review stopped ledger state");
             ExitCode::from(1)
