@@ -238,15 +238,17 @@ python3 m5/containment-ci/development/verify-rust-regression-results.py \
   REVIEW_DIRECTORY REVIEWED_COMMIT REVIEWED_SOURCE_TAR_SHA256
 ```
 
-The verifier checks the sealed file digests, source identity and full gate
-inventory. It returns 1 for incomplete or failed gates and 2 for malformed
+The verifier checks the sealed file digests, source identity, successful
+preflight before any recorded gate, and gate prerequisites. It returns
+1 for incomplete or failed gates and 2 for malformed
 or mismatched evidence. Review the underlying logs for the measurements and
 use the established owner transfer to establish provenance. The property and
 parity reports may leave their internal
 repository commit fields unset because the verified archive has no Git
 metadata. The checksum manifest binds those reports to the separately
 verified commit and archive digest in `source-id`. A failed preflight
-produces `source-id`, `preflight.log` and `SHA256SUMS`. The runner prints its
+produces `source-id`, `preflight.log` and `SHA256SUMS`. If setup stops before
+preflight begins, the sealed `source-id` alone is incomplete evidence. The runner prints its
 output directory when gates report failures as well as when they pass.
 Require all gates marked `PASS` and exit status zero. The verified archive
 must contain byte-identical copies of the verifier and its development

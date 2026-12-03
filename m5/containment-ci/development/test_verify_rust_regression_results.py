@@ -21,7 +21,8 @@ class RustRegressionResultsTests(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.source = self.directory / "source-id"
         self.source.write_text(f"verified guest source commit: {COMMIT}\nsource tar SHA-256: {ARCHIVE}\n")
-        (self.directory / "preflight.log").write_text("synthetic preflight\n")
+        self.preflight = self.directory / "preflight.log"
+        self.preflight.write_bytes(VERIFY["PREFLIGHT_SUCCESS"])
         self.summary = self.directory / "gates.tsv"
         self.manifest = self.directory / "SHA256SUMS"
 
@@ -46,6 +47,8 @@ class RustRegressionResultsTests(unittest.TestCase):
         gates = [name for kind, gate in commands
                  for name in ((gate, gate + "-count") if kind == "required_tests" else (gate,))]
         self.assertEqual(tuple(gates), VERIFY["GATES"])
+        preflight = (HERE / "guest-regression-preflight.py").read_bytes()
+        self.assertIn(VERIFY["PREFLIGHT_SUCCESS"].rstrip(b"\n"), preflight)
 
     def test_complete_evidence_matches_only_the_reviewed_source(self):
         self.successful_run()
@@ -59,8 +62,10 @@ class RustRegressionResultsTests(unittest.TestCase):
             self.verify()
 
     def test_preflight_only_and_failed_gates_remain_incomplete(self):
+        self.preflight.write_bytes(b"preflight failed\n")
         self.seal()
         self.assertEqual(self.verify(), dict.fromkeys(VERIFY["GATES"], "MISSING"))
+        self.preflight.write_bytes(VERIFY["PREFLIGHT_SUCCESS"])
         self.summary.write_text("format\tPASS\nlint\tFAIL\nclosure-report\tSKIP\n")
         for gate in ("format", "lint"):
             (self.directory / (gate + ".log")).write_bytes(b"synthetic output\n")
@@ -69,6 +74,36 @@ class RustRegressionResultsTests(unittest.TestCase):
         self.assertNotIn("format", outcomes)
         self.assertEqual(outcomes["lint"], "FAIL")
         self.assertEqual(outcomes["closure-report"], "SKIP")
+
+    def test_setup_failure_before_preflight_retains_incomplete_source_evidence(self):
+        self.preflight.unlink()
+        self.seal()
+        self.assertEqual(self.verify(), dict.fromkeys(VERIFY["GATES"], "MISSING"))
+
+        (self.directory / "format.log").touch()
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "gate artifacts without a preflight log"):
+            self.verify()
+
+    def test_pass_claims_require_successful_preflight_and_prerequisites(self):
+        self.successful_run()
+        self.preflight.write_bytes(b"preflight failed\n")
+        self.seal()
+        with self.assertRaisesRegex(ValueError, "require a successful preflight log"):
+            self.verify()
+
+        self.preflight.write_bytes(VERIFY["PREFLIGHT_SUCCESS"])
+        for prerequisite, gate in (("sqlite-crash", "sqlite-crash-count"),
+                                   ("adapter-build", "broker-properties"),
+                                   ("closure", "closure-report"),
+                                   ("parity-build", "parity")):
+            with self.subTest(gate=gate):
+                rows = {name: "PASS" for name in VERIFY["GATES"]}
+                rows[prerequisite] = "FAIL"
+                self.summary.write_text("".join(f"{name}\t{outcome}\n" for name, outcome in rows.items()))
+                self.seal()
+                with self.assertRaisesRegex(ValueError, f"{gate} requires recorded success for {prerequisite}"):
+                    self.verify()
 
     def test_duplicate_and_missing_claimed_gate_artifacts_are_rejected(self):
         self.successful_run()

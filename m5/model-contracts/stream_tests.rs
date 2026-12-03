@@ -320,6 +320,41 @@ fn ndjson_cancellation_and_transport_error_keep_completed_output_private() {
 }
 
 #[test]
+fn cancelled_metered_attempt_stays_cancelled_when_measurement_is_unavailable() {
+    let allowance = Usage {
+        input_tokens: LIMITS.input_tokens + 1,
+        output_tokens: LIMITS.output_tokens + 1,
+    };
+    let mut budget = TokenBudget::new("request", allowance);
+    let mut polls = 0;
+    let mut measurement_requested = false;
+    assert_eq!(
+        Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
+            &mut budget,
+            "primary",
+            |_, _| Ok(&b""[..]),
+            || {
+                polls += 1;
+                polls == 2
+            },
+            |_| {
+                measurement_requested = true;
+                None
+            },
+        ),
+        Err(MeteredFailure::Stream(Failure::Cancelled))
+    );
+    assert!(measurement_requested);
+    assert_eq!(
+        budget.remaining(),
+        Usage {
+            input_tokens: 1,
+            output_tokens: 1,
+        }
+    );
+}
+
+#[test]
 fn metered_completion_releases_only_agreed_usage() {
     let report = [text(0, "one", "result"), usage(1, 11, 12), completed(2)].join("\n") + "\n";
     let mut budget = TokenBudget::new(

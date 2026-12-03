@@ -35,12 +35,13 @@ def verify_cases(binding, manifest_bytes, results):
     names = parse(manifest_bytes)
     if not isinstance(names, list) or len(names) != len(CASES | FAULTS) or set(names) != CASES | FAULTS:
         raise ValueError("deployment manifest does not contain all required cases")
-    passed = {
-        name for name, row in results.items()
-        if isinstance(row, dict) and set(row) == {"outcome", "exit_code"}
-        and row["outcome"] == "pass" and type(row["exit_code"]) is int and row["exit_code"] == 0
-    }
-    if missing := CASES - passed:
+    if type(results) is not dict or not results.keys() <= (CASES | FAULTS) - {"BROKER-CRASH"}:
+        raise ValueError("unexpected result before governed cutover")
+    for name, row in results.items():
+        if (type(row) is not dict or set(row) != {"outcome", "exit_code"}
+                or row["outcome"] != "pass" or type(row["exit_code"]) is not int or row["exit_code"] != 0):
+            raise ValueError(f"invalid measured result before governed cutover: {name}")
+    if missing := CASES - results.keys():
         raise ValueError("deployment lacks measured cases: " + ", ".join(sorted(missing)))
 
 

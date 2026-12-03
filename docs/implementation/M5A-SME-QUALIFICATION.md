@@ -47,6 +47,24 @@ complete 44-case readiness proof precedes governed cutover. The full 48-row
 result and the independent destruction receipts remain prerequisites for
 publication.
 
+## Work classification
+
+**1** product implementation complete. **2** ordinary engineering
+outstanding. **3** conventional testing outstanding. **4** protected
+integration dependency. **5** independent specialist qualification.
+**6** owner operation.
+
+| Scope | Classification and remaining work |
+| --- | --- |
+| 42 implementation-complete rows | 1, 5. Obtain exact-attempt live qualification. |
+| `P-FD-POSITIVE`, `P-FD-CONTROL` | 2, 3, 5. Integrate exact-instance status and descriptor evidence and exercise the result predicate, then perform the paired live comparison. |
+| `P-JOB-DENY-POSITIVE`, `P-JOB-DENY-CONTROL` | 2, 3, 5. Integrate the reviewed per-location producer, authenticate comparison evidence and test the verdict, then measure the ordinary and control cases. |
+| `P-LAUNCHER-ADMIT-POSITIVE` | 2, 3, 5. Wire and exercise the transient no-job predicate, then obtain invocation-bound kernel-overflow refusal evidence. |
+| `P-AGENT-DESKTOP-POSITIVE` | 2, 3, 4, 5, 6. Complete the off-profile write coverage and predicate. A live run requires the approved graphical console, offline platform provider and owner-operated guest-exclusive authenticator. |
+| M5a-07a worker startup and governed runner | 4, 5. Independently attribute the observed in-unit errno 38 using the exact systemd build and invocation restrictions. Verified readiness precedes the authorized J-2/J-8 observation and live broker-death evidence. |
+| M5a-12 activation, destruction and publication | 4, 5, 6. Owner admission and activation, independently measured destruction, and exact-source status and branch readbacks follow the reviewed protected procedure. |
+| M5a-14 gate decision | 5, 6. Review the complete qualification and publication inputs before owner disposition. |
+
 ## Development completion and review entry
 
 - The M5a candidate contains the ordinary service-to-launcher route, snapshot and key storage, filesystem effect adapter, and lifecycle and evidence code. Conventional test results apply only to the source and environment recorded with each run. The remaining rows above include missing qualification producers and verdict predicates. They require engineering work as well as specialist observations before a complete measured run.

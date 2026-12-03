@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Deliver a stopped-ledger browser bundle from a private operator channel."""
 
+import errno
 import http.server
 import json
 import re
@@ -119,13 +120,29 @@ def expire(_signum, _frame):
 def main():
     try:
         bundle = read_bundle(sys.stdin.buffer)
-        with DeliveryServer(bundle) as server:
+    except (ValueError, OSError, RecursionError):
+        print("bootstrap delivery could not read a valid browser bundle", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 0
+
+    try:
+        server = DeliveryServer(bundle)
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            print("bootstrap delivery approval port is already held", file=sys.stderr)
+        else:
+            print("bootstrap delivery could not bind the approval port", file=sys.stderr)
+        return 1
+
+    try:
+        with server:
             signal.signal(signal.SIGALRM, expire)
             signal.alarm(DELIVERY_SECONDS)
             print(server.origin + server.path, flush=True)
             server.serve_forever()
-    except (ValueError, OSError, RecursionError):
-        print("bootstrap delivery could not start or continue", file=sys.stderr)
+    except OSError:
+        print("bootstrap delivery could not publish or serve the private URL", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 0

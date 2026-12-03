@@ -261,19 +261,18 @@ impl<'a> Stream<'a> {
             Ok(input) => self.consume_ndjson(input, &mut cancelled),
             Err(_) => Err(Failure::Transport),
         };
-        let reading =
-            independently_measure(attempt).ok_or(MeteredFailure::MeasurementUnavailable)?;
-        if reading.attempt != attempt {
-            return Err(MeteredFailure::MeasurementMismatch);
-        }
-        let measured = reading.usage;
-        if !budget.settle(limit, measured) {
-            return Err(MeteredFailure::MeasurementExceedsReservation);
-        }
-        let response = response.map_err(MeteredFailure::Stream)?;
-        if cancelled() {
+        let was_cancelled = response == Err(Failure::Cancelled) || cancelled();
+        let measured = match independently_measure(attempt) {
+            None => Err(MeteredFailure::MeasurementUnavailable),
+            Some(reading) if reading.attempt != attempt => Err(MeteredFailure::MeasurementMismatch),
+            Some(reading) if budget.settle(limit, reading.usage) => Ok(reading.usage),
+            Some(_) => Err(MeteredFailure::MeasurementExceedsReservation),
+        };
+        if was_cancelled || cancelled() {
             return Err(MeteredFailure::Stream(Failure::Cancelled));
         }
+        let measured = measured?;
+        let response = response.map_err(MeteredFailure::Stream)?;
         if response.usage != measured {
             return Err(MeteredFailure::ReportMismatch);
         }

@@ -64,6 +64,18 @@ class DeploymentReportTests(unittest.TestCase):
                 prepare_governed_runner(self.binding, self.manifest, self.results)
         guard.assert_not_called()
 
+    def test_unexpected_or_invalid_result_cannot_reach_privileged_preparation(self):
+        passed = {"outcome": "pass", "exit_code": 0}
+        for name, row in (("BROKER-CRASH", passed), ("unknown-row", passed),
+                          ("SUPERVISOR-CRASH", {"outcome": "pass", "exit_code": False})):
+            with self.subTest(name=name), patch("deployment_report.confirm_guest") as guard:
+                with self.assertRaisesRegex(ValueError, "result before governed cutover"):
+                    prepare_governed_runner(self.binding, self.manifest, self.results | {name: row})
+                guard.assert_not_called()
+
+        self.results["SUPERVISOR-CRASH"] = passed
+        self.assertEqual(sum(len(row["measured_cases"]) for row in self.report()["probes"]), 44)
+
     def test_wrong_manifest_and_non_integer_exit_are_refused(self):
         self.results["P-FD-CONTROL"]["exit_code"] = False
         with self.assertRaisesRegex(ValueError, "P-FD-CONTROL"):

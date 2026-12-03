@@ -65,10 +65,9 @@ the service while preserving restart ownership. The offline recording-peer
 test covers a listener owned and created by the expected UID.
 
 `writ-rpc::effect::EffectReply` provides the closed receipt/error decoder
-shared with the MCP shim. A future CLI caller still needs the approved
-connection binding, effect proposal envelope and status/retry handling. It
-must treat an uninterpretable response after submission as an uncertain
-outcome and check scoped receipt status before retrying.
+shared with the MCP shim. The CLI treats an uninterpretable response after submission as an uncertain
+outcome. The operator can check scoped receipt status before deciding whether
+to retry.
 
 The command runner in [command.rs](command.rs) composes the generic argument
 parser with the existing authenticated client. It accepts a separate
@@ -81,9 +80,10 @@ Exit code 0 indicates a receipt or a completed status exchange, which can
 report a missing or failed effect. Code 1 reports a connection, pre-submission
 or readback failure, code 2 an invalid command, and code 3 an uncertain
 submission with the exact key retained for readback.
-Conventional CI runs the command against a recording peer. Installed endpoint
-selection, the executable entry point and governed service dispatch require
-the pinned listener disposition and the task dependencies above.
+Conventional CI runs the [one-shot executable](COMMAND.md) against a recording
+peer and exercises an unbound build. Installed endpoint selection and governed
+service dispatch require the pinned listener disposition and the task
+dependencies above.
 
 ### Advisory hook executable
 

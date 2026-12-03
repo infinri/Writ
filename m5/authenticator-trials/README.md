@@ -67,8 +67,10 @@ The response to the WebAuthn ceremony still travels over the private
 maintenance channel. Close the delivery helper after the page is loaded, or
 let its 120-second lifetime expire. The helper requires its own review on
 the isolated desktop and the approved maintenance port must already be
-available. It does not change socket units or displace a held approval port.
-The disposable HTTP regression uses synthetic bytes and an ephemeral socket.
+available. If the helper reports that the approval port is held, close the private
+maintenance input to abandon the pending ceremony and use the approved port
+release procedure before retrying. The helper leaves socket units and the held
+port under their existing ownership.
 
 Use synthetic subjects and tenant/project scopes. Stage separate pending request IDs for approve, deny, and each refusal, a promotion with a pending signoff, a second scope, and an unaffected operator credential for revocation. The service owns the ledger during the trial. Use an approved readback to verify outcomes and relevant event provenance. The production listener exposes scoped views, so a separate trusted readback is needed wherever the ledger outcome cannot be verified in the browser. The trusted maintenance API `TrialReadback` opens the stopped ledger under its
 normal exclusive owner lock and compares the expected tenant, project and
@@ -100,7 +102,23 @@ it contains `expires_at`, `consumed` and `revoked`. A missing or mismatched
 record produces a null outcome. Malformed input or unavailable ownership
 exits unsuccessfully. Verify the request digest before recording results.
 The command opens no browser or host socket.
-A non-shipping test harness cannot substitute for the reviewed service/fixture path.
+The [offline readback verifier](verify_readback.py) checks either maintenance
+result against a private file holding the exact bytes sent to the service.
+Supply the captured service result on standard input after the maintenance
+command has exited successfully.
+
+```bash
+python3 -B m5/authenticator-trials/verify_readback.py "$private_request" < "$private_result"
+```
+
+Preserve the single terminating newline on a bootstrap status request. The
+bootstrap service excludes that newline from its digest. Trial readback
+includes the complete request file, including any trailing newline. The
+verifier exits 2 without a result if the request binding or returned record is
+invalid. A matching null result records absence for that exact request.
+Retain the private request and result with the reviewed ledger and attempt
+identity. The digest check assumes the result came from the authorized
+maintenance command through the private channel.
 
 ## Listener and host boundary
 

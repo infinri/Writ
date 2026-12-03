@@ -1,6 +1,10 @@
 import http.client
 import io
 import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
 import threading
 import unittest
 
@@ -46,6 +50,29 @@ class DeliveryTests(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid[:100]), self.assertRaises(ValueError):
                 read_bundle(io.BytesIO(invalid))
+
+    def test_process_recognizes_held_approval_port_without_disclosing_assets(self):
+        entry = Path(__file__).with_name("bootstrap_delivery.py")
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            holder.listen()
+            port = holder.getsockname()[1]
+            bundle = {
+                "contract": "writ-bootstrap-browser/1",
+                "origin": f"http://localhost:{port}",
+                "page": "private page",
+                "script": "private script",
+                "headers": HEADERS,
+            }
+            process = subprocess.run(
+                [sys.executable, "-B", str(entry)],
+                input=(json.dumps(bundle) + "\n").encode(),
+                capture_output=True,
+                timeout=5,
+            )
+        self.assertEqual(process.returncode, 1)
+        self.assertEqual(process.stdout, b"")
+        self.assertEqual(process.stderr, b"bootstrap delivery approval port is already held\n")
 
     def test_private_asset_paths_and_exact_http_binding(self):
         bundle = ("http://localhost:8844", 0, b"synthetic page", b"synthetic script")

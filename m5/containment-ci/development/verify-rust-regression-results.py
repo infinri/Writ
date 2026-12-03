@@ -22,6 +22,16 @@ REPORTS = {
     "closure-report": "m3-08-closure.json",
     "parity": "parity.json",
 }
+REQUIRES = {
+    **{gate: gate.removesuffix("-count") for gate in GATES if gate.endswith("-count")},
+    "broker-properties": "adapter-build",
+    "closure": "adapter-build",
+    "closure-report": "closure",
+    "parity": "parity-build",
+}
+PREFLIGHT_SUCCESS = (
+    b"Guest sockets: loopback TCP, Unix peer credentials, socketpair timeout and I/O, self pidfd_getfd passed\n"
+)
 RECORDS = {"source-id", "preflight.log", "gates.tsv", *REPORTS.values(),
            *(gate + ".log" for gate in GATES)}
 
@@ -35,8 +45,10 @@ def read_record(directory, name, limit=None):
             raise ValueError(f"unexpected evidence file type or size: {name}")
         if limit is None:
             checksum = hashlib.sha256()
-            while chunk := stream.read(1024 * 1024):
+            remaining = before.st_size
+            while remaining and (chunk := stream.read(min(1024 * 1024, remaining))):
                 checksum.update(chunk)
+                remaining -= len(chunk)
             value = checksum.hexdigest()
         else:
             value = stream.read(limit + 1)
@@ -64,14 +76,17 @@ def verify(path, commit, archive_digest):
             if name not in RECORDS or name in hashes:
                 raise ValueError(f"unexpected or duplicate checksum record: {name}")
             hashes[name] = digest
-        if not {"source-id", "preflight.log"} <= hashes.keys():
-            raise ValueError("checksum manifest omits source identity or preflight log")
+        if "source-id" not in hashes:
+            raise ValueError("checksum manifest omits source identity")
 
         source = f"verified guest source commit: {commit}\nsource tar SHA-256: {archive_digest}\n".encode("ascii")
         if read_record(directory, "source-id", 512) != source:
             raise ValueError("recorded source differs from the independently reviewed source")
         summary = read_record(directory, "gates.tsv", 8192) if "gates.tsv" in hashes else None
-        small_records = {"source-id": source, "gates.tsv": summary}
+        preflight = read_record(directory, "preflight.log", 65536) if "preflight.log" in hashes else b""
+        if not preflight and hashes.keys() - {"source-id", "preflight.log"}:
+            raise ValueError("checksum manifest has gate artifacts without a preflight log")
+        small_records = {"source-id": source, "gates.tsv": summary, "preflight.log": preflight}
         for name, expected in hashes.items():
             actual = (hashlib.sha256(small_records[name]).hexdigest() if name in small_records
                       else read_record(directory, name))
@@ -90,6 +105,11 @@ def verify(path, commit, archive_digest):
             if outcome == "PASS" and gate in REPORTS and REPORTS[gate] not in hashes:
                 raise ValueError(f"checksum manifest omits the report for {gate}")
             outcomes[gate] = outcome
+        if outcomes and not preflight.endswith(PREFLIGHT_SUCCESS):
+            raise ValueError("gate results require a successful preflight log")
+        for gate, prerequisite in REQUIRES.items():
+            if outcomes.get(gate) in {"PASS", "FAIL"} and outcomes.get(prerequisite) != "PASS":
+                raise ValueError(f"{gate} requires recorded success for {prerequisite}")
         return {gate: outcomes.get(gate, "MISSING") for gate in GATES
                 if outcomes.get(gate) != "PASS"}
     finally:

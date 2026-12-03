@@ -25,7 +25,7 @@
 //! `SIGTERM` and `SIGINT` are registered (Tokio `signal`) right after the configuration is
 //! loaded, before anything is opened; the socket-activation variables are read once, then.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -206,13 +206,13 @@ fn readback(config: &ServiceConfig) -> ExitCode {
         return ExitCode::from(2);
     }
     match trial_readback::inspect(&config.ledger, &request) {
-        Ok(output) => match writ_broker::writ_kernel::json::canonical(&output) {
-            Ok(output) => {
-                println!("{output}");
-                ExitCode::SUCCESS
+        Ok(output) => {
+            if write_readback(io::stdout().lock(), &output).is_err() {
+                eprintln!("writ-serviced: trial readback result unavailable");
+                return ExitCode::from(1);
             }
-            Err(_) => ExitCode::from(1),
-        },
+            ExitCode::SUCCESS
+        }
         Err(trial_readback::InspectError::Request) => {
             eprintln!("writ-serviced: trial readback input refused");
             ExitCode::from(2)
@@ -221,5 +221,45 @@ fn readback(config: &ServiceConfig) -> ExitCode {
             eprintln!("writ-serviced: trial readback ledger unavailable");
             ExitCode::from(1)
         }
+    }
+}
+
+fn write_readback(
+    mut output: impl Write,
+    result: &writ_broker::writ_kernel::json::Value,
+) -> io::Result<()> {
+    let text = writ_broker::writ_kernel::json::canonical(result)
+        .map_err(|_| io::Error::other("cannot encode trial readback result"))?;
+    writeln!(output, "{text}")?;
+    output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use writ_broker::writ_kernel::json::Value;
+
+    #[test]
+    fn readback_result_requires_delivery() -> io::Result<()> {
+        struct FailedFlush;
+
+        impl Write for FailedFlush {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+
+        let mut bytes = Vec::new();
+        write_readback(&mut bytes, &Value::Null)?;
+        assert_eq!(bytes, b"null\n");
+        assert!(matches!(
+            write_readback(FailedFlush, &Value::Null),
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe
+        ));
+        Ok(())
     }
 }
