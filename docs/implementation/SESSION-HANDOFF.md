@@ -23,6 +23,28 @@ prerequisites, and the M11 deferral. All 48 M5a rows await live qualification.
 M6 has exhausted the discrete disposable items in the current assessment.
 No technology decision or milestone acceptance was granted by this batch.
 
+### Follow-up implementation and verification
+
+Hosted run [47254418424](https://github.com/infinri/Writ/actions/runs/47254418424)
+completed successfully on `f05d7e9aac794b221f047df5e42805184e52b94b` with
+all six jobs passing. The benchmark and engineering follow-up starts at
+`9a07427`. Retrieve the hosted status for the current exact tip before use.
+Keep the frozen retrieval evidence and both title experiments. Post-admission
+title scoring preserves the ordered-pair result membership and avoids the
+earlier held-out document regression. Full V1 pipeline and independent
+judgments remain required. The M6 review inventory still has zero completed
+reviews across 288 rules. See the [review inventory](../audit/m0/rule-review/README.md).
+
+The fresh sandbox workspace passed pinned formatting, strict Clippy and the
+locked build. The non-fail-fast workspace test run passed 1,025 tests and had
+31 environment-bound failures. Thirty require `/dev/disk/by-uuid` and one
+requires the approved test filesystem in place of overlay. The M3 seeded
+property fixture passed 19,796 checks with zero failures. The local dependency
+gate reported zero problems across 270 locked packages and emitted the locked
+input SBOM. Shipped dependency inventory still requires the selected release
+profile. The workspace dependency locks and governed prerequisites remain in
+force.
+
 ### Earlier recovery record
 
 The post-D-062 development batch extends verified checkpoint `aea6d53d4682215d5e355f75578867dad7453ab2`. Both that checkpoint and its correction `9b4bac4` passed all six required jobs. The [finite checklist](M6-CLOSURE-CHECKLIST.md) and [E-110](TEST-EVIDENCE.md#e-110-authenticated-management-and-lifecycle-ui) record the authenticated lifecycle UI, active and recorded comparisons, audit and explanation service, and contract and pack administration. Carry forward the D-062 browser, enforcement-label, full-Decision and isolation regressions.

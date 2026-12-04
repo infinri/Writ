@@ -41,7 +41,20 @@ reviewed networked profile needs destination identity verification, a
 pinned trust source and credential handling. No PostgreSQL server, psql or
 initdb was installed or run for this review. [Debian index](https://deb.debian.org/debian/dists/trixie/main/binary-amd64/) · [Docker Hardened Images repository](https://dhi.io/deb/debian/main/) · [PostgreSQL version policy](https://www.postgresql.org/support/versioning/)
 
+## Sandbox package resolution
+
+On 2026-12-03, a read-only APT resolution with `--no-install-recommends`
+and the three explicit Debian versions listed above selected 16 new
+packages and one upgrade. Several transitive inputs selected DHI builds,
+including `postgresql-common` `278+deb13u1+dhi0` and ICU 76
+`76.1-4+deb13u0+dhi2`. The DHI triplet selected five new packages and
+the same one upgrade (`libminizip1t64`). Already installed dependencies
+are outside both counts. These counts describe changes on the existing
+sandbox image. A clean Debian profile needs its own repository and base
+image pins. Neither simulation installed packages or started a server.
+
 ## Rust driver candidates
+
 
 Both Debian source-package records below are trixie/main amd64. These are
 discovered development packages. Cargo crate archives, selected features

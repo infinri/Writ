@@ -186,3 +186,19 @@ class ReleaseReviewTests(unittest.TestCase):
                 stage_release(directory, release, expected_package_sha256=sha256(release),
                               bindings=self.binding(), **self.inputs)
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_staging_and_exact_retry_require_private_directories(self):
+        release = package(self.binding(), **self.inputs)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = dict(expected_package_sha256=sha256(release), bindings=self.binding(), **self.inputs)
+            root.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "private release directory"):
+                stage_release(root, release, **inputs)
+            self.assertEqual(list(root.iterdir()), [])
+            root.chmod(0o700)
+            destination = stage_release(root, release, **inputs)
+            destination.chmod(0o777)
+            with self.assertRaisesRegex(ValueError, "private release directory"):
+                stage_release(root, release, **inputs)
+            self.assertEqual((destination / "code-artifact").read_bytes(), self.artifacts["code_artifact"])

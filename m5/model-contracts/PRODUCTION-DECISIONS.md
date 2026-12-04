@@ -81,6 +81,21 @@ package verification against signed repositories plus an inventory of all
 target-linked library versions and the effective trust store, including local
 trust additions and rotation handling.
 
+On the sandbox DHI build above, a curl diagnostic with an empty environment
+reported the explicit fixture `--cacert` as `CAfile` and `/etc/ssl/certs` as
+`CApath` during a successful loopback TLS handshake. Review the effective
+platform directory as part of the trust source for this configuration.
+
+After three warmups, 30 new curl processes each opened a new loopback TLS
+connection to a Python HTTPS fixture. Curl restricted the transfer to HTTPS,
+used HTTP/1.1 and a TLS 1.2 minimum, pinned the fixture hostname to its loopback
+address and verified its certificate against the explicit fixture CA file.
+The fixture returned an empty HTTP 200 response to each GET. Process launch
+to successful exit took 7.652 ms p50 and 12.885 ms nearest-rank p95. Maximum
+observed curl RSS was 25,344 KiB via `wait4`. These timings include process
+startup and the local fixture round trip. Target-image execution, inference
+latency and a production trust-rotation rehearsal remain outstanding.
+
 Evaluate the supported base image's curated distro package first. Both
 candidate packages avoid maintaining a separate curl build. Completing the
 decision requires the designated target release and architecture, package and

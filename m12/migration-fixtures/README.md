@@ -132,7 +132,8 @@ compares the independently recorded archive digest and reproduces its exact
 bytes from the bound inputs without extracting the supplied archive.
 
 The `installed_release.stage_release` function stages the same verified
-bundle in an existing private directory. It materializes only the five
+bundle in an existing directory owned by the staging user with no group or
+other access. It materializes only the five
 reproduced regular files, syncs the files and directory, and publishes under
 the reviewed archive digest with a no-replace directory rename. Publication
 requires filesystem support for Linux `renameat2` or macOS `renamex_np`.

@@ -120,6 +120,26 @@ Retain the private request and result with the reviewed ledger and attempt
 identity. The digest check assumes the result came from the authorized
 maintenance command through the private channel.
 
+## Conventional installed bootstrap rehearsal
+
+Build `writ-serviced` from locked workspace inputs. Run the rehearsal with a
+local Chromium executable under a disposable non-root account with the exact
+service UID and GID and no extra groups. The rehearsal configures a temporary
+installation using the current account and puts the browser in a fresh profile.
+
+```bash
+python3 -B m5/authenticator-trials/rehearse_bootstrap.py \
+  "$locked_build/writ-serviced" "$chromium"
+```
+
+The rehearsal uses the copied service executable to initialize the SQLite
+ledger, proves the subject has no enrollment before and after an abandoned
+ceremony, and delivers a fresh ceremony over the private loopback helper. A
+local CDP pipe supplies a virtual authenticator with simulated user verification.
+The rehearsal checks the committed audit sequence using the separate readback
+command and verifier. It uses stopped-ledger commands throughout. Hardware
+verification and the designated guest remain part of the real device trials.
+
 ## Listener and host boundary
 
 From within the designated guest, with the service running and the configured port set, check live addresses and status codes without cookies, response bodies or raw browser logs.

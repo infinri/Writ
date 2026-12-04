@@ -12,9 +12,15 @@ from release_evidence import sha256
 from release_review import _archive, _package_entries, _pin, produce
 
 
+def _private_directory(path):
+    metadata = path.lstat()
+    if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid()
+            or metadata.st_mode & 0o077):
+        raise ValueError("expected a private release directory owned by the staging user")
+
+
 def _verify_files(directory, entries):
-    if not stat.S_ISDIR(directory.lstat().st_mode):
-        raise ValueError("expected a regular staged release directory")
+    _private_directory(directory)
     if {member.name for member in directory.iterdir()} != {name for name, _ in entries}:
         raise ValueError("staged release file inventory differs from the reviewed package")
     for name, expected in entries:
@@ -71,6 +77,7 @@ def stage_release(root, raw, *, expected_package_sha256, bindings, artifacts, lo
         raise ValueError("package differs from the bound release inputs")
 
     root = Path(root).resolve(strict=True)
+    _private_directory(root)
     destination = root / expected_package_sha256
     try:
         _verify_files(destination, entries)

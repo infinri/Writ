@@ -189,6 +189,66 @@ def assert_view(browser, page, state):
         raise RuntimeError("cross-origin asset request")
 
 
+def hybrid_navigation_checks(browser, origin):
+    browser.navigate(f"{origin}/audit")
+    assert_view(browser, "audit", "current")
+    # Hold the response while activating the same control twice.
+    browser.script("""
+        const nativeFetch = window.fetch.bind(window);
+        const link = document.querySelector('#result a');
+        window.auditRequestCount = 0;
+        window.priorHistoryLength = history.length;
+        window.fetch = (...args) => new Promise(resolve => {
+            window.auditRequestCount++;
+            window.finishAuditRequest = () => resolve(nativeFetch(...args));
+        });
+        link.click();
+        link.click();
+    """)
+    if not browser.script("""
+        return window.auditRequestCount === 1
+            && document.querySelector('#result-details').getAttribute('aria-busy') === 'true'
+            && !document.querySelector('[role=status]').hasAttribute('aria-busy');
+    """):
+        raise RuntimeError("repeated hybrid activation duplicated the pending navigation")
+    browser.script("window.finishAuditRequest()")
+    wait_for(lambda: browser.script("return location.search === '?state=next'"))
+    assert_view(browser, "audit", "next")
+    if not browser.script("""
+        return history.length === window.priorHistoryLength + 1
+            && !document.querySelector('#result-details').hasAttribute('aria-busy')
+            && document.activeElement.tagName === 'H1';
+    """):
+        raise RuntimeError("hybrid update lost its history, busy state or focus")
+
+    browser.navigate(f"{origin}/audit")
+    assert_view(browser, "audit", "current")
+    browser.script("""
+        const nativeFetch = window.fetch.bind(window);
+        // Simulate a response already queued to complete when Back is pressed.
+        window.fetch = url => new Promise(resolve => {
+            window.finishAuditRequest = () => nativeFetch(url).then(response => {
+                resolve(response);
+            });
+        });
+        history.pushState({}, '', '#main-content');
+        document.querySelector('#result a').click();
+        history.back();
+    """)
+    wait_for(lambda: browser.script("""
+        return !location.hash && !document.querySelector('#result-details').hasAttribute('aria-busy');
+    """))
+    browser.call("/execute/async", {"script": """
+        const done = arguments[arguments.length - 1];
+        window.finishAuditRequest().then(() => {
+            requestAnimationFrame(() => requestAnimationFrame(done));
+        });
+    """, "args": []})
+    if browser.script("return Boolean(location.search)"):
+        raise RuntimeError("hybrid response navigated after Back canceled its update")
+    assert_view(browser, "audit", "current")
+
+
 def browser_checks(browser, origin, mode):
     browser.navigate(f"{origin}/audit")
     assert_view(browser, "audit", "current")
@@ -232,6 +292,7 @@ def browser_checks(browser, origin, mode):
         browser.call("/back", {})
         wait_for(lambda: browser.script("return location.search === '?state=changed' && document.readyState === 'complete'"))
         assert_view(browser, "audit", "changed")
+        hybrid_navigation_checks(browser, origin)
 
     for width in (320, 360, 768, 1280):
         browser.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
@@ -402,6 +463,7 @@ def run_mode(driver, binary, mode, samples):
         "package_lifecycle": lifecycle,
         "chromium_page_zoom_percent": 200,
         "chromium_accessible_status": True,
+        "chromium_hybrid_navigation_recovery": mode == "hybrid",
         "chromium_keyboard_skip_to_main": True,
         "shared_source_bytes": sum((ROOT / name).stat().st_size for name in SHARED_SOURCES),
         "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,

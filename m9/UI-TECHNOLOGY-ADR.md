@@ -239,3 +239,24 @@ selected audit state changes.
 A single-sample run of the Chromium harness verified the keyboard sequence
 in all three prototypes, including the hybrid audit Back path. Supported
 screen-reader announcement checks remain pending.
+
+## Hybrid audit navigation recovery
+
+Hybrid audit paging now allows one pending update. The details region
+exposes its busy state while the original live status remains available.
+Back aborts the request and a late response cannot replace the current
+view. Completed updates record one history entry and move focus to the
+heading. The Chromium harness verified repeated activation and Back against
+a deliberately held response. It also repeated the shared accessibility,
+redaction, zoom and installed package lifecycle checks.
+
+| Three fresh samples per mode | Server | Client | Hybrid |
+| --- | ---: | ---: | ---: |
+| Audit navigation median / p95 | 51.08 / 53.08 ms | 67.30 / 67.51 ms | 20.70 / 44.72 ms |
+| Browser startup and initial render median / p95 | 583.28 / 653.97 ms | 580.10 / 610.76 ms | 633.94 / 795.18 ms |
+| Fixture ZIP bytes | 13,966 | 14,419 | 14,617 |
+
+These results used Chromium and ChromeDriver 156.0.8078.79 during concurrent
+sandbox development. The p95 is the maximum of three samples. The browser
+check examines semantics and focus, with actual announcements still due on
+the supported screen-reader matrix. [Raw navigation recovery evidence](UI-COMPARISON-NAVIGATION-RECOVERY.json)
