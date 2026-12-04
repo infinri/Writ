@@ -16,6 +16,7 @@ HELD_OUT_EXPANSION_DIGEST = "sha256:f1136dd68cded7f783a528f6be364dce9ea28965ddbc
 INPUT_CONTRACT = "writ-retrieval-benchmark-input/1"
 RUN_CONTRACT = "writ-retrieval-benchmark-run/1"
 PROJECTION = "v1-corpus-text-projection/1"
+MAX_QUERY_BYTES = 256
 TEXT_FIELDS = (
     "name", "title", "statement", "trigger", "description", "summary",
     "body", "rationale", "trigger_keywords", "tags",
@@ -168,6 +169,8 @@ def validate_run(record, input_digest, workload, corpus):
             raise ValueError(f"invalid result list for {case_id}")
         if result["status"] not in ("completed", "query_limit") or (result["status"] == "query_limit" and ids):
             raise ValueError(f"invalid run status for {case_id}")
+        if result["status"] == "completed" and len(queries[case_id]["query"].encode("utf-8")) > MAX_QUERY_BYTES:
+            raise ValueError(f"completed result exceeds query byte limit for {case_id}")
         if any((project, item) not in corpus for item in ids):
             raise ValueError(f"unknown or incorrectly scoped result for {case_id}")
         if sum(corpus[project, item] for item in ids) > workload["context_bytes"]:

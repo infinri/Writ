@@ -45,7 +45,8 @@ as abstention. Performance fields are optional. `latency_ns` is per query,
 process peak resident size. The candidate times one query call per case and
 reports Linux `VmHWM` when available. The harness refuses missing or duplicate
 cases, different input digests, unknown or out-of-project source IDs, and
-outcomes that exceed the workload budget. It reports per-set hit@5, mean
+outcomes that exceed the workload budget. A query over 256 UTF-8 bytes
+cannot report completion. It reports per-set hit@5, mean
 reciprocal rank at 5, recall@10, nDCG@10, and negative abstention. A paired
 report compares per-case scores on the same workload.
 

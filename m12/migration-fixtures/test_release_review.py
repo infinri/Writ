@@ -202,3 +202,7 @@ class ReleaseReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private release directory"):
                 stage_release(root, release, **inputs)
             self.assertEqual((destination / "code-artifact").read_bytes(), self.artifacts["code_artifact"])
+            destination.chmod(0o700)
+            (root / "alias").hardlink_to(destination / "code-artifact")
+            with self.assertRaisesRegex(ValueError, "code-artifact"):
+                stage_release(root, release, **inputs)

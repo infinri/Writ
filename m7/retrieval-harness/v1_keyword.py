@@ -10,11 +10,12 @@ import sys
 from time import perf_counter_ns
 from types import ModuleType
 
-from evaluate import BASELINE, RUN_CONTRACT, digest, git_read, read_golden, read_held_out, read_json, validate_input
+from evaluate import (
+    BASELINE, MAX_QUERY_BYTES, RUN_CONTRACT, digest, git_read, read_golden, read_held_out, read_json, validate_input,
+)
 
 KEYWORD_PATH = "writ/retrieval/keyword.py"
 KEYWORD_DIGEST = "sha256:30544cae7793a908412eb9315d24a04e42cc185a9e775f3a6d5fc4e2c2fd803b"
-QUERY_BYTES = 256
 
 
 def load_keyword_index(repo):
@@ -52,7 +53,7 @@ def run(raw, golden, keyword_index, dependency_version):
         indexed = indexes.get(case["project"])
         ids = []
         status = "completed"
-        if len(query.encode("utf-8")) > QUERY_BYTES:
+        if len(query.encode("utf-8")) > MAX_QUERY_BYTES:
             status = "query_limit"
         elif indexed is not None:
             index, count = indexed

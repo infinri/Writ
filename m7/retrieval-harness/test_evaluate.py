@@ -99,6 +99,23 @@ class EvaluationTest(TestCase):
         with self.assertRaisesRegex(ValueError, "exceeds byte budget"):
             score(raw, self.golden, candidate)
 
+    def test_completion_obeys_the_utf8_query_limit(self):
+        for length in (128, 129):
+            with self.subTest(length=length):
+                golden = deepcopy(self.golden)
+                golden["cases"][0]["query"] = "é" * length
+                workload = {**self.workload, "queries": queries_for(golden)}
+                raw = json.dumps(workload).encode()
+                candidate = deepcopy(self.candidate)
+                candidate["input_digest"] = digest(raw)
+                if length == 128:
+                    score(raw, golden, candidate)
+                    continue
+                with self.assertRaisesRegex(ValueError, "exceeds query byte limit"):
+                    score(raw, golden, candidate)
+                candidate["results"][0].update(ids=[], status="query_limit")
+                self.assertEqual(score(raw, golden, candidate)["candidate"]["query_limit_cases"], ["q1"])
+
     def test_repeats_preserve_rankings_and_report_process_medians(self):
         repeat = deepcopy(self.candidate)
         repeat["setup_ns"] = 30

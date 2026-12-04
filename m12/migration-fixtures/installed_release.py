@@ -27,6 +27,7 @@ def _verify_files(directory, entries):
         path = directory / name
         metadata = path.lstat()
         if (not stat.S_ISREG(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o644
+                or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1
                 or metadata.st_size != len(expected) or path.read_bytes() != expected):
             raise ValueError(f"staged release file differs from the reviewed package: {name}")
 
