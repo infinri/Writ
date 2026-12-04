@@ -268,17 +268,43 @@ fn storage_id_and_source_syntax_are_distinct_from_target_syntax() {
             Err(InputError::Malformed)
         );
     }
-    for bad_source in ["réport.txt", "source//doc", "../doc"] {
-        let hook = hook.replace("source.txt", bad_source);
-        let cli = cli.replace("source.txt", bad_source);
+    let deepest = ["a"; 64].join("/");
+    let component = "a".repeat(255);
+    let longest = format!(
+        "{}/{}/a",
+        &component[..254],
+        [component.as_str(); 15].join("/")
+    );
+    assert_eq!(longest.len(), 4096);
+    for (source, accepted) in [
+        ("réport.txt".into(), false),
+        ("source//doc".into(), false),
+        ("../doc".into(), false),
+        ("source\\doc".into(), false),
+        (deepest.clone(), true),
+        (format!("{deepest}/a"), false),
+        (longest.clone(), true),
+        (format!("{longest}a"), false),
+    ] {
+        let encoded_source = encode(&s(&source));
+        let hook = hook.replace("\"source.txt\"", &encoded_source);
+        let cli = cli.replace("\"source.txt\"", &encoded_source);
+        let mut args = create_argv("résumé.txt");
+        args[4] = std::ffi::OsStr::new(&source);
+        let proposal = claude_protected_write(hook.as_bytes(), ROOT);
+        assert_eq!(proposal, cli_protected_write(cli.as_bytes()));
+        let command = cli_create_command(&args);
         assert_eq!(
-            claude_protected_write(hook.as_bytes(), ROOT),
-            Err(InputError::Malformed)
+            proposal.as_ref(),
+            command.as_ref().map(CreateCommand::proposal)
         );
-        assert_eq!(
-            cli_protected_write(cli.as_bytes()),
-            Err(InputError::Malformed)
-        );
+        if accepted {
+            let proposal = proposal.unwrap();
+            assert_eq!(proposal.source_path, source);
+            assert!(proposal.request("idempotency-key").frame().is_some());
+        } else {
+            assert_eq!(proposal, Err(InputError::Malformed));
+        }
     }
 }
 

@@ -108,11 +108,7 @@ pub fn cli_create_command(args: &[&OsStr]) -> Result<CreateCommand, InputError> 
     }
     let source = source.ok_or(InputError::Malformed)?;
     let key = key.ok_or(InputError::Malformed)?;
-    if !is_relative(source)
-        || key.is_empty()
-        || key.len() > 200
-        || !key.bytes().all(|byte| byte.is_ascii_graphic())
-    {
+    if key.is_empty() || key.len() > 200 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(InputError::Malformed);
     }
     let proposal = create_proposal(

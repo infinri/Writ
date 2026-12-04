@@ -92,7 +92,11 @@ fn snapshot_id_has_storage_shape(id: &str) -> bool {
 }
 
 fn snapshot_source_has_storage_shape(path: &str) -> bool {
-    path.bytes().all(|ch| (0x20..=0x7e).contains(&ch))
+    path.len() <= MAX_TARGET_BYTES
+        && path.split('/').count() <= MAX_TARGET_DEPTH
+        && path
+            .bytes()
+            .all(|ch| (0x20..=0x7e).contains(&ch) && ch != b'\\')
         && path.split('/').all(|component| {
             !matches!(component, "" | "." | "..") && component.len() <= MAX_COMPONENT_BYTES
         })
