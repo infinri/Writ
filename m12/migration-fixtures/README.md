@@ -52,7 +52,9 @@ stored receipt on exact replay after reopening. After an uncertain reply,
 durable state in a read-only transaction. An absent receipt returns no
 confirmation and a conflicting receipt fails the check. The fixture tests interrupt
 receipt insertion and verify that both the original rows and the ability to
-retry survive. The protected migration still needs a reviewed store adapter
+retry survive. Import and rollback also verify the exact resulting projection and
+receipt inside the transaction, so an ignored write cannot report success.
+The protected migration still needs a reviewed store adapter
 and exact release inputs.
 
 `apply_import` runs a reviewed synthetic migration against the current

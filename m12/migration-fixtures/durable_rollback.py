@@ -182,6 +182,12 @@ class SQLiteRollback:
                 (encode(asdict(row.key)), encode(asdict(row)), receipt_id) for row in receipt.created
             ))
             sql.execute("INSERT INTO import_receipt VALUES (?, ?)", (receipt_id, expected_plan_sha256))
+            persisted = self._load(sql)
+            if self._stored_import_plan(sql, receipt_id) != receipt.plan_sha256:
+                raise ValueError("import receipt did not persist")
+            expected_rows = set(current.rows) | {ProjectedRow(row, receipt_id) for row in receipt.created}
+            if set(persisted.rows) != expected_rows or persisted.receipts != current.receipts:
+                raise ValueError("import projection differs from the reviewed write")
             return receipt
 
     def apply(self, plan, receipt, *, expected_receipt):
@@ -199,4 +205,10 @@ class SQLiteRollback:
             sql.execute("INSERT INTO rollback_receipt VALUES (?, ?, ?)",
                         (result.import_receipt, result.plan_sha256,
                          encode([asdict(entry) for entry in result.removed])))
+            persisted = self._load(sql)
+            if confirmed_rollback(persisted, plan, receipt, expected_receipt=expected_receipt) is None:
+                raise ValueError("rollback receipt did not persist")
+            self._verify_stored_import(sql, receipt)
+            if set(persisted.rows) != set(updated.rows) or set(persisted.receipts) != set(updated.receipts):
+                raise ValueError("rollback changed unrelated migration state")
             return result

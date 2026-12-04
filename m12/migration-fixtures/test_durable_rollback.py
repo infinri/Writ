@@ -222,3 +222,35 @@ class DurableRollbackTests(unittest.TestCase):
         self.assertEqual(self.apply(), committed)
         state = self.store.read()
         self.assertIn(ProjectedRow(restored, "import-2"), state.rows)
+
+
+    def test_ignored_import_receipt_rolls_back_the_new_projection(self):
+        destination = self.path.with_name("ignored-import.sqlite")
+        original = RollbackState("t", "p", (self.prior_row,))
+        store = SQLiteRollback.create(destination, original)
+        binding = {"receipt_id": "import-1", "expected_plan_sha256": plan_digest(self.plan)}
+        with sqlite3.connect(destination) as sql:
+            sql.executescript("""
+                CREATE TABLE import_receipt (id TEXT PRIMARY KEY, plan TEXT NOT NULL) STRICT;
+                CREATE TRIGGER ignore_import BEFORE INSERT ON import_receipt
+                BEGIN SELECT RAISE(IGNORE); END;
+            """)
+        with self.assertRaisesRegex(ValueError, "import receipt did not persist"):
+            store.apply_import(self.raw, self.plan, **binding)
+        self.assertEqual(store.read(), original)
+        self.assertIsNone(store.read_outcome(self.plan, **binding))
+        with sqlite3.connect(destination) as sql:
+            sql.execute("DROP TRIGGER ignore_import")
+        self.assertEqual(store.apply_import(self.raw, self.plan, **binding), self.receipt)
+
+    def test_ignored_rollback_receipt_restores_rows_and_allows_retry(self):
+        original = self.store.read()
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("CREATE TRIGGER ignore_rollback BEFORE INSERT ON rollback_receipt "
+                        "BEGIN SELECT RAISE(IGNORE); END")
+        with self.assertRaisesRegex(ValueError, "rollback receipt did not persist"):
+            self.apply()
+        self.assertEqual(self.store.read(), original)
+        with sqlite3.connect(self.path) as sql:
+            sql.execute("DROP TRIGGER ignore_rollback")
+        self.assertEqual(self.apply(), self.apply())
