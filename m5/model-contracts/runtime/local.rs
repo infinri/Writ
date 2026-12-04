@@ -209,6 +209,43 @@ fn lookup_charge(
     meter::read_charge(&response, attempt).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
+/// Serve one read-only exact-attempt lookup on an accepted installation
+/// meter socket. Only the configured client UID can query the final ledger.
+pub fn serve_meter_lookup(
+    stream: UnixStream,
+    client_uid: u32,
+    timeout: Duration,
+    reply: impl FnOnce(&meter::Lookup) -> io::Result<Option<String>>,
+) -> io::Result<()> {
+    let control = Control {
+        deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
+        cancellation: None,
+        timed_out: None,
+    };
+    if socket_peercred(&stream)?.uid.as_raw() != client_uid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    stream.set_nonblocking(true)?;
+    let mut connection = Connection { stream, control };
+    let mut request = Vec::new();
+    (&mut connection)
+        .take((MAX_METER_BYTES + 2) as u64)
+        .read_to_end(&mut request)?;
+    // The request is a single LF-terminated frame followed by write EOF.
+    // Refuse any trailing bytes or incomplete prefix before querying storage.
+    let request = request
+        .strip_suffix(b"\n")
+        .filter(|line| !line.contains(&b'\n'))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let lookup = meter::Lookup::decode(request).map_err(|_| io::ErrorKind::InvalidData)?;
+    if let Some(response) = reply(&lookup)? {
+        meter::read_charge(response.as_bytes(), lookup.attempt())
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        connection.write_all(response.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn integer(value: u64) -> io::Result<Value> {
     meter::integer(value).ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }

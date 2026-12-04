@@ -7,6 +7,9 @@ use crate::{
     stream::{TransportAttempt, Usage},
 };
 
+#[cfg(target_os = "linux")]
+pub use crate::local::serve_meter_lookup;
+
 pub(crate) const MAX_METER_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,4 +128,94 @@ fn count(map: &Map, key: &str) -> Result<u64, ProtocolError> {
         .and_then(Value::as_int)
         .and_then(|count| u64::try_from(count).ok())
         .ok_or(ProtocolError::Count)
+}
+
+#[cfg(all(target_os = "linux", test))]
+mod listener_tests {
+    use super::*;
+    use std::{
+        io::{self, Read, Write},
+        net::Shutdown,
+        os::unix::net::UnixStream,
+        time::Duration,
+    };
+
+    fn attempt() -> TransportAttempt<'static> {
+        TransportAttempt {
+            request_id: "req",
+            provider_id: "provider",
+            sequence: 1,
+        }
+    }
+
+    #[test]
+    fn refuses_untrusted_clients_and_inexact_requests_before_lookup() {
+        let uid = rustix::process::geteuid().as_raw();
+        let request = Value::Obj(lookup_message(attempt()).unwrap()).to_json_text();
+        for (client_uid, payload, half_close, expected) in [
+            (
+                uid.wrapping_add(1),
+                String::new(),
+                false,
+                io::ErrorKind::PermissionDenied,
+            ),
+            (uid, request.clone(), true, io::ErrorKind::InvalidData),
+            (
+                uid,
+                format!("{request}\n{{}}\n"),
+                true,
+                io::ErrorKind::InvalidData,
+            ),
+            (uid, format!("{request}\n"), false, io::ErrorKind::TimedOut),
+            (
+                uid,
+                " ".repeat(MAX_METER_BYTES + 2),
+                false,
+                io::ErrorKind::InvalidData,
+            ),
+        ] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(payload.as_bytes()).unwrap();
+            if half_close {
+                client.shutdown(Shutdown::Write).unwrap();
+            }
+            let error = serve_meter_lookup(server, client_uid, Duration::from_millis(90), |_| {
+                panic!("malformed lookup must not reach storage")
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), expected);
+        }
+    }
+
+    #[test]
+    fn verified_zero_reply_is_distinct_from_missing_or_mismatched_charge() {
+        let uid = rustix::process::geteuid().as_raw();
+        let request = Value::Obj(lookup_message(attempt()).unwrap()).to_json_text();
+        let correct = final_charge(attempt(), Usage::default()).unwrap();
+        let mismatched = final_charge(
+            TransportAttempt {
+                sequence: 2,
+                ..attempt()
+            },
+            Usage::default(),
+        )
+        .unwrap();
+        for (reply, expected) in [
+            (None, Ok("")),
+            (Some(correct.clone()), Ok(correct.as_str())),
+            (Some(mismatched), Err(io::ErrorKind::InvalidData)),
+        ] {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            writeln!(client, "{request}").unwrap();
+            client.shutdown(Shutdown::Write).unwrap();
+            let result = serve_meter_lookup(server, uid, Duration::from_secs(1), |lookup| {
+                assert_eq!(lookup.attempt(), attempt());
+                Ok(reply)
+            });
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert_eq!(result.map_err(|error| error.kind()), expected.map(|_| ()));
+            assert_eq!(response, expected.unwrap_or_default());
+        }
+    }
 }

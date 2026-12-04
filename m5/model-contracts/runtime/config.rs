@@ -42,15 +42,7 @@ impl Config {
     /// Read from an installation-owned source supplied by the launcher.
     /// This method accepts no request-supplied provider options or credentials.
     pub fn load(source: impl Read) -> Result<Self, ConfigError> {
-        let mut bytes = Vec::new();
-        source
-            .take((MAX_CONFIG_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ConfigError::Read)?;
-        if bytes.len() > MAX_CONFIG_BYTES {
-            return Err(ConfigError::Size);
-        }
-        let document = json::parse(&bytes).map_err(|_| ConfigError::Schema)?;
+        let document = read_document(source)?;
         let config = object(&document, &["version", "providers", "policies", "meter"])?;
         if config.get("version").and_then(Value::as_int) != Some(1) {
             return Err(ConfigError::Schema);
@@ -147,8 +139,29 @@ fn parse_provider(value: &Value) -> Result<LocalProvider, ConfigError> {
         value,
         &["id", "model", "socket", "peer_uid", "capabilities"],
     )?;
+    Ok(LocalProvider {
+        id: identifier(provider.get("id"))?,
+        model: identifier(provider.get("model"))?,
+        peer: parse_peer(provider)?,
+        capabilities: parse_capabilities(array(provider, "capabilities")?)?,
+    })
+}
+
+pub(crate) fn read_document(source: impl Read) -> Result<Value, ConfigError> {
+    let mut bytes = Vec::new();
+    source
+        .take((MAX_CONFIG_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ConfigError::Read)?;
+    if bytes.len() > MAX_CONFIG_BYTES {
+        return Err(ConfigError::Size);
+    }
+    json::parse(&bytes).map_err(|_| ConfigError::Schema)
+}
+
+pub(crate) fn parse_capabilities(values: &[Value]) -> Result<Vec<Capability>, ConfigError> {
     let mut capabilities = Vec::new();
-    for value in array(provider, "capabilities")? {
+    for value in values {
         let capability = match value.as_str() {
             Some("text") => Capability::Text,
             Some("structured_tools") => Capability::StructuredTools,
@@ -162,12 +175,7 @@ fn parse_provider(value: &Value) -> Result<LocalProvider, ConfigError> {
     if capabilities.is_empty() {
         return Err(ConfigError::Schema);
     }
-    Ok(LocalProvider {
-        id: identifier(provider.get("id"))?,
-        model: identifier(provider.get("model"))?,
-        peer: parse_peer(provider)?,
-        capabilities,
-    })
+    Ok(capabilities)
 }
 
 fn parse_peer(value: &Map) -> Result<LocalPeer, ConfigError> {
@@ -215,7 +223,7 @@ fn parse_policy(value: &Value) -> Result<Policy, ConfigError> {
     })
 }
 
-fn identifier(value: Option<&Value>) -> Result<String, ConfigError> {
+pub(crate) fn identifier(value: Option<&Value>) -> Result<String, ConfigError> {
     value
         .and_then(Value::as_str)
         .filter(|value| valid_identifier(value))
@@ -230,7 +238,7 @@ pub(crate) fn valid_identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
 }
 
-fn object<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a Map, ConfigError> {
+pub(crate) fn object<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a Map, ConfigError> {
     value
         .as_obj()
         .filter(|map| {
@@ -239,7 +247,7 @@ fn object<'a>(value: &'a Value, fields: &[&str]) -> Result<&'a Map, ConfigError>
         .ok_or(ConfigError::Schema)
 }
 
-fn array<'a>(map: &'a Map, key: &str) -> Result<&'a [Value], ConfigError> {
+pub(crate) fn array<'a>(map: &'a Map, key: &str) -> Result<&'a [Value], ConfigError> {
     map.get(key)
         .and_then(Value::as_arr)
         .ok_or(ConfigError::Schema)

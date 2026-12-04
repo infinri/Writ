@@ -127,8 +127,14 @@ commits it by the exact request, provider and attempt sequence. An identical
 retry is idempotent and a conflicting count leaves the original charge in
 place. A lookup validates the stored reply and separates an unavailable charge
 from a measured zero. The offline boundary checks restart and readback through
-the existing Linux client. A deployed meter still needs a separately
-authenticated usage source and an installation-owned listener and database.
+the existing Linux client. On Linux, the installation can pass an accepted meter socket to
+`Store::serve`. The handler checks the connecting UID before reading,
+enforces a deadline and the request frame limit, and closes after one exact
+lookup. The socket accepts read requests only. The installation owns the
+socket and database, and the deployed writer still needs a separately
+authenticated measurement source. Bind that source's charge to the exact
+request, provider and attempt through a reviewed correlation mechanism.
+The provider's SSE usage packet alone cannot produce a ledger charge.
 
 ## Durable requesting-side reservations
 
@@ -182,14 +188,59 @@ HTTP 200, the SSE content type, clean transport completion and valid ModelEvent
 translation. A single generation deadline applies across eligible fallback
 routes, and cancellation interrupts blocked TLS and body I/O.
 
+## Hosted installation inputs
+
+Stage the curl executable with the SHA-256 obtained from the reviewed package
+inputs. The script verifies the staged bytes before publishing a fresh bundle
+with the executable and checksum file. Install the bundle in an
+installation-controlled directory. Review the executable build, dynamic
+runtime libraries and trust bundle for the target distribution.
+
+```bash
+m5/model-contracts/package-curl.sh "$reviewed_curl" "$reviewed_sha256" "$new_bundle"
+```
+
+Pass a launcher-opened, non-secret settings file to
+`hosted::Installation::load`. The example uses a reserved address and a
+fixture model. The configured residency and destination need review on the
+actual installation.
+
+```json
+{
+  "version": 1,
+  "curl": "/opt/writ/managed-https/curl",
+  "providers": [
+    {
+      "id": "review-provider",
+      "model": "review-model",
+      "capabilities": ["text", "structured_tools"],
+      "residency": "hosted_eu",
+      "hostname": "provider.example",
+      "address": "192.0.2.1:443",
+      "ca_bundle": "/opt/writ/managed-https/ca.pem"
+    }
+  ]
+}
+```
+
+Use `null` for `ca_bundle` when the reviewed environment uses the platform
+trust store. The launcher calls `Installation::bind` with a resolver for
+each exact provider ID and model ID. The resolver supplies the credential
+and model-specific counter separately. Pass the resulting candidates and
+the separately supplied scoped routing policy to `Hosted`, using
+`Installation::curl` for the executable. Each eligible route still needs
+its exact approved endpoint.
+
 Before committing a reservation, the runtime passes the exact serialized
-body to the installation's local `InputCounter` for the selected model,
-including model message framing and tool schemas. Counting failure and
-over-budget input preclude network I/O. A successful counter supplies a
-provider-token upper bound, which also caps the accepted provider report.
-Choose and validate a production model's counting implementation before
-deployment. The loopback TLS fixture supplies established fixture units.
-The Linux configuration loader still selects only Unix peers. A hosted
-installation needs reviewed curl and trust bundles, the model/counting
-binding, a credential source and the approved independent usage writer.
-No Cargo packages or lock entries changed.
+body to the local `InputCounter` for the selected model, including model
+message framing and tool schemas. Counting failure, zero for a framed
+request and over-budget input preclude network I/O for that provider. A
+successful counter supplies a provider-token upper bound, which also caps
+the accepted provider report. Use `hosted::validate_input_counts` against
+reference vectors for the reviewed model revision. The same encoder builds
+the text and structured-tool bodies for verification and hosted requests.
+The verifier reports the failed vector and counts without emitting the
+prompt. Fixture counts exercise this path locally. Production still
+requires selection of the provider, exact model revision and counting
+implementation, plus reference measurements covering text, Unicode,
+escaping, message framing and tool schemas.

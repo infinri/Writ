@@ -29,6 +29,12 @@ use crate::{
     ChargeObservation, Config, RunError,
 };
 
+mod counting;
+mod installation;
+
+pub use counting::{validate_input_counts, CountingCase, CountingError};
+pub use installation::{Installation, ProviderBindings};
+
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_HEADER_BYTES: u64 = 16 * 1024;
 
@@ -127,7 +133,7 @@ impl Hosted<'_> {
                         chat_completions_body(provider.model, &request, limits.output_tokens)
                             .and_then(|body| {
                                 let count = provider.input_counter.count(provider.model, &body)?;
-                                if count > limits.input_tokens {
+                                if count == 0 || count > limits.input_tokens {
                                     return Err(Failure::Budget);
                                 }
                                 Ok((body, count))
@@ -283,7 +289,7 @@ impl Provider<'_> {
         if !crate::config::valid_identifier(self.id)
             || !crate::config::valid_identifier(self.model)
             || !valid_hostname(hostname)
-            || port == 0
+            || !valid_address(self.endpoint.address)
             || self
                 .endpoint
                 .ca_bundle
@@ -303,6 +309,10 @@ impl Provider<'_> {
         };
         Some(format!("https://{authority}/v1/chat/completions"))
     }
+}
+
+fn valid_address(address: SocketAddr) -> bool {
+    address.port() != 0 && !matches!(address, SocketAddr::V6(address) if address.scope_id() != 0)
 }
 
 fn valid_hostname(hostname: &str) -> bool {

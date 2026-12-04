@@ -1,5 +1,4 @@
 use std::{
-    io::{Read, Write},
     os::unix::net::UnixListener,
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
@@ -161,11 +160,8 @@ fn restarted_store_answers_the_existing_authenticated_client() {
     );
     let store = fixture.store();
     let server = thread::spawn(move || {
-        let (mut peer, _) = listener.accept().unwrap();
-        let mut request = Vec::new();
-        peer.read_to_end(&mut request).unwrap();
-        let reply = store.reply(&request).unwrap().unwrap();
-        peer.write_all(reply.as_bytes()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        store.serve(peer, uid, Duration::from_secs(2)).unwrap();
     });
     assert_eq!(
         Config::load(settings.as_bytes())

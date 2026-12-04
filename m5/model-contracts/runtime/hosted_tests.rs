@@ -118,6 +118,71 @@ impl InputCounter for Count {
     }
 }
 
+#[test]
+fn counting_review_vectors_use_the_selected_model_and_actual_message_and_tool_body() {
+    struct ShapeCounter;
+    impl InputCounter for ShapeCounter {
+        fn count(&self, model: &str, body: &str) -> Result<u64, Failure> {
+            if model != "fixture" {
+                return Err(Failure::Correlation);
+            }
+            let body = writ_kernel::json::parse(body.as_bytes()).unwrap();
+            assert_eq!(body.get("model").unwrap().as_str(), Some(model));
+            assert_eq!(body.get("max_completion_tokens").unwrap().as_int(), Some(4));
+            let messages = body.get("messages").unwrap().as_arr().unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].get("role").unwrap().as_str(), Some("user"));
+            assert_eq!(
+                messages[0].get("content").unwrap().as_str(),
+                Some(REQUEST.prompt)
+            );
+            Ok(match body.get("tools") {
+                Some(tools) => {
+                    assert_eq!(tools.as_arr().unwrap().len(), 3);
+                    assert_eq!(body.get("tool_choice").unwrap().as_str(), Some("required"));
+                    11
+                }
+                None => 3,
+            })
+        }
+    }
+    let mut cases = [
+        CountingCase {
+            request: REQUEST,
+            output_limit: 4,
+            expected_input_tokens: 3,
+        },
+        CountingCase {
+            request: Request {
+                capability: Capability::StructuredTools,
+                ..REQUEST
+            },
+            output_limit: 4,
+            expected_input_tokens: 11,
+        },
+    ];
+    assert_eq!(
+        validate_input_counts("fixture", &ShapeCounter, &cases),
+        Ok(())
+    );
+    assert_eq!(
+        validate_input_counts("different-model", &ShapeCounter, &cases),
+        Err(CountingError::Counter {
+            case: 0,
+            error: Failure::Correlation
+        }),
+    );
+    cases[1].expected_input_tokens = 10;
+    assert_eq!(
+        validate_input_counts("fixture", &ShapeCounter, &cases),
+        Err(CountingError::Mismatch {
+            case: 1,
+            expected: 10,
+            actual: 11
+        }),
+    );
+}
+
 #[derive(Default)]
 struct Journal {
     reserved: Vec<(u64, Usage)>,
@@ -250,18 +315,58 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let (healthy_port, mut healthy, _) = dir.provider("healthy");
     let ca_bundle = dir.cert();
     let count = Count(3);
-    let providers = [
-        provider(
-            expensive.local_addr().unwrap().port(),
-            &ca_bundle,
-            &Count(8),
-            "expensive",
-        ),
-        provider(outage_port, &ca_bundle, &count, "outage"),
-        provider(healthy_port, &ca_bundle, &count, "healthy"),
-    ];
-    let endpoints = providers.each_ref().map(|provider| provider.url().unwrap());
-    let endpoints = endpoints.each_ref().map(String::as_str);
+    let bundle = dir.0.join("reviewed-curl");
+    let hash = Command::new("/usr/bin/sha256sum")
+        .arg(CURL)
+        .output()
+        .unwrap();
+    assert!(hash.status.success());
+    let hash = std::str::from_utf8(&hash.stdout).unwrap();
+    let digest = hash.split_ascii_whitespace().next().unwrap();
+    let packager = Path::new(env!("CARGO_MANIFEST_DIR")).join("../package-curl.sh");
+    let package = |digest: &str| {
+        Command::new(&packager)
+            .args([CURL, digest])
+            .arg(&bundle)
+            .output()
+            .unwrap()
+            .status
+    };
+    assert!(!package(&"0".repeat(64)).success());
+    assert!(!bundle.exists());
+    assert!(package(digest).success());
+    assert!(!package(digest).success());
+    let expensive_port = expensive.local_addr().unwrap().port();
+    let settings = format!(
+        r#"{{"version":1,"curl":"{curl}","providers":[
+          {{"id":"expensive","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
+            "hostname":"model.example","address":"127.0.0.1:{expensive_port}","ca_bundle":"{ca}"}},
+          {{"id":"outage","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
+            "hostname":"model.example","address":"127.0.0.1:{outage_port}","ca_bundle":"{ca}"}},
+          {{"id":"healthy","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
+            "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}"}}]}}"#,
+        curl = bundle.join("curl").display(),
+        ca = ca_bundle.display(),
+    );
+    let installation = Installation::load(settings.as_bytes()).unwrap();
+    assert_eq!(
+        installation.bind(|_, _| None).err(),
+        Some(crate::ConfigError::UnknownProvider),
+    );
+    let providers = installation
+        .bind(|id, model| {
+            assert_eq!(model, "fixture");
+            Some(ProviderBindings {
+                bearer: "dummy-fixture",
+                input_counter: if id == "expensive" { &Count(8) } else { &count },
+            })
+        })
+        .unwrap();
+    let endpoints: Vec<_> = providers
+        .iter()
+        .map(|provider| provider.url().unwrap())
+        .collect();
+    let endpoints: Vec<_> = endpoints.iter().map(String::as_str).collect();
     let policies = approved(&["expensive", "outage", "healthy"], &endpoints);
     let path = dir.0.join("meter.sock");
     let meter_config = meter(&path);
@@ -271,7 +376,11 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
         meter_reply(&listener, 2, "healthy", Some(FIXTURE_USAGE));
     });
 
-    let runtime = hosted(&providers, &policies);
+    let runtime = Hosted {
+        providers: &providers,
+        policies: &policies,
+        curl: installation.curl(),
+    };
     let mut journal = Journal::default();
     let mut budget = TokenBudget::with_journal(
         "req",

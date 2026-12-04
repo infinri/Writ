@@ -88,10 +88,29 @@ impl Store {
         Ok(result)
     }
 
+    /// Serve one accepted reader connection using the installation's allowed
+    /// client UID. This accepts queries only, with writes supplied separately
+    /// via the reviewed independent measurement producer.
+    #[cfg(target_os = "linux")]
+    pub fn serve(
+        &self,
+        peer: std::os::unix::net::UnixStream,
+        client_uid: u32,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<()> {
+        writ_managed_model::meter::serve_meter_lookup(peer, client_uid, timeout, |lookup| {
+            self.reply_lookup(lookup)
+                .map_err(|_| std::io::ErrorKind::InvalidData.into())
+        })
+    }
+
     /// Resolve the exact approved wire request. An absent attempt has no final
     /// reading, whereas a measured zero charge has a normal final response.
     pub fn reply(&self, request: &[u8]) -> Result<Option<String>, StoreError> {
-        let request = Lookup::decode(request)?;
+        self.reply_lookup(&Lookup::decode(request)?)
+    }
+
+    fn reply_lookup(&self, request: &Lookup) -> Result<Option<String>, StoreError> {
         let attempt = request.attempt();
         let reply = lookup(&self.connection, attempt, sequence(attempt)?)?;
         if let Some(response) = &reply {
