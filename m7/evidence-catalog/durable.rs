@@ -94,6 +94,35 @@ impl DurableCatalog {
         })
     }
 
+    /// Record a scoped batch in one checkpoint revision, returning digests in input order.
+    pub fn record_batch(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        records: Vec<(Vec<u8>, Observation)>,
+    ) -> Result<(u64, Vec<Digest>), DurableError> {
+        if !scope.is_valid() {
+            return Err(DurableError::Catalog(CatalogError::InvalidScope));
+        }
+        let mut remaining = codec::MAX_BYTES as usize;
+        for (payload, observation) in &records {
+            let bytes = codec::batch_record_bytes(payload, observation);
+            remaining = remaining
+                .checked_sub(bytes)
+                .ok_or(DurableError::CheckpointLimit)?;
+        }
+        self.update(expected_checkpoint, |catalog| {
+            records
+                .into_iter()
+                .map(|(payload, observation)| {
+                    catalog
+                        .record(scope, payload, observation)
+                        .map_err(DurableError::Catalog)
+                })
+                .collect()
+        })
+    }
+
     pub fn refresh_generation(
         &self,
         expected_checkpoint: u64,

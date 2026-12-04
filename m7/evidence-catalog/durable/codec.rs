@@ -6,6 +6,14 @@ pub(super) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const HEADER: &[u8] = b"writ-evidence-checkpoint/1\n";
 const DIGEST_BYTES: usize = 71;
 
+/// Budget one proposed payload and observation as a distinct checkpoint record.
+pub(super) fn batch_record_bytes(payload: &[u8], observation: &Observation) -> usize {
+    const RECORD_FIELDS: usize = DIGEST_BYTES + 4 * size_of::<u64>();
+    RECORD_FIELDS
+        .saturating_add(payload.len())
+        .saturating_add(observation.source_ref.len())
+}
+
 fn invalid() -> DurableError {
     DurableError::InvalidCheckpoint
 }

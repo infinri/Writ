@@ -11,6 +11,7 @@ pub enum Mode {
     CoverageFrequency,
     FrequencyInflection,
     FrequencyInflectionFallback,
+    FrequencyOrderedPairs,
 }
 
 #[derive(Clone, Copy)]
@@ -24,20 +25,49 @@ pub struct WeightedIndex<'a> {
     entries: Vec<&'a Evidence>,
     postings: BTreeMap<String, Vec<Posting>>,
     inflection_fallback: Option<BTreeMap<String, Vec<Posting>>>,
+    ordered_pairs: BTreeMap<(String, String), Vec<usize>>,
     mode: Mode,
 }
 
 impl<'a> WeightedIndex<'a> {
     pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
         let postings = Self::build_postings(&entries, mode);
-        let inflection_fallback = matches!(mode, Mode::FrequencyInflectionFallback)
-            .then(|| Self::folded_overrides(&postings));
+        let inflection_fallback = matches!(
+            mode,
+            Mode::FrequencyInflectionFallback | Mode::FrequencyOrderedPairs
+        )
+        .then(|| Self::folded_overrides(&postings));
+        let ordered_pairs = if matches!(mode, Mode::FrequencyOrderedPairs) {
+            Self::build_ordered_pairs(&entries, mode)
+        } else {
+            BTreeMap::new()
+        };
         Self {
             entries,
             postings,
             inflection_fallback,
+            ordered_pairs,
             mode,
         }
+    }
+
+    fn build_ordered_pairs(
+        entries: &[&Evidence],
+        mode: Mode,
+    ) -> BTreeMap<(String, String), Vec<usize>> {
+        let mut index = BTreeMap::<_, Vec<usize>>::new();
+        for (document, entry) in entries.iter().enumerate() {
+            let Ok(text) = std::str::from_utf8(entry.payload()) else {
+                continue;
+            };
+            for pair in adjacent_pairs(text, mode) {
+                let documents = index.entry(pair).or_default();
+                if documents.last() != Some(&document) {
+                    documents.push(document);
+                }
+            }
+        }
+        index
     }
 
     fn build_postings(entries: &[&Evidence], mode: Mode) -> BTreeMap<String, Vec<Posting>> {
@@ -139,6 +169,7 @@ impl<'a> WeightedIndex<'a> {
                 | Mode::CoverageFrequency
                 | Mode::FrequencyInflection
                 | Mode::FrequencyInflectionFallback
+                | Mode::FrequencyOrderedPairs
         );
         let vocabulary: BTreeSet<_> = terms(query, mode).collect();
         for term in vocabulary {
@@ -164,6 +195,16 @@ impl<'a> WeightedIndex<'a> {
                 *score += weight * (16 + boost);
             }
         }
+        if matches!(mode, Mode::FrequencyOrderedPairs) {
+            let pairs: BTreeSet<_> = adjacent_pairs(query, mode).collect();
+            for documents in pairs.iter().filter_map(|pair| self.ordered_pairs.get(pair)) {
+                for document in documents {
+                    if let Some((_, _, score)) = matches.get_mut(document) {
+                        *score += 16;
+                    }
+                }
+            }
+        }
 
         // Demand at least one quarter of the weighted query vocabulary from
         // each result. This is an experimental candidate parameter.
@@ -175,7 +216,8 @@ impl<'a> WeightedIndex<'a> {
                     Mode::Coverage | Mode::CoverageFrequency => coverage * 4 >= total_weight,
                     Mode::Frequency
                     | Mode::FrequencyInflection
-                    | Mode::FrequencyInflectionFallback => {
+                    | Mode::FrequencyInflectionFallback
+                    | Mode::FrequencyOrderedPairs => {
                         coverage * 4 >= total_weight || matched_terms >= 3
                     }
                 };
@@ -206,10 +248,23 @@ impl<'a> WeightedIndex<'a> {
     }
 }
 
+fn adjacent_pairs(text: &str, mode: Mode) -> impl Iterator<Item = (String, String)> + '_ {
+    let mut tokens = terms(text, mode);
+    let mut previous = tokens.next();
+    tokens.filter_map(move |next| {
+        let pair = previous.take().map(|first| (first, next.clone()));
+        previous = Some(next);
+        pair
+    })
+}
+
 fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
     let normalize_plurals = matches!(
         mode,
-        Mode::Frequency | Mode::FrequencyInflection | Mode::FrequencyInflectionFallback
+        Mode::Frequency
+            | Mode::FrequencyInflection
+            | Mode::FrequencyInflectionFallback
+            | Mode::FrequencyOrderedPairs
     );
     let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
     text.split(|ch: char| !ch.is_alphanumeric())
@@ -392,6 +447,44 @@ mod tests {
             2
         );
         assert_eq!(fallback.retrieve(exact_query, 1, 1024).unwrap(), exact);
+    }
+
+    #[test]
+    fn ordered_pairs_prefer_matching_order_without_admitting_weak_overlap() {
+        let mut catalog = Catalog::new(1024);
+        let digests: Vec<_> = ["ledger repair ledger repair", "repair repair ledger ledger"]
+            .into_iter()
+            .map(|payload| {
+                catalog
+                    .record(
+                        SCOPE,
+                        payload.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".to_owned(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let ordered = WeightedIndex::new(
+            catalog
+                .resolve_all(SCOPE, &[digests[0].as_str(), digests[1].as_str()])
+                .unwrap(),
+            Mode::FrequencyOrderedPairs,
+        );
+        assert_eq!(
+            ordered.ordered_pairs[&("ledger".to_owned(), "repair".to_owned())],
+            [0]
+        );
+        let hits = ordered.retrieve("ledger repair", 2, 1024).unwrap();
+        assert_eq!(hits[0].evidence.digest(), &digests[0]);
+        assert_eq!(hits[1].evidence.digest(), &digests[1]);
+        assert!(ordered
+            .retrieve("unknown diet ledger art drink nutrition", 2, 1024)
+            .unwrap()
+            .is_empty());
+        assert!(ordered.retrieve("ledger repair", 2, 10).unwrap().is_empty());
     }
 
     #[test]

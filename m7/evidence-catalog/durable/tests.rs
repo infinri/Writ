@@ -207,6 +207,52 @@ fn retention_respects_scope_all_observations_and_inactive_manifests_after_reopen
 }
 
 #[test]
+fn scoped_batch_is_atomic_and_returns_digests_in_ingestion_order() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 10).unwrap();
+    let first = Digest::of_bytes(b"first");
+    let second = Digest::of_bytes(b"second");
+    assert!(matches!(
+        store.record_batch(
+            0,
+            SCOPE,
+            vec![
+                (b"first".to_vec(), observation("one")),
+                (b"second".to_vec(), observation(" ")),
+            ],
+        ),
+        Err(DurableError::Catalog(CatalogError::InvalidObservation))
+    ));
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), 0);
+    assert_eq!(
+        snapshot.catalog().resolve_all(SCOPE, &[first.as_str()]),
+        Err(CatalogError::Unavailable)
+    );
+    let (revision, digests) = store
+        .record_batch(
+            0,
+            SCOPE,
+            vec![
+                (b"second".to_vec(), observation("one")),
+                (b"first".to_vec(), observation("two")),
+                (b"second".to_vec(), observation("three")),
+            ],
+        )
+        .unwrap();
+    assert_eq!(digests, [second.clone(), first.clone(), second.clone()]);
+    assert_eq!(revision, 1);
+    let reopened = DurableCatalog::open(&directory.0).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    let rows = snapshot
+        .catalog()
+        .resolve_all(SCOPE, &[first.as_str(), second.as_str()])
+        .unwrap();
+    assert_eq!(rows[0].observations().len(), 1);
+    assert_eq!(rows[1].observations().len(), 2);
+}
+
+#[test]
 fn incomplete_staging_is_ignored_and_corrupt_commits_fail_closed() {
     let directory = TestDirectory::create();
     let store = DurableCatalog::create(&directory.0, 20).unwrap();

@@ -17,6 +17,13 @@ checkpoint revision, evidence bytes, observations and all retained
 generations. Opening verifies each content digest and validates all
 retained generation references.
 
+The batch ingestion operation records multiple payload and observation pairs
+for a single scope in one checkpoint, or leaves that checkpoint intact
+when a record fails validation. Returned digests follow input order. Identical
+payloads still share one scoped record with separate source observations.
+The accepted batch fits the checkpoint byte limit when counted as separate
+records. The merged checkpoint must also fit after deduplication.
+
 An explicit retention sweep expires scoped evidence when all its
 observations precede the caller's cutoff and no active or retained rollback
 manifest references its digest. The exact checkpoint revision fences the

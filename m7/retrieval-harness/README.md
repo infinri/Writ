@@ -460,3 +460,27 @@ verified both repeats per arm against the corresponding first run.
 The measurement compares two V2 implementations on frozen offline
 inputs. The expanded held-out workload had a higher median query p95
 with shared postings.
+
+## Ordered-pair comparison
+
+Run the lexical adapter with `--weighted-frequency-ordered-pairs` and
+compare it with `--weighted-frequency-inflection-fallback` on the same
+prepared inputs. Each distinct adjacent pair of normalized query terms
+present in an admitted primary result adds a fixed score increment.
+The pair order is significant. The base coverage, inflection fallback,
+and query and output budgets stay in force.
+
+The scorer verified three runs per arm against each of the frozen
+golden, held-out and expansion workloads. The 288 queries used the same
+input digests as the prior comparison. Golden ambiguous hit@5 rose from
+18/47 to 20/47 and methodology direct rose from 13/15 to 14/15. All other
+hit@5 and abstention counts stayed the same, including golden document
+hit@5 of 10/12, symptom hit@5 of 10/14 and abstention of 11/20. Original
+held-out ambiguous hit@5 remained 1/3. The same-input V1 keyword figures
+above still lead those ambiguity, symptom and document groups.
+
+On the golden workload, the median query p95 moved from 27.8 to 42.0 µs
+and peak RSS moved from 15,008 to 43,048 KiB. The additional index trades
+memory and setup time for better ranking on some golden queries. It
+remains an opt-in benchmark arm while representative scale, independently
+authored judgments and the full V1 pipeline comparison are open.
