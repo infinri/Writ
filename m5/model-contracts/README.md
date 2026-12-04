@@ -148,7 +148,27 @@ tool proposals. It requires final usage, `[DONE]`, and clean body EOF before
 returning bounded NDJSON. The translator's usage is the provider report.
 The exact-attempt independent meter continues to govern settlement.
 
-Hosted deployment requires installation-owned endpoint, credentials and model
-bindings, authenticated HTTPS with redirect controls, cancellation for blocked
-I/O, exact input counting and an independently recorded attempt charge. The
-Linux runtime configuration continues to select only local Unix peers.
+On Linux, `hosted::Hosted::run` couples that translator to HTTPS and the
+existing scoped routing, durable request reservation and independent meter.
+The installation supplies the exact DNS hostname, socket address, model,
+residency, allowed capabilities, credential, and an absolute curl executable
+path. The route must match the scope's approved endpoint. The HTTPS
+exchange uses the configured socket address and verifies the bound hostname
+with the installed trust store or an explicitly bound CA bundle. It disables
+proxy discovery and curl startup configuration and refuses redirects. The
+credential and body go through a private child input pipe. Responses require
+HTTP 200, the SSE content type, clean transport completion and valid ModelEvent
+translation. A single generation deadline applies across eligible fallback
+routes, and cancellation interrupts blocked TLS and body I/O.
+
+Before committing a reservation, the runtime passes the exact serialized
+body to the installation's local `InputCounter` for the selected model,
+including model message framing and tool schemas. Counting failure and
+over-budget input preclude network I/O. A successful counter supplies a
+provider-token upper bound, which also caps the accepted provider report.
+Choose and validate a production model's counting implementation before
+deployment. The loopback TLS fixture supplies established fixture units.
+The Linux configuration loader still selects only Unix peers. A hosted
+installation needs reviewed curl and trust bundles, the model/counting
+binding, a credential source and the approved independent usage writer.
+No Cargo packages or lock entries changed.

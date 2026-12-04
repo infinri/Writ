@@ -1,0 +1,438 @@
+use super::*;
+use std::{
+    fs,
+    net::{Ipv4Addr, TcpListener},
+    os::unix::net::UnixListener,
+    path::PathBuf,
+    process::ChildStdout,
+    sync::atomic::AtomicUsize,
+};
+
+use writ_model_contract::{Proposal, Request, Scope, Task};
+
+use crate::stream::{ReservationJournal, Usage};
+
+const CURL: &str = "/usr/bin/curl";
+const SCOPED: Scope<'_> = Scope {
+    tenant: "fixture",
+    project: "provider",
+};
+const REQUEST: Request<'_> = Request {
+    task: Task::Code,
+    prompt: "quoted \"word\"\nbackslash \\ and snow ☃",
+    capability: Capability::Text,
+};
+const LIMITS: Limits = Limits {
+    bytes: 4096,
+    events: 8,
+    input_tokens: 8,
+    output_tokens: 4,
+};
+const ATTEMPT: TransportAttempt<'_> = TransportAttempt {
+    request_id: "req",
+    provider_id: "test",
+    sequence: 1,
+};
+const FIXTURE_USAGE: Usage = Usage {
+    input_tokens: 3,
+    output_tokens: 2,
+};
+
+struct FixtureDir(PathBuf);
+
+impl FixtureDir {
+    fn new() -> Self {
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "writ-tls-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn cert(&self) -> PathBuf {
+        self.0.join("cert.pem")
+    }
+
+    fn key(&self) -> PathBuf {
+        self.0.join("key.pem")
+    }
+
+    fn issue_cert(&self, hostname: &str) {
+        let status = Command::new("/usr/bin/openssl")
+            .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes"])
+            .args(["-days", "1", "-subj", &format!("/CN={hostname}")])
+            .args([
+                "-addext",
+                &format!("subjectAltName=DNS:{hostname}"),
+                "-keyout",
+            ])
+            .arg(self.key())
+            .arg("-out")
+            .arg(self.cert())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn provider(&self, mode: &str) -> (u16, Transfer, BufReader<ChildStdout>) {
+        let mut child = Transfer(
+            Command::new("/usr/bin/python3")
+                .arg("-B")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("hosted_fixture.py"))
+                .arg(self.cert())
+                .arg(self.key())
+                .arg(mode)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+        let mut port = String::new();
+        stdout.read_line(&mut port).unwrap();
+        (port.trim().parse().unwrap(), child, stdout)
+    }
+}
+
+impl Drop for FixtureDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+struct Count(u64);
+
+impl InputCounter for Count {
+    fn count(&self, model: &str, body: &str) -> Result<u64, Failure> {
+        assert_eq!(model, "fixture");
+        let document = writ_kernel::json::parse(body.as_bytes()).unwrap();
+        let messages = document.get("messages").unwrap().as_arr().unwrap();
+        assert_eq!(
+            messages[0].get("content").unwrap().as_str(),
+            Some(REQUEST.prompt)
+        );
+        Ok(self.0)
+    }
+}
+
+#[derive(Default)]
+struct Journal {
+    reserved: Vec<(u64, Usage)>,
+    measured: Vec<(u64, Usage)>,
+}
+
+impl ReservationJournal for Journal {
+    fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
+        self.reserved.push((attempt.sequence, limit));
+        Ok(())
+    }
+
+    fn record_final(&mut self, attempt: TransportAttempt<'_>, measured: Usage) -> io::Result<()> {
+        self.measured.push((attempt.sequence, measured));
+        Ok(())
+    }
+}
+
+fn provider<'a>(port: u16, ca_bundle: &'a Path, counter: &'a Count, id: &'a str) -> Provider<'a> {
+    Provider {
+        id,
+        model: "fixture",
+        capabilities: &[Capability::Text],
+        residency: Residency::HostedEu,
+        endpoint: Endpoint {
+            hostname: "model.example",
+            address: (Ipv4Addr::LOCALHOST, port).into(),
+            ca_bundle: Some(ca_bundle),
+        },
+        bearer: "dummy-fixture",
+        input_counter: counter,
+    }
+}
+
+fn hosted<'a>(providers: &'a [Provider<'a>], policies: &'a [RoutingPolicy<'a>]) -> Hosted<'a> {
+    Hosted {
+        providers,
+        policies,
+        curl: Path::new(CURL),
+    }
+}
+
+fn approved<'a>(providers: &'a [&'a str], endpoints: &'a [&'a str]) -> [RoutingPolicy<'a>; 1] {
+    [RoutingPolicy {
+        scope: SCOPED,
+        allowed_providers: providers,
+        allowed_residencies: &[Residency::HostedEu],
+        approved_endpoints: endpoints,
+    }]
+}
+
+fn input() -> ManagedRequest<'static> {
+    ManagedRequest {
+        scope: SCOPED,
+        request: REQUEST,
+        limits: LIMITS,
+    }
+}
+
+fn meter(meter_path: &Path) -> Config {
+    Config::load(
+        format!(
+            r#"{{"version":1,"providers":[],"policies":[],"meter":{{"socket":"{}","peer_uid":{}}}}}"#,
+            meter_path.display(),
+            rustix::process::geteuid().as_raw(),
+        )
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+fn control(cancelled: &AtomicBool, timeout: Duration) -> Control<'_> {
+    Control {
+        deadline: Instant::now() + timeout,
+        cancellation: cancelled,
+        expired: Cell::new(false),
+    }
+}
+
+fn exchange(provider: &Provider<'_>, control: &Control<'_>) -> Result<Vec<u8>, Failure> {
+    hosted(&[], &[]).exchange(
+        provider,
+        &provider.url().unwrap(),
+        control,
+        ATTEMPT,
+        Capability::Text,
+        LIMITS,
+        &chat_completions_body("fixture", &REQUEST, LIMITS.output_tokens).unwrap(),
+    )
+}
+
+#[test]
+fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("model.example");
+    let (outage_port, mut outage, _) = dir.provider("unavailable");
+    let (healthy_port, mut healthy, _) = dir.provider("healthy");
+    let ca_bundle = dir.cert();
+    let count = Count(3);
+    let providers = [
+        provider(outage_port, &ca_bundle, &count, "outage"),
+        provider(healthy_port, &ca_bundle, &count, "healthy"),
+    ];
+    let first_url = providers[0].url().unwrap();
+    let second_url = providers[1].url().unwrap();
+    let endpoints = [first_url.as_str(), second_url.as_str()];
+    let policies = approved(&["outage", "healthy"], &endpoints);
+    let path = dir.0.join("meter.sock");
+    let meter_config = meter(&path);
+    let listener = UnixListener::bind(path).unwrap();
+    let observations = thread::spawn(move || {
+        for (sequence, id) in [(1, "outage"), (2, "healthy")] {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            peer.read_to_end(&mut request).unwrap();
+            let attempt = TransportAttempt {
+                request_id: "req",
+                provider_id: id,
+                sequence,
+            };
+            let mut expected = crate::meter::lookup_message(attempt).unwrap();
+            use writ_kernel::json::{self, Value};
+            assert_eq!(json::parse(&request), Ok(Value::Obj(expected.clone())));
+            if id == "healthy" {
+                expected.insert("input_tokens".into(), Value::Int(3));
+                expected.insert("output_tokens".into(), Value::Int(2));
+                peer.write_all(Value::Obj(expected).to_json_text().as_bytes())
+                    .unwrap();
+            }
+        }
+    });
+
+    let runtime = hosted(&providers, &policies);
+    let mut journal = Journal::default();
+    let mut budget = TokenBudget::with_journal(
+        "req",
+        Usage {
+            input_tokens: 16,
+            output_tokens: 8,
+        },
+        &mut journal,
+    );
+    let mut charges = Vec::new();
+    let result = runtime
+        .run(
+            &meter_config,
+            input(),
+            &mut budget,
+            Duration::from_secs(4),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |observation| {
+                charges.push((observation.attempt.sequence, observation.measured));
+            },
+        )
+        .unwrap();
+    assert_eq!(result.proposals, vec![Proposal::Text("answer".into())]);
+    assert_eq!(result.usage, FIXTURE_USAGE);
+    assert_eq!(charges, vec![(1, None), (2, Some(FIXTURE_USAGE))]);
+    assert_eq!(
+        budget.remaining(),
+        Usage {
+            input_tokens: 5,
+            output_tokens: 2,
+        }
+    );
+    let reserved = Usage {
+        input_tokens: LIMITS.input_tokens,
+        output_tokens: LIMITS.output_tokens,
+    };
+    assert_eq!(journal.reserved, vec![(1, reserved), (2, reserved)]);
+    assert_eq!(journal.measured, vec![(2, FIXTURE_USAGE)]);
+    observations.join().unwrap();
+    assert!(outage.0.wait().unwrap().success());
+    assert!(healthy.0.wait().unwrap().success());
+}
+
+#[test]
+fn no_connection_or_reservation_for_unapproved_or_over_budget_input() {
+    let dir = FixtureDir::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let ca_bundle = dir.cert();
+    let providers = [provider(
+        listener.local_addr().unwrap().port(),
+        &ca_bundle,
+        &Count(9),
+        "test",
+    )];
+    let meter = meter(&dir.0.join("unused.sock"));
+    let url = providers[0].url().unwrap();
+    let allowed = &[url.as_str()];
+    let policy = approved(&["test"], allowed);
+    let runtime = hosted(&providers, &policy);
+    let mut volatile = TokenBudget::new("req", FIXTURE_USAGE);
+    assert_eq!(
+        runtime.run(
+            &meter,
+            input(),
+            &mut volatile,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| panic!("attempted charge"),
+        ),
+        Err(RunError::InvalidRequest),
+    );
+    for endpoints in [&[][..], &[url.as_str()][..]] {
+        let policy = approved(&["test"], endpoints);
+        let runtime = hosted(&providers, &policy);
+        let allowance = Usage {
+            input_tokens: LIMITS.input_tokens,
+            output_tokens: LIMITS.output_tokens,
+        };
+        let mut journal = Journal::default();
+        let mut budget = TokenBudget::with_journal("req", allowance, &mut journal);
+        let outcome = runtime.run(
+            &meter,
+            input(),
+            &mut budget,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| panic!("attempted charge"),
+        );
+        assert_eq!(
+            outcome,
+            if endpoints.is_empty() {
+                Err(RunError::Managed(ManagedFailure::NoEligibleProvider))
+            } else {
+                Err(RunError::InvalidRequest)
+            }
+        );
+        assert_eq!(budget.remaining(), allowance);
+        assert!(journal.reserved.is_empty());
+        assert!(journal.measured.is_empty());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
+fn rejects_redirect_and_incomplete_http_even_with_valid_sse() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("model.example");
+    let redirect = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    redirect.set_nonblocking(true).unwrap();
+    let ca_bundle = dir.cert();
+    let cancelled = AtomicBool::new(false);
+    for (mode, failure) in [
+        (
+            format!("redirect:{}", redirect.local_addr().unwrap().port()),
+            Failure::ProviderError,
+        ),
+        ("truncated".into(), Failure::Transport),
+    ] {
+        let (port, mut child, _) = dir.provider(&mode);
+        let provider = provider(port, &ca_bundle, &Count(3), "test");
+        assert_eq!(
+            exchange(&provider, &control(&cancelled, Duration::from_secs(4))),
+            Err(failure)
+        );
+        assert!(child.0.wait().unwrap().success());
+    }
+    assert_eq!(
+        redirect.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn observes_cancellation_during_tls_handshake_and_blocked_response_body() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("model.example");
+    let ca_bundle = dir.cert();
+    for mode in ["handshake", "body"] {
+        let (port, mut child, mut stdout) = dir.provider(mode);
+        let provider = provider(port, &ca_bundle, &Count(3), "test");
+        let cancelled = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let cancel = scope.spawn(|| {
+                let mut signal = String::new();
+                stdout.read_line(&mut signal).unwrap();
+                assert_eq!(signal, "blocked\n");
+                cancelled.store(true, Ordering::Release);
+            });
+            let control = control(&cancelled, Duration::from_secs(4));
+            assert_eq!(exchange(&provider, &control), Err(Failure::Cancelled));
+            assert!(!control.expired.get());
+            cancel.join().unwrap();
+        });
+        assert!(child.0.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn authenticates_the_bound_hostname_and_expires_while_blocked() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("other.example");
+    let ca_bundle = dir.cert();
+    let (port, mut wrong_host, _) = dir.provider("rejected-certificate");
+    let (blocked_port, mut blocked, _signals) = dir.provider("handshake");
+    let cancelled = AtomicBool::new(false);
+    let binding = provider(port, &ca_bundle, &Count(3), "test");
+    assert_eq!(
+        exchange(&binding, &control(&cancelled, Duration::from_secs(4))),
+        Err(Failure::Transport)
+    );
+    assert!(wrong_host.0.wait().unwrap().success());
+
+    let binding = provider(blocked_port, &ca_bundle, &Count(3), "test");
+    let control = control(&cancelled, Duration::from_secs(1));
+    assert_eq!(exchange(&binding, &control), Err(Failure::Transport));
+    assert!(control.expired.get());
+    assert!(blocked.0.wait().unwrap().success());
+}

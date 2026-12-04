@@ -18,4 +18,4 @@ writ-model-contract = { path = "../contract" }
 writ-model-stub-b = { path = "../stub-b" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "=1.1.6", features = ["net", "event", "process"] }
+rustix = { version = "=1.1.6", features = ["net", "event", "process", "fs"] }
