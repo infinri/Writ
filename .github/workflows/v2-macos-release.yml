@@ -16,9 +16,9 @@ permissions:
   contents: read
 jobs:
   m12-macos:
-    name: M12 native macOS migration and staging tests
+    name: M12 native macOS Intel migration and staging tests
     if: github.event.repository.private == false
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
