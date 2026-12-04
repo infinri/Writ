@@ -7,6 +7,9 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+import installed_release
 
 from installed_release import stage_release
 from release_evidence import CATEGORIES, sha256
@@ -139,6 +142,29 @@ class ReleaseReviewTests(unittest.TestCase):
             build.symlink_to(staged[0] / "Cargo.lock")
             with self.assertRaisesRegex(ValueError, "code-artifact"):
                 stage()
+
+    def test_staging_preserves_empty_destination_created_during_publication(self):
+        release = package(self.binding(), **self.inputs)
+        expected = sha256(release)
+        publish = installed_release._publish_noreplace
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = root / expected
+            created = []
+
+            def create_before_publish(stage, target):
+                self.assertEqual(target, destination)
+                target.mkdir(mode=0o700)
+                created.append(target.stat().st_ino)
+                return publish(stage, target)
+
+            with patch.object(installed_release, "_publish_noreplace", side_effect=create_before_publish):
+                with self.assertRaisesRegex(ValueError, "file inventory differs"):
+                    stage_release(root, release, expected_package_sha256=expected,
+                                  bindings=self.binding(), **self.inputs)
+            self.assertEqual(created, [destination.stat().st_ino])
+            self.assertEqual(list(destination.iterdir()), [])
+            self.assertEqual(list(root.iterdir()), [destination])
 
     def test_staging_rejects_repacked_bytes_before_creating_files(self):
         release = package(self.binding(), **self.inputs) + b"\0"

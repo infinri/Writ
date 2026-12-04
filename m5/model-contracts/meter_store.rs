@@ -9,6 +9,8 @@ use writ_managed_model::{
     stream::{TransportAttempt, Usage},
 };
 
+const MAX_FINAL_CHARGE_BATCH: usize = 128;
+
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS writ_meter_final_v1 (
         request_id TEXT NOT NULL,
@@ -26,6 +28,7 @@ pub enum StoreError {
     Sql(rusqlite::Error),
     Conflict,
     WriteNotRetained,
+    BatchTooLarge,
 }
 
 impl From<ProtocolError> for StoreError {
@@ -65,27 +68,61 @@ impl Store {
         attempt: TransportAttempt<'_>,
         usage: Usage,
     ) -> Result<Recorded, StoreError> {
-        let reply = final_charge(attempt, usage)?;
-        let sequence = sequence(attempt)?;
+        let mut recorded = self.record_final_batch(&[(attempt, usage)])?;
+        Ok(recorded.remove(0))
+    }
+
+    /// Persist up to 128 final measurements from the independently verified
+    /// source in input order. One malformed or conflicting reading rejects
+    /// the entire batch. On an uncertain commit, retry the original batch.
+    pub fn record_final_batch(
+        &mut self,
+        charges: &[(TransportAttempt<'_>, Usage)],
+    ) -> Result<Vec<Recorded>, StoreError> {
+        if charges.len() > MAX_FINAL_CHARGE_BATCH {
+            return Err(StoreError::BatchTooLarge);
+        }
+        if charges.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows = charges
+            .iter()
+            .map(|&(attempt, usage)| {
+                Ok((attempt, sequence(attempt)?, final_charge(attempt, usage)?))
+            })
+            .collect::<Result<Vec<_>, ProtocolError>>()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let wrote = transaction.execute(
-            "INSERT INTO writ_meter_final_v1 (request_id, provider_id, attempt, reply)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (request_id, provider_id, attempt) DO NOTHING",
-            params![attempt.request_id, attempt.provider_id, sequence, reply],
-        )?;
-        let retained = lookup(&transaction, attempt, sequence)?;
-        let exact = retained.as_deref() == Some(reply.as_str());
-        let result = match (wrote, exact) {
-            (1, true) => Recorded::Committed,
-            (0, true) => Recorded::AlreadyRecorded,
-            (0, false) if retained.is_some() => return Err(StoreError::Conflict),
-            _ => return Err(StoreError::WriteNotRetained),
-        };
+        let mut writes = Vec::with_capacity(rows.len());
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO writ_meter_final_v1 (request_id, provider_id, attempt, reply)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (request_id, provider_id, attempt) DO NOTHING",
+            )?;
+            for (attempt, sequence, reply) in &rows {
+                writes.push(insert.execute(params![
+                    attempt.request_id,
+                    attempt.provider_id,
+                    sequence,
+                    reply
+                ])?);
+            }
+        }
+        let mut results = Vec::with_capacity(rows.len());
+        for ((attempt, sequence, reply), wrote) in rows.into_iter().zip(writes) {
+            let retained = lookup(&transaction, attempt, sequence)?;
+            let exact = retained.as_deref() == Some(reply.as_str());
+            results.push(match (wrote, exact) {
+                (1, true) => Recorded::Committed,
+                (0, true) => Recorded::AlreadyRecorded,
+                (0, false) if retained.is_some() => return Err(StoreError::Conflict),
+                _ => return Err(StoreError::WriteNotRetained),
+            });
+        }
         transaction.commit()?;
-        Ok(result)
+        Ok(results)
     }
 
     /// Serve one accepted reader connection using the installation's allowed

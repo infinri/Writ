@@ -1,9 +1,11 @@
 """Stage and verify an exact reviewed release bundle in a private local directory."""
 
+import ctypes
 import errno
 import os
 from pathlib import Path
 import stat
+import sys
 from tempfile import TemporaryDirectory
 
 from release_evidence import sha256
@@ -29,6 +31,33 @@ def _directory_sync(path):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _publish_noreplace(source, destination):
+    """Publish a directory atomically while preserving any existing entry."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    source_name, destination_name = os.fsencode(source), os.fsencode(destination)
+    try:
+        if sys.platform == "linux":
+            at_fdcwd = -100
+            rename_noreplace = 1
+            rename = libc.renameat2
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            rename.restype = ctypes.c_int
+            status = rename(at_fdcwd, source_name, at_fdcwd, destination_name, rename_noreplace)
+        elif sys.platform == "darwin":
+            rename_excl = 4
+            rename = libc.renamex_np
+            rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+            rename.restype = ctypes.c_int
+            status = rename(source_name, destination_name, rename_excl)
+        else:
+            raise OSError(errno.ENOTSUP, "atomic no-replace directory publication is unavailable")
+    except AttributeError as error:
+        raise OSError(errno.ENOTSUP, "atomic no-replace directory publication is unavailable") from error
+    if status != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), source, None, destination)
 
 
 def stage_release(root, raw, *, expected_package_sha256, bindings, artifacts, lockfile, export):
@@ -57,7 +86,7 @@ def stage_release(root, raw, *, expected_package_sha256, bindings, artifacts, lo
                     os.fsync(stream.fileno())
             _directory_sync(stage)
             try:
-                stage.rename(destination)
+                _publish_noreplace(stage, destination)
             except OSError as error:
                 if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
                     raise

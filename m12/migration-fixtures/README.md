@@ -134,8 +134,9 @@ bytes from the bound inputs without extracting the supplied archive.
 The `installed_release.stage_release` function stages the same verified
 bundle in an existing private directory. It materializes only the five
 reproduced regular files, syncs the files and directory, and publishes under
-the reviewed archive digest. A retry verifies the exact staged file set and
-bytes before returning the path. The resulting directory is a staging
+the reviewed archive digest with a no-replace directory rename. Publication
+requires filesystem support for Linux `renameat2` or macOS `renamex_np`.
+A retry verifies the exact staged file set and bytes before returning the path. The resulting directory is a staging
 artifact for a subsequent authorized installation step.
 
 ```sh

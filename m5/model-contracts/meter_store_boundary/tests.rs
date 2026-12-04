@@ -29,6 +29,8 @@ const CHARGE: Usage = Usage {
 };
 const REQUEST: &[u8] =
     br#"{"version":1,"request_id":"request","provider_id":"provider","attempt":1}"#;
+const NEXT_REQUEST: &[u8] =
+    br#"{"version":1,"request_id":"request","provider_id":"provider","attempt":2}"#;
 
 struct Fixture(PathBuf);
 
@@ -92,11 +94,79 @@ fn committed_final_charges_are_exact_idempotent_and_durable() {
         restarted.record_final(next, Usage::default()).unwrap(),
         Recorded::Committed
     );
-    let zero = restarted
-        .reply(br#"{"version":1,"request_id":"request","provider_id":"provider","attempt":2}"#)
-        .unwrap()
-        .unwrap();
+    let zero = restarted.reply(NEXT_REQUEST).unwrap().unwrap();
     assert_eq!(read_charge(zero.as_bytes(), next), Ok(Usage::default()));
+}
+
+#[test]
+fn commits_or_rejects_the_entire_measurement_batch_and_recovers_exact_retries() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.store();
+    writer.record_final(ATTEMPT, CHARGE).unwrap();
+    let next = TransportAttempt {
+        sequence: 2,
+        ..ATTEMPT
+    };
+    let invalid = TransportAttempt {
+        sequence: 0,
+        ..ATTEMPT
+    };
+    assert!(matches!(
+        writer.record_final_batch(&[(next, CHARGE), (invalid, CHARGE)]),
+        Err(StoreError::Protocol(_))
+    ));
+    assert!(matches!(
+        writer.record_final_batch(&[(next, CHARGE), (ATTEMPT, Usage::default())]),
+        Err(StoreError::Conflict)
+    ));
+    assert!(matches!(
+        writer.record_final_batch(&[(next, CHARGE), (next, Usage::default())]),
+        Err(StoreError::Conflict)
+    ));
+    assert!(matches!(
+        writer.record_final_batch(&[(next, CHARGE); 129]),
+        Err(StoreError::BatchTooLarge)
+    ));
+    assert_eq!(writer.reply(NEXT_REQUEST).unwrap(), None);
+
+    let measurements = [(ATTEMPT, CHARGE), (next, Usage::default())];
+    assert_eq!(
+        writer.record_final_batch(&measurements).unwrap(),
+        vec![Recorded::AlreadyRecorded, Recorded::Committed]
+    );
+    drop(writer);
+
+    let mut restarted = fixture.store();
+    assert_eq!(
+        restarted.record_final_batch(&measurements).unwrap(),
+        vec![Recorded::AlreadyRecorded, Recorded::AlreadyRecorded]
+    );
+    let zero = restarted.reply(NEXT_REQUEST).unwrap().unwrap();
+    assert_eq!(read_charge(zero.as_bytes(), next), Ok(Usage::default()));
+}
+
+#[test]
+fn detects_a_later_write_changing_an_earlier_batch_charge() {
+    let fixture = Fixture::new();
+    let mut writer = fixture.store();
+    Connection::open(fixture.0.join("meter.sqlite"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER modify_first_charge AFTER INSERT ON writ_meter_final_v1
+             WHEN NEW.attempt = 2
+             BEGIN UPDATE writ_meter_final_v1 SET reply='{}' WHERE attempt=1; END;",
+        )
+        .unwrap();
+    let next = TransportAttempt {
+        sequence: 2,
+        ..ATTEMPT
+    };
+    assert!(matches!(
+        writer.record_final_batch(&[(ATTEMPT, CHARGE), (next, Usage::default())]),
+        Err(StoreError::WriteNotRetained)
+    ));
+    assert_eq!(writer.reply(REQUEST).unwrap(), None);
+    assert_eq!(writer.reply(NEXT_REQUEST).unwrap(), None);
 }
 
 #[test]
