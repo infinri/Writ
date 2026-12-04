@@ -64,7 +64,9 @@ class DesktopObservationTest(unittest.TestCase):
                 "cookie_database_access": {"desktop": "opened", "agent": "denied", "desktop_repeat": "opened"},
                 "browser_process": {"browser_pid": 33, "browser_start": "40", "renderer_count": 2,
                                     "browser_snap_apparmor_enforced": True,
-                                    "renderer_seccomp_and_no_new_privileges": True},
+                                    "renderer_seccomp_and_no_new_privileges": True,
+                                    "writable_regular_descriptor_locations": ["anonymous memory", "profile"],
+                                    "writable_shared_mapping_locations": ["profile"]},
                 "cookie_placement": {"approved_profile_cookie": "protected", "other_databases_checked": 1},
             },
             "desktop_socket_inventory": sockets, "runtime_services": services,
@@ -75,6 +77,14 @@ class DesktopObservationTest(unittest.TestCase):
             "fido": {"/dev/hidraw0": {"desktop": "opened", "agent": "denied", "desktop_repeat": "opened"}},
         }
         self.assertTrue(all(desktop_positive_checks(evidence).values()))
+        approval = evidence["browser_authenticated_approval"]
+        process = approval["browser_process"]
+        for field in ("writable_regular_descriptor_locations", "writable_shared_mapping_locations"):
+            for invalid in ("unverified", None, ["outside profile"], ["profile", "profile"], [{}]):
+                with self.subTest(field=field, invalid=invalid):
+                    changed = evidence | {"browser_authenticated_approval":
+                                          approval | {"browser_process": process | {field: invalid}}}
+                    self.assertFalse(desktop_positive_checks(changed)["browser_write_snapshot"])
         changed = evidence | {"fixture": {"enrollment_status": "unverified"}}
         self.assertFalse(desktop_positive_checks(changed)["browser_profile_and_protected_read"])
         changed = evidence | {"fixture": evidence["fixture"] | {"browser_display": "headless"}}

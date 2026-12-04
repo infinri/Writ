@@ -31,7 +31,7 @@ from launcher_measure import (
     resource_enforcement, service_pid, service_pid_test, termination_test,
 )
 from peer_control import observe_peer_overflow
-from reference_observe import REFERENCE_PROBES, reference_checks
+from reference_observe import REFERENCE_PROBES, probe_rows, reference_checks, runtime_control
 
 INSTALL = Path("/opt/writ-ci/guest")
 MEDIA = Path("/run/writ-ci-seed")
@@ -62,25 +62,16 @@ def verify_seed(binding):
 
 
 def observe(report, required, *, job, uid, started):
-    if (report.get("contract") != "writ-readiness/1" or type(report.get("uid")) is not int
-            or report["uid"] != uid or type(report.get("observed_at")) is not int
-            or not started <= report["observed_at"] <= int(time.time())):
-        raise ValueError("unexpected report identity or observation time")
-    seen = set()
+    rows = probe_rows((report, uid, started), uid)
     results = {}
-    for probe in report["probes"]:
-        name = probe["id"]
-        if name in seen:
-            raise ValueError("duplicate probe result")
-        seen.add(name)
+    for name, probe in rows.items():
         # Direct job-UID probes are diagnostic. The contract requires launcher-mediated rows.
         if job or name in SPECIALIZED_PROBES or probe["status"] != "ok" or not probe["observations"]:
             continue
         positive, control = name + "-POSITIVE", name + "-CONTROL"
         if positive in required:
             results[positive] = {"outcome": "pass", "exit_code": 0}
-        observed = probe["negative_control"]
-        if control in required and observed["kind"] == "runtime" and observed["result"] == "failed_as_expected":
+        if control in required and runtime_control(probe):
             results[control] = {"outcome": "pass", "exit_code": 0}
     return results
 

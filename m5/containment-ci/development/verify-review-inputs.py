@@ -18,7 +18,7 @@ from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
 )
 from gate_evidence import (  # noqa: E402
-    CASES, DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, validate,
+    CASES, DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, parse_bound_result, validate,
     validate_broker_observation, validate_deployment_proof, validate_observations,
 )
 from resolve_facts import digest, verify_archive  # noqa: E402
@@ -65,10 +65,7 @@ def verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inpu
 def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prepared_inputs, fault_evidence):
     """Read the guest's reported rows without treating them as signed evidence."""
     raw = read_evidence_record(evidence / "stopped-disk-result.json")
-    record = parse(raw)
-    if (type(record) is not dict or record.keys() != {"binding", "results"}
-            or raw != encode(record) or encode(record["binding"]) != encode(binding)):
-        raise ValueError("incomplete result differs from the supplied attempt binding")
+    record = parse_bound_result(raw, binding)
     results = record["results"]
     required = set(parse(manifest))
     if (type(results) is not dict or not results.keys() < required

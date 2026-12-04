@@ -1,9 +1,12 @@
 """Offline manifest and restore planning over synthetic managed backup bytes."""
 
+from contextlib import closing
 from dataclasses import asdict, dataclass
 import hashlib
 import json
+from pathlib import Path
 import re
+import sqlite3
 
 
 CONTRACT = "writ-m9-backup-fixture/1"
@@ -66,6 +69,49 @@ def inventory(identity, files):
         ],
     }
     return (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+@dataclass(frozen=True)
+class SnapshotSources:
+    """Store paths and audit bytes supplied under one coordinator lease."""
+
+    identity: BackupIdentity
+    ledger: Path
+    snapshots: Path
+    audit: bytes
+
+
+def _capture_sqlite(path):
+    source_uri = Path(path).absolute().as_uri() + "?mode=ro"
+
+    def check_progress(status, _remaining, _total):
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise ValueError("coordinated SQLite snapshot is busy")
+
+    with (closing(sqlite3.connect(source_uri, uri=True)) as source,
+          closing(sqlite3.connect(":memory:")) as copy):
+        source.backup(copy, progress=check_progress)
+        return copy.serialize()
+
+
+def capture_backup(identity, coordinated_sources):
+    """Capture complete images while the caller holds a shared consistency boundary.
+
+    The coordinator must keep both stores and the audit cut at the supplied
+    identity until its context exits, or raise if that guarantee was lost.
+    """
+    if type(identity) is not BackupIdentity:
+        raise ValueError("expected exact backup identity")
+    with coordinated_sources as sources:
+        if (type(sources) is not SnapshotSources or sources.identity != identity
+                or type(sources.audit) is not bytes):
+            raise ValueError("snapshot sources differ from the requested backup")
+        files = {
+            "ledger.sqlite": _capture_sqlite(sources.ledger),
+            "snapshots.sqlite": _capture_sqlite(sources.snapshots),
+            "audit.jsonl": sources.audit,
+        }
+    return inventory(identity, files), files
 
 
 def plan_restore(raw, files, *, expected_identity, expected_manifest_sha256, target_schema_epoch):

@@ -73,6 +73,7 @@ def encode(record):
 
 
 def validate_observations(raw, binding):
+    check_binding(binding)
     if len(raw) > OBSERVATION_LIMIT:
         raise ValueError("oversized qualification observations")
     report = decode(raw)
@@ -182,15 +183,23 @@ def check_binding(binding):
         raise ValueError("invalid admission window")
 
 
-def validate(raw, binding, manifest):
+def parse_bound_result(raw, binding):
     check_binding(binding)
+    result = parse(raw)
+    if (type(result) is not dict or set(result) != {"binding", "results"}
+            or encode(result["binding"]) != encode(binding)):
+        raise ValueError("wrong evidence binding")
+    if type(result["results"]) is not dict:
+        raise ValueError("invalid evidence rows")
+    if raw != encode(result):
+        raise ValueError("noncanonical evidence")
+    return result
+
+
+def validate(raw, binding, manifest):
+    result = parse_bound_result(raw, binding)
     if hashlib.sha256(manifest).hexdigest() != binding["manifest_sha256"]:
         raise ValueError("unexpected matrix")
-    result = parse(raw)
-    if type(result) is not dict or set(result) != {"binding", "results"} or encode(result["binding"]) != encode(binding):
-        raise ValueError("wrong evidence binding")
     expected = {name: {"exit_code": 0, "outcome": "pass"} for name in parse(manifest)}
     if encode(result["results"]) != encode(expected):
         raise ValueError("incomplete or unsuccessful matrix")
-    if raw != encode(result):
-        raise ValueError("noncanonical evidence")

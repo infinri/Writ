@@ -6,13 +6,17 @@ import time
 import unittest
 from unittest.mock import patch
 
-from reference_observe import observed, optional_control, probe_rows, runtime_control, service_checks_pass, service_kernel_evidence
+from reference_observe import (
+    observed, optional_control, probe_rows, runtime_control, service_checks_pass, service_kernel_evidence,
+    tmpfs_controls,
+)
 
 
 class ReferenceMeasurementTests(unittest.TestCase):
     def test_measurement_requires_exact_uid_time_and_unique_rows(self):
         now = int(time.time())
-        row = {"id": "P-AGENT-DENY", "status": "ok", "observations": [["agent_uid", "1001"]]}
+        row = {"id": "P-AGENT-DENY", "status": "ok", "observations": {"agent_uid": "1001"},
+               "negative_control": {"kind": "vm_trial", "result": "not_run"}}
         report = {"contract": "writ-readiness/1", "uid": 994, "observed_at": now, "probes": [row]}
         self.assertEqual(probe_rows((report, 994, now), 994), {"P-AGENT-DENY": row})
         with self.assertRaisesRegex(ValueError, "identity or time"):
@@ -28,6 +32,21 @@ class ReferenceMeasurementTests(unittest.TestCase):
         self.assertFalse(runtime_control({
             "negative_control": {"kind": "vm_trial", "result": "failed_as_expected"},
         }))
+
+    def test_tmpfs_controls_require_the_expected_failed_filesystem_classification(self):
+        facts = "tmpfs (0x1021994) device unknown journal None uuid unobserved"
+        rows = {
+            "P-RENAME": {"status": "missing", "observations": {
+                "test_root_fs": facts, "same_device_as_target_root": "Some(true)",
+            }, "reason": "test root filesystem is not on the allow-list (ext4 with journal or xfs)"},
+            "P-FS-TYPE": {"status": "missing", "observations": {"state_root": facts, "target_root": facts},
+                          "reason": ("state_root: tmpfs (0x1021994) is not on the allow-list; "
+                                     "target_root: tmpfs (0x1021994) is not on the allow-list")},
+        }
+        self.assertEqual(tmpfs_controls(rows), {"P-RENAME": True, "P-FS-TYPE": True})
+        rows["P-RENAME"]["observations"]["same_device_as_target_root"] = "Some(false)"
+        rows["P-FS-TYPE"]["observations"]["target_root"] = "unobserved: missing tmpfs fixture"
+        self.assertEqual(tmpfs_controls(rows), {"P-RENAME": False, "P-FS-TYPE": False})
 
     def test_control_availability_isolated_but_rollback_failure_fatal(self):
         output = io.StringIO()

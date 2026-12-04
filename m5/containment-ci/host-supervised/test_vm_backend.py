@@ -480,6 +480,27 @@ class BackendTest(unittest.TestCase):
         self.assertEqual((evidence / "broker-crash.json").read_bytes(), encode(detail))
         self.assertFalse((evidence / "result.sig").exists())
 
+    def test_unbound_result_is_preserved_without_collecting_observations(self):
+        evidence = self.root / "evidence" / self.run_id
+        evidence.parent.mkdir()
+        raw = encode({"binding": self.binding | {"source_sha": "f" * 40}, "results": {}})
+        with self.assertRaisesRegex(ValueError, "wrong evidence binding"):
+            backend.record_result(self.run_id, raw, self.binding, broker_detail=assert_no_detail,
+                                  observations=assert_no_detail)
+        self.assertEqual((evidence / "stopped-disk-result.json").read_bytes(), raw)
+        self.assertFalse((evidence / "observations.json").exists())
+
+    def test_noninteger_broker_exit_does_not_trigger_detail_collection(self):
+        evidence = self.root / "evidence" / self.run_id
+        evidence.parent.mkdir()
+        raw = encode({"binding": self.binding, "results": {
+            "BROKER-CRASH": {"outcome": "pass", "exit_code": False},
+        }})
+        with self.assertRaisesRegex(ValueError, "incomplete or unsuccessful matrix"):
+            backend.record_result(self.run_id, raw, self.binding, broker_detail=assert_no_detail,
+                                  observations=self.measurements)
+        self.assertFalse((evidence / "broker-crash.json").exists())
+
     def test_observations_must_bind_the_attempt(self):
         evidence = self.root / "evidence" / self.run_id
         evidence.parent.mkdir()

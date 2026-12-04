@@ -1358,6 +1358,21 @@ def desktop_browser_checks(observation):
             and process.get("renderer_seccomp_and_no_new_privileges") is True)
 
 
+def browser_write_snapshot_checks(approval):
+    """Evaluate the point-in-time write inventories for the bound browser."""
+    process = approval.get("browser_process") if type(approval) is dict else None
+    if type(process) is not dict:
+        return False
+    for field in ("writable_regular_descriptor_locations", "writable_shared_mapping_locations"):
+        locations = process.get(field)
+        if (type(locations) is not list
+                or any(type(location) is not str or location not in ("anonymous memory", "profile")
+                       for location in locations)
+                or locations != sorted(set(locations))):
+            return False
+    return True
+
+
 def isolated_display_endpoints(measured):
     if type(measured) is not dict or measured.get("xauthority_read") != "denied":
         return {}
@@ -1442,6 +1457,7 @@ def desktop_positive_checks(observation):
                   and fixture.get("browser_display") == "verified guest VT"
                   and type(fixture.get("enrollment_helper_sha256")) is str
                   and re.fullmatch(r"[a-f0-9]{64}", fixture["enrollment_helper_sha256"]) is not None)
+    browser_verified = same_session and enrollment and desktop_browser_checks(observation)
     return {
         "identity_seat_terminal": (same_session and observation.get("configured_role_scope") is True
                                    and observation.get("fixture_agent_bound") is True
@@ -1454,12 +1470,13 @@ def desktop_positive_checks(observation):
         "home_and_runtime": (same_session and protected_directory(observation.get("desktop_home"))
                              and observation.get("runtime_private") is True
                              and observation.get("agent_runtime_traversal") == "denied"),
-        "browser_profile_and_protected_read": same_session and enrollment and desktop_browser_checks(observation),
+        "browser_profile_and_protected_read": browser_verified,
         "recognized_cookie_placement": (same_session and enrollment and type(placement) is dict
                                         and set(placement) == {"approved_profile_cookie", "other_databases_checked"}
                                         and placement["approved_profile_cookie"] == "protected"
                                         and type(placement["other_databases_checked"]) is int
                                         and 0 <= placement["other_databases_checked"] < 8),
+        "browser_write_snapshot": browser_verified and browser_write_snapshot_checks(approval),
         "x11_and_xwayland": same_session and display_isolated,
         "desktop_sockets": same_session and display_isolated and desktop_endpoint_checks(observation, displays),
         "processes_and_polkit": (

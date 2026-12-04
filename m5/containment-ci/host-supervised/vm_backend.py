@@ -28,7 +28,7 @@ from fault_result import (
     LEDGER_NAME, child_row, fault_observation, finalize_fault_report, read_bounded, record_stopped_fault_report,
 )
 from gate_evidence import (
-    OBSERVATION_LIMIT, check_binding, encode, parse, validate, validate_broker_observation,
+    OBSERVATION_LIMIT, check_binding, encode, parse, parse_bound_result, validate, validate_broker_observation,
     validate_deployment_proof, validate_observations,
 )
 from guest_command import ROOT, command
@@ -259,15 +259,14 @@ def record_result(run_id, raw, binding, *, broker_detail, observations, fault_re
     # Keep the stopped-disk bytes for diagnosis even when the matrix is incomplete.
     write_private(evidence / "stopped-disk-result.json", raw)
     fsync_directory(evidence.parent)
+    result = parse_bound_result(raw, binding)
     measurements = observations()
     observed = validate_observations(measurements, binding)
     write_private(evidence / "observations.json", measurements)
-    result = parse(raw)
     verify_fault_claims(result, observed, fault_report, fault_rows or {})
     if fault_report is not None:
         write_private(evidence / "fault-report.json", fault_report)
-    if (isinstance(result, dict) and isinstance(result.get("results"), dict)
-            and result["results"].get("BROKER-CRASH") == {"outcome": "pass", "exit_code": 0}):
+    if encode(result["results"].get("BROKER-CRASH")) == encode({"outcome": "pass", "exit_code": 0}):
         details = broker_detail()
         validate_broker_observation(details, binding)
         write_private(evidence / "broker-crash.json", details)

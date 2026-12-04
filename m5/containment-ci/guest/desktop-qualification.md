@@ -235,8 +235,10 @@ disposable overlay after an interrupted enrollment before receipt publication.
   The root observer checks the mapping's device and inode through the
   guest's `map_files` directory, including mappings whose original browser
   file descriptor has closed. A missing capability or a mapping that changes
-  during collection leaves the mapping inventory unverified. Both inventories
-  are point-in-time. A guest-side write observer for full confinement needs
+  during collection leaves the mapping inventory unverified. The
+  `browser_write_snapshot` component requires both inventories from the bound,
+  authenticated browser and rejects unverified or off-profile locations.
+  Both inventories are point-in-time. A guest-side write observer for full confinement needs
   stable process identities for the browser, credential storage provider and
   approval service from before login through termination, complete coverage
   with no lost events, and checks for approval state at actual off-profile

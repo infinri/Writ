@@ -96,6 +96,14 @@ snapshots including any changes still in the source WAL. Audit continuity,
 ledger-specific semantics, authenticated provenance, and live restore
 authorization remain separate checks.
 
+`capture_backup` takes a coordinator context that yields the exact backup
+identity, both SQLite paths and the matching audit cut. It uses SQLite's
+backup API for each image while the context holds the common generation,
+and returns the manifest and member bytes after context exit. The context
+provider owns writer coordination and must raise if it loses the lease
+before capture completes. The offline test verifies committed data still
+in each WAL, a substituted generation and a lost coordinator lease.
+
 `review_staged_restore` rechecks the staged destination and exact backup
 bytes, runs the physical SQLite checks, and records the plan binding and
 independent audit evidence digest in the staging file. Concurrent retries

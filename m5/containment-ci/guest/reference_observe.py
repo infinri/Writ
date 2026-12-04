@@ -38,14 +38,30 @@ def readable_file(path, data, group):
 
 def probe_rows(measurement, service_uid):
     report, uid, started = measurement
-    if (report.get("contract") != "writ-readiness/1" or uid != service_uid
+    if (type(report) is not dict or report.get("contract") != "writ-readiness/1"
+            or type(uid) is not int or uid != service_uid
             or type(report.get("uid")) is not int or report["uid"] != service_uid
             or type(report.get("observed_at")) is not int
             or not started <= report["observed_at"] <= int(time.time())):
         raise ValueError("unexpected service probe identity or time")
+    probes = report.get("probes")
+    if type(probes) is not list:
+        raise ValueError("invalid probe result list")
     rows = {}
-    for row in report["probes"]:
-        name = row["id"]
+    for row in probes:
+        if type(row) is not dict:
+            raise ValueError("invalid probe result")
+        name = row.get("id")
+        observations = row.get("observations")
+        control = row.get("negative_control")
+        if (type(name) is not str or not re.fullmatch(r"P-[A-Z0-9]+(?:-[A-Z0-9]+)*", name)
+                or row.get("status") not in ("ok", "missing", "error")
+                or type(observations) is not dict
+                or any(type(value) is not str for value in observations.values())
+                or type(control) is not dict
+                or control.get("kind") not in ("runtime", "vm_trial", "none")
+                or control.get("result") not in ("failed_as_expected", "did_not_fail", "not_run")):
+            raise ValueError("invalid probe result")
         if name in rows:
             raise ValueError(f"duplicate service probe {name}")
         rows[name] = row
@@ -55,6 +71,25 @@ def probe_rows(measurement, service_uid):
 def observed(rows, name, status):
     row = rows.get(name, {})
     return row if row.get("status") == status and row.get("observations") else {}
+
+
+def tmpfs_controls(rows):
+    """Evaluate the filesystem evidence for the two tmpfs comparison rows."""
+    rename = observed(rows, "P-RENAME", "missing")
+    fs_type = observed(rows, "P-FS-TYPE", "missing")
+    rename_facts = rename.get("observations", {})
+    fs_type_facts = fs_type.get("observations", {})
+    tmpfs_prefix = "tmpfs (0x1021994) device "
+    return {
+        "P-RENAME": (rename_facts.get("test_root_fs", "").startswith(tmpfs_prefix)
+                     and rename_facts.get("same_device_as_target_root") == "Some(true)"
+                     and rename.get("reason") ==
+                     "test root filesystem is not on the allow-list (ext4 with journal or xfs)"),
+        "P-FS-TYPE": all(fs_type_facts.get(root, "").startswith(tmpfs_prefix)
+                         for root in ("state_root", "target_root"))
+        and fs_type.get("reason") == ("state_root: tmpfs (0x1021994) is not on the allow-list; "
+                                      "target_root: tmpfs (0x1021994) is not on the allow-list"),
+    }
 
 
 def runtime_control(row):
@@ -448,9 +483,8 @@ def _reference_checks(root, probe, pid, service, xdev_root):
                 os.chown(fixture, service.pw_uid, service.pw_gid)
                 tmpfs = sample("tmpfs", [*base_args, "--state-root", fixture,
                                          "--target-root", fixture, "--scratch", fixture])
-            for name in ("P-RENAME", "P-FS-TYPE"):
-                row = observed(tmpfs, name, "missing")
-                if name + "-POSITIVE" in results and "tmpfs" in json.dumps(row.get("observations", [])):
+            for name, refused in tmpfs_controls(tmpfs).items():
+                if name + "-POSITIVE" in results and refused:
                     record(name, "CONTROL")
 
     with optional_control("P-AGENT-USERNS"):
