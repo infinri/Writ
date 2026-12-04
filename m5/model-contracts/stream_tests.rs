@@ -777,3 +777,34 @@ fn managed_stream_routes_only_eligible_providers_and_shares_fallback_budget() {
         }
     );
 }
+
+#[test]
+fn journal_refusal_precedes_transport_in_the_kernel_boundary() {
+    struct RefusingJournal;
+
+    impl ReservationJournal for RefusingJournal {
+        fn reserve(&mut self, _: TransportAttempt<'_>, _: Usage) -> io::Result<()> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+
+        fn record_final(&mut self, _: TransportAttempt<'_>, _: Usage) -> io::Result<()> {
+            panic!("no reserved attempt to settle");
+        }
+    }
+
+    let allowance = Usage {
+        input_tokens: LIMITS.input_tokens,
+        output_tokens: LIMITS.output_tokens,
+    };
+    assert!(!TokenBudget::new("request", allowance).has_reservation_journal());
+    let mut budget = TokenBudget::with_journal("request", allowance, RefusingJournal);
+    assert!(budget.has_reservation_journal());
+    let result = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
+        &mut budget,
+        "provider",
+        |_, _| -> io::Result<io::Cursor<Vec<u8>>> { panic!("reservation was refused") },
+        || false,
+        |_| panic!("no attempt to measure"),
+    );
+    assert_eq!(result, Err(MeteredFailure::AccountingUnavailable));
+}
