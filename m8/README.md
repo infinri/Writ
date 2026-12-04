@@ -40,3 +40,28 @@ the graph result, then checks every returned memory and edge against that
 view. Tests cover revocation during a read, a deletion hidden behind a current
 watermark, edge provenance mismatch, and authoritative outage. The fixture
 uses copied in-memory state and synthetic scope and time.
+
+## Local graph adapter baseline
+
+Run `python3 -B m8/benchmark_graph.py memory --nodes 256` and repeat
+with `sqlite`. The 32-, 256- and 1024-node inputs each use one synthetic
+scope, a directed chain, exact revision-one edges and 30 bounded traversals.
+Each traversal checks projection results against a fresh authoritative read.
+The benchmark checks the expected order and emits raw durations and an
+ordered-result digest. Three fresh alternating processes per mode and size
+recorded matching ordered-result digests for each size.
+
+| Nodes | Setup median (memory / SQLite ms) | Query p95 median (memory / SQLite ms) | Peak RSS median (memory / SQLite KiB) | SQLite file (bytes) |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 0.16 / 117.11 | 1.04 / 4.47 | 28,352 / 29,284 | 40,960 |
+| 256 | 6.97 / 95.05 | 5.68 / 21.87 | 28,600 / 30,680 | 217,088 |
+| 1024 | 2.86 / 123.11 | 26.22 / 118.95 | 29,016 / 37,712 | 827,392 |
+
+The Debian sandbox used CPython 3.14.10 and SQLite 3.46.1 under concurrent
+development load. Setup includes import and, for SQLite, durable store
+creation. Query time includes the fresh authority view and response checks.
+The in-memory path copies its graph and SQLite decodes the whole scoped state.
+Those operations dominate at larger sizes even though traversal is bounded.
+Evaluate reviewed Neo4j driver and deployment candidates behind GraphPort
+on these traversal semantics and larger graphs with churn, recording their
+own client and server costs, consistency, tenant isolation and retention.

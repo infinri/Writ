@@ -125,3 +125,17 @@ class BackupFixtureTest(TestCase):
 
         with self.assertRaisesRegex(ValueError, "differ from the requested backup"):
             capture_backup(self.identity, wrong_generation())
+
+    def test_capture_refuses_a_busy_store_under_the_lease(self):
+        with TemporaryDirectory() as directory:
+            ledger = Path(directory) / "ledger.db"
+            with closing(sqlite3.connect(ledger)) as writer:
+                writer.execute("CREATE TABLE evidence(value TEXT)")
+                writer.execute("BEGIN EXCLUSIVE")
+
+                @contextmanager
+                def leased_sources():
+                    yield SnapshotSources(self.identity, ledger, Path(directory) / "unused.db", b"")
+
+                with self.assertRaisesRegex(ValueError, "snapshot is busy"):
+                    capture_backup(self.identity, leased_sources())

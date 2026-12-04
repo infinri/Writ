@@ -132,6 +132,13 @@ lineage and keeping its tombstones.
 state digest and ordered mutation-receipt digest in one SQLite snapshot. A
 coordinator can retain this checkpoint independently of the backup. A replay
 that adds a receipt without advancing visibility still changes the checkpoint.
+`stage_backup` uses SQLite's online backup API to produce a standalone copy.
+It verifies the copy against the coordinator's exact checkpoint, syncs it,
+and publishes it exclusively into the destination directory. A busy source
+or a changed state or receipt set causes refusal before publication. If directory sync fails
+after publication, reopen and verify the published file against the retained
+checkpoint before resuming. Cross-store coordination and backup erasure
+remain the responsibility of the authorized coordinator.
 `verify_restore_candidate` checks an offline staged database against the supplied
 current checkpoint using a read-only transaction. A stale copy that precedes
 deletion, revocation or retention is refused. Restore activation requires the

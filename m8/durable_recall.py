@@ -70,6 +70,20 @@ def _state_digest(binding, raw):
     return hasher.hexdigest()
 
 
+def _publish_database(staging, destination):
+    parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.link(staging, destination.name, dst_dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+def _backup_progress(status, _remaining, _total):
+    if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise GraphUnavailable("Recall backup source is busy")
+
+
 def _check_scope(scope, row):
     if row["scope"] != asdict(scope):
         raise ValueError("stored Recall record differs from the pinned scope")
@@ -160,12 +174,7 @@ class SQLiteRecall:
                 state = _encode(RecallManagement(scope, store_id), scope)
                 sql.execute("INSERT INTO recall_state VALUES (1, 1, ?, ?, ?, 0, ?, ?)",
                             (scope.tenant, scope.project, store_id, state, _state_digest(store._binding, state)))
-            parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.link(staging, destination.name, dst_dir_fd=parent_fd)
-                os.fsync(parent_fd)
-            finally:
-                os.close(parent_fd)
+            _publish_database(staging, destination)
         return cls(destination, scope, store_id)
 
     @contextmanager
@@ -318,6 +327,31 @@ class SQLiteRecall:
             raise ValueError("expected a current Recall restore checkpoint")
         if self.restore_checkpoint() != checkpoint:
             raise GraphUnavailable("staged Recall snapshot differs from the current checkpoint")
+        return checkpoint
+
+    def stage_backup(self, path, checkpoint):
+        """Publish a standalone SQLite copy matching a coordinator's pinned checkpoint."""
+        if type(checkpoint) is not RestoreCheckpoint:
+            raise ValueError("expected a current Recall restore checkpoint")
+        if (checkpoint.binding.scope != self._binding.scope
+                or checkpoint.binding.store_id != self._binding.store_id):
+            raise GraphUnavailable("backup checkpoint differs from the requested scope or generation")
+        destination = Path(path).absolute()
+        with TemporaryDirectory(dir=destination.parent) as directory:
+            staging = Path(directory) / "recall.sqlite"
+            os.close(os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            staged = SQLiteRecall(staging, self._binding.scope, self._binding.store_id)
+            try:
+                with (closing(sqlite3.connect(f"{self._uri}?mode=ro", uri=True, timeout=0)) as source,
+                      closing(sqlite3.connect(staging)) as target):
+                    target.execute("PRAGMA synchronous = FULL")
+                    source.backup(target, progress=_backup_progress)
+            except sqlite3.Error as error:
+                raise GraphUnavailable("Recall backup unavailable") from error
+            staged.verify_restore_candidate(checkpoint)
+            with staging.open("rb") as published:
+                os.fsync(published.fileno())
+            _publish_database(staging, destination)
         return checkpoint
 
     def _fingerprint(self, operation_id, kind, expected_revision, payload):

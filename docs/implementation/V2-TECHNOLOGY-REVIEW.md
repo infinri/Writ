@@ -107,7 +107,10 @@ schema and consistency semantics, security configuration
 and maintenance ownership. Measure import and rebuild time, lookup latency,
 resident memory and disk at the same fixture scale and under realistic churn.
 The synthetic authority and SQLite fixture do not supply external graph
-performance or erasure qualification.
+performance or erasure qualification. At 1,024 synthetic nodes, median
+traversal p95 was 26.22 ms for in-memory and 118.95 ms for SQLite, with
+median setup of 2.86 and 123.11 ms and peak RSS of 29,016 and 37,712 KiB.
+Both returned the same ordered digests. The SQLite file occupied 827,392 B.
 [Recall contract](../../m8/STORAGE-CONTRACT.md) ·
 [Recall fixtures](../../m8/README.md)
 

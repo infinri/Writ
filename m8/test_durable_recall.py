@@ -73,6 +73,39 @@ class SQLiteRecallTests(unittest.TestCase):
         with self.assertRaisesRegex(GraphUnavailable, "differs from the current checkpoint"):
             candidate.verify_restore_candidate(after)
 
+    def test_stage_backup_publishes_exact_scoped_state_and_operation_receipts(self):
+        self.store.reconcile(0, [memory()], operation_id="import-first")
+        checkpoint = self.store.restore_checkpoint()
+        destination = self.path.with_name("coordinated-backup.sqlite")
+        self.assertEqual(self.store.stage_backup(destination, checkpoint), checkpoint)
+        candidate = SQLiteRecall(destination, SCOPE, STORE)
+        self.assertEqual(candidate.verify_restore_candidate(checkpoint), checkpoint)
+        self.assertEqual(candidate.read_operation_receipt("import-first"),
+                         self.store.read_operation_receipt("import-first"))
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+        with self.assertRaises(FileExistsError):
+            self.store.stage_backup(destination, checkpoint)
+
+    def test_stage_backup_does_not_publish_a_view_changed_by_receipt_only_commit(self):
+        first = memory()
+        self.store.reconcile(0, [first])
+        before = self.store.restore_checkpoint()
+        self.store.reconcile(1, [first], operation_id="replay-first")
+        destination = self.path.with_name("stale-backup.sqlite")
+        with self.assertRaisesRegex(GraphUnavailable, "differs from the current checkpoint"):
+            self.store.stage_backup(destination, before)
+        self.assertFalse(destination.exists())
+
+    def test_stage_backup_refuses_busy_source_and_can_retry_after_lock_release(self):
+        checkpoint = self.store.restore_checkpoint()
+        destination = self.path.with_name("backup-after-lock.sqlite")
+        with closing(sqlite3.connect(self.path)) as writer, writer:
+            writer.execute("BEGIN EXCLUSIVE")
+            with self.assertRaisesRegex(GraphUnavailable, "backup (source is busy|unavailable)"):
+                self.store.stage_backup(destination, checkpoint)
+            self.assertFalse(destination.exists())
+        self.assertEqual(self.store.stage_backup(destination, checkpoint), checkpoint)
+
     def test_create_publishes_only_complete_store_and_preserves_existing_file(self):
         target = self.path.with_name("new.sqlite")
         with patch("durable_recall._encode", side_effect=ValueError("serialization failed")):

@@ -88,7 +88,7 @@ def _capture_sqlite(path):
         if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise ValueError("coordinated SQLite snapshot is busy")
 
-    with (closing(sqlite3.connect(source_uri, uri=True)) as source,
+    with (closing(sqlite3.connect(source_uri, uri=True, timeout=0)) as source,
           closing(sqlite3.connect(":memory:")) as copy):
         source.backup(copy, progress=check_progress)
         return copy.serialize()
