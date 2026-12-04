@@ -78,7 +78,11 @@ impl ReservationStore {
             return Err(StoreError::WriteNotRetained);
         }
         transaction.commit()?;
-        Ok(TokenBudget::with_journal(request_id, allowance, self))
+        Ok(TokenBudget::with_journal(
+            request_id,
+            allowance,
+            ClaimedRequest { store: self },
+        ))
     }
 
     /// Enumerate exact reservations in dispatch order for caller-led recovery.
@@ -181,14 +185,21 @@ impl ReservationStore {
     }
 }
 
-impl ReservationJournal for ReservationStore {
+struct ClaimedRequest<'a> {
+    store: &'a mut ReservationStore,
+}
+
+impl ReservationJournal for ClaimedRequest<'_> {
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
-        self.insert_reservation(attempt, limit)
+        self.store
+            .insert_reservation(attempt, limit)
             .map_err(journal_error)
     }
 
     fn record_final(&mut self, attempt: TransportAttempt<'_>, measured: Usage) -> io::Result<()> {
-        self.reconcile(attempt, measured).map_err(journal_error)
+        self.store
+            .reconcile(attempt, measured)
+            .map_err(journal_error)
     }
 }
 

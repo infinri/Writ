@@ -55,7 +55,7 @@ pub struct TokenBudget<'a> {
     attempts: u64,
     remaining: Usage,
     exceeded: bool,
-    journal: Option<&'a mut dyn ReservationJournal>,
+    journal: Option<Box<dyn ReservationJournal + 'a>>,
 }
 
 impl<'a> TokenBudget<'a> {
@@ -73,10 +73,10 @@ impl<'a> TokenBudget<'a> {
     pub fn with_journal(
         request_id: &'a str,
         allowance: Usage,
-        journal: &'a mut dyn ReservationJournal,
+        journal: impl ReservationJournal + 'a,
     ) -> Self {
         Self {
-            journal: Some(journal),
+            journal: Some(Box::new(journal)),
             ..Self::new(request_id, allowance)
         }
     }
@@ -153,6 +153,16 @@ pub trait ReservationJournal {
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()>;
 
     fn record_final(&mut self, attempt: TransportAttempt<'_>, measured: Usage) -> io::Result<()>;
+}
+
+impl<T: ReservationJournal + ?Sized> ReservationJournal for &mut T {
+    fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
+        (**self).reserve(attempt, limit)
+    }
+
+    fn record_final(&mut self, attempt: TransportAttempt<'_>, measured: Usage) -> io::Result<()> {
+        (**self).record_final(attempt, measured)
+    }
 }
 
 /// Identity furnished to the transport and trusted meter for one reservation.
