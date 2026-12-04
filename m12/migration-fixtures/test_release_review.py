@@ -1,12 +1,14 @@
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
 from release_evidence import CATEGORIES, sha256
-from release_review import produce, verify
+from release_review import package, produce, verify, verify_package
 
 
 class ReleaseReviewTests(unittest.TestCase):
@@ -69,3 +71,43 @@ class ReleaseReviewTests(unittest.TestCase):
             packet.write_bytes(raw)
             subprocess.run([*argv, "verify", "--packet", str(packet),
                             "--packet-sha256", sha256(raw)], check=True)
+            release = subprocess.check_output([*argv, "package"])
+            packet.write_bytes(release)
+            self.assertEqual(release, package(self.binding(), **self.inputs))
+            subprocess.run([*argv, "verify-package", "--package", str(packet),
+                            "--package-sha256", sha256(release)], check=True)
+
+    def test_package_contains_exact_build_and_release_metadata_with_fixed_headers(self):
+        release = package(self.binding(), **self.inputs)
+        verify_package(release, expected_package_sha256=sha256(release),
+                       bindings=self.binding(), **self.inputs)
+        packet = produce(self.binding(), **self.inputs)
+        review = json.loads(packet)
+        with tarfile.open(fileobj=BytesIO(release), mode="r:") as archive:
+            self.assertEqual(archive.getnames(), [
+                "Cargo.lock", "cargo-input-bom.json", "code-artifact", "release-evidence.json",
+                "review-packet.sha256",
+            ])
+            for entry in archive:
+                self.assertTrue(entry.isfile())
+                self.assertEqual((entry.mode, entry.uid, entry.gid, entry.mtime), (0o644, 0, 0, 0))
+            self.assertEqual(archive.extractfile("code-artifact").read(), self.artifacts["code_artifact"])
+            self.assertEqual(archive.extractfile("Cargo.lock").read(), self.lockfile)
+            self.assertEqual(json.load(archive.extractfile("cargo-input-bom.json")), review["cargo_input_bom"])
+            self.assertEqual(json.load(archive.extractfile("release-evidence.json")), review["release_evidence"])
+            self.assertEqual(archive.extractfile("review-packet.sha256").read().decode(), sha256(packet) + "\n")
+
+    def test_package_rejects_unreviewed_bytes_even_with_a_new_digest(self):
+        release = package(self.binding(), **self.inputs)
+        changed = release + b"\0"
+        with self.assertRaisesRegex(ValueError, "reviewed digest"):
+            verify_package(changed, expected_package_sha256=sha256(release),
+                           bindings=self.binding(), **self.inputs)
+        with self.assertRaisesRegex(ValueError, "bound release inputs"):
+            verify_package(changed, expected_package_sha256=sha256(changed),
+                           bindings=self.binding(), **self.inputs)
+        changed_export = self.export + b"\n"
+        self.expected["migration"]["source_sha256"] = sha256(changed_export)
+        with self.assertRaisesRegex(ValueError, "bound release inputs"):
+            verify_package(release, expected_package_sha256=sha256(release),
+                           bindings=self.binding(), **(self.inputs | {"export": changed_export}))

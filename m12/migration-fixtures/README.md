@@ -122,3 +122,21 @@ The packet records lineage and the proposed migration dispositions. The
 rollback procedure is verified as exact evidence bytes. Actual rollback
 execution, artifact signing, installation and protected release approval
 retain their existing reviews.
+
+The same inputs produce an unsigned USTAR release bundle with the exact
+build artifact, Cargo lockfile, Cargo input BOM, release evidence inventory
+and digest of the separately retained review packet. The migration export,
+plan, and raw supporting evidence stay in the review environment. Each
+archive entry has a fixed path, mode, owner and timestamp. Verification
+compares the independently recorded archive digest and reproduces its exact
+bytes from the bound inputs without extracting the supplied archive.
+
+```sh
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json package > release.tar
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json verify-package --package release.tar \
+  --package-sha256 "$REVIEWED_PACKAGE_SHA256"
+```

@@ -1,9 +1,12 @@
-"""Produce or verify an unsigned release and migration review packet."""
+"""Produce or verify unsigned release packages and migration review packets."""
 
 import argparse
+from io import BytesIO
 import json
 from pathlib import Path
 import re
+import sys
+import tarfile
 
 from migration_plan import exact_fields, plan_export, unique_fields
 from release_bom import cargo_input_bom
@@ -68,6 +71,36 @@ def verify(packet, *, expected_packet_sha256, bindings, artifacts, lockfile, exp
         raise ValueError("packet differs from the bound release or migration inputs")
 
 
+def package(bindings, *, artifacts, lockfile, export):
+    """Package the pinned build and release metadata as a deterministic USTAR archive."""
+    artifacts = dict(artifacts)
+    packet = produce(bindings, artifacts=artifacts, lockfile=lockfile, export=export)
+    reviewed = _json(packet)
+    entries = (
+        ("Cargo.lock", lockfile),
+        ("cargo-input-bom.json", _canonical(reviewed["cargo_input_bom"])),
+        ("code-artifact", artifacts["code_artifact"]),
+        ("release-evidence.json", _canonical(reviewed["release_evidence"])),
+        ("review-packet.sha256", (sha256(packet) + "\n").encode("ascii")),
+    )
+    output = BytesIO()
+    with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
+        for name, raw in entries:
+            entry = tarfile.TarInfo(name)
+            entry.mode = 0o644
+            entry.size = len(raw)
+            archive.addfile(entry, BytesIO(raw))
+    return output.getvalue()
+
+
+def verify_package(raw, *, expected_package_sha256, bindings, artifacts, lockfile, export):
+    """Verify the reviewed archive digest and reproduce all package bytes."""
+    if type(raw) is not bytes or sha256(raw) != _pin(expected_package_sha256):
+        raise ValueError("package differs from the reviewed digest")
+    if raw != package(bindings, artifacts=artifacts, lockfile=lockfile, export=export):
+        raise ValueError("package differs from the bound release inputs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bindings", required=True, type=Path)
@@ -80,6 +113,10 @@ def main():
     checker = modes.add_parser("verify")
     checker.add_argument("--packet", required=True, type=Path)
     checker.add_argument("--packet-sha256", required=True)
+    modes.add_parser("package")
+    package_checker = modes.add_parser("verify-package")
+    package_checker.add_argument("--package", required=True, type=Path)
+    package_checker.add_argument("--package-sha256", required=True)
     args = parser.parse_args()
     try:
         paths = {path.name: path for path in args.artifacts.iterdir()}
@@ -96,6 +133,10 @@ def main():
         }
         if args.mode == "verify":
             verify(args.packet.read_bytes(), expected_packet_sha256=args.packet_sha256, **inputs)
+        elif args.mode == "verify-package":
+            verify_package(args.package.read_bytes(), expected_package_sha256=args.package_sha256, **inputs)
+        elif args.mode == "package":
+            sys.stdout.buffer.write(package(**inputs))
         else:
             print(produce(**inputs).decode("ascii"), end="")
     except (OSError, ValueError) as error:
