@@ -97,8 +97,41 @@ impl Proposal {
     }
 }
 
-/// Closed fixture schemas for the provider tool intake. Each tool accepts
-/// exactly its named string argument and has its own validation rules.
+/// Closed fixture proposal registry. Each tool accepts one named string.
+#[derive(Clone, Copy)]
+pub enum ProposalTool {
+    InspectSource,
+    SuggestSearch,
+    InspectDiff,
+}
+
+impl ProposalTool {
+    pub const ALL: [Self; 3] = [Self::InspectSource, Self::SuggestSearch, Self::InspectDiff];
+
+    pub const fn fields(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InspectSource => ("inspect_source", "path"),
+            Self::SuggestSearch => ("suggest_search", "query"),
+            Self::InspectDiff => ("inspect_diff", "selection"),
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::InspectSource => {
+                value.len() <= 4096
+                    && !value.contains('\\')
+                    && value.split('/').count() <= 64
+                    && value
+                        .split('/')
+                        .all(|segment| !matches!(segment, "" | "." | "..") && segment.len() <= 255)
+            }
+            Self::SuggestSearch => value.len() <= 4096,
+            Self::InspectDiff => value.len() <= 256,
+        }
+    }
+}
+
 fn valid_tool_arguments(tool: &str, arguments: &[ToolArgument]) -> bool {
     let [argument] = arguments else {
         return false;
@@ -107,19 +140,9 @@ fn valid_tool_arguments(tool: &str, arguments: &[ToolArgument]) -> bool {
     if value.trim().is_empty() || value.chars().any(char::is_control) {
         return false;
     }
-    match (tool, argument.name.as_ref()) {
-        ("inspect_source", "path") => {
-            value.len() <= 4096
-                && !value.contains('\\')
-                && value.split('/').count() <= 64
-                && value
-                    .split('/')
-                    .all(|segment| !matches!(segment, "" | "." | "..") && segment.len() <= 255)
-        }
-        ("suggest_search", "query") => value.len() <= 4096,
-        ("inspect_diff", "selection") => value.len() <= 256,
-        _ => false,
-    }
+    ProposalTool::ALL.into_iter().any(|proposal| {
+        proposal.fields() == (tool, argument.name.as_ref()) && proposal.accepts(value)
+    })
 }
 
 /// One decoded string argument. Preserve repeated names until schema validation.

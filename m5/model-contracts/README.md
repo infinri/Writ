@@ -44,7 +44,7 @@ checks byte, line, and event ceilings before retaining a partial frame.
 It requires clean transport EOF after completion and discards all output
 on cancellation, a broken read, an unterminated final line, or trailing
 data. The underlying adapter owns deadlines and interruption of blocked
-I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. Hosted provider protocol and transport, the metering producer and deployment integration remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
+I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. Hosted transport, the metering producer and deployment integration remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
 
 The managed streaming entry point uses the same eligibility function as
 the proposal runner. It passes each selected binding's exact configured
@@ -120,6 +120,27 @@ deadline error preserves the final metering disposition, and the charge
 observer retains the identities of earlier attempts when fallback runs.
 
 The Linux client and wire protocol require an installation-provisioned
-inference peer and an independent usage producer. Writ currently supplies
-the client. The durable accounting caller, hosted HTTPS translation, and
-provider-side token enforcement require provider and deployment integration.
+inference peer, an independent usage producer and a durable accounting caller.
+
+## Hosted provider wire translation
+
+The optional runtime also implements OpenAI Chat Completions request and
+response translation. `openai::chat_completions_body` encodes one choice,
+requests a final usage chunk, and sets the reserved output-token ceiling.
+For tool requests it advertises the same closed proposal registry used by the
+decoder. The caller must check the input-token ceiling in the configured
+counting units before transmitting the body.
+
+`openai::normalize_chat_completions` expects a successful response body for
+the exact configured model ID and supports one `data:` line per SSE record.
+It bounds raw bytes, records and line size, and validates cumulative output
+through the existing ModelEvent consumer. It assembles indexed function
+arguments, preserves order, and accepts `stop` for text and `tool_calls` for
+tool proposals. It requires final usage, `[DONE]`, and clean body EOF before
+returning bounded NDJSON. The translator's usage is the provider report.
+The exact-attempt independent meter continues to govern settlement.
+
+Hosted deployment requires installation-owned endpoint, credentials and model
+bindings, authenticated HTTPS with redirect controls, cancellation for blocked
+I/O, exact input counting and an independently recorded attempt charge. The
+Linux runtime configuration continues to select only local Unix peers.

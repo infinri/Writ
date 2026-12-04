@@ -5,6 +5,7 @@
 mod config;
 #[cfg(target_os = "linux")]
 mod local;
+pub mod openai;
 #[path = "../stream.rs"]
 pub mod stream;
 #[path = "../tool_event.rs"]
