@@ -2,6 +2,8 @@
 
 import argparse
 from collections import Counter, defaultdict
+from dataclasses import asdict
+import hashlib
 import json
 import platform
 import resource
@@ -11,7 +13,18 @@ from quota_model import (
     CONTRACT, commit_dispatch, new_ledger, read_ownership_receipt, read_receipt,
     recover_ownership, recover_pending, reserve_with_quota,
 )
-from transaction_model import Commit, EffectObservation, Outcome, Scope
+from transaction_model import Attempt, Commit, EffectObservation, Outcome, Phase, Scope
+
+
+WORKLOAD = "quota-takeover-readback/1"
+
+
+def snapshot_digest(ledger):
+    snapshot = json.dumps(
+        {"workload": WORKLOAD, "ledger": asdict(ledger)},
+        default=lambda phase: phase.name, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    return hashlib.sha256(snapshot.encode("ascii")).hexdigest()
 
 
 def percentiles(samples):
@@ -34,6 +47,7 @@ def run_workload(tenant_count):
         {(scope.tenant, label): scope for scope in scopes for label in ("first", "second")},
     )
     setup_ns = perf_counter_ns() - setup_start
+    input_digest = snapshot_digest(ledger)
     results = Counter()
     timings = defaultdict(list)
 
@@ -65,13 +79,26 @@ def run_workload(tenant_count):
         ledger = checked(recover_pending, Outcome.FENCED, ledger, epoch, scope, "first")
         ledger = checked(recover_pending, Outcome.UNKNOWN_RECONCILE, ledger, ledger.epoch, scope, "first")
         attempt = checked(read_receipt, Outcome.RECEIPT_FOUND, ledger, ledger.epoch, scope, "first", "one", "digest")
-        observation = EffectObservation(scope, "one", "digest", attempt.permit)
+        permit = index + 1
+        if attempt != Attempt(scope, "one", "digest", Phase.UNKNOWN_RECONCILE, permit):
+            raise RuntimeError("recovered receipt differs from the expected pending permit")
+        observation = EffectObservation(scope, "one", "digest", permit)
         ledger = checked(recover_pending, Outcome.CONFIRMED, ledger, ledger.epoch, scope, "first", observation)
         ledger = checked(reserve_with_quota, Outcome.RESERVED, ledger, ledger.epoch, scope, "second", "two", "digest")
     elapsed_ns = perf_counter_ns() - start
-    if (ledger.epoch != tenant_count + 1 or len(ledger.ownership_receipts) != tenant_count
+    if (ledger.epoch != tenant_count + 1 or ledger.next_permit != tenant_count + 1
+            or len(ledger.ownership_receipts) != tenant_count
             or {tenant.name: tenant.in_flight for tenant in ledger.tenants} != charges):
-        raise RuntimeError("final transition state differs from the expected epoch and quota snapshot")
+        raise RuntimeError("final transition state differs from the expected epoch, permit and quota snapshot")
+    for permit, (scope, tenant) in enumerate(zip(scopes, ledger.tenants, strict=True), start=1):
+        observed = [(slot.label, slot.state.grant_scope, slot.state.attempt) for slot in tenant.grants]
+        expected = [
+            ("first", scope, Attempt(scope, "one", "digest", Phase.CONFIRMED, permit)),
+            ("second", scope, Attempt(scope, "two", "digest")),
+        ]
+        if tenant.name != scope.tenant or tenant.limit != 1 or observed != expected:
+            raise RuntimeError("final grant use or receipt differs from the expected tenant snapshot")
+    final_digest = snapshot_digest(ledger)
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_bytes = peak_rss if platform.system() == "Darwin" else peak_rss * 1024
     latency = {
@@ -81,11 +108,13 @@ def run_workload(tenant_count):
     return {
         "contract": CONTRACT,
         "profile": "python-in-memory-serial",
-        "workload": "quota-takeover-readback/1",
+        "workload": WORKLOAD,
         "python": platform.python_version(),
         "tenant_count": tenant_count,
         "grants_per_tenant": 2,
         "in_flight_limit_per_tenant": 1,
+        "input_sha256": input_digest,
+        "final_snapshot_sha256": final_digest,
         "transitions": sum(results.values()),
         "outcomes": dict(results),
         "setup_ns": setup_ns,

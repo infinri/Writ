@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 import unittest
+from unittest.mock import patch
 
+import benchmark_quota
 from benchmark_quota import run_workload
 from migration_model import (
     AUTHORITATIVE_STREAMS, Inventory, Schema, Stream, WriterAdmissionReadback, inventory_from_rows,
@@ -170,3 +172,24 @@ class BenchmarkTests(unittest.TestCase):
         for entry in timings.values():
             self.assertLessEqual(entry["p50_ns"], entry["p95_ns"])
             self.assertLessEqual(entry["p95_ns"], entry["p99_ns"])
+
+    def test_workload_digests_reproduce_and_bind_exact_population(self):
+        original = run_workload(3)
+        repeated = run_workload(3)
+        different_population = run_workload(4)
+        for field in ("input_sha256", "final_snapshot_sha256"):
+            self.assertRegex(original[field], r"^[0-9a-f]{64}$")
+            self.assertEqual(original[field], repeated[field])
+            self.assertNotEqual(original[field], different_population[field])
+        self.assertNotEqual(original["input_sha256"], original["final_snapshot_sha256"])
+
+    def test_workload_refuses_wrong_final_receipt_even_with_correct_quota(self):
+        reserve = benchmark_quota.reserve_with_quota
+
+        def incorrect_fingerprint(ledger, epoch, scope, label, key, digest):
+            wrong = scope.tenant == "tenant-002" and epoch == 4 and label == "second"
+            return reserve(ledger, epoch, scope, label, key, "wrong" if wrong else digest)
+
+        with patch.object(benchmark_quota, "reserve_with_quota", incorrect_fingerprint):
+            with self.assertRaisesRegex(RuntimeError, "final grant use or receipt differs"):
+                run_workload(3)

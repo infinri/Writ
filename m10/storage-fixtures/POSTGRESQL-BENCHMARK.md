@@ -56,9 +56,14 @@ profile. The `quota-takeover-readback/1` workload counts every measured
 operation, including receipt reads, in `transitions`. The workload elapsed
 time includes fixture bookkeeping. Operation
 buckets measure the model calls. Process peak RSS includes the interpreter
-and fixture setup. The deterministic checks cover outcomes and permit and
-receipt accounting, including exact receipt discovery after a lost takeover
-reply and final epoch and quota reconciliation. The measurements exclude
+and fixture setup. The benchmark verifies the recovered receipt against the
+permit expected from the input sequence before constructing its synthetic
+observer record. At the end it verifies every grant and receipt, including
+the terminal and reserved phases, the exact outstanding charges and permit
+high-water mark. The `input_sha256` and `final_snapshot_sha256` values
+identify canonical fixture snapshots before and after the workload. Snapshot
+hashing and final verification run outside the elapsed workload interval.
+The measurements exclude
 PostgreSQL setup, I/O, real transaction contention, pooling and worker overhead.
 
 ## Run readiness and evidence
