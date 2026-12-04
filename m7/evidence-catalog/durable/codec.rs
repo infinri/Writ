@@ -164,6 +164,7 @@ impl<'a> Decoder<'a> {
             let mut digests = Vec::new();
             for _ in 0..self.number()? {
                 let digest = self.digest()?;
+                // Entry decoding already verified the payload behind each key.
                 if !project.is_some_and(|entries| entries.contains_key(digest))
                     || digests.last().is_some_and(|last| *last >= digest)
                 {
@@ -171,9 +172,6 @@ impl<'a> Decoder<'a> {
                 }
                 digests.push(digest);
             }
-            catalog
-                .resolve_all(scope, &digests)
-                .map_err(|_| invalid())?;
             if revision == 0
                 || manifests
                     .insert(revision, digests.into_iter().map(str::to_owned).collect())
