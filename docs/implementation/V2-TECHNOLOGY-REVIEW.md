@@ -92,8 +92,9 @@ fell from 2/2 to 1/2. Retain this arm for comparison only.
 
 ## M8 graph
 
-Compare the documented Neo4j direction with the in-process durable state and a
-rebuildable external projection. Require exact scope and revision binding,
+The approved stack places Neo4j behind GraphPort. Compare Neo4j adapter
+profiles and use the in-process durable fixture as a baseline for the state
+and projection contracts. Require exact scope and revision binding,
 bounded traversal, provenance, revocation and retention checks before result
 release, verified restore and erasure qualification. A projection needs an
 independent authoritative visibility check even when its watermark is current.
@@ -101,8 +102,8 @@ The local fixture avoids service and driver operations. An external projection
 adds deployment, indexing, backup, patching and reconciliation obligations,
 which must be measured against its traversal and scale benefits.
 
-Keep graph selection open. Review the target Neo4j edition and driver or
-alternative artifact, schema and consistency semantics, security configuration
+Keep graph deployment selection open. Review the target Neo4j edition, driver,
+schema and consistency semantics, security configuration
 and maintenance ownership. Measure import and rebuild time, lookup latency,
 resident memory and disk at the same fixture scale and under realistic churn.
 The synthetic authority and SQLite fixture do not supply external graph
@@ -128,6 +129,13 @@ screen-reader trials, automated accessibility and zoom checks, production
 package measurement, authenticated operations and moderated usability.
 [Control Center comparison and raw evidence](../../m9/UI-TECHNOLOGY-ADR.md)
 
+A fresh one-sample Chromium 156.0.8078.79 run after coordinated snapshot
+capture was added passed all three modes' keyboard bypass, accessible status,
+200% browser zoom, update and rollback checks. The server, client and hybrid
+fixture archives were 13,959, 14,412 and 14,456 bytes. Single audit continuation
+observations were 68.41, 65.99 and 35.10 ms respectively. Fixture archive sizes
+exclude production services and the browser distribution.
+
 ## M10 PostgreSQL and driver
 
 PostgreSQL is the enterprise storage target. SQLite serves the separately
@@ -148,4 +156,20 @@ and migration cost, lock waits, throughput, outcome-specific latency, client
 and server memory, disk and dependency review. The synthetic quota baseline
 does not measure PostgreSQL.
 [Storage contract](../../m10/storage-fixtures/POSTGRESQL-CONTRACT.md) ·
-[Benchmark protocol](../../m10/storage-fixtures/POSTGRESQL-BENCHMARK.md)
+[Benchmark protocol](../../m10/storage-fixtures/POSTGRESQL-BENCHMARK.md) ·
+[Exact Debian and DHI candidates](../../m10/storage-fixtures/POSTGRESQL-CANDIDATES.md)
+
+## M6 disposable implementation assessment
+
+Review of the closure checklist, registry, evaluator, publication and
+management paths found no further discrete implementation gap within the
+approved disposable scope. Governed publication needs a deployment-owned
+publisher trust source, exact signed pair selection, authenticated ingress
+and use-time trust checks. Governed enforcement and audit need verified M5
+host foundations, complete deployed enforcement bindings and attributable,
+causally ordered audit evidence. D-061 quorum and scoped waiver composition
+need reviewed independent assignments, deployed policy and trust, exact
+attempt evidence and the separate human ceremony. Independent legacy rule
+review still stands at 0 of 288. Reviewed enforcement bindings and
+separate authorization are required before legacy import.
+[M6 closure and integration checklist](M6-CLOSURE-CHECKLIST.md)

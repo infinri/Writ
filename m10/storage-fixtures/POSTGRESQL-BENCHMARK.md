@@ -66,6 +66,27 @@ hashing and final verification run outside the elapsed workload interval.
 The measurements exclude
 PostgreSQL setup, I/O, real transaction contention, pooling and worker overhead.
 
+## Reservation replay baseline
+
+Run the extended serial fixture with `--workload quota-takeover-readback/2`.
+Each tenant first exercises an ambiguous reservation that rolled back and
+verifies the absent receipt. The workload then loses the acknowledgement
+after a committed reservation, reads the exact receipt and verifies that
+replay changes no grant, receipt or quota state. The takeover and final
+readback checks also run. Version 1 remains the default. Each version tags
+its canonical input and output fingerprints independently.
+
+Three runs per size on Linux x86_64 with Python 3.14.10 produced identical
+input and final snapshot digests within each size. The elapsed median
+covers the serial in-memory workload. Peak RSS is the maximum of the
+three fresh Python processes.
+
+| Tenants | Transitions | Median setup (ms) | Median elapsed (ms) | Peak process RSS (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 240 | 0.131 | 3.03 | 20.75 |
+| 64 | 960 | 0.333 | 18.88 | 21.19 |
+| 256 | 3,840 | 1.274 | 193.37 | 30.67 |
+
 ## Run readiness and evidence
 
 Bind the benchmark to the reviewed adapter's actual reserve, dispatch intent,

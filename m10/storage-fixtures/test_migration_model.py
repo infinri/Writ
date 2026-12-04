@@ -173,6 +173,16 @@ class BenchmarkTests(unittest.TestCase):
             self.assertLessEqual(entry["p50_ns"], entry["p95_ns"])
             self.assertLessEqual(entry["p95_ns"], entry["p99_ns"])
 
+    def test_replay_workload_disambiguates_both_reservation_commit_outcomes(self):
+        report = run_workload(3, benchmark_quota.REPLAY_WORKLOAD)
+        self.assertEqual(report["workload"], "quota-takeover-readback/2")
+        self.assertEqual(report["transitions"], 45)
+        self.assertEqual(report["outcomes"], {
+            "RESERVED": 3, "RESUMED": 3, "QUOTA_EXHAUSTED": 3, "COMMIT_UNKNOWN": 12, "FENCED": 3,
+            "UNKNOWN_RECONCILE": 3, "CONFIRMED": 3, "RECEIPT_ABSENT": 3, "RECEIPT_FOUND": 12,
+        })
+        self.assertNotEqual(report["input_sha256"], run_workload(3)["input_sha256"])
+
     def test_workload_digests_reproduce_and_bind_exact_population(self):
         original = run_workload(3)
         repeated = run_workload(3)

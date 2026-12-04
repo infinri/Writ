@@ -17,11 +17,12 @@ from transaction_model import Attempt, Commit, EffectObservation, Outcome, Phase
 
 
 WORKLOAD = "quota-takeover-readback/1"
+REPLAY_WORKLOAD = "quota-takeover-readback/2"
 
 
-def snapshot_digest(ledger):
+def snapshot_digest(ledger, workload=WORKLOAD):
     snapshot = json.dumps(
-        {"workload": WORKLOAD, "ledger": asdict(ledger)},
+        {"workload": workload, "ledger": asdict(ledger)},
         default=lambda phase: phase.name, sort_keys=True, separators=(",", ":"), allow_nan=False,
     )
     return hashlib.sha256(snapshot.encode("ascii")).hexdigest()
@@ -36,10 +37,12 @@ def percentiles(samples):
     }
 
 
-def run_workload(tenant_count):
+def run_workload(tenant_count, workload=WORKLOAD):
     """Exercise quota pressure, lost commit replies and epoch turnover for each tenant."""
     if type(tenant_count) is not int or not 1 <= tenant_count <= 256:
         raise ValueError("tenant count must be in 1..256")
+    if workload not in (WORKLOAD, REPLAY_WORKLOAD):
+        raise ValueError("unknown quota workload")
     setup_start = perf_counter_ns()
     scopes = tuple(Scope(f"tenant-{index:03}", "project") for index in range(tenant_count))
     ledger = new_ledger(
@@ -47,7 +50,7 @@ def run_workload(tenant_count):
         {(scope.tenant, label): scope for scope in scopes for label in ("first", "second")},
     )
     setup_ns = perf_counter_ns() - setup_start
-    input_digest = snapshot_digest(ledger)
+    input_digest = snapshot_digest(ledger, workload)
     results = Counter()
     timings = defaultdict(list)
 
@@ -64,7 +67,24 @@ def run_workload(tenant_count):
     charges = dict.fromkeys((scope.tenant for scope in scopes), 0)
     for index, scope in enumerate(scopes):
         epoch = ledger.epoch
-        ledger = checked(reserve_with_quota, Outcome.RESERVED, ledger, epoch, scope, "first", "one", "digest")
+        if workload == REPLAY_WORKLOAD:
+            before = ledger
+            ledger = checked(reserve_with_quota, Outcome.COMMIT_UNKNOWN, ledger, epoch, scope,
+                             "first", "one", "digest", commit=Commit.LOST_BEFORE_COMMIT)
+            absent = checked(read_receipt, Outcome.RECEIPT_ABSENT, ledger, epoch, scope, "first", "one", "digest")
+            if absent is not None or ledger != before:
+                raise RuntimeError("rolled-back reservation changed the ledger")
+            ledger = checked(reserve_with_quota, Outcome.COMMIT_UNKNOWN, ledger, epoch, scope,
+                             "first", "one", "digest", commit=Commit.LOST_AFTER_COMMIT)
+            before = ledger
+            reserved = checked(read_receipt, Outcome.RECEIPT_FOUND, ledger, epoch, scope, "first", "one", "digest")
+            if reserved != Attempt(scope, "one", "digest"):
+                raise RuntimeError("committed reservation receipt differs from the exact request")
+            ledger = checked(reserve_with_quota, Outcome.RESUMED, ledger, epoch, scope, "first", "one", "digest")
+            if ledger != before:
+                raise RuntimeError("reservation replay changed the ledger")
+        else:
+            ledger = checked(reserve_with_quota, Outcome.RESERVED, ledger, epoch, scope, "first", "one", "digest")
         charges[scope.tenant] = 1
         ledger = checked(reserve_with_quota, Outcome.QUOTA_EXHAUSTED, ledger, epoch, scope, "second", "two", "digest")
         attempt = checked(read_receipt, Outcome.RECEIPT_FOUND, ledger, epoch, scope, "first", "one", "digest")
@@ -98,7 +118,7 @@ def run_workload(tenant_count):
         ]
         if tenant.name != scope.tenant or tenant.limit != 1 or observed != expected:
             raise RuntimeError("final grant use or receipt differs from the expected tenant snapshot")
-    final_digest = snapshot_digest(ledger)
+    final_digest = snapshot_digest(ledger, workload)
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_rss_bytes = peak_rss if platform.system() == "Darwin" else peak_rss * 1024
     latency = {
@@ -108,7 +128,7 @@ def run_workload(tenant_count):
     return {
         "contract": CONTRACT,
         "profile": "python-in-memory-serial",
-        "workload": WORKLOAD,
+        "workload": workload,
         "python": platform.python_version(),
         "tenant_count": tenant_count,
         "grants_per_tenant": 2,
@@ -127,5 +147,6 @@ def run_workload(tenant_count):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tenants", type=int, choices=range(1, 257), metavar="1..256", default=64)
+    parser.add_argument("--workload", choices=(WORKLOAD, REPLAY_WORKLOAD), default=WORKLOAD)
     args = parser.parse_args()
-    print(json.dumps(run_workload(args.tenants), sort_keys=True))
+    print(json.dumps(run_workload(args.tenants, args.workload), sort_keys=True))

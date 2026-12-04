@@ -84,3 +84,7 @@ The [PostgreSQL benchmark plan](POSTGRESQL-BENCHMARK.md) defines the disposable
 cluster prerequisites, workload sizes, verification and measurement inputs for
 the future adapter. The existing Python benchmark exercises the same quota and
 receipt concepts in memory.
+
+The [PostgreSQL candidate review](POSTGRESQL-CANDIDATES.md) records exact
+local package-index entries, compatibility considerations and outstanding
+measurement requirements for the server, client and Rust driver choices.

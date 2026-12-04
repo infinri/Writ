@@ -36,7 +36,9 @@ python3 -B m5/live-host/preflight.py staged-inputs.json /path/to/clean-checkout 
   --settings-a /path/to/arm-a-settings.json --settings-b /path/to/arm-b-settings.json
 ```
 
-This checks the source and file bytes and prints their bindings. Repeat the
+This checks the source and file bytes and prints their bindings. It refuses
+index flags that hide tracked entries and rechecks the checkout after hashing
+the staging inputs. Repeat the
 guest-side identity, installed version, and loaded settings checks after
 installation. The preflight requires neither a model credential nor an
 installed Claude Code executable. Its synthetic dry run is available with

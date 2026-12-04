@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from preflight import PINNED_HOST_VERSION, PreflightError, ROLES, verify
 
@@ -85,6 +86,30 @@ class PreflightTest(unittest.TestCase):
         self.write_manifest()
         with self.assertRaisesRegex(PreflightError, "checkout commit"):
             verify(self.manifest, self.checkout, self.files)
+
+    def test_refuses_index_flags_that_hide_tracked_changes(self):
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.git("update-index", "--" + flag, "README.md")
+                with self.assertRaisesRegex(PreflightError, "hidden tracked entries"):
+                    verify(self.manifest, self.checkout, self.files)
+                self.git("update-index", "--no-" + flag, "README.md")
+
+    def test_refuses_artifact_replaced_during_hashing(self):
+        from preflight import file_digest
+
+        path = self.files["adapter"]
+        digest = hashlib.file_digest
+
+        def replace_then_return(source, algorithm):
+            result = digest(source, algorithm)
+            path.rename(path.with_name("original-adapter"))
+            path.write_bytes(b"replacement")
+            return result
+
+        with patch("preflight.hashlib.file_digest", side_effect=replace_then_return):
+            with self.assertRaisesRegex(PreflightError, "changed during verification"):
+                file_digest(path)
 
     def test_refuses_duplicate_fields_or_wrong_host_version(self):
         original = self.manifest.read_text()

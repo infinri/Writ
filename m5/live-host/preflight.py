@@ -69,44 +69,63 @@ def load_manifest(path):
 def source_commit(checkout):
     def git(*arguments):
         return subprocess.run(
-            ["git", "-C", checkout, *arguments],
+            ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+             "-C", checkout, *arguments],
             capture_output=True,
             check=True,
             text=True,
+            errors="surrogateescape",
             timeout=10,
             env={
                 "PATH": os.defpath,
                 "LC_ALL": "C",
                 "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_NO_REPLACE_OBJECTS": "1",
                 "GIT_OPTIONAL_LOCKS": "0",
             },
         ).stdout.rstrip("\n")
 
     try:
         root = Path(git("rev-parse", "--show-toplevel")).resolve(strict=True)
-        if root != checkout or git("status", "--porcelain=v1", "--untracked-files=normal"):
+        if root != checkout:
             raise PreflightError("expected a clean checkout at its repository root")
-        return git("rev-parse", "--verify", "HEAD^{commit}")
+        commit = git("rev-parse", "--verify", "HEAD^{commit}")
+        tracked = git("ls-files", "-v", "-z")
+        if any(not entry.startswith("H ") for entry in tracked.split("\0") if entry):
+            raise PreflightError("checkout has unmerged or hidden tracked entries")
+        if git("status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"):
+            raise PreflightError("expected a clean checkout at its repository root")
+        if commit != git("rev-parse", "--verify", "HEAD^{commit}"):
+            raise PreflightError("checkout commit changed during verification")
+        return commit
     except (subprocess.SubprocessError, OSError) as error:
         raise PreflightError("cannot read staged checkout") from error
 
 
 def file_digest(path):
+    def identity(metadata):
+        return (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        )
+
     with open_regular(path) as source:
         before = os.fstat(source.fileno())
         digest = hashlib.file_digest(source, "sha256").hexdigest()
         after = os.fstat(source.fileno())
-        if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-            after.st_size, after.st_mtime_ns, after.st_ctime_ns
-        ):
+        if identity(before) != identity(after) or identity(after) != identity(path.lstat()):
             raise PreflightError("staging input changed during verification")
         return digest
 
 
 def verify(manifest_path, checkout, files):
     manifest = load_manifest(manifest_path)
-    commit = source_commit(checkout.resolve(strict=True))
+    checkout = checkout.resolve(strict=True)
+    commit = source_commit(checkout)
     if commit != manifest["source_commit"]:
         raise PreflightError("checkout commit differs from the reviewed source")
     for name in ROLES:
@@ -116,6 +135,8 @@ def verify(manifest_path, checkout, files):
             raise PreflightError(f"cannot read {name} staging input") from error
         if observed != manifest["sha256"][name]:
             raise PreflightError(f"{name} digest differs from the reviewed input")
+    if commit != source_commit(checkout):
+        raise PreflightError("checkout commit changed during verification")
     return {
         "staging_inputs": "verified",
         "source_commit": commit,
