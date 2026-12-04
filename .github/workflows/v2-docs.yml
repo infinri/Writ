@@ -114,10 +114,15 @@ jobs:
             --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
             -o "$check_dir/model-boundary-tests"
           "$check_dir/model-boundary-tests"
-      - name: M7 weighted retrieval regressions
+      - name: M7 evidence catalog and weighted retrieval regressions
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
           rustfmt --edition 2021 --check m7/retrieval-harness/weighted.rs
+          rustfmt --edition 2021 --check m7/evidence-catalog/lib.rs
+          rustc --edition 2021 -D warnings --test m7/evidence-catalog/lib.rs \
+            -L "dependency=$check_dir/debug/deps" \
+            --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" -o "$check_dir/catalog-tests"
+          "$check_dir/catalog-tests"
           rustc --edition 2021 -D warnings --crate-type rlib --crate-name evidence_catalog m7/evidence-catalog/lib.rs \
             -L "dependency=$check_dir/debug/deps" \
             --extern "writ_kernel=$check_dir/debug/libwrit_kernel.rlib" -o "$check_dir/libevidence_catalog.rlib"
