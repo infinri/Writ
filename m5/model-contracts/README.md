@@ -121,6 +121,14 @@ observer retains the identities of earlier attempts when fallback runs.
 
 The Linux client and wire protocol require an installation-provisioned
 inference peer, an independent usage producer and a durable accounting caller.
+The independent meter can use the isolated [SQLite final-charge store](meter_store.rs).
+The store accepts a final charge from the trusted measurement writer and
+commits it by the exact request, provider and attempt sequence. An identical
+retry is idempotent and a conflicting count leaves the original charge in
+place. A lookup validates the stored reply and separates an unavailable charge
+from a measured zero. The offline boundary checks restart and readback through
+the existing Linux client. A deployed meter still needs a separately
+authenticated usage source and an installation-owned listener and database.
 
 ## Hosted provider wire translation
 

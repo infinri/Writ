@@ -104,8 +104,7 @@ pub fn normalize_chat_completions(
     limits: Limits,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, Failure> {
-    if !(1..=128).contains(&attempt.request_id.len())
-        || attempt.request_id.chars().any(char::is_control)
+    if !crate::meter::valid_request_id(attempt.request_id)
         || !crate::config::valid_identifier(expected_model)
     {
         return Err(Failure::Correlation);

@@ -1,0 +1,129 @@
+//! Durable final charges for a single independent meter namespace.
+//!
+//! The installation owns the database path and supplies final counts from its
+//! independently measured source. This store has no provider-body input.
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use writ_managed_model::{
+    meter::{final_charge, read_charge, Lookup, ProtocolError},
+    stream::{TransportAttempt, Usage},
+};
+
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS writ_meter_final_v1 (
+        request_id TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        attempt INTEGER NOT NULL CHECK (attempt BETWEEN 1 AND 9007199254740991),
+        reply TEXT NOT NULL CHECK (length(CAST(reply AS BLOB)) BETWEEN 1 AND 4096),
+        PRIMARY KEY (request_id, provider_id, attempt)
+    ) STRICT, WITHOUT ROWID;
+";
+
+#[derive(Debug)]
+pub enum StoreError {
+    Durability,
+    Protocol(ProtocolError),
+    Sql(rusqlite::Error),
+    Conflict,
+    WriteNotRetained,
+}
+
+impl From<ProtocolError> for StoreError {
+    fn from(error: ProtocolError) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recorded {
+    Committed,
+    AlreadyRecorded,
+}
+
+pub struct Store {
+    connection: Connection,
+}
+
+impl Store {
+    /// Use an installation-owned, dedicated on-disk database for this meter.
+    pub fn attach(connection: Connection) -> Result<Self, StoreError> {
+        let journal_mode: String =
+            connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !matches!(
+            journal_mode.as_str(),
+            "delete" | "truncate" | "persist" | "wal"
+        ) {
+            return Err(StoreError::Durability);
+        }
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        connection.execute_batch(SCHEMA)?;
+        Ok(Self { connection })
+    }
+
+    /// Persist an independently measured final count once. On an uncertain
+    /// commit, retry the exact original identity and counts.
+    pub fn record_final(
+        &mut self,
+        attempt: TransportAttempt<'_>,
+        usage: Usage,
+    ) -> Result<Recorded, StoreError> {
+        let reply = final_charge(attempt, usage)?;
+        let sequence = sequence(attempt)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let wrote = transaction.execute(
+            "INSERT INTO writ_meter_final_v1 (request_id, provider_id, attempt, reply)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (request_id, provider_id, attempt) DO NOTHING",
+            params![attempt.request_id, attempt.provider_id, sequence, reply],
+        )?;
+        let retained = lookup(&transaction, attempt, sequence)?;
+        let exact = retained.as_deref() == Some(reply.as_str());
+        let result = match (wrote, exact) {
+            (1, true) => Recorded::Committed,
+            (0, true) => Recorded::AlreadyRecorded,
+            (0, false) if retained.is_some() => return Err(StoreError::Conflict),
+            _ => return Err(StoreError::WriteNotRetained),
+        };
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// Resolve the exact approved wire request. An absent attempt has no final
+    /// reading, whereas a measured zero charge has a normal final response.
+    pub fn reply(&self, request: &[u8]) -> Result<Option<String>, StoreError> {
+        let request = Lookup::decode(request)?;
+        let attempt = request.attempt();
+        let reply = lookup(&self.connection, attempt, sequence(attempt)?)?;
+        if let Some(response) = &reply {
+            read_charge(response.as_bytes(), attempt)?;
+        }
+        Ok(reply)
+    }
+}
+
+fn sequence(attempt: TransportAttempt<'_>) -> Result<i64, ProtocolError> {
+    i64::try_from(attempt.sequence).map_err(|_| ProtocolError::Identity)
+}
+
+fn lookup(
+    connection: &Connection,
+    attempt: TransportAttempt<'_>,
+    sequence: i64,
+) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row(
+            "SELECT reply FROM writ_meter_final_v1
+             WHERE request_id=?1 AND provider_id=?2 AND attempt=?3",
+            params![attempt.request_id, attempt.provider_id, sequence],
+            |row| row.get(0),
+        )
+        .optional()
+}

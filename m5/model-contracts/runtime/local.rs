@@ -18,11 +18,14 @@ use rustix::{
         AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
     },
 };
-use writ_kernel::json::{self, Map, Value};
+#[cfg(test)]
+use writ_kernel::json;
+use writ_kernel::json::{Map, Value};
 use writ_model_contract::{Capability, Request, Scope, Task};
 
 use crate::{
     config::{Config, LocalPeer, LocalProvider},
+    meter::{self, lookup_message, valid_request_id, MAX_METER_BYTES},
     stream::{
         consume_eligible_ndjson, Completed, Failure, ManagedFailure, ManagedRequest, MeterReading,
         MeteredFailure, TokenBudget, TransportAttempt, Usage,
@@ -30,7 +33,6 @@ use crate::{
 };
 
 const IO_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const METER_MAX_BYTES: usize = 4096;
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -154,7 +156,7 @@ fn open_provider<'a>(
     limit: Usage,
     request: &Request<'_>,
 ) -> io::Result<BufReader<Connection<'a>>> {
-    let mut message = attempt_message(attempt)?;
+    let mut message = lookup_message(attempt).map_err(|_| io::ErrorKind::InvalidInput)?;
     message.extend([
         ("tenant".into(), Value::Str(scope.tenant.into())),
         ("project".into(), Value::Str(scope.project.into())),
@@ -192,12 +194,7 @@ fn lookup_charge(
     timeout: Duration,
     attempt: TransportAttempt<'_>,
 ) -> io::Result<Usage> {
-    if !valid_request_id(attempt.request_id)
-        || !crate::config::valid_identifier(attempt.provider_id)
-        || attempt.sequence == 0
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
+    let message = lookup_message(attempt).map_err(|_| io::ErrorKind::InvalidInput)?;
     let control = Control {
         deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
         cancellation: None,
@@ -206,52 +203,14 @@ fn lookup_charge(
     // The meter lookup uses only attempt identity, never the prompt or the
     // provider-reported counts.
     let mut response = Vec::new();
-    exchange(meter, control, attempt_message(attempt)?)?
-        .take((METER_MAX_BYTES + 1) as u64)
+    exchange(meter, control, message)?
+        .take((MAX_METER_BYTES + 1) as u64)
         .read_to_end(&mut response)?;
-    if response.len() > METER_MAX_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let response = json::parse(&response).map_err(|_| io::ErrorKind::InvalidData)?;
-    let mut expected = attempt_message(attempt)?;
-    let read_count = |field| {
-        response
-            .get(field)
-            .and_then(Value::as_int)
-            .and_then(|count| u64::try_from(count).ok())
-            .ok_or(io::ErrorKind::InvalidData)
-    };
-    let usage = Usage {
-        input_tokens: read_count("input_tokens")?,
-        output_tokens: read_count("output_tokens")?,
-    };
-    expected.insert("input_tokens".into(), integer(usage.input_tokens)?);
-    expected.insert("output_tokens".into(), integer(usage.output_tokens)?);
-    if response != Value::Obj(expected) {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(usage)
-}
-
-fn valid_request_id(id: &str) -> bool {
-    (1..=128).contains(&id.len()) && !id.chars().any(char::is_control)
-}
-
-fn attempt_message(attempt: TransportAttempt<'_>) -> io::Result<Map> {
-    Ok(Map::from([
-        ("version".into(), Value::Int(1)),
-        ("request_id".into(), Value::Str(attempt.request_id.into())),
-        ("provider_id".into(), Value::Str(attempt.provider_id.into())),
-        ("attempt".into(), integer(attempt.sequence)?),
-    ]))
+    meter::read_charge(&response, attempt).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn integer(value: u64) -> io::Result<Value> {
-    i64::try_from(value)
-        .ok()
-        .filter(|value| *value <= json::MAX_SAFE_INTEGER)
-        .map(Value::Int)
-        .ok_or_else(|| io::ErrorKind::InvalidInput.into())
+    meter::integer(value).ok_or_else(|| io::ErrorKind::InvalidInput.into())
 }
 
 fn exchange<'a>(
@@ -449,7 +408,7 @@ mod tests {
         let (socket, listener) = TestSocket::bind();
         let mut peer = socket.peer();
         peer.uid ^= 1;
-        let outcome = exchange(&peer, within_second(), attempt_message(ATTEMPT).unwrap());
+        let outcome = exchange(&peer, within_second(), lookup_message(ATTEMPT).unwrap());
         assert_eq!(
             outcome.err().unwrap().kind(),
             io::ErrorKind::PermissionDenied
@@ -551,7 +510,7 @@ mod tests {
                 let (mut client, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 client.read_to_end(&mut request).unwrap();
-                let mut response = attempt_message(ATTEMPT).unwrap();
+                let mut response = lookup_message(ATTEMPT).unwrap();
                 assert_eq!(json::parse(&request), Ok(Value::Obj(response.clone())));
                 response.insert("request_id".into(), Value::Str(id.into()));
                 response.insert("input_tokens".into(), Value::Int(8));
@@ -584,7 +543,7 @@ mod tests {
                 let (mut client, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 client.read_to_end(&mut request).unwrap();
-                let mut response = attempt_message(ATTEMPT).unwrap();
+                let mut response = lookup_message(ATTEMPT).unwrap();
                 assert_eq!(json::parse(&request), Ok(Value::Obj(response.clone())));
                 if final_charge {
                     response.insert("input_tokens".into(), Value::Int(8));
@@ -820,7 +779,7 @@ mod tests {
                         timed_out: None,
                     };
                     let mut connection =
-                        exchange(&socket.peer(), control, attempt_message(ATTEMPT).unwrap())
+                        exchange(&socket.peer(), control, lookup_message(ATTEMPT).unwrap())
                             .unwrap();
                     let mut byte = [0];
                     receiving.send(()).unwrap();
