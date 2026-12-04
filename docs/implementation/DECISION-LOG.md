@@ -651,8 +651,8 @@ conventional tests. Record the rationale, implement and integrate through the
 approved contracts, and continue without requesting routine selection approval.
 
 The full milestone and release criteria apply. Preserve the approved decisions,
-including the M5 source-handoff D-047, D-049, D-050 and D-051 provisions, existing
-dependency enforcement and the M11 deferral. Engineering selection and
+including D-047 and the M5 source-handoff D-049, D-050 and D-051 provisions.
+Preserve existing dependency enforcement and the M11 deferral. Engineering selection and
 conventional verification are separate from production activation, independent
 qualification and formal acceptance.
 

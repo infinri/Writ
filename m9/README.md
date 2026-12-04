@@ -139,3 +139,21 @@ neither the source filename nor configuration values. A final symlink or a
 special file is refused. Deployment still needs the installer to resolve and
 verify the configured managed directories with production ownership and
 permissions.
+
+For the offline hybrid shell, select the same configuration file at startup.
+
+```sh
+python3 -B m9/ui_comparison.py hybrid --config path/to/local-config.json
+```
+
+Open `http://127.0.0.1:8090/configuration` for the configuration status.
+Both configuration routes require the listener's exact loopback authority.
+`/api/configuration` returns the same JSON bytes as `check_config.py`. Every
+check reads the startup-selected path again. The check refuses a symlink at
+the final path component. Keep the path's ancestors under operator control.
+The UI displays a redacted status and diagnostic code. The server returns
+the complete page so its recheck
+link also works with browser scripts disabled. The route is disabled without
+`--config`. Production deployment uses the approved authenticated
+management boundary and still requires installer verification of the
+configured directories.

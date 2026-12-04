@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from backup_fixture import BackupIdentity, inventory, sha256
+from check_config import check_config
 from install_fixture import Checkpoint, Installation, Observation, Phase, Release, canonical, plan_install
 from operations_fixture import AuditEvent, LocalConfig, Operation, Status, operations_view, page_audit
 from restore_preview import project_restore_preview
@@ -17,7 +18,9 @@ from restore_workflow import Destination, preview_restore
 
 MODES = ("server", "client", "hybrid")
 PAGES = ("install", "audit", "restore")
-LINKS = {"install": "Install and update", "audit": "Operations audit", "restore": "Restore preview"}
+CONFIGURATION = "configuration"
+LINKS = {"install": "Install and update", "audit": "Operations audit", "restore": "Restore preview",
+         CONFIGURATION: "Configuration"}
 ASSETS = Path(__file__).parent / "ui_assets"
 
 
@@ -112,10 +115,10 @@ def render_details(page, view):
     return details + next_page
 
 
-def document(mode, page, view):
+def document(mode, page, view, *, include_configuration=False):
     heading = LINKS[page]
     nav = "".join(f'<a href="{href(key)}"{ " aria-current=\"page\"" if key == page else ""}>{label}</a> '
-                  for key, label in LINKS.items())
+                  for key, label in LINKS.items() if include_configuration or key != CONFIGURATION)
     if mode == "client":
         status = ""
         content = '<noscript><p>Enable JavaScript to view the management projection.</p></noscript>'
@@ -134,8 +137,9 @@ def document(mode, page, view):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def __init__(self, *args, mode, **kwargs):
+    def __init__(self, *args, mode, config_path=None, **kwargs):
         self.mode = mode
+        self.config_path = config_path if mode == "hybrid" else None
         super().__init__(*args, **kwargs)
 
     def log_message(self, format, *args):
@@ -150,6 +154,26 @@ class Handler(BaseHTTPRequestHandler):
         route = url.path.strip("/").split("/")
         api = len(route) == 2 and route[0] == "api"
         page = route[-1] or "install"
+        if (len(route) == 1 or api) and page == CONFIGURATION and self.config_path is not None:
+            host, port = self.server.server_address
+            allowed_hosts = {f"{host}:{port}"}
+            if port == 80:
+                allowed_hosts.add(host)
+            supplied_hosts = self.headers.get_all("Host", [])
+            if (url.scheme or url.netloc or len(supplied_hosts) != 1
+                    or supplied_hosts[0] not in allowed_hosts):
+                return self.respond(400, "text/plain", b"Invalid configuration request authority")
+            report = check_config(self.config_path)
+            if api:
+                return self.respond(200, "application/json", canonical(report))
+            view = {
+                "status": "Configuration verified" if report["diagnostic"] is None else "Configuration unavailable",
+                "rows": [["Diagnostic", report["diagnostic"]]] if report["diagnostic"] is not None else [],
+                "next": ["Recheck configuration", "recheck"],
+            }
+            return self.respond(200, "text/html", document(
+                self.mode, page, view, include_configuration=True,
+            ).encode())
         if (len(route) != 1 and not api) or page not in PAGES:
             return self.respond(404, "text/plain", b"Unknown workflow")
         state = parse_qs(url.query).get("state", ["current"])[0]
@@ -157,7 +181,8 @@ class Handler(BaseHTTPRequestHandler):
         if api:
             return self.respond(code, "application/json", canonical(view))
         return self.respond(code if self.mode != "client" else 200, "text/html",
-                            document(self.mode, page, view).encode())
+                            document(self.mode, page, view,
+                                     include_configuration=self.config_path is not None).encode())
 
     def respond(self, code, content_type, body):
         self.send_response(code)
@@ -173,14 +198,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=MODES)
     parser.add_argument("--port", type=int, default=8090)
+    parser.add_argument("--config", type=Path, help="Fixed local configuration file for the hybrid shell")
     parser.add_argument("--json", action="store_true", help="Print the shared CLI and API projection")
     parser.add_argument("--page", choices=PAGES, default="install")
     parser.add_argument("--state", default="current")
     arguments = parser.parse_args()
+    if arguments.config is not None and arguments.json:
+        parser.error("--config cannot be combined with --json; use check_config.py")
+    if arguments.config is not None and arguments.mode != "hybrid":
+        parser.error("--config requires hybrid mode")
     if arguments.json:
         print(json.dumps(projection(arguments.page, arguments.state)[1], ensure_ascii=False))
         return
-    with HTTPServer(("127.0.0.1", arguments.port), partial(Handler, mode=arguments.mode)) as server:
+    handler = partial(Handler, mode=arguments.mode, config_path=arguments.config)
+    with HTTPServer(("127.0.0.1", arguments.port), handler) as server:
         server.serve_forever()
 
 

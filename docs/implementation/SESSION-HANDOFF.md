@@ -39,7 +39,9 @@ delegates ordinary selections within the approved boundaries.
   All rows await live qualification. The 44-case readiness gate and the
   48-row publication requirement remain open.
 - M5b deployed-trust engineering gained version 2 bundle-only curl settings.
-  The target package and library closure, exact model-specific accounting,
+  Staging verifies a pinned profile under controlled glibc resolution. The
+  target package, native launcher resolution and late-loaded runtime inputs,
+  exact model-specific accounting,
   authenticated usage production, authoritative lifecycle and proof bindings,
   installed rehearsal, and governed J-2/J-8 dependencies remain open. Preserve
   the in-unit startup attribution evidence for specialist review.
@@ -55,17 +57,20 @@ delegates ordinary selections within the approved boundaries.
 - M8 added a verified scope and revision-bound projection export. The actual
   Neo4j adapter, dependency/runtime measurement and protected Recall lifecycle
   verification remain outstanding. [M8 contract](../../m8/STORAGE-CONTRACT.md)
-- M9 selected hybrid rendering, exercising native navigation fallback in
-  Chromium. Production management workflows, authenticated integration, axe,
+- M9 selected hybrid rendering and implemented an opt-in configuration check
+  with exact CLI/API parity and a fixed loopback authority. Production
+  management workflows, authenticated integration, axe,
   supported screen readers and package qualification remain open.
   [M9 ADR](../../m9/UI-TECHNOLOGY-ADR.md)
 - M10 exercised actual PostgreSQL migration admission, fencing and fresh
-  readback on a disposable PostgreSQL 17.12 cluster. The Rust adapter and
+  readback on a disposable PostgreSQL 17.12 cluster, including shared
+  replay locks that block fence advancement. The Rust adapter and
   the enterprise transaction, recovery and tenant-authorization integration
   remain open. [M10 database evidence](../../m10/postgres/README.md)
 - M12 added read-only verification of staged release files against the
-  pinned canonical archive digest. The shipped runtime inventory, signed
-  provenance, macOS verification, governed migration and rollback rehearsal,
+  pinned canonical archive digest. A native macOS hosted staging job is
+  configured. The shipped runtime inventory, signed provenance, hosted
+  macOS result, governed migration and rollback rehearsal,
   and final release sign-off remain open.
   [M12 evidence](../../m12/migration-fixtures/README.md)
 

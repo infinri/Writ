@@ -45,7 +45,9 @@ details.addEventListener("click", async (event) => {
       throw new Error("missing result");
     }
     // A fresh navigation is always available with Back or Reload.
-    history.pushState({}, "", destination);
+    if (location.href !== destination.href) {
+      history.pushState({}, "", destination);
+    }
     renderedState = location.search;
     details.replaceChildren(...updatedDetails.children);
     status.textContent = updatedStatus.textContent;

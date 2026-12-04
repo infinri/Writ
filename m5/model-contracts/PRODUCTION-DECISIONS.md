@@ -129,3 +129,30 @@ its own maintained curl package. Acquisition of its current signed security
 index at `security.ubuntu.com` returned a local-policy HTTP 403 in this
 cycle. The exact target package, ABI closure and target trust rotation
 remain open. [curl option reference](https://curl.se/docs/manpage.html#--capath)
+
+### Load-time runtime profile
+
+For glibc amd64, GNU `readelf` recursively enumerates ELF dependency
+declarations and checks the fixed interpreter. The supported profile uses
+root-controlled paths and symlink chains under the distribution image,
+rejects embedded search paths, audit and filter declarations, and uses
+`/usr/lib/x86_64-linux-gnu` as its library directory. The profile pins
+the exact executable, CA bundle, interpreter, and resolved absolute
+library paths and digests. An observation is static and emits a candidate
+for review. Staging and standalone readback require the independently
+supplied profile SHA-256. Only after checking the complete reviewed closure
+does readback call the verified interpreter with `--list`, a clean
+environment, configured library directory and disabled cache and hwcaps.
+It refuses a system preload. Trace output must match the verified static
+closure before the packaging helper atomically publishes the directory.
+This requires Python 3.11 or later, GNU binutils and the supported glibc
+loader at packaging and readback time. The target image and its tools
+must already be trusted, and its paths must remain stable during review.
+
+The local DHI curl fixture resolved 33 distinct files totaling 22,678,464
+bytes. The profile was 6,004 bytes. In the sandbox, 20 fresh static-plus-trace
+verifier processes after three warmups measured 107.199 ms median and
+119.270 ms nearest-rank p95, with maximum RSS of 22,624 KiB by `wait4`.
+The timing includes process startup, ELF inspection and digest readback.
+Target package versions, modules loaded after startup, and actual service
+resolution on the target image remain open.

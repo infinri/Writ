@@ -1,0 +1,40 @@
+name: V2 macOS release staging
+on:
+  push:
+    branches:
+      - v2/architecture-rebuild
+    paths:
+      - 'm12/**'
+      - '.github/workflows/v2-macos-release.yml'
+  pull_request:
+    branches:
+      - v2/architecture-rebuild
+    paths:
+      - 'm12/**'
+      - '.github/workflows/v2-macos-release.yml'
+permissions:
+  contents: read
+jobs:
+  m12-macos:
+    name: M12 native macOS migration and staging tests
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact source and run native M12 suite
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Source: %s\n' "$GITHUB_SHA"
+          sw_vers
+          uname -m
+          python --version
+          # Use a physical path so staged paths compare exactly on macOS.
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          python -B -m unittest discover -v -s m12/migration-fixtures

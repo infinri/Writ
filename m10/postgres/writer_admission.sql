@@ -36,15 +36,31 @@ CREATE FUNCTION writ_migration.record_admission(
     p_tenant text, p_project text, p_source text, p_staged text, p_epoch bigint
 )
 RETURNS SETOF writ_migration.writer_admission
-LANGUAGE sql
+LANGUAGE plpgsql
 SET search_path = pg_catalog
 AS $$
+BEGIN
+    -- Matching replays can coexist, but hold the fence through commit.
+    RETURN QUERY
+    SELECT admission.*
+    FROM writ_migration.writer_admission AS admission
+    WHERE admission.tenant = p_tenant AND admission.project = p_project
+      AND admission.source_digest = p_source AND admission.staged_digest = p_staged
+      AND admission.epoch = p_epoch AND admission.admitted_epoch IS NOT NULL
+    FOR SHARE;
+    IF FOUND THEN
+        RETURN;
+    END IF;
+
+    -- Concurrent first-admission callers serialize here.
+    RETURN QUERY
     UPDATE writ_migration.writer_admission AS admission
     SET admitted_epoch = COALESCE(admission.admitted_epoch, admission.epoch)
     WHERE admission.tenant = p_tenant AND admission.project = p_project
       AND admission.source_digest = p_source AND admission.staged_digest = p_staged
       AND admission.epoch = p_epoch
     RETURNING admission.*;
+END;
 $$;
 
 CREATE FUNCTION writ_migration.advance_fence(

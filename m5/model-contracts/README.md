@@ -252,6 +252,46 @@ directory together for rollback. Recheck the target's dynamic runtime and
 the prior curl's compatibility before rolling back across a system package
 update.
 
+On the glibc amd64 deployment profile, record a candidate runtime profile
+after staging the package's authenticated curl and trust inputs on the target
+base image. Run the inspection tool only with the package's reviewed
+executable digest.
+
+```sh
+python3 -B m5/model-contracts/curl-runtime.py --bundle "$candidate_bundle" \
+  observe --curl-sha256 "$reviewed_sha256" --ca-sha256 "$reviewed_ca_sha256" \
+  > "$candidate_runtime_profile"
+```
+
+Review the observed interpreter and resolved library hashes against the
+target image's authenticated package inputs. Record the reviewed profile
+digest with the other release inputs. Pass the profile and its independent
+digest to staging so a dependency mismatch prevents publication.
+
+```sh
+m5/model-contracts/package-curl.sh --runtime-profile "$reviewed_runtime_profile" \
+  "$reviewed_runtime_profile_sha256" "$reviewed_curl" "$reviewed_sha256" \
+  "$new_bundle" "$reviewed_ca" "$reviewed_ca_sha256"
+```
+
+Repeat the readback with the independently retained profile after a system
+package update and before selecting a rollback bundle.
+
+```sh
+python3 -B m5/model-contracts/curl-runtime.py --bundle "$installed_bundle" \
+  verify "$reviewed_runtime_profile" --profile-sha256 "$reviewed_runtime_profile_sha256"
+```
+
+The profile covers the load-time ELF dependencies on a trusted, unchanged
+distribution image. Observation uses GNU `readelf` and does not invoke the
+candidate or its loader. Verification authenticates the profile, curl,
+interpreter and every transitive library before asking the verified loader
+to list dependencies with controlled search settings. Run verification with
+system package updates paused, and keep the reviewed paths and ancestors under
+the installation administrator's control. The installed TLS rehearsal covers
+the native service invocation, TLS modules loaded at runtime and the target
+package chain of trust.
+
 Before committing a reservation, the runtime passes the exact serialized
 body to the local `InputCounter` for the selected model, including model
 message framing and tool schemas. Counting failure, zero for a framed

@@ -36,11 +36,26 @@ jobs:
           python3 -B -m unittest discover -s m5/authenticator-trials
           python3 -B -m unittest discover -s m5/live-host
           python3 -B -m unittest discover -s m5/reference-vm -p test_service_install.py
+          python3 -B m5/model-contracts/test_curl_runtime.py
           python3 -B -m unittest discover -s m7/retrieval-harness
           python3 -B -m unittest discover -s m8
           python3 -B -m unittest discover -s m9
           python3 -B -m unittest discover -s m10/storage-fixtures
           python3 -B -m unittest discover -s m12/migration-fixtures
+      - name: PostgreSQL migration admission on a disposable database
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          postgres --version
+          work=$(mktemp -d /tmp/writ-postgres.XXXXXX)
+          export PGHOST="$work/socket" PGDATABASE=postgres PGUSER="$(id -un)" LC_ALL=C
+          mkdir -m 700 "$PGHOST"
+          initdb -D "$work/data" --auth=peer --locale=C --encoding=UTF8
+          pg_ctl -D "$work/data" -l "$work/server.log" \
+            -o "-k $PGHOST -c listen_addresses='' -c shared_buffers=16MB" -w start
+          trap 'pg_ctl -D "$work/data" -m fast -w stop' EXIT
+          psql -X -v ON_ERROR_STOP=1 -f m10/postgres/writer_admission.sql
+          psql -X -v ON_ERROR_STOP=1 -f m10/postgres/test_writer_admission.sql
+          python3 -B m10/postgres/test_concurrency.py
   m2-kernel:
     name: Production Rust workspace (writ-kernel, writ-broker, writ-ledger-sqlite)
     runs-on: ubuntu-latest

@@ -14,7 +14,11 @@ a fresh transaction and call `read_admission` with the exact binding and
 expected fence. For an uncertain fence advance, pass a null epoch to discover
 the current value. A matching row with null `admitted_epoch` means absence.
 An empty result means the binding did not match. Once recorded, the first
-admission survives subsequent fences and matching retries.
+admission survives subsequent fences and matching retries. Exact replays
+share the row lock through commit. A fence advance waits for that lock.
+Callers should run one write operation per scope in a transaction. Report
+lock timeouts, deadlocks and serialization errors as transaction failures.
+An empty result reports a binding conflict.
 
 The functions use invoker permissions and the migration schema and functions
 revoke PUBLIC access. The protected service still owns role grants, source
@@ -28,6 +32,7 @@ Run the conventional database checks against a fresh disposable deployment.
 ```sh
 psql -X -v ON_ERROR_STOP=1 -f m10/postgres/writer_admission.sql
 psql -X -v ON_ERROR_STOP=1 -f m10/postgres/test_writer_admission.sql
+LC_ALL=C python3 -B m10/postgres/test_concurrency.py
 ```
 
 ## Disposable PostgreSQL measurement
@@ -42,11 +47,26 @@ candidate review](../storage-fixtures/POSTGRESQL-CANDIDATES.md).
 
 One simple-query `pgbench` run per arm exercised admission and exact replay
 on the same scope with 1,000 transactions per client. Eight clients all
-contended for the same row. PostgreSQL processed all transactions, with
-1,951 transactions/s at 0.513 ms mean latency for one client and 2,740
-transactions/s at 2.919 ms for eight clients. The postmaster alone had 23,044
-KiB RSS at idle after restart, and the initialized cluster used about 40 MiB
-on disk. Two competing same-epoch fence advances produced exactly one
-successor. A fast restart preserved the resulting epoch and the first
-admission. These measurements cover the SQL primitive and exclude the Rust
-driver, broker, client reconnect costs and full enterprise workloads.
+contended for the same row. Both implementations processed all transactions.
+
+| Replay implementation | 1 client transactions/s | 1 client mean latency | 8 clients transactions/s | 8 clients mean latency |
+| --- | ---: | ---: | ---: | ---: |
+| Unconditional row update | 1,951 | 0.513 ms | 2,740 | 2.919 ms |
+| Shared replay lock | 6,788 | 0.147 ms | 16,120 | 0.496 ms |
+
+For reproduction, seed a fresh scope with epoch 1 and invoke the following
+same-scope query using `pgbench -n -c 1 -j 1 -t 1000 -f replay.sql`. Repeat
+with `-c 8 -j 8` and a fresh seed.
+
+```sql
+SELECT admitted_epoch FROM writ_migration.record_admission(
+    'benchmark', 'project', repeat('a', 64), repeat('b', 64), 1
+);
+```
+
+The postmaster alone had 23,044 KiB RSS at idle after restart, and the
+initialized cluster used about 40 MiB on disk. Two competing same-epoch
+fence advances produced exactly one successor. A fast restart preserved
+the resulting epoch and the first admission. These measurements cover the
+SQL primitive and exclude the Rust driver, broker, client reconnect costs
+and full enterprise workloads.
