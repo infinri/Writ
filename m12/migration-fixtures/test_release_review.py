@@ -1,4 +1,5 @@
 from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -7,6 +8,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
+from installed_release import stage_release
 from release_evidence import CATEGORIES, sha256
 from release_review import package, produce, verify, verify_package
 
@@ -111,3 +113,37 @@ class ReleaseReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bound release inputs"):
             verify_package(release, expected_package_sha256=sha256(release),
                            bindings=self.binding(), **(self.inputs | {"export": changed_export}))
+
+    def test_concurrent_stage_retries_verify_exact_files_and_refuse_tampering(self):
+        release = package(self.binding(), **self.inputs)
+        expected = sha256(release)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def stage():
+                return stage_release(root, release, expected_package_sha256=expected,
+                                     bindings=self.binding(), **self.inputs)
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                staged = list(workers.map(lambda _: stage(), range(2)))
+            self.assertEqual(staged, [root / expected] * 2)
+            self.assertEqual(list(root.iterdir()), [root / expected])
+            build = staged[0] / "code-artifact"
+            self.assertEqual(build.read_bytes(), self.artifacts["code_artifact"])
+            self.assertEqual(stage(), staged[0])
+            build.write_bytes(b"tampering")
+            with self.assertRaisesRegex(ValueError, "code-artifact"):
+                stage()
+            self.assertEqual(build.read_bytes(), b"tampering")
+            build.unlink()
+            build.symlink_to(staged[0] / "Cargo.lock")
+            with self.assertRaisesRegex(ValueError, "code-artifact"):
+                stage()
+
+    def test_staging_rejects_repacked_bytes_before_creating_files(self):
+        release = package(self.binding(), **self.inputs) + b"\0"
+        with TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "bound release inputs"):
+                stage_release(directory, release, expected_package_sha256=sha256(release),
+                              bindings=self.binding(), **self.inputs)
+            self.assertEqual(list(Path(directory).iterdir()), [])

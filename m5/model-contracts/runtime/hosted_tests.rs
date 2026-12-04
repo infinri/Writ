@@ -165,6 +165,18 @@ fn counting_review_vectors_use_the_selected_model_and_actual_message_and_tool_bo
         validate_input_counts("fixture", &ShapeCounter, &cases),
         Ok(())
     );
+    let binding = Provider {
+        capabilities: &[Capability::Text, Capability::StructuredTools],
+        input_counter: &ShapeCounter,
+        ..provider(443, Path::new("/opt/writ/ca.pem"), &Count(0), "fixture")
+    };
+    assert_eq!(binding.validate_input_references(&cases), Ok(()));
+    assert_eq!(
+        binding.validate_input_references(&cases[..1]),
+        Err(CountingError::MissingCapability(
+            Capability::StructuredTools
+        )),
+    );
     assert_eq!(
         validate_input_counts("different-model", &ShapeCounter, &cases),
         Err(CountingError::Counter {
@@ -174,12 +186,17 @@ fn counting_review_vectors_use_the_selected_model_and_actual_message_and_tool_bo
     );
     cases[1].expected_input_tokens = 10;
     assert_eq!(
-        validate_input_counts("fixture", &ShapeCounter, &cases),
+        binding.validate_input_references(&cases),
         Err(CountingError::Mismatch {
             case: 1,
             expected: 10,
             actual: 11
         }),
+    );
+    cases[1].expected_input_tokens = u64::MAX;
+    assert_eq!(
+        binding.validate_input_references(&cases),
+        Err(CountingError::InvalidReference { case: 1 }),
     );
 }
 
@@ -316,26 +333,34 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let ca_bundle = dir.cert();
     let count = Count(3);
     let bundle = dir.0.join("reviewed-curl");
-    let hash = Command::new("/usr/bin/sha256sum")
-        .arg(CURL)
-        .output()
-        .unwrap();
-    assert!(hash.status.success());
-    let hash = std::str::from_utf8(&hash.stdout).unwrap();
-    let digest = hash.split_ascii_whitespace().next().unwrap();
+    let digest = |file: &Path| {
+        let hash = Command::new("/usr/bin/sha256sum")
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(hash.status.success());
+        let hash = std::str::from_utf8(&hash.stdout).unwrap();
+        hash.split_ascii_whitespace().next().unwrap().to_owned()
+    };
+    let curl_digest = digest(Path::new(CURL));
+    let ca_digest = digest(&ca_bundle);
     let packager = Path::new(env!("CARGO_MANIFEST_DIR")).join("../package-curl.sh");
-    let package = |digest: &str| {
+    let package = |curl_digest: &str, ca_digest: &str| {
         Command::new(&packager)
-            .args([CURL, digest])
+            .args([CURL, curl_digest])
             .arg(&bundle)
+            .arg(&ca_bundle)
+            .arg(ca_digest)
             .output()
             .unwrap()
             .status
     };
-    assert!(!package(&"0".repeat(64)).success());
+    assert!(!package(&"0".repeat(64), &ca_digest).success());
     assert!(!bundle.exists());
-    assert!(package(digest).success());
-    assert!(!package(digest).success());
+    assert!(!package(&curl_digest, &"0".repeat(64)).success());
+    assert!(!bundle.exists());
+    assert!(package(&curl_digest, &ca_digest).success());
+    assert!(!package(&curl_digest, &ca_digest).success());
     let expensive_port = expensive.local_addr().unwrap().port();
     let settings = format!(
         r#"{{"version":1,"curl":"{curl}","providers":[
@@ -346,7 +371,7 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
           {{"id":"healthy","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
             "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}"}}]}}"#,
         curl = bundle.join("curl").display(),
-        ca = ca_bundle.display(),
+        ca = bundle.join("ca.pem").display(),
     );
     let installation = Installation::load(settings.as_bytes()).unwrap();
     assert_eq!(

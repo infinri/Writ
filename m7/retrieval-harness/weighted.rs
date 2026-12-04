@@ -12,6 +12,7 @@ pub enum Mode {
     FrequencyInflection,
     FrequencyInflectionFallback,
     FrequencyOrderedPairs,
+    FrequencyDocumentTitle,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +44,7 @@ pub struct WeightedIndex<'a> {
     postings: BTreeMap<String, Vec<Posting>>,
     inflection_fallback: Option<BTreeMap<String, Vec<Posting>>>,
     ordered_pairs: Option<OrderedPairIndex>,
+    document_titles: Option<BTreeMap<String, Vec<usize>>>,
     mode: Mode,
 }
 
@@ -51,18 +53,48 @@ impl<'a> WeightedIndex<'a> {
         let postings = Self::build_postings(&entries, mode);
         let inflection_fallback = matches!(
             mode,
-            Mode::FrequencyInflectionFallback | Mode::FrequencyOrderedPairs
+            Mode::FrequencyInflectionFallback
+                | Mode::FrequencyOrderedPairs
+                | Mode::FrequencyDocumentTitle
         )
         .then(|| Self::folded_overrides(&postings));
-        let ordered_pairs = matches!(mode, Mode::FrequencyOrderedPairs)
-            .then(|| Self::build_ordered_pairs(&entries, mode, &postings));
+        let ordered_pairs = matches!(
+            mode,
+            Mode::FrequencyOrderedPairs | Mode::FrequencyDocumentTitle
+        )
+        .then(|| Self::build_ordered_pairs(&entries, mode, &postings));
+        let document_titles = matches!(mode, Mode::FrequencyDocumentTitle)
+            .then(|| Self::build_document_titles(&entries, mode));
         Self {
             entries,
             postings,
             inflection_fallback,
             ordered_pairs,
+            document_titles,
             mode,
         }
+    }
+
+    fn build_document_titles(entries: &[&Evidence], mode: Mode) -> BTreeMap<String, Vec<usize>> {
+        let mut titles = BTreeMap::<_, Vec<usize>>::new();
+        for (document, entry) in entries.iter().enumerate() {
+            let Ok(text) = std::str::from_utf8(entry.payload()) else {
+                continue;
+            };
+            // A bounded scan for an initial ATX level-one heading.
+            let Some(title) = text
+                .lines()
+                .skip(1)
+                .take(40)
+                .find_map(|line| line.strip_prefix("# "))
+            else {
+                continue;
+            };
+            for term in terms(title, mode).collect::<BTreeSet<_>>() {
+                titles.entry(term).or_default().push(document);
+            }
+        }
+        titles
     }
 
     fn build_ordered_pairs(
@@ -190,6 +222,7 @@ impl<'a> WeightedIndex<'a> {
                 | Mode::FrequencyInflection
                 | Mode::FrequencyInflectionFallback
                 | Mode::FrequencyOrderedPairs
+                | Mode::FrequencyDocumentTitle
         );
         let vocabulary: BTreeSet<_> = terms(query, mode).collect();
         for term in vocabulary {
@@ -214,12 +247,25 @@ impl<'a> WeightedIndex<'a> {
                 };
                 *score += weight * (16 + boost);
             }
+            if let Some(documents) = self
+                .document_titles
+                .as_ref()
+                .filter(|_| matches!(mode, Mode::FrequencyDocumentTitle))
+                .and_then(|titles| titles.get(&term))
+            {
+                for document in documents {
+                    if let Some((_, _, score)) = matches.get_mut(document) {
+                        *score += weight * 16;
+                    }
+                }
+            }
         }
-        if let Some(index) = self
-            .ordered_pairs
-            .as_ref()
-            .filter(|_| matches!(mode, Mode::FrequencyOrderedPairs))
-        {
+        if let Some(index) = self.ordered_pairs.as_ref().filter(|_| {
+            matches!(
+                mode,
+                Mode::FrequencyOrderedPairs | Mode::FrequencyDocumentTitle
+            )
+        }) {
             let pairs: BTreeSet<_> = index.pairs(query, mode).collect();
             for documents in pairs.iter().filter_map(|pair| index.postings.get(pair)) {
                 for document in documents {
@@ -241,7 +287,8 @@ impl<'a> WeightedIndex<'a> {
                     Mode::Frequency
                     | Mode::FrequencyInflection
                     | Mode::FrequencyInflectionFallback
-                    | Mode::FrequencyOrderedPairs => {
+                    | Mode::FrequencyOrderedPairs
+                    | Mode::FrequencyDocumentTitle => {
                         coverage * 4 >= total_weight || matched_terms >= 3
                     }
                 };
@@ -279,6 +326,7 @@ fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
             | Mode::FrequencyInflection
             | Mode::FrequencyInflectionFallback
             | Mode::FrequencyOrderedPairs
+            | Mode::FrequencyDocumentTitle
     );
     let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
     text.split(|ch: char| !ch.is_alphanumeric())
@@ -554,6 +602,51 @@ mod tests {
             Err(CatalogError::InvalidQuery)
         );
     }
+
+    #[test]
+    fn document_title_bonus_only_reranks_admitted_markdown() {
+        let mut catalog = Catalog::new(1024);
+        let payloads = [
+            "docs/first.md\n# Ledger\n\nRecovery steps",
+            "docs/second.md\n# Maintenance\n\nLedger ledger ledger recovery steps",
+        ];
+        let digests: Vec<_> = payloads
+            .iter()
+            .map(|payload| {
+                catalog
+                    .record(
+                        SCOPE,
+                        payload.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".to_owned(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
+        let entries = catalog.resolve_all(SCOPE, &pins).unwrap();
+        let reference = WeightedIndex::new(entries.clone(), Mode::FrequencyOrderedPairs);
+        let candidate = WeightedIndex::new(entries, Mode::FrequencyDocumentTitle);
+        assert_eq!(
+            reference.retrieve("ledger", 2, 1024).unwrap()[0]
+                .evidence
+                .digest(),
+            &digests[1]
+        );
+        assert_eq!(
+            candidate.retrieve("ledger", 2, 1024).unwrap()[0]
+                .evidence
+                .digest(),
+            &digests[0]
+        );
+        assert!(candidate
+            .retrieve("ledger daffodil avocado avalanche breakfast", 2, 1024)
+            .unwrap()
+            .is_empty());
+    }
+
     #[test]
     fn frequency_normalization_recovers_three_terms_without_counting_repetition_as_coverage() {
         let mut catalog = Catalog::new(1024);

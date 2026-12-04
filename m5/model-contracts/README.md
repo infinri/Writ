@@ -200,6 +200,12 @@ runtime libraries and trust bundle for the target distribution.
 m5/model-contracts/package-curl.sh "$reviewed_curl" "$reviewed_sha256" "$new_bundle"
 ```
 
+When the installation uses a reviewed CA bundle, supply its source file and
+expected SHA-256 as two additional arguments. This stages `ca.pem` alongside
+curl and verifies both files against the checksum manifest before publication.
+Point the hosted settings at the published `ca.pem`. Review the effective
+trust sources of the target curl build as part of the deployment profile.
+
 Pass a launcher-opened, non-secret settings file to
 `hosted::Installation::load`. The example uses a reserved address and a
 fixture model. The configured residency and destination need review on the
@@ -236,8 +242,9 @@ body to the local `InputCounter` for the selected model, including model
 message framing and tool schemas. Counting failure, zero for a framed
 request and over-budget input preclude network I/O for that provider. A
 successful counter supplies a provider-token upper bound, which also caps
-the accepted provider report. Use `hosted::validate_input_counts` against
-reference vectors for the reviewed model revision. The same encoder builds
+the accepted provider report. Use `Provider::validate_input_references`
+against reference vectors for the exact installed binding. It requires at
+least one vector for each enabled request capability. The same encoder builds
 the text and structured-tool bodies for verification and hosted requests.
 The verifier reports the failed vector and counts without emitting the
 prompt. Fixture counts exercise this path locally. Production still

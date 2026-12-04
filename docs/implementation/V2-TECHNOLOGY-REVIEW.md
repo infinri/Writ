@@ -33,6 +33,7 @@ dependencies. Measure cold load, per-request latency and peak RSS for plain and
 tool messages, including empty values, Unicode and bounds. Review update
 ownership and behavior on an unknown model revision. Preserve durable
 reservation, independent settlement and J-2/J-8.
+[Reviewed model and tokenizer evidence](../../m5/model-contracts/PRODUCTION-DECISIONS.md) ·
 [Wire and counter contracts](../../m5/model-contracts/README.md) ·
 [Integration inventory](M5B-COMPLETION-INVENTORY.md)
 
@@ -53,7 +54,13 @@ identify its loaded libraries or trust anchors.
 Keep deployment selection open until the designated OS/architecture, exact
 package provenance, runtime library identities, trust source and rotation
 policy are reviewed together. Verify the resulting package and failure modes
-on the designated host. [Staging contract](../../m5/model-contracts/README.md)
+on the designated host. The installed DHI Debian 13 build, `8.14.1-2+deb13u7+dhi1`,
+measured 9.375 ms p50 and 10.814 ms p95 for 30 fresh warm-cache
+`curl --version` processes, with 12,760 KiB maximum RSS. These samples
+measure process startup. The candidate review records the upstream Debian
+alternative, repository hashes, native dependencies and current CA contents.
+[Exact curl candidates and trust evidence](../../m5/model-contracts/PRODUCTION-DECISIONS.md#curl-deployment-profile) ·
+[Staging contract](../../m5/model-contracts/README.md)
 
 ## M7 retrieval
 
@@ -78,6 +85,9 @@ Keep the lexical arm as a benchmark candidate. Selection requires the
 applicable full V1 pipeline, production catalog scale, independently judged
 representative held-out inputs and acceptable ambiguity, symptom and document
 ranking under the same budgets.
+An opt-in title match improved golden document MRR@5 from 0.694 to 0.833
+without improving golden document hit@5. Original held-out document hit@5
+fell from 2/2 to 1/2. Retain this arm for comparison only.
 [Raw comparison methodology and results](../../m7/retrieval-harness/README.md)
 
 ## M8 graph

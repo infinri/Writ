@@ -512,3 +512,33 @@ V2 followed by V1: ambiguous 20/47 and 23/47, symptom 10/14 and 11/14,
 documents 10/12 and 11/12. Negative abstention was 11/20 and 0/20.
 Original held-out ambiguous hit@5 was 1/3 and 3/3. Expanded held-out
 ambiguous and symptom hit@5 tied at 2/4, with lower V2 recall@10.
+
+## Markdown document title comparison
+
+Use `--weighted-frequency-document-title` to replay a title-weighting
+experiment against `--weighted-frequency-ordered-pairs`. In the document
+scope, up to 40 lines after the source identifier are scanned for the first
+level-one ATX heading. An exact normalized query term in the heading earns
+one base term-weight increment. Coverage admission and the context-byte
+budget still apply, including when reranking changes which document fits.
+The comparison uses the same frozen inputs and no extra dependencies.
+
+Three fresh runs per arm and workload reproduced the ordered results and
+statuses within each arm. Document hit@5 stayed at 10/12 in the golden set.
+Three expected documents moved to rank one, improving golden document
+reciprocal rank at 5 from 0.694 to 0.833. Original held-out document hit@5
+fell from 2/2 to 1/2 when a previously rank-three target dropped out.
+All non-document ordered results and refusal statuses across the 288
+queries matched. The held-out regression prevents adopting the title
+bonus. Ambiguity and symptom gaps against V1 still require broader
+evaluation.
+
+| Median of three ordered-pair / title samples | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Query p95 (µs) | 43.04 / 37.07 | 4082.09 / 43.73 | 38.56 / 26.75 |
+| Setup (ms) | 506.52 / 471.11 | 601.81 / 599.63 | 626.98 / 625.93 |
+| Peak RSS (KiB) | 30,088 / 30,064 | 29,400 / 29,484 | 29,452 / 29,464 |
+
+Workloads ran concurrently under Rust 1.99.1. Two held-out ordered-pair
+runs had millisecond-scale p95 timing spikes. The table records sandbox
+observations and gives no basis for a production latency claim.

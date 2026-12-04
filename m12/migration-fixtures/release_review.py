@@ -75,14 +75,21 @@ def package(bindings, *, artifacts, lockfile, export):
     """Package the pinned build and release metadata as a deterministic USTAR archive."""
     artifacts = dict(artifacts)
     packet = produce(bindings, artifacts=artifacts, lockfile=lockfile, export=export)
+    return _archive(_package_entries(packet, artifacts["code_artifact"], lockfile))
+
+
+def _package_entries(packet, build, lockfile):
     reviewed = _json(packet)
-    entries = (
+    return (
         ("Cargo.lock", lockfile),
         ("cargo-input-bom.json", _canonical(reviewed["cargo_input_bom"])),
-        ("code-artifact", artifacts["code_artifact"]),
+        ("code-artifact", build),
         ("release-evidence.json", _canonical(reviewed["release_evidence"])),
         ("review-packet.sha256", (sha256(packet) + "\n").encode("ascii")),
     )
+
+
+def _archive(entries):
     output = BytesIO()
     with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
         for name, raw in entries:

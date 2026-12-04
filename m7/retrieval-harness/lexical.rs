@@ -80,6 +80,9 @@ impl Candidate {
             Self::Weighted(weighted::Mode::FrequencyOrderedPairs) => {
                 "v2-weighted-frequency-ordered-pairs/1"
             }
+            Self::Weighted(weighted::Mode::FrequencyDocumentTitle) => {
+                "v2-weighted-frequency-document-title/1"
+            }
             Self::Weighted(weighted::Mode::CoverageFrequency) => "v2-weighted-coverage-frequency/1",
         }
     }
@@ -129,7 +132,13 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
         let entries = catalog
             .resolve_all(Scope { tenant, project }, &references)
             .map_err(|error| format!("cannot index project {project}: {error:?}"))?;
-        indexes.insert(project, weighted::WeightedIndex::new(entries, mode));
+        let project_mode = match mode {
+            weighted::Mode::FrequencyDocumentTitle if project != "docs" => {
+                weighted::Mode::FrequencyOrderedPairs
+            }
+            _ => mode,
+        };
+        indexes.insert(project, weighted::WeightedIndex::new(entries, project_mode));
     }
     let empty_index = weighted::WeightedIndex::new(Vec::new(), mode);
     let setup_ns = metrics_number(setup.elapsed().as_nanos());
@@ -216,12 +225,15 @@ fn main() -> Result<(), String> {
         [argument] if argument == "--weighted-frequency-ordered-pairs" => {
             Candidate::Weighted(weighted::Mode::FrequencyOrderedPairs)
         }
+        [argument] if argument == "--weighted-frequency-document-title" => {
+            Candidate::Weighted(weighted::Mode::FrequencyDocumentTitle)
+        }
         [argument] if argument == "--weighted-coverage-frequency" => {
             Candidate::Weighted(weighted::Mode::CoverageFrequency)
         }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs]".to_owned(),
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title]".to_owned(),
             );
         }
     };

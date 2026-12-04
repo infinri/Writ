@@ -131,6 +131,13 @@ archive entry has a fixed path, mode, owner and timestamp. Verification
 compares the independently recorded archive digest and reproduces its exact
 bytes from the bound inputs without extracting the supplied archive.
 
+The `installed_release.stage_release` function stages the same verified
+bundle in an existing private directory. It materializes only the five
+reproduced regular files, syncs the files and directory, and publishes under
+the reviewed archive digest. A retry verifies the exact staged file set and
+bytes before returning the path. The resulting directory is a staging
+artifact for a subsequent authorized installation step.
+
 ```sh
 python3 -B m12/migration-fixtures/release_review.py \
   --bindings review.json --artifacts evidence --lockfile Cargo.lock \
