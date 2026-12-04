@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, replace
 from hashlib import sha256
 import json
@@ -54,11 +55,11 @@ class DurableRollbackTests(unittest.TestCase):
         self.assertEqual(receipt, self.receipt)
         reopened = SQLiteRollback(destination)
         self.assertEqual(reopened.apply_import(self.raw, self.plan, **binding), receipt)
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("UPDATE import_receipt SET plan = ?", ("f" * 64,))
         with self.assertRaisesRegex(ValueError, "differs from durable import binding"):
             reopened.apply(self.plan, receipt, expected_receipt="import-1")
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("UPDATE import_receipt SET plan = ?", (receipt.plan_sha256,))
         self.assertEqual(reopened.apply(self.plan, receipt, expected_receipt="import-1").removed,
                          self.plan.rollback_removals)
@@ -81,11 +82,11 @@ class DurableRollbackTests(unittest.TestCase):
         receipt = store.apply_import(self.raw, self.plan, **binding)
         reopened = SQLiteRollback(destination)
         self.assertEqual(reopened.confirm_import(self.plan, **binding), receipt)
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("UPDATE import_receipt SET plan = ?", ("f" * 64,))
         with self.assertRaisesRegex(ValueError, "different reviewed plan"):
             reopened.confirm_import(self.plan, **binding)
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("UPDATE import_receipt SET plan = ?", (receipt.plan_sha256,))
             sql.execute("UPDATE projected SET created_by = NULL WHERE created_by = ?", ("import-1",))
         with self.assertRaisesRegex(ValueError, "projection differs from committed additions"):
@@ -103,7 +104,7 @@ class DurableRollbackTests(unittest.TestCase):
         rollback = store.apply(self.plan, receipt, expected_receipt="import-1")
         self.assertEqual(SQLiteRollback(destination).read_outcome(self.plan, **binding), rollback)
 
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("UPDATE import_receipt SET plan = ?", ("f" * 64,))
         with self.assertRaisesRegex(ValueError, "differs from durable import binding"):
             SQLiteRollback(destination).read_outcome(self.plan, **binding)
@@ -126,14 +127,14 @@ class DurableRollbackTests(unittest.TestCase):
         destination = self.path.with_name("import-retry.sqlite")
         original = RollbackState("t", "p", (self.prior_row,))
         store = SQLiteRollback.create(destination, original)
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("CREATE TABLE import_receipt (id TEXT PRIMARY KEY, plan TEXT NOT NULL) STRICT")
             sql.execute("CREATE TRIGGER interrupt_import BEFORE INSERT ON import_receipt "
                         "BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END")
         with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture interruption"):
             store.apply_import(self.raw, self.plan, receipt_id="import-1", expected_plan_sha256=digest)
         self.assertEqual(SQLiteRollback(destination).read(), original)
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("DROP TRIGGER interrupt_import")
         self.assertEqual(store.apply_import(self.raw, self.plan, receipt_id="import-1",
                                             expected_plan_sha256=digest), self.receipt)
@@ -172,7 +173,7 @@ class DurableRollbackTests(unittest.TestCase):
         self.assertEqual(store.read(), before)
         committed = self.apply()
         self.assertEqual(store.confirm(self.plan, self.receipt, expected_receipt="import-1"), committed)
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("UPDATE rollback_receipt SET plan = ?", ("b" * 64,))
         with self.assertRaisesRegex(ValueError, "stored rollback receipt differs"):
             store.confirm(self.plan, self.receipt, expected_receipt="import-1")
@@ -197,13 +198,13 @@ class DurableRollbackTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reviewed reconciliation"):
             self.store.apply(self.plan, replace(self.receipt, plan_sha256="b" * 64),
                              expected_receipt="import-1")
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("CREATE TRIGGER interrupt BEFORE INSERT ON rollback_receipt "
                         "BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END")
         with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture interruption"):
             self.apply()
         self.assertEqual(SQLiteRollback(self.path).read(), before)
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("DROP TRIGGER interrupt")
         self.assertEqual(self.apply(), self.apply())
 
@@ -211,12 +212,12 @@ class DurableRollbackTests(unittest.TestCase):
     def test_replay_refuses_inconsistent_projection_after_restore(self):
         committed = self.apply()
         restored = self.plan.additions[0]
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("INSERT INTO projected VALUES (?, ?, ?)",
                         (encode(asdict(restored.key)), encode(asdict(restored)), "import-1"))
         with self.assertRaisesRegex(ValueError, "still owns projection rows"):
             self.apply()
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("UPDATE projected SET created_by = ? WHERE id = ?",
                         ("import-2", encode(asdict(restored.key))))
         self.assertEqual(self.apply(), committed)
@@ -229,7 +230,7 @@ class DurableRollbackTests(unittest.TestCase):
         original = RollbackState("t", "p", (self.prior_row,))
         store = SQLiteRollback.create(destination, original)
         binding = {"receipt_id": "import-1", "expected_plan_sha256": plan_digest(self.plan)}
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.executescript("""
                 CREATE TABLE import_receipt (id TEXT PRIMARY KEY, plan TEXT NOT NULL) STRICT;
                 CREATE TRIGGER ignore_import BEFORE INSERT ON import_receipt
@@ -239,18 +240,18 @@ class DurableRollbackTests(unittest.TestCase):
             store.apply_import(self.raw, self.plan, **binding)
         self.assertEqual(store.read(), original)
         self.assertIsNone(store.read_outcome(self.plan, **binding))
-        with sqlite3.connect(destination) as sql:
+        with closing(sqlite3.connect(destination)) as sql, sql:
             sql.execute("DROP TRIGGER ignore_import")
         self.assertEqual(store.apply_import(self.raw, self.plan, **binding), self.receipt)
 
     def test_ignored_rollback_receipt_restores_rows_and_allows_retry(self):
         original = self.store.read()
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("CREATE TRIGGER ignore_rollback BEFORE INSERT ON rollback_receipt "
                         "BEGIN SELECT RAISE(IGNORE); END")
         with self.assertRaisesRegex(ValueError, "rollback receipt did not persist"):
             self.apply()
         self.assertEqual(self.store.read(), original)
-        with sqlite3.connect(self.path) as sql:
+        with closing(sqlite3.connect(self.path)) as sql, sql:
             sql.execute("DROP TRIGGER ignore_rollback")
         self.assertEqual(self.apply(), self.apply())
