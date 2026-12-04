@@ -53,15 +53,7 @@ pub struct Store {
 impl Store {
     /// Use an installation-owned, dedicated on-disk database for this meter.
     pub fn attach(connection: Connection) -> Result<Self, StoreError> {
-        let journal_mode: String =
-            connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if !matches!(
-            journal_mode.as_str(),
-            "delete" | "truncate" | "persist" | "wal"
-        ) {
-            return Err(StoreError::Durability);
-        }
-        connection.pragma_update(None, "synchronous", "FULL")?;
+        require_durability(&connection)?;
         connection.execute_batch(SCHEMA)?;
         Ok(Self { connection })
     }
@@ -109,7 +101,7 @@ impl Store {
     }
 }
 
-fn sequence(attempt: TransportAttempt<'_>) -> Result<i64, ProtocolError> {
+pub(crate) fn sequence(attempt: TransportAttempt<'_>) -> Result<i64, ProtocolError> {
     i64::try_from(attempt.sequence).map_err(|_| ProtocolError::Identity)
 }
 
@@ -126,4 +118,20 @@ fn lookup(
             |row| row.get(0),
         )
         .optional()
+}
+
+pub(crate) fn require_durability(connection: &Connection) -> Result<(), StoreError> {
+    if !connection.is_autocommit() {
+        return Err(StoreError::Durability);
+    }
+    let journal_mode: String =
+        connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if !matches!(
+        journal_mode.as_str(),
+        "delete" | "truncate" | "persist" | "wal"
+    ) {
+        return Err(StoreError::Durability);
+    }
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    Ok(())
 }

@@ -119,6 +119,7 @@ jobs:
             -L "dependency=$check_dir/debug/deps" -L "dependency=$model_debug/deps" \
             -L "native=$SQLITE3_LIB_DIR" \
             --extern "rusqlite=$1" \
+            --extern "writ_model_contract=$model_debug/libwrit_model_contract.rlib" \
             --extern "writ_managed_model=$model_debug/libwrit_managed_model.rlib" \
             -o "$check_dir/meter-store-tests"
           "$check_dir/meter-store-tests"

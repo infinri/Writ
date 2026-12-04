@@ -8,6 +8,9 @@ use std::{
 };
 
 use rusqlite::Connection;
+use writ_model_contract::Capability;
+
+use super::reservation_store::{Reservation, ReservationStore};
 use writ_managed_model::{
     meter::read_charge,
     stream::{TransportAttempt, Usage},
@@ -202,4 +205,182 @@ fn verifies_the_retained_charge_before_committing() {
         store.record_final(ATTEMPT, CHARGE).unwrap(),
         Recorded::Committed
     );
+}
+
+#[test]
+fn requesting_store_reserves_before_transport_and_recovers_without_dispatch() {
+    use std::io;
+    use writ_managed_model::stream::{Failure, Limits, MeteredFailure, Stream};
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("requesting.sqlite");
+    let mut store = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+    let limits = Limits {
+        bytes: 200,
+        events: 4,
+        input_tokens: 20,
+        output_tokens: 10,
+    };
+    let stream = || Stream::new(ATTEMPT.request_id, Capability::Text, limits);
+    {
+        let mut budget = store.begin(ATTEMPT.request_id, CHARGE).unwrap();
+        let result = stream().consume_metered_ndjson(
+            &mut budget,
+            ATTEMPT.provider_id,
+            |attempt, limit| {
+                let reader = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+                assert_eq!(attempt, ATTEMPT);
+                assert_eq!(
+                    reader.reservations(attempt.request_id).unwrap(),
+                    vec![Reservation {
+                        provider_id: attempt.provider_id.into(),
+                        sequence: attempt.sequence,
+                        limit,
+                        measured: None,
+                    }]
+                );
+                Err::<io::Cursor<Vec<u8>>, _>(io::ErrorKind::BrokenPipe.into())
+            },
+            || false,
+            |_| None,
+        );
+        assert_eq!(result, Err(MeteredFailure::MeasurementUnavailable));
+        assert_eq!(budget.remaining(), Usage::default());
+        assert_eq!(
+            stream().consume_metered_ndjson(
+                &mut budget,
+                ATTEMPT.provider_id,
+                |_, _| -> io::Result<io::Cursor<Vec<u8>>> { panic!("already charged") },
+                || false,
+                |_| None,
+            ),
+            Err(MeteredFailure::InsufficientAllowance)
+        );
+    }
+    drop(store);
+
+    let mut reopened = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+    assert!(matches!(
+        reopened.begin(ATTEMPT.request_id, CHARGE),
+        Err(StoreError::Conflict)
+    ));
+    let other_provider = TransportAttempt {
+        provider_id: "other",
+        ..ATTEMPT
+    };
+    assert!(matches!(
+        reopened.reconcile(other_provider, CHARGE),
+        Err(StoreError::Conflict)
+    ));
+    for _ in 0..2 {
+        reopened.reconcile(ATTEMPT, Usage::default()).unwrap();
+    }
+    assert!(matches!(
+        reopened.reconcile(ATTEMPT, CHARGE),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(
+        reopened.reservations(ATTEMPT.request_id).unwrap()[0].measured,
+        Some(Usage::default())
+    );
+
+    let mut other = reopened.begin("cancelled", CHARGE).unwrap();
+    assert_eq!(
+        Stream::new("cancelled", Capability::Text, limits).consume_metered_ndjson(
+            &mut other,
+            ATTEMPT.provider_id,
+            |_, _| -> io::Result<io::Cursor<Vec<u8>>> { panic!("cancelled") },
+            || true,
+            |_| None,
+        ),
+        Err(MeteredFailure::Stream(Failure::Cancelled))
+    );
+}
+
+#[test]
+fn requesting_store_failure_prevents_transport_and_meter_io() {
+    use std::io;
+    use writ_managed_model::stream::{Limits, MeteredFailure, Stream};
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("requesting.sqlite");
+    let mut store = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_reservation BEFORE INSERT ON writ_request_reservation_v1
+             BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+        )
+        .unwrap();
+    let mut budget = store.begin(ATTEMPT.request_id, CHARGE).unwrap();
+    let result = Stream::new(
+        ATTEMPT.request_id,
+        Capability::Text,
+        Limits {
+            bytes: 200,
+            events: 4,
+            input_tokens: 20,
+            output_tokens: 10,
+        },
+    )
+    .consume_metered_ndjson(
+        &mut budget,
+        ATTEMPT.provider_id,
+        |_, _| -> io::Result<io::Cursor<Vec<u8>>> { panic!("uncommitted reservation") },
+        || false,
+        |_| panic!("no transport attempt"),
+    );
+    assert_eq!(result, Err(MeteredFailure::AccountingUnavailable));
+}
+
+#[test]
+fn persistence_failure_during_finalization_stops_allowance_reuse() {
+    use std::io;
+    use writ_managed_model::stream::{Limits, MeterReading, MeteredFailure, Stream};
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("requesting.sqlite");
+    let mut store = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+    let interfering_connection = Connection::open(&path).unwrap();
+    interfering_connection
+        .execute_batch(
+            "CREATE TRIGGER refuse_final BEFORE UPDATE OF charge ON writ_request_reservation_v1
+             BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    {
+        let mut budget = store.begin(ATTEMPT.request_id, CHARGE).unwrap();
+        let result = Stream::new(
+            ATTEMPT.request_id,
+            Capability::Text,
+            Limits {
+                bytes: 200,
+                events: 4,
+                input_tokens: 20,
+                output_tokens: 10,
+            },
+        )
+        .consume_metered_ndjson(
+            &mut budget,
+            ATTEMPT.provider_id,
+            |_, _| Err::<io::Cursor<Vec<u8>>, _>(io::ErrorKind::BrokenPipe.into()),
+            || false,
+            |attempt| {
+                Some(MeterReading {
+                    attempt,
+                    usage: Usage::default(),
+                })
+            },
+        );
+        assert_eq!(result, Err(MeteredFailure::AccountingUnavailable));
+        assert_eq!(budget.remaining(), Usage::default());
+    }
+    assert_eq!(
+        store.reservations(ATTEMPT.request_id).unwrap()[0].measured,
+        None
+    );
+    interfering_connection
+        .execute_batch("DROP TRIGGER refuse_final;")
+        .unwrap();
+    store.reconcile(ATTEMPT, Usage::default()).unwrap();
 }

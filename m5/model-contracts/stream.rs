@@ -55,6 +55,7 @@ pub struct TokenBudget<'a> {
     attempts: u64,
     remaining: Usage,
     exceeded: bool,
+    journal: Option<&'a mut dyn ReservationJournal>,
 }
 
 impl<'a> TokenBudget<'a> {
@@ -64,6 +65,19 @@ impl<'a> TokenBudget<'a> {
             attempts: 0,
             remaining: allowance,
             exceeded: false,
+            journal: None,
+        }
+    }
+
+    /// The caller first durably claims the unique request ID in this journal.
+    pub fn with_journal(
+        request_id: &'a str,
+        allowance: Usage,
+        journal: &'a mut dyn ReservationJournal,
+    ) -> Self {
+        Self {
+            journal: Some(journal),
+            ..Self::new(request_id, allowance)
         }
     }
 
@@ -71,30 +85,74 @@ impl<'a> TokenBudget<'a> {
         self.request_id
     }
 
+    pub fn has_reservation_journal(&self) -> bool {
+        self.journal.is_some()
+    }
+
     pub fn remaining(&self) -> Usage {
         self.remaining
     }
 
-    fn reserve(&mut self, limit: Usage) -> Option<u64> {
+    fn reserve(
+        &mut self,
+        provider_id: &'a str,
+        limit: Usage,
+    ) -> Result<TransportAttempt<'a>, MeteredFailure> {
         if self.exceeded || !limit.fits_within(self.remaining) {
-            return None;
+            return Err(MeteredFailure::InsufficientAllowance);
         }
-        self.attempts = self.attempts.checked_add(1)?;
+        let sequence = self
+            .attempts
+            .checked_add(1)
+            .ok_or(MeteredFailure::InsufficientAllowance)?;
+        let attempt = TransportAttempt {
+            request_id: self.request_id,
+            provider_id,
+            sequence,
+        };
+        if let Some(journal) = self.journal.as_mut() {
+            journal.reserve(attempt, limit).map_err(|_| {
+                self.exceeded = true;
+                self.remaining = Usage::default();
+                MeteredFailure::AccountingUnavailable
+            })?;
+        }
+        self.attempts = sequence;
         self.remaining.input_tokens -= limit.input_tokens;
         self.remaining.output_tokens -= limit.output_tokens;
-        Some(self.attempts)
+        Ok(attempt)
     }
 
-    fn settle(&mut self, limit: Usage, measured: Usage) -> bool {
+    fn settle(
+        &mut self,
+        attempt: TransportAttempt<'_>,
+        limit: Usage,
+        measured: Usage,
+    ) -> Result<Usage, MeteredFailure> {
+        if let Some(journal) = self.journal.as_mut() {
+            journal.record_final(attempt, measured).map_err(|_| {
+                self.exceeded = true;
+                self.remaining = Usage::default();
+                MeteredFailure::AccountingUnavailable
+            })?;
+        }
         if !measured.fits_within(limit) {
             self.remaining = Usage::default();
             self.exceeded = true;
-            return false;
+            return Err(MeteredFailure::MeasurementExceedsReservation);
         }
         self.remaining.input_tokens += limit.input_tokens - measured.input_tokens;
         self.remaining.output_tokens += limit.output_tokens - measured.output_tokens;
-        true
+        Ok(measured)
     }
+}
+
+/// Request-side accounting. A successful reservation must be durable and
+/// exclusive to this dispatch. Final readings come from the independent meter.
+pub trait ReservationJournal {
+    fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()>;
+
+    fn record_final(&mut self, attempt: TransportAttempt<'_>, measured: Usage) -> io::Result<()>;
 }
 
 /// Identity furnished to the transport and trusted meter for one reservation.
@@ -122,6 +180,7 @@ pub enum MeteredFailure {
     StreamAlreadyStarted,
     InvalidAttempt,
     InsufficientAllowance,
+    AccountingUnavailable,
     Stream(Failure),
     MeasurementUnavailable,
     MeasurementMismatch,
@@ -194,6 +253,7 @@ pub(crate) fn consume_eligible_ndjson<'a, P, R: BufRead>(
                     error,
                     MeteredFailure::Stream(Failure::Cancelled)
                         | MeteredFailure::InvalidAttempt
+                        | MeteredFailure::AccountingUnavailable
                         | MeteredFailure::InsufficientAllowance
                         | MeteredFailure::MeasurementExceedsReservation
                 ) {
@@ -273,14 +333,7 @@ impl<'a> Stream<'a> {
             input_tokens: self.limits.input_tokens,
             output_tokens: self.limits.output_tokens,
         };
-        let sequence = budget
-            .reserve(limit)
-            .ok_or(MeteredFailure::InsufficientAllowance)?;
-        let attempt = TransportAttempt {
-            request_id: self.request_id,
-            provider_id,
-            sequence,
-        };
+        let attempt = budget.reserve(provider_id, limit)?;
         let response = match open(attempt, limit) {
             Ok(input) => self.consume_ndjson(input, &mut cancelled),
             Err(_) => Err(Failure::Transport),
@@ -289,8 +342,7 @@ impl<'a> Stream<'a> {
         let measured = match independently_measure(attempt) {
             None => Err(MeteredFailure::MeasurementUnavailable),
             Some(reading) if reading.attempt != attempt => Err(MeteredFailure::MeasurementMismatch),
-            Some(reading) if budget.settle(limit, reading.usage) => Ok(reading.usage),
-            Some(_) => Err(MeteredFailure::MeasurementExceedsReservation),
+            Some(reading) => budget.settle(attempt, limit, reading.usage),
         };
         if was_cancelled || cancelled() {
             return Err(MeteredFailure::Stream(Failure::Cancelled));
