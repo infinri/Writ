@@ -21,11 +21,28 @@ struct Posting {
     count: u8,
 }
 
+struct OrderedPairIndex {
+    term_ids: BTreeMap<String, usize>,
+    postings: BTreeMap<(usize, usize), Vec<usize>>,
+}
+
+impl OrderedPairIndex {
+    fn pairs<'a>(&'a self, text: &'a str, mode: Mode) -> impl Iterator<Item = (usize, usize)> + 'a {
+        let mut previous = None;
+        terms(text, mode).filter_map(move |term| {
+            let next = self.term_ids.get(&term).copied();
+            let pair = previous.zip(next);
+            previous = next;
+            pair
+        })
+    }
+}
+
 pub struct WeightedIndex<'a> {
     entries: Vec<&'a Evidence>,
     postings: BTreeMap<String, Vec<Posting>>,
     inflection_fallback: Option<BTreeMap<String, Vec<Posting>>>,
-    ordered_pairs: BTreeMap<(String, String), Vec<usize>>,
+    ordered_pairs: Option<OrderedPairIndex>,
     mode: Mode,
 }
 
@@ -37,11 +54,8 @@ impl<'a> WeightedIndex<'a> {
             Mode::FrequencyInflectionFallback | Mode::FrequencyOrderedPairs
         )
         .then(|| Self::folded_overrides(&postings));
-        let ordered_pairs = if matches!(mode, Mode::FrequencyOrderedPairs) {
-            Self::build_ordered_pairs(&entries, mode)
-        } else {
-            BTreeMap::new()
-        };
+        let ordered_pairs = matches!(mode, Mode::FrequencyOrderedPairs)
+            .then(|| Self::build_ordered_pairs(&entries, mode, &postings));
         Self {
             entries,
             postings,
@@ -54,19 +68,25 @@ impl<'a> WeightedIndex<'a> {
     fn build_ordered_pairs(
         entries: &[&Evidence],
         mode: Mode,
-    ) -> BTreeMap<(String, String), Vec<usize>> {
-        let mut index = BTreeMap::<_, Vec<usize>>::new();
+        postings: &BTreeMap<String, Vec<Posting>>,
+    ) -> OrderedPairIndex {
+        let mut index = OrderedPairIndex {
+            term_ids: postings.keys().cloned().zip(0..).collect(),
+            postings: BTreeMap::new(),
+        };
+        let mut pairs = BTreeMap::<_, Vec<usize>>::new();
         for (document, entry) in entries.iter().enumerate() {
             let Ok(text) = std::str::from_utf8(entry.payload()) else {
                 continue;
             };
-            for pair in adjacent_pairs(text, mode) {
-                let documents = index.entry(pair).or_default();
+            for pair in index.pairs(text, mode) {
+                let documents = pairs.entry(pair).or_default();
                 if documents.last() != Some(&document) {
                     documents.push(document);
                 }
             }
         }
+        index.postings = pairs;
         index
     }
 
@@ -195,9 +215,9 @@ impl<'a> WeightedIndex<'a> {
                 *score += weight * (16 + boost);
             }
         }
-        if matches!(mode, Mode::FrequencyOrderedPairs) {
-            let pairs: BTreeSet<_> = adjacent_pairs(query, mode).collect();
-            for documents in pairs.iter().filter_map(|pair| self.ordered_pairs.get(pair)) {
+        if let Some(index) = &self.ordered_pairs {
+            let pairs: BTreeSet<_> = index.pairs(query, mode).collect();
+            for documents in pairs.iter().filter_map(|pair| index.postings.get(pair)) {
                 for document in documents {
                     if let Some((_, _, score)) = matches.get_mut(document) {
                         *score += 16;
@@ -246,16 +266,6 @@ impl<'a> WeightedIndex<'a> {
             .take(max_matches)
             .collect()
     }
-}
-
-fn adjacent_pairs(text: &str, mode: Mode) -> impl Iterator<Item = (String, String)> + '_ {
-    let mut tokens = terms(text, mode);
-    let mut previous = tokens.next();
-    tokens.filter_map(move |next| {
-        let pair = previous.take().map(|first| (first, next.clone()));
-        previous = Some(next);
-        pair
-    })
 }
 
 fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
@@ -473,9 +483,12 @@ mod tests {
                 .unwrap(),
             Mode::FrequencyOrderedPairs,
         );
+        let pairs = ordered.ordered_pairs.as_ref().unwrap();
+        let pair = (pairs.term_ids["ledger"], pairs.term_ids["repair"]);
+        assert_eq!(pairs.postings[&pair], [0]);
         assert_eq!(
-            ordered.ordered_pairs[&("ledger".to_owned(), "repair".to_owned())],
-            [0]
+            pairs.pairs("ledger unknown repair", ordered.mode).count(),
+            0
         );
         let hits = ordered.retrieve("ledger repair", 2, 1024).unwrap();
         assert_eq!(hits[0].evidence.digest(), &digests[0]);

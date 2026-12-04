@@ -484,3 +484,19 @@ and peak RSS moved from 15,008 to 43,048 KiB. The additional index trades
 memory and setup time for better ranking on some golden queries. It
 remains an opt-in benchmark arm while representative scale, independently
 authored judgments and the full V1 pipeline comparison are open.
+
+The compact ordered-pair index stores each term once in its vocabulary
+and uses integer IDs for pair keys. Query terms outside that vocabulary
+still break adjacency. Three alternating runs per implementation on the
+frozen inputs returned identical ordered IDs and statuses across all 288
+cases. Measurements use pinned Rust 1.99.1 in the sandbox with other tests
+running concurrently.
+
+| Median before / after | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Peak RSS (KiB) | 42,952 / 29,992 | 42,316 / 29,400 | 42,400 / 29,428 |
+| Query p95 (µs) | 36.36 / 40.38 | 47.40 / 42.32 | 33.86 / 31.98 |
+| Setup (ms) | 357.62 / 413.39 | 356.00 / 322.87 | 540.10 / 447.79 |
+
+The compact representation preserves the ranking gaps recorded above.
+The latency and setup results are exploratory measurements under concurrent load.
