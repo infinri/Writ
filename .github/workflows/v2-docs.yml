@@ -9,7 +9,7 @@ on:
 jobs:
   docs-v2:
     name: V2 documentation and schemas
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install schema validator
@@ -32,7 +32,11 @@ jobs:
             cat "$log"
           else
             cat "$log"
-            detail=$(awk '/^curl runtime verification failed:/ {print; exit}' "$log")
+            detail=$(awk '
+              match($0, /curl runtime verification failed:/) { print substr($0, RSTART); found=1; exit }
+              /Error: |^FAIL: |^ERROR: / { fallback=$0 }
+              END { if (!found) print fallback }
+            ' "$log")
             if [ -n "$detail" ]; then
               printf '::error title=Curl runtime staging::%s\n' "$detail"
             fi
