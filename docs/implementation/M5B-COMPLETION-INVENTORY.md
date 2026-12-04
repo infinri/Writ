@@ -5,6 +5,11 @@ checkpoint `bac12a55` and passed all six ordinary hosted jobs. The
 implementation column describes the available components, including
 subsequent offline development. [Baseline CI](https://github.com/infinri/Writ/actions/runs/47228207531)
 
+Recovery for the current cycle confirmed `3e917332e1a48c9eaa341c4c70e4725d82faf930`
+locally and remotely, with all six hosted verification jobs successful at
+that exact commit. This is historical CI for the recovered baseline.
+[Recovered baseline CI](https://github.com/infinri/Writ/actions/runs/47241843594)
+
 | Task | Implemented and conventionally exercised | Ordinary implementation and testing remaining | Protected integration, specialist qualification and owner actions |
 | --- | --- | --- | --- |
 | M5b-00 | Contract and integration sequencing recorded in D-047. | Track evidence against each downstream task. | M5a prerequisites apply independently to the features that consume them. |
