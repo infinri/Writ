@@ -14,6 +14,7 @@ from management_fixture import (
     CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan, validate_cleanup_plan,
 )
 from projection_fixture import ViewBinding
+from projection_snapshot import ProjectionLimitExceeded, ProjectionNode, ProjectionSnapshot
 from recall_fixture import (
     Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier,
     timestamp, validate_walk,
@@ -329,6 +330,48 @@ class SQLiteRecall:
                 return RestoreCheckpoint(binding, state_sha256, operations.hexdigest())
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall restore checkpoint unavailable") from error
+
+    def projection_snapshot(self, binding, at, *, max_nodes, max_edges):
+        """Read complete scoped topology for one exact authoritative binding."""
+        if type(binding) is not ViewBinding:
+            raise ValueError("expected an exact Recall projection binding")
+        if (binding.scope, binding.store_id) != (self._binding.scope, self._binding.store_id):
+            raise GraphUnavailable("Recall projection has a different scope or generation")
+        for number in (at, max_nodes, max_edges):
+            timestamp(number)
+        return self._read(self._project, binding, at, max_nodes, max_edges)
+
+    @staticmethod
+    def _project(state, binding, at, max_nodes, max_edges):
+        if state.revision != binding.revision:
+            raise GraphUnavailable("Recall projection authority has advanced")
+        graph = state._graph
+        nodes = {}
+        for scope, memory_id in sorted(graph._heads):
+            head = graph._heads[scope, memory_id]
+            memory = graph._memories.get((scope, memory_id, head.revision))
+            if memory is None:
+                continue
+            starts, ends = graph._current_visibility(memory)
+            if ends <= max(starts, at):
+                continue
+            if len(nodes) == max_nodes:
+                raise ProjectionLimitExceeded("Recall topology exceeds the node budget")
+            nodes[memory.key] = ProjectionNode(memory_id, head.revision, starts, ends)
+
+        edges = []
+        for origin, source in nodes.items():
+            for edge in graph._outgoing.get(origin, ()):
+                target = nodes.get((edge.scope, edge.target, edge.target_revision))
+                if target is None:
+                    continue
+                starts = max(at, source.visible_from, target.visible_from, edge.evidence.observed_at)
+                if starts >= min(source.visible_until, target.visible_until):
+                    continue
+                if len(edges) == max_edges:
+                    raise ProjectionLimitExceeded("Recall topology exceeds the edge budget")
+                edges.append(edge)
+        return ProjectionSnapshot(binding, at, tuple(nodes.values()), tuple(edges))
 
     def verify_restore_candidate(self, checkpoint):
         """Verify this staged copy against an independently retained current checkpoint."""

@@ -1,7 +1,20 @@
 # Control Center UI technology
 
-The owner approved the three-way offline prototype comparison. The framework
-decision remains open.
+Hybrid HTML with progressively enhanced, same-origin audit navigation is
+selected for Control Center engineering under [D-063](../docs/implementation/DECISION-LOG.md#d-063-autonomous-ordinary-engineering-for-the-full-writ-v2-architecture-owner-2026-12-03).
+Serve complete views and preserve native navigation on enhancement failure.
+Use the browser's HTML, Fetch and History APIs with local assets and no
+framework dependency. The common management projections remain the authority
+for view data.
+
+The three-way comparison repeatedly found faster audit navigation with hybrid
+rendering. In the latest comparison, the hybrid audit median was 20.70 ms,
+compared with 51.08 ms for server rendering and 67.30 ms for client rendering.
+The hybrid package was 651 bytes larger than server and 198 bytes larger
+than client, with slower initial render in that three-sample run. Complete
+server-delivered views preserve offline and script-failure behavior. Axe,
+supported screen readers, production packaging and authenticated operations
+remain M9 verification and integration requirements.
 
 ## Context
 
@@ -78,7 +91,7 @@ Require the offline profile, management authority boundary, no private data
 in projections, and CLI/API status parity in every prototype. Compare measured
 startup, navigation, update and rollback effort, accessibility findings and
 reviewed dependencies among candidates that meet those conditions. Record the
-comparison and rationale in this ADR for the owner selection. The moderated
+comparison and rationale in this ADR. The moderated
 usability study, live operational drills and protected management integration
 remain M9 gates.
 
@@ -211,7 +224,7 @@ while hybrid led that measure in both earlier runs. [Raw samples, runner digest 
 
 The Chromium checks cover roles, keyboard focus, zoom and prototype package
 replacement. Axe, supported screen-reader runs and the production package
-profile remain open, along with the framework decision.
+profile remained open at that checkpoint.
 
 ## Live status updates
 
@@ -260,3 +273,18 @@ These results used Chromium and ChromeDriver 156.0.8078.79 during concurrent
 sandbox development. The p95 is the maximum of three samples. The browser
 check examines semantics and focus, with actual announcements still due on
 the supported screen-reader matrix. [Raw navigation recovery evidence](UI-COMPARISON-NAVIGATION-RECOVERY.json)
+
+## Selected navigation regression
+
+The selected enhancement applies only to same-origin links on the current
+page. It preserves native browser link options and uses full navigation when
+a partial response is unsuitable. Chromium verified that an authentication
+failure cannot replace the status region or add a partial history entry.
+
+Three fresh samples per mode measured median audit navigation at 47.84 ms
+server, 50.19 ms client and 31.79 ms hybrid. Each hybrid sample verified
+that the original document stayed active. Hybrid fixture host peak RSS was
+28.61 MiB. The Chromium process tree reached 934.91 MiB of summed RSS,
+which can count shared pages more than once. The hybrid fixture ZIP was
+14,793 bytes. These are loopback fixture measurements. Axe and supported
+screen-reader trials remain open.

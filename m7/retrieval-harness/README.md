@@ -572,3 +572,31 @@ V1 pipeline and independent judgment requirements open.
 
 These are Rust 1.99.1 sandbox observations under concurrent development.
 The arm remains opt-in pending representative retrieval measurements.
+
+## Active generation lexical index
+
+Run the same adapter with `--indexed-lexical` and compare it with the default
+lexical scan. The indexed arm activates each project's manifest and builds
+its reusable verified index during setup. It keeps the same lexical score,
+byte and count budgets and digest tie-break. The index is a standard-library
+term dictionary with 32-bit posting IDs, to avoid a new runtime dependency
+and avoid rescanning and tokenizing evidence on every query.
+
+Three alternating fresh processes per arm returned identical ordered IDs
+and completion statuses on all 288 frozen cases across the golden, original
+held-out and expansion workloads. Medians below use the harness percentile
+calculation. Runs used Rust 1.99.1, a cached kernel library and shared sandbox
+resources. Setup includes manifest activation and verification in the indexed arm.
+
+| Median scan / index | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Query p95 (µs) | 57,788 / 56.3 | 85,042 / 59.0 | 13,174 / 63.5 |
+| Setup (ms) | 89.00 / 374.40 | 43.63 / 227.52 | 46.95 / 230.67 |
+| Peak RSS (KiB) | 11,004 / 13,156 | 10,132 / 12,532 | 9,700 / 12,412 |
+
+These measurements establish a faster implementation of the baseline
+lexical algorithm on the measured inputs. Its quality remains at baseline,
+including 0/20 golden negative abstentions and 8/12 document hit@5. The
+experimental rankers remain isolated. Production-scale sizing, the full
+V1 pipeline comparison and independently authored relevance judgments
+remain open.

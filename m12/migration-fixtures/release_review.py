@@ -14,6 +14,9 @@ from release_evidence import CATEGORIES, Candidate, inventory, sha256
 
 
 CONTRACT = "writ-release-migration-review-fixture/1"
+PACKAGE_NAMES = (
+    "Cargo.lock", "cargo-input-bom.json", "code-artifact", "release-evidence.json", "review-packet.sha256",
+)
 
 
 def _json(raw):
@@ -80,23 +83,27 @@ def package(bindings, *, artifacts, lockfile, export):
 
 def _package_entries(packet, build, lockfile):
     reviewed = _json(packet)
-    return (
-        ("Cargo.lock", lockfile),
-        ("cargo-input-bom.json", _canonical(reviewed["cargo_input_bom"])),
-        ("code-artifact", build),
-        ("release-evidence.json", _canonical(reviewed["release_evidence"])),
-        ("review-packet.sha256", (sha256(packet) + "\n").encode("ascii")),
-    )
+    return tuple(zip(PACKAGE_NAMES, (
+        lockfile,
+        _canonical(reviewed["cargo_input_bom"]),
+        build,
+        _canonical(reviewed["release_evidence"]),
+        (sha256(packet) + "\n").encode("ascii"),
+    ), strict=True))
+
+
+def _archive_entry(name, size):
+    entry = tarfile.TarInfo(name)
+    entry.mode = 0o644
+    entry.size = size
+    return entry
 
 
 def _archive(entries):
     output = BytesIO()
     with tarfile.open(fileobj=output, mode="w", format=tarfile.USTAR_FORMAT) as archive:
         for name, raw in entries:
-            entry = tarfile.TarInfo(name)
-            entry.mode = 0o644
-            entry.size = len(raw)
-            archive.addfile(entry, BytesIO(raw))
+            archive.addfile(_archive_entry(name, len(raw)), BytesIO(raw))
     return output.getvalue()
 
 

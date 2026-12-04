@@ -632,6 +632,36 @@ The owner approves CC-G07 evidence resolution through the existing owning regist
 
 Exercise the actual view and common management isolation across policy, evaluator, waiver, contract and pack operations. The inherited authenticated management boundary, lifecycle mutation UI, independent human review and all M5 gates remain open. This decision authorizes no production listener, new infrastructure, privileged host changes or workstation containment probes.
 
+## D-063: Autonomous ordinary engineering for the full Writ V2 architecture (owner, 2026-12-03)
+
+The owner delegates ordinary engineering and compatible technology selection
+within the approved Writ V2 architecture and trust boundaries. This authority
+covers libraries and versions, algorithms, data structures, internal design,
+provider adapters and exact tokenizer/framing, maintained curl, retrieval,
+Neo4j behind GraphPort, Control Center rendering, PostgreSQL storage and
+drivers, packaging, testing and performance work.
+
+In priority order, evaluate security and architectural integrity, correctness
+and reliability, performance, resource consumption, necessary dependencies,
+maintainability, enterprise scalability, extensibility and interoperability,
+reproducibility, and long-term operational sustainability. Establish the
+requirements and viable candidates. Use authoritative specifications, verified
+compatibility, dependency review, relevant reproducible measurements and
+conventional tests. Record the rationale, implement and integrate through the
+approved contracts, and continue without requesting routine selection approval.
+
+The full milestone and release criteria apply. Preserve the approved decisions,
+including the M5 source-handoff D-047, D-049, D-050 and D-051 provisions, existing
+dependency enforcement and the M11 deferral. Engineering selection and
+conventional verification are separate from production activation, independent
+qualification and formal acceptance.
+
+Owner approval remains required for changes to architecture, trust boundaries,
+authentication, authorization or acceptance criteria, new financial or external
+provider commitments involving costs or sensitive data, protected credential
+provisioning, physical hardware operations, independent specialist designation,
+protected activation or migration, and final release.
+
 ## M5 source-handoff decision references
 
 The source-handoff branch assigned the identifiers below independently. Their original headings are retained for traceability. References within this section use the source-handoff numbering. The canonical decision entries above retain their numbering.

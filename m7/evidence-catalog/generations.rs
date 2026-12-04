@@ -170,6 +170,15 @@ impl Catalog {
         max_matches: usize,
         context_bytes: usize,
     ) -> Result<(u64, Vec<AdvisoryMatch<'_>>), GenerationError> {
+        let (revision, entries) = self.active_evidence(scope)?;
+        let matches = rank(entries, query, max_matches, context_bytes)?;
+        Ok((revision, matches))
+    }
+
+    pub(super) fn active_evidence(
+        &self,
+        scope: Scope<'_>,
+    ) -> Result<(u64, Vec<&super::Evidence>), GenerationError> {
         let revision = self
             .active_revision(scope)?
             .ok_or(GenerationError::UnknownRevision)?;
@@ -179,7 +188,6 @@ impl Catalog {
             .map(String::as_str)
             .collect();
         let entries = self.resolve_all(scope, &digests)?;
-        let matches = rank(entries, query, max_matches, context_bytes)?;
-        Ok((revision, matches))
+        Ok((revision, entries))
     }
 }

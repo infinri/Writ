@@ -37,33 +37,37 @@ struct ProviderSettings {
     hostname: String,
     address: SocketAddr,
     ca_bundle: Option<PathBuf>,
+    ca_directory: Option<PathBuf>,
 }
 
 impl Installation {
     pub fn load(source: impl Read) -> Result<Self, ConfigError> {
         let document = read_document(source)?;
         let settings = object(&document, &["version", "curl", "providers"])?;
-        if settings.get("version").and_then(Value::as_int) != Some(1) {
-            return Err(ConfigError::Schema);
-        }
+        let isolated = match settings.get("version").and_then(Value::as_int) {
+            Some(1) => false,
+            Some(2) => true,
+            _ => return Err(ConfigError::Schema),
+        };
         let curl = path(settings.get("curl"))?;
+        let mut fields = vec![
+            "id",
+            "model",
+            "capabilities",
+            "residency",
+            "hostname",
+            "address",
+            "ca_bundle",
+        ];
+        if isolated {
+            fields.push("ca_directory");
+        }
         let mut ids = HashSet::new();
         let providers = array(settings, "providers")?
             .iter()
             .map(|entry| {
-                let entry = object(
-                    entry,
-                    &[
-                        "id",
-                        "model",
-                        "capabilities",
-                        "residency",
-                        "hostname",
-                        "address",
-                        "ca_bundle",
-                    ],
-                )?;
-                let provider = parse_provider(entry)?;
+                let entry = object(entry, &fields)?;
+                let provider = parse_provider(entry, isolated)?;
                 if !ids.insert(provider.id.clone()) {
                     return Err(ConfigError::Schema);
                 }
@@ -97,6 +101,7 @@ impl Installation {
                         hostname: &settings.hostname,
                         address: settings.address,
                         ca_bundle: settings.ca_bundle.as_deref(),
+                        ca_directory: settings.ca_directory.as_deref(),
                     },
                     bearer: bindings.bearer,
                     input_counter: bindings.input_counter,
@@ -108,7 +113,7 @@ impl Installation {
     }
 }
 
-fn parse_provider(entry: &Map) -> Result<ProviderSettings, ConfigError> {
+fn parse_provider(entry: &Map, isolated: bool) -> Result<ProviderSettings, ConfigError> {
     let residency = match entry.get("residency").and_then(Value::as_str) {
         Some("hosted_eu") => Residency::HostedEu,
         _ => return Err(ConfigError::Schema),
@@ -128,6 +133,18 @@ fn parse_provider(entry: &Map) -> Result<ProviderSettings, ConfigError> {
         Some(Value::Null) => None,
         value => Some(path(value)?),
     };
+    let ca_directory = if isolated {
+        if ca_bundle.is_none() {
+            return Err(ConfigError::Schema);
+        }
+        let directory = path(entry.get("ca_directory"))?;
+        if directory.as_os_str().as_encoded_bytes().contains(&b':') {
+            return Err(ConfigError::Schema);
+        }
+        Some(directory)
+    } else {
+        None
+    };
     Ok(ProviderSettings {
         id: identifier(entry.get("id"))?,
         model: identifier(entry.get("model"))?,
@@ -136,6 +153,7 @@ fn parse_provider(entry: &Map) -> Result<ProviderSettings, ConfigError> {
         hostname: hostname.into(),
         address,
         ca_bundle,
+        ca_directory,
     })
 }
 
@@ -184,6 +202,31 @@ mod tests {
             let invalid = settings.replace(old, new);
             assert_eq!(
                 Installation::load(invalid.as_bytes()).err(),
+                Some(ConfigError::Schema),
+                "{new}",
+            );
+        }
+    }
+
+    #[test]
+    fn isolated_trust_requires_a_bundle_and_single_absolute_directory() {
+        let settings = r#"{"version":2,"curl":"/opt/writ/curl","providers":[
+            {"id":"one","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
+             "hostname":"model.example","address":"127.0.0.1:443",
+             "ca_bundle":"/opt/writ/ca.pem","ca_directory":"/opt/writ/empty-ca-directory"}]}"#;
+        assert!(Installation::load(settings.as_bytes()).is_ok());
+        for (old, new) in [
+            ("\"version\":2", "\"version\":1"),
+            ("\"/opt/writ/ca.pem\"", "null"),
+            ("\"ca_directory\"", "\"other_field\""),
+            ("/opt/writ/empty-ca-directory", "relative"),
+            (
+                "/opt/writ/empty-ca-directory",
+                "/opt/writ/empty:/etc/ssl/certs",
+            ),
+        ] {
+            assert_eq!(
+                Installation::load(settings.replace(old, new).as_bytes()).err(),
                 Some(ConfigError::Schema),
                 "{new}",
             );

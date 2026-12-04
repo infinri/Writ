@@ -2,6 +2,7 @@ use super::*;
 use std::{
     fs,
     net::{Ipv4Addr, TcpListener},
+    os::unix::fs::PermissionsExt,
     os::unix::net::UnixListener,
     path::PathBuf,
     process::ChildStdout,
@@ -232,6 +233,7 @@ fn provider<'a>(port: u16, ca_bundle: &'a Path, counter: &'a Count, id: &'a str)
             hostname: "model.example",
             address: (Ipv4Addr::LOCALHOST, port).into(),
             ca_bundle: Some(ca_bundle),
+            ca_directory: None,
         },
         bearer: "dummy-fixture",
         input_counter: counter,
@@ -311,7 +313,19 @@ fn control(cancelled: &AtomicBool, timeout: Duration) -> Control<'_> {
 }
 
 fn exchange(provider: &Provider<'_>, control: &Control<'_>) -> Result<Vec<u8>, Failure> {
-    hosted(&[], &[]).exchange(
+    exchange_with_curl(Path::new(CURL), provider, control)
+}
+
+fn exchange_with_curl(
+    curl: &Path,
+    provider: &Provider<'_>,
+    control: &Control<'_>,
+) -> Result<Vec<u8>, Failure> {
+    Hosted {
+        curl,
+        ..hosted(&[], &[])
+    }
+    .exchange(
         provider,
         &provider.url().unwrap(),
         control,
@@ -363,15 +377,16 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     assert!(!package(&curl_digest, &ca_digest).success());
     let expensive_port = expensive.local_addr().unwrap().port();
     let settings = format!(
-        r#"{{"version":1,"curl":"{curl}","providers":[
+        r#"{{"version":2,"curl":"{curl}","providers":[
           {{"id":"expensive","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
-            "hostname":"model.example","address":"127.0.0.1:{expensive_port}","ca_bundle":"{ca}"}},
+            "hostname":"model.example","address":"127.0.0.1:{expensive_port}","ca_bundle":"{ca}","ca_directory":"{capath}"}},
           {{"id":"outage","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
-            "hostname":"model.example","address":"127.0.0.1:{outage_port}","ca_bundle":"{ca}"}},
+            "hostname":"model.example","address":"127.0.0.1:{outage_port}","ca_bundle":"{ca}","ca_directory":"{capath}"}},
           {{"id":"healthy","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
-            "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}"}}]}}"#,
+            "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}","ca_directory":"{capath}"}}]}}"#,
         curl = bundle.join("curl").display(),
         ca = bundle.join("ca.pem").display(),
+        capath = bundle.join("empty-ca-directory").display(),
     );
     let installation = Installation::load(settings.as_bytes()).unwrap();
     assert_eq!(
@@ -800,6 +815,109 @@ fn observes_cancellation_during_tls_handshake_and_blocked_response_body() {
         });
         assert!(child.0.wait().unwrap().success());
     }
+}
+
+#[test]
+fn isolated_trust_overrides_an_additional_trusted_ca_directory() {
+    let server = FixtureDir::new();
+    let unrelated = FixtureDir::new();
+    server.issue_cert("model.example");
+    unrelated.issue_cert("unused.example");
+    let platform = server.0.join("platform-ca");
+    fs::create_dir(&platform).unwrap();
+    fs::copy(server.cert(), platform.join("trusted.pem")).unwrap();
+    assert!(Command::new("/usr/bin/openssl")
+        .arg("rehash")
+        .arg(&platform)
+        .status()
+        .unwrap()
+        .success());
+    let empty = unrelated.0.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let wrapper = unrelated.0.join("fixture-curl");
+    fs::write(
+        &wrapper,
+        b"#!/bin/sh\nexec /usr/bin/curl --disable --capath \"$(/usr/bin/readlink -- \"$0.ca-directory\")\" \"$@\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&platform, unrelated.0.join("fixture-curl.ca-directory")).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let bundle = unrelated.cert();
+    let cancelled = AtomicBool::new(false);
+    let (legacy_port, mut legacy, _) = server.provider("healthy");
+    let mut binding = provider(legacy_port, &bundle, &Count(3), "test");
+    assert!(exchange_with_curl(
+        &wrapper,
+        &binding,
+        &control(&cancelled, Duration::from_secs(4))
+    )
+    .is_ok());
+    assert!(legacy.0.wait().unwrap().success());
+
+    let (isolated_port, mut isolated, _) = server.provider("rejected-certificate");
+    binding.endpoint.address.set_port(isolated_port);
+    binding.endpoint.ca_directory = Some(&empty);
+    assert_eq!(
+        exchange_with_curl(
+            &wrapper,
+            &binding,
+            &control(&cancelled, Duration::from_secs(4))
+        ),
+        Err(Failure::Transport)
+    );
+    assert!(isolated.0.wait().unwrap().success());
+}
+
+#[test]
+fn isolated_trust_refuses_a_missing_or_populated_directory_before_connecting() {
+    let dir = FixtureDir::new();
+    let ca_directory = dir.0.join("empty-ca-directory");
+    let ca_bundle = dir.cert();
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let mut binding = provider(
+        peer.local_addr().unwrap().port(),
+        &ca_bundle,
+        &Count(3),
+        "test",
+    );
+    binding.endpoint.ca_directory = Some(&ca_directory);
+    let cancelled = AtomicBool::new(false);
+    let control = control(&cancelled, Duration::from_secs(4));
+    assert_eq!(exchange(&binding, &control), Err(Failure::Transport));
+    fs::create_dir(&ca_directory).unwrap();
+    fs::write(ca_directory.join("unreviewed.pem"), "").unwrap();
+    assert_eq!(exchange(&binding, &control), Err(Failure::Transport));
+    let url = binding.url().unwrap();
+    let endpoints = [url.as_str()];
+    let policies = approved(&["test"], &endpoints);
+    let providers = [binding];
+    let runtime = hosted(&providers, &policies);
+    let mut journal = Journal::default();
+    let mut budget = TokenBudget::with_journal(
+        "req",
+        Usage {
+            input_tokens: LIMITS.input_tokens,
+            output_tokens: LIMITS.output_tokens,
+        },
+        &mut journal,
+    );
+    assert!(matches!(
+        runtime.run(
+            &meter(&dir.0.join("unused-meter.sock")),
+            input(),
+            &mut budget,
+            Duration::from_secs(4),
+            Duration::from_secs(1),
+            &cancelled,
+            |_| unreachable!("an unopened attempt cannot have a charge observation"),
+        ),
+        Err(RunError::InvalidRequest)
+    ));
+    drop(budget);
+    assert!(journal.reserved.is_empty());
+    assert_eq!(peer.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
 }
 
 #[test]

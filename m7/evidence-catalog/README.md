@@ -51,6 +51,15 @@ trusted owner for the life of the store. This adapter rewrites a bounded
 64 MiB checkpoint and requires local filesystem support for locking,
 atomic rename and directory sync.
 
+A verified snapshot can build a reusable, project-local lexical index with
+`snapshot.catalog().index_active(scope, max_postings)`. It verifies every
+member of the exact active generation and indexes distinct UTF-8 term and
+document pairs up to the caller's posting limit. Non-text evidence remains
+available by digest. A failed build returns an error without publishing an
+index. The index borrows the snapshot catalog, exposes the generation
+revision, and uses the scan's score, digest tie-break, and query limits. It
+trades build time and memory for lower cost on repeated queries.
+
 The checksum detects storage corruption. Caller authentication,
 authoritative freshness, Evidence 2.0 serialization, physical retention
 and restore fencing still require their applicable integration. Ranker

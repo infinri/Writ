@@ -102,3 +102,30 @@ decision requires the designated target release and architecture, package and
 trust-source provenance, an advisory review, effective trust and failure
 tests, measured end-to-end HTTPS overhead and an update-and-rollback plan.
 No production curl profile is selected by this review.
+
+### Explicit CA trust
+
+Version 2 hosted settings select a checksum-verified CA bundle and the
+packaged empty certificate directory. This uses the documented OpenSSL curl
+`--capath` override and keeps the compiled-in CA directory out of bundle-only
+deployments. The alternative of setting `--cacert` alone leaves the compiled
+CA directory in use on the measured DHI build. An empty argument for
+`--capath` is refused by that curl version. The named empty directory
+requires no new runtime dependency and is packaged alongside the bundle.
+Version 1 settings retain their original behavior.
+
+A fresh loopback comparison on DHI curl used the same fixture CA, pinned
+loopback address, TLS 1.2 minimum and HTTP/1.1 for both settings. After three
+warmups per mode, 30 fresh curl processes per mode alternated order. With
+the compiled CA directory, process-to-exit latency was 20.012 ms p50 and
+26.460 ms nearest-rank p95. With the empty explicit directory, it was
+19.117 ms p50 and 23.414 ms p95. Both observed maximum RSS values were
+29,476 KiB via `wait4`. These include process startup and a Python loopback
+TLS round trip. The measurements are for this sandbox and do not establish
+performance or TLS-backend compatibility on the target guest.
+
+The Ubuntu 24.04 LTS amd64 reference environment calls for evaluation of
+its own maintained curl package. Acquisition of its current signed security
+index at `security.ubuntu.com` returned a local-policy HTTP 403 in this
+cycle. The exact target package, ABI closure and target trust rotation
+remain open. [curl option reference](https://curl.se/docs/manpage.html#--capath)

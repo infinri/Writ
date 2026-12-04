@@ -21,6 +21,94 @@ fn observe(reference: &str) -> Observation {
 }
 
 #[test]
+fn active_index_matches_scan_for_one_verified_generation() {
+    let mut catalog = Catalog::new(100);
+    let members = [
+        b"Alpha alpha bravo".as_slice(),
+        b"bravo CHARLIE",
+        "alpha Élan".as_bytes(),
+        b"alpha \xff",
+    ]
+    .map(|payload| {
+        catalog
+            .record(SCOPE, payload.to_vec(), observe("source"))
+            .unwrap()
+    });
+    catalog
+        .record(SCOPE, b"out of manifest".to_vec(), observe("source"))
+        .unwrap();
+    catalog
+        .record(
+            OTHER_PROJECT,
+            b"foreign project".to_vec(),
+            observe("source"),
+        )
+        .unwrap();
+    let manifest = members.each_ref().map(Digest::as_str);
+    let revision = catalog.refresh_generation(SCOPE, None, &manifest).unwrap();
+
+    assert!(matches!(
+        catalog.index_active(SCOPE, 5),
+        Err(GenerationError::Catalog(CatalogError::SizeLimit))
+    ));
+    assert!(matches!(
+        catalog.index_active(OTHER_PROJECT, 6),
+        Err(GenerationError::UnknownRevision)
+    ));
+    let index = catalog.index_active(SCOPE, 6).unwrap();
+    assert_eq!(index.revision(), revision);
+    for query in [
+        "ALPHA alpha bravo",
+        "élan",
+        "foreign",
+        "manifest",
+        "",
+        "!",
+        "missing",
+    ] {
+        for limit in [0, 1, 3] {
+            for bytes in [0, 12, 20, 100] {
+                let expected = catalog
+                    .retrieve_active(SCOPE, query, limit, bytes)
+                    .unwrap()
+                    .1;
+                assert_eq!(index.retrieve(query, limit, bytes).unwrap(), expected);
+            }
+        }
+    }
+    assert_eq!(
+        index.retrieve(&"x".repeat(257), 0, 0),
+        Err(CatalogError::InvalidQuery)
+    );
+}
+
+#[test]
+fn active_index_refuses_a_corrupt_member_even_before_querying() {
+    let mut catalog = Catalog::new(100);
+    let digest = catalog
+        .record(SCOPE, b"example".to_vec(), observe("source"))
+        .unwrap();
+    catalog
+        .refresh_generation(SCOPE, None, &[digest.as_str()])
+        .unwrap();
+    catalog
+        .tenants
+        .get_mut(SCOPE.tenant)
+        .unwrap()
+        .get_mut(SCOPE.project)
+        .unwrap()
+        .get_mut(digest.as_str())
+        .unwrap()
+        .payload
+        .push(0);
+
+    assert!(matches!(
+        catalog.index_active(SCOPE, 2),
+        Err(GenerationError::Catalog(CatalogError::Integrity))
+    ));
+}
+
+#[test]
 fn scope_uses_the_shared_catalog_identifier_grammar() {
     let mut catalog = Catalog::new(100);
     let valid = Scope {

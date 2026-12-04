@@ -29,6 +29,14 @@ that exact commit. This is historical CI for the recovered baseline.
 
 ## Conventional verification
 
+- The managed model workspace passed 69 tests, pinned formatting, locked
+  offline build and strict Clippy with Rust 1.99.1. Version 2 hosted settings
+  use the checksum-verified packaged CA bundle and an explicit empty CA
+  directory. Loopback TLS verification confirms that the additional trust
+  directory honored by version 1 is excluded by version 2. A missing or
+  populated directory prevents connection and reservation. Target-package
+  provenance, dynamic library closure and target trust rotation are still
+  open. [Trust decision and loopback measurements](../../m5/model-contracts/PRODUCTION-DECISIONS.md#explicit-ca-trust)
 - The locked offline model workspace passed 66 tests, formatting and strict
   Clippy. The HTTPS regression covers a provider rejection with an independently
   recorded final charge bound to its original attempt.

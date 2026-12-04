@@ -61,6 +61,7 @@ fn peak_rss_kib() -> Value {
 
 enum Candidate {
     Lexical,
+    IndexedLexical,
     Weighted(weighted::Mode),
 }
 
@@ -68,6 +69,7 @@ impl Candidate {
     fn name(&self) -> &'static str {
         match self {
             Self::Lexical => "v2-lexical-fixture",
+            Self::IndexedLexical => "v2-active-index-lexical/1",
             Self::Weighted(weighted::Mode::Coverage) => "v2-weighted-coverage/1",
             Self::Weighted(weighted::Mode::NoCutoff) => "v2-weighted-coverage-no-cutoff/1",
             Self::Weighted(weighted::Mode::Frequency) => "v2-weighted-frequency/1",
@@ -119,18 +121,38 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
                 },
             )
             .map_err(|error| format!("cannot record corpus entry: {error:?}"))?;
-        if matches!(candidate, Candidate::Weighted(_)) {
+        if !matches!(candidate, Candidate::Lexical) {
             membership.entry(project).or_default().push(digest);
+        }
+    }
+    for digests in membership.values_mut() {
+        digests.sort_unstable();
+        digests.dedup();
+    }
+    let mut active_indexes = BTreeMap::new();
+    if matches!(candidate, Candidate::IndexedLexical) {
+        for (&project, digests) in &membership {
+            let references: Vec<_> = digests.iter().map(Digest::as_str).collect();
+            catalog
+                .refresh_generation(Scope { tenant, project }, None, &references)
+                .map_err(|error| format!("cannot activate project {project}: {error:?}"))?;
+        }
+        for &project in membership.keys() {
+            let index = catalog
+                .index_active(Scope { tenant, project }, MAX_INPUT_BYTES as usize)
+                .map_err(|error| format!("cannot build index for {project}: {error:?}"))?;
+            active_indexes.insert(project, index);
         }
     }
     let mut indexes = BTreeMap::new();
     let mode = match candidate {
         Candidate::Weighted(mode) => mode,
-        Candidate::Lexical => weighted::Mode::Coverage,
+        _ => weighted::Mode::Coverage,
     };
-    for (project, mut digests) in membership {
-        digests.sort_unstable();
-        digests.dedup();
+    for (project, digests) in membership
+        .into_iter()
+        .filter(|_| matches!(candidate, Candidate::Weighted(_)))
+    {
         let references: Vec<_> = digests.iter().map(Digest::as_str).collect();
         let entries = catalog
             .resolve_all(Scope { tenant, project }, &references)
@@ -167,6 +189,8 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
                 max_matches,
                 context_bytes,
             )
+        } else if let Some(index) = active_indexes.get(scope.project) {
+            index.retrieve(query, max_matches, context_bytes)
         } else {
             catalog.retrieve(scope, query, max_matches, context_bytes)
         };
@@ -213,6 +237,7 @@ fn main() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let candidate = match arguments.as_slice() {
         [] => Candidate::Lexical,
+        [argument] if argument == "--indexed-lexical" => Candidate::IndexedLexical,
         [argument] if argument == "--weighted-coverage" => {
             Candidate::Weighted(weighted::Mode::Coverage)
         }
@@ -242,7 +267,7 @@ fn main() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title | --weighted-frequency-admitted-document-title]".to_owned(),
+                "usage: retrieval-lexical [--indexed-lexical | --weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title | --weighted-frequency-admitted-document-title]".to_owned(),
             );
         }
     };

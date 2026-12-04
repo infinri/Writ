@@ -12,19 +12,29 @@ if (location.search) {
 
 details.addEventListener("click", async (event) => {
   const link = event.target.closest("a");
-  if (!link || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+  if (!link || event.defaultPrevented || event.button !== 0 || event.altKey
+      || event.ctrlKey || event.metaKey || event.shiftKey
+      || link.hasAttribute("target") || link.hasAttribute("download")) {
+    return;
+  }
+  const destination = new URL(link.href);
+  if (destination.origin !== location.origin || destination.pathname !== location.pathname
+      || destination.hash) {
     return;
   }
   event.preventDefault();
   if (pendingNavigation) {
     return;
   }
-  const destination = link.href;
   const navigation = new AbortController();
   pendingNavigation = navigation;
   details.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch(destination, {signal: navigation.signal});
+    const response = await fetch(destination, {signal: navigation.signal, redirect: "error"});
+    if (![200, 409].includes(response.status)
+        || response.headers.get("Content-Type")?.split(";")[0].trim() !== "text/html") {
+      throw new Error("unexpected management response");
+    }
     const documentFromServer = new DOMParser().parseFromString(await response.text(), "text/html");
     if (navigation.signal.aborted) {
       return;

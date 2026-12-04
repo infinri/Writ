@@ -62,6 +62,30 @@ of changes to Recall consent. The fixture tests this ordering with a synthetic
 authorization provider. Protected integration must bind the port to the actual
 session lifecycle, exact authorization revision and trusted time.
 
+## Projection source boundary
+
+`SQLiteRecall.projection_snapshot` is a transaction-pinned source for
+projection rebuilds. The caller supplies the exact expected scope, store
+generation and revision, a trusted observation time and topology limits.
+The source checks the binding in the same verified database snapshot used
+to build the result. An advanced authority revision or an exceeded topology
+limit refuses the entire export.
+
+The payload consists of current head identifiers, revisions, visibility
+intervals and exact revision-bound edges with evidence references. It
+contains no memory text or consent subject identifiers. The source excludes
+deleted, purged and superseded revisions. It omits a node when its consent
+or retention has ended at the supplied time and omits an edge when its
+endpoints have no overlapping visibility at or after its evidence timestamp.
+Future starts remain explicit so the consumer can enforce the intervals.
+
+Projection consumers must stage the complete topology and advance their
+applied watermark in a single commit, refuse stale generation publication,
+and reject reads based on time before the export's observation time. The
+fresh authority read remains the release boundary for visible content and
+evidence. Protected delivery and physical deletion from an external store
+remain subject to the applicable integration and qualification gates.
+
 ## Independent SQLite adapter
 
 `SQLiteRecall` provides a local backing for the existing transition contract

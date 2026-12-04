@@ -155,3 +155,14 @@ python3 -B m12/migration-fixtures/release_review.py \
 ```
 
 `stage-package` prints the verified destination after publication or exact replay.
+
+An installer or recovery operator can verify the staged directory using the
+independently retained archive digest alone. The verifier checks the exact file
+inventory and metadata and streams the deterministic USTAR representation into
+SHA-256. The archive and private migration inputs are unnecessary for this
+read-only check. Verify protected release approval through its existing gate.
+
+```sh
+python3 -B m12/migration-fixtures/installed_release.py \
+  --stage-root "$PRIVATE_STAGE_ROOT" --package-sha256 "$REVIEWED_PACKAGE_SHA256"
+```

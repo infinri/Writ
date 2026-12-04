@@ -43,6 +43,16 @@ pub struct Endpoint<'a> {
     pub hostname: &'a str,
     pub address: SocketAddr,
     pub ca_bundle: Option<&'a Path>,
+    /// Explicit empty certificate directory for bundle-only installations.
+    pub ca_directory: Option<&'a Path>,
+}
+
+impl Endpoint<'_> {
+    fn trust_directory_empty(&self) -> bool {
+        self.ca_directory.is_none_or(|directory| {
+            std::fs::read_dir(directory).is_ok_and(|mut entries| entries.next().is_none())
+        })
+    }
 }
 
 pub struct Provider<'a> {
@@ -128,6 +138,10 @@ impl Hosted<'_> {
                         // Let the common stream path report cancellation without
                         // preparing a body or reserving an attempt.
                         return Some((provider.id, (*provider, *url, String::new()), limits));
+                    }
+                    if !provider.endpoint.trust_directory_empty() {
+                        preflight_refused.set(true);
+                        return None;
                     }
                     let body =
                         chat_completions_body(provider.model, &request, limits.output_tokens)
@@ -248,6 +262,14 @@ impl Hosted<'_> {
         if let Some(bundle) = endpoint.ca_bundle {
             command.arg("--cacert").arg(bundle);
         }
+        if let Some(directory) = endpoint.ca_directory {
+            // OpenSSL-backed curl otherwise retains its compiled-in CApath
+            // even when an explicit CAfile is passed.
+            if !endpoint.trust_directory_empty() {
+                return Err(Failure::Transport);
+            }
+            command.arg("--capath").arg(directory);
+        }
         let mut child = Transfer(command.spawn().map_err(|_| Failure::Transport)?);
         let mut stdin = Pipe::new(child.0.stdin.take().ok_or(Failure::Transport)?, control)
             .map_err(|_| Failure::Transport)?;
@@ -293,6 +315,11 @@ impl Provider<'_> {
                 .endpoint
                 .ca_bundle
                 .is_some_and(|path| !path.is_absolute())
+            || self.endpoint.ca_directory.is_some_and(|path| {
+                self.endpoint.ca_bundle.is_none()
+                    || !path.is_absolute()
+                    || path.as_os_str().as_encoded_bytes().contains(&b':')
+            })
             || !(1..=4096).contains(&self.bearer.len())
             || !self
                 .bearer

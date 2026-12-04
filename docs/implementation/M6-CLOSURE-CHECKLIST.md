@@ -19,7 +19,13 @@ M6 remains open. The [master plan](MASTER-IMPLEMENTATION-PLAN.md) requires fixtu
 
 [E-110](TEST-EVIDENCE.md#e-110-authenticated-management-and-lifecycle-ui) carries D-062 forward. The finite implementation scope was CC-R01–05/07–08 for lifecycle and comparisons, inherited CC-M2/M3 for identity and recorded-data services, and CC-C01–06/I03 for contract and pack administration. The five-family matrix and browser checks remain required.
 
-Next, record owner designation of an Ubuntu 24.04 amd64 guest, the guest identity and rollback snapshot. Perform the [first inventory](../../m5/reference-vm/PROVISIONING.md#first-guest-inventory), preserve the exact build and redacted output, restore the snapshot, and complete every [VM verification row](M5A-GATE-REVIEW.md#4-verify-in-vm-checklist-all-open). Use a separate disposable runner for [isolated containment CI](../../m5/containment-ci/README.md). Its owner must designate the private control repository, runner group, hypervisor, provisioner and status publisher. M7 waits.
+The E-110 implementation and test inventory covers the current discrete disposable scope. The open implementation in the table requires the governed identities, trust, ingress and enforcement it consumes. D-051 permits independent M7 engineering while those prerequisites remain open.
+
+For governed integration, record owner designation of an Ubuntu 24.04 amd64 guest, the guest identity and rollback snapshot. Perform the [first inventory](../../m5/reference-vm/PROVISIONING.md#first-guest-inventory), preserve the exact build and redacted output, restore the snapshot, and complete every [VM verification row](M5A-GATE-REVIEW.md#4-verify-in-vm-checklist-all-open). Use a separate disposable runner for [isolated containment CI](../../m5/containment-ci/README.md). Its owner must designate the private control repository, runner group, hypervisor, provisioner and status publisher.
+
+## Conventional rule-review preparation
+
+A read-only replay of the [M0 worksheet generator](../../m0/writ_m0/audit/rule_review.py) against pinned V1 commit `ebdafe5450b201339f81e717ed104e6bcfd3fe3e` verified the exact rule identities and proposed dispositions in all 15 CSV batches. It reproduced the per-batch source, code and fixture-reference worksheets byte for byte. All 288 IDs were unique and every review field was empty. The proposed counts were 251 advisory, 23 candidate-enforced, 11 obsolete and 3 unverified. No two source rules shared an identical statement after case, punctuation and whitespace normalization. Semantic duplicates, conflicts, actual enforcement adequacy and V2 disposition remain independent reviewer judgments.
 
 ## UI, transport and authentication gates
 

@@ -9,9 +9,11 @@ use writ_kernel::{ids, json::Digest};
 #[cfg(unix)]
 mod durable;
 mod generations;
+mod index;
 #[cfg(unix)]
 pub use durable::{DurableCatalog, DurableError, Snapshot};
 pub use generations::GenerationError;
+pub use index::ActiveLexicalIndex;
 
 pub const CONTRACT: &str = "writ-evidence-catalog-fixture/1";
 
@@ -235,14 +237,22 @@ fn rank<'a>(
             });
         }
     }
-    matches.sort_by(|first, second| {
+    Ok(rank_within_budget(matches, max_matches, context_bytes))
+}
+
+fn rank_within_budget(
+    mut matches: Vec<AdvisoryMatch<'_>>,
+    max_matches: usize,
+    context_bytes: usize,
+) -> Vec<AdvisoryMatch<'_>> {
+    matches.sort_unstable_by(|first, second| {
         second
             .matched_terms
             .cmp(&first.matched_terms)
             .then_with(|| first.evidence.digest.cmp(&second.evidence.digest))
     });
     let mut remaining = context_bytes;
-    Ok(matches
+    matches
         .into_iter()
         .filter(|candidate| {
             let Some(after) = remaining.checked_sub(candidate.evidence.payload.len()) else {
@@ -252,7 +262,7 @@ fn rank<'a>(
             true
         })
         .take(max_matches)
-        .collect())
+        .collect()
 }
 
 fn terms(text: &str) -> BTreeSet<String> {

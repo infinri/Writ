@@ -23,6 +23,61 @@ prerequisites, and the M11 deferral. All 48 M5a rows await live qualification.
 M6 has exhausted the discrete disposable items in the current assessment.
 No technology decision or milestone acceptance was granted by this batch.
 
+### D-063 engineering checkpoint
+
+Hosted run [47257486518](https://github.com/infinri/Writ/actions/runs/47257486518)
+passed all six jobs for `4459a7ba3211ad8093adffd0f4250f37c85e68e6`.
+The previous [green run](https://github.com/infinri/Writ/actions/runs/47254418424)
+passed all six on `f05d7e9aac794b221f047df5e42805184e52b94b`. Verify the
+hosted result again for the exact current tip. Both checkpoints retain
+`bac12a55` in their history. [D-063](DECISION-LOG.md#d-063-autonomous-ordinary-engineering-for-the-full-writ-v2-architecture-owner-2026-12-03)
+delegates ordinary selections within the approved boundaries.
+
+- M5a gained offline recovery verification for interrupted already-evidenced
+  attempts. The exact [48-row inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md)
+  retains 42 implementation-complete rows, four partial and two diagnostic-only.
+  All rows await live qualification. The 44-case readiness gate and the
+  48-row publication requirement remain open.
+- M5b deployed-trust engineering gained version 2 bundle-only curl settings.
+  The target package and library closure, exact model-specific accounting,
+  authenticated usage production, authoritative lifecycle and proof bindings,
+  installed rehearsal, and governed J-2/J-8 dependencies remain open. Preserve
+  the in-unit startup attribution evidence for specialist review.
+  [M5b inventory](M5B-COMPLETION-INVENTORY.md)
+- M6 verified the existing disposable inventory and its 288 rule IDs across
+  15 batches. Independent judgments remain 0/288. Governed publisher trust,
+  ingress, audit ordering, composition, enforcement and authorized import
+  remain open. [M6 checklist](M6-CLOSURE-CHECKLIST.md)
+- M7 reuses a budgeted lexical index for a verified active catalog generation
+  and reproduced ordered baseline results across 288 cases. Ranking quality,
+  representative production-scale evidence and full V1 pipeline comparison
+  remain outstanding. [M7 evidence](../../m7/retrieval-harness/README.md)
+- M8 added a verified scope and revision-bound projection export. The actual
+  Neo4j adapter, dependency/runtime measurement and protected Recall lifecycle
+  verification remain outstanding. [M8 contract](../../m8/STORAGE-CONTRACT.md)
+- M9 selected hybrid rendering, exercising native navigation fallback in
+  Chromium. Production management workflows, authenticated integration, axe,
+  supported screen readers and package qualification remain open.
+  [M9 ADR](../../m9/UI-TECHNOLOGY-ADR.md)
+- M10 exercised actual PostgreSQL migration admission, fencing and fresh
+  readback on a disposable PostgreSQL 17.12 cluster. The Rust adapter and
+  the enterprise transaction, recovery and tenant-authorization integration
+  remain open. [M10 database evidence](../../m10/postgres/README.md)
+- M12 added read-only verification of staged release files against the
+  pinned canonical archive digest. The shipped runtime inventory, signed
+  provenance, macOS verification, governed migration and rollback rehearsal,
+  and final release sign-off remain open.
+  [M12 evidence](../../m12/migration-fixtures/README.md)
+
+Fresh Rust 1.99.1 formatting, locked workspace build and strict Clippy
+passed. The workspace run passed 1,025 tests, with 12 ignored and 31 failures
+bound to the existing filesystem limitations. Thirty require
+`/dev/disk/by-uuid` and the rename probe requires a supported filesystem in
+place of overlay. The focused SQLite crash suite passed all five tests. The
+local dependency check found zero problems across 270 locked packages and
+emitted an input SBOM. The hosted advisory check and the shipped SBOM remain
+separate release evidence.
+
 ### Follow-up implementation and verification
 
 Hosted run [47254418424](https://github.com/infinri/Writ/actions/runs/47254418424)

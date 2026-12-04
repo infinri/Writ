@@ -24,6 +24,9 @@ stage=$(mktemp -d -- "$(dirname -- "$bundle")/.writ-curl.XXXXXXXX")
 cleanup() {
     if [[ -d $stage ]]; then
         rm -f -- "$stage/curl" "$stage/ca.pem" "$stage/SHA256SUMS"
+        if [[ -d $stage/empty-ca-directory ]]; then
+            rmdir -- "$stage/empty-ca-directory"
+        fi
         rmdir -- "$stage"
     fi
 }
@@ -33,6 +36,7 @@ install -m 0755 -- "$executable" "$stage/curl"
 printf '%s  curl\n' "$expected" > "$stage/SHA256SUMS"
 if [[ $# -eq 5 ]]; then
     install -m 0644 -- "$4" "$stage/ca.pem"
+    install -d -m 0555 -- "$stage/empty-ca-directory"
     printf '%s  ca.pem\n' "$5" >> "$stage/SHA256SUMS"
 fi
 if ! (cd -- "$stage" && sha256sum --check --status SHA256SUMS); then

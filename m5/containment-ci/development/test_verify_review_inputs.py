@@ -60,14 +60,14 @@ class ReviewInputTests(unittest.TestCase):
 
     def verify(self, changes=None, *, image=None, stopped_disk=None, expected_deployment_inputs=None,
                prepared_deployment_inputs=None, publication=None, owner_approval=None,
-               incomplete_stopped_disk=None, fault_package=None, incomplete_absence=None):
+               incomplete_stopped_disk=None, fault_package=None, incomplete_absence=None, recovered_absence=None):
         binding = VERIFY["encode"](self.binding | (changes or {}))
         return VERIFY["verify_inputs"](
             self.checkout, self.archive, binding, image, stopped_disk=stopped_disk,
             expected_deployment_inputs=expected_deployment_inputs,
             prepared_deployment_inputs=prepared_deployment_inputs, publication=publication,
             owner_approval=owner_approval, incomplete_stopped_disk=incomplete_stopped_disk,
-            fault_package=fault_package, incomplete_absence=incomplete_absence,
+            fault_package=fault_package, incomplete_absence=incomplete_absence, recovered_absence=recovered_absence,
         )
 
     def stopped_disk_records(self):
@@ -182,6 +182,30 @@ class ReviewInputTests(unittest.TestCase):
         observations.write_bytes(VERIFY["encode"](observed))
         paths = (publication, receipts, signers)
         self.verify(stopped_disk=stopped, publication=paths, owner_approval=owner_approval)
+        recovered_receipt = receipts / (run_id + ".json")
+        recovered_signature = receipts / (run_id + ".sig")
+        recovery = (publication, recovered_receipt, recovered_signature, signers)
+        recovered = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval,
+             "--recovered-absence-copy", *recovery], capture_output=True, text=True, check=True,
+        )
+        self.assertIn("cleanup bound to the exact signed ordinary result", recovered.stdout)
+        self.verify(recovered_absence=recovery, fault_package=(package, signers))
+        self.verify(stopped_disk=stopped, recovered_absence=recovery, fault_package=(package, signers))
+        with self.assertRaisesRegex(ValueError, "outside publication review"):
+            self.verify(publication=paths, recovered_absence=recovery)
+        signed(recovered_receipt, absence_record(self.binding, None), recovered_signature, "observer", ABSENCE_NAMESPACE)
+        with self.assertRaisesRegex(ValueError, "differs from the expected attempt and evidence digest"):
+            self.verify(recovered_absence=recovery)
+        signed(recovered_receipt, ordinary_receipt, recovered_signature, "controller", ABSENCE_NAMESPACE)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify(recovered_absence=recovery)
+        signed(recovered_receipt, ordinary_receipt, recovered_signature, "observer", ABSENCE_NAMESPACE)
+        signed(publication / "result.json", result, publication / "result.sig", "owner", "writ-m5a12-results-v1")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.verify(recovered_absence=recovery)
+        signed(publication / "result.json", result, publication / "result.sig",
+               "controller", "writ-m5a12-results-v1")
         reviewed = subprocess.run(
             ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval,
              "--stopped-disk", stopped, "--fault-package-copy", package, signers],

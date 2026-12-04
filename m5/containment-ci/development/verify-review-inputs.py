@@ -12,7 +12,7 @@ CONTROL_DIR = Path(__file__).resolve().parents[1] / "host-supervised"
 sys.path.insert(0, str(CONTROL_DIR))
 
 from authority import APPROVAL_NAMESPACE, absence_record, read_evidence_record, verify_signature  # noqa: E402
-from fault_evidence import ABSENCE_NAMESPACE, verify_authorized_fault_report  # noqa: E402
+from fault_evidence import ABSENCE_NAMESPACE, FAULT_ONLY_CASES, verify_authorized_fault_report  # noqa: E402
 from fault_package import verify_fault_claims  # noqa: E402
 from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
@@ -126,12 +126,24 @@ def verify_absence_copy(receipt_path, signature, signers, binding, evidence_dige
     verify_signature(signers, read_evidence_record(signature), receipt, "observer", ABSENCE_NAMESPACE)
 
 
-def verify_publication_copy(evidence, receipts, signers, binding, manifest):
-    """Authenticate retained publication inputs without opening a ledger or contacting GitHub."""
+def verify_ordinary_result(evidence, controller_signers, binding, manifest):
     result = read_evidence_record(evidence / "result.json")
     validate(result, binding, manifest)
-    verify_signature(signers / "controller.allowed", read_evidence_record(evidence / "result.sig"),
+    verify_signature(controller_signers, read_evidence_record(evidence / "result.sig"),
                      result, "controller", "writ-m5a12-results-v1")
+    return result
+
+
+def verify_recovered_absence(evidence, receipt, signature, signers, binding, manifest):
+    result = verify_ordinary_result(evidence, signers / "controller.allowed", binding, manifest)
+    verify_absence_copy(receipt, signature, signers / "observer.allowed", binding,
+                        hashlib.sha256(result).hexdigest())
+    return result
+
+
+def verify_publication_copy(evidence, receipts, signers, binding, manifest):
+    """Authenticate retained publication inputs without opening a ledger or contacting GitHub."""
+    result = verify_ordinary_result(evidence, signers / "controller.allowed", binding, manifest)
 
     run_id = binding["run_id"]
     verify_absence_copy(receipts / (run_id + ".json"), receipts / (run_id + ".sig"),
@@ -148,13 +160,17 @@ def verify_publication_copy(evidence, receipts, signers, binding, manifest):
 def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stopped_disk=None,
                   expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None,
                   owner_approval=None, incomplete_stopped_disk=None, fault_package=None,
-                  incomplete_absence=None):
+                  incomplete_absence=None, recovered_absence=None):
     if fault_package is not None and publication is not None:
         raise ValueError("a standalone child package cannot be combined with signed publication evidence")
     if incomplete_absence is not None and (stopped_disk is not None or publication is not None):
         raise ValueError("an incomplete absence copy cannot be combined with complete or signed publication evidence")
     if incomplete_stopped_disk is not None and (stopped_disk is not None or publication is not None):
         raise ValueError("incomplete review cannot be combined with complete or signed publication evidence")
+    if recovered_absence is not None and any(
+        option is not None for option in (incomplete_absence, incomplete_stopped_disk, publication)
+    ):
+        raise ValueError("recovered absence requires an evidenced attempt outside publication review")
     if ((expected_deployment_inputs is not None or prepared_deployment_inputs is not None)
             and stopped_disk is None and incomplete_stopped_disk is None):
         raise ValueError("expected deployment inputs require stopped-disk records")
@@ -191,6 +207,9 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
     child = verify_child_copy(*fault_package, binding) if fault_package is not None else None
     if incomplete_absence is not None:
         verify_absence_copy(*incomplete_absence, binding, None)
+    recovered = None
+    if recovered_absence is not None:
+        recovered = verify_recovered_absence(*recovered_absence, binding, manifest)
     if incomplete_stopped_disk is not None:
         return verify_incomplete_records(
             incomplete_stopped_disk, binding, manifest, expected_deployment_inputs, prepared_deployment_inputs,
@@ -202,6 +221,8 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
         result, observed = verify_stopped_disk_records(
             stopped_disk, binding, manifest, expected_deployment_inputs, prepared_deployment_inputs,
         )
+        if recovered is not None and result != recovered:
+            raise ValueError("stopped-disk result differs from the signed recovered result")
         if published is not None:
             signed_result, report, rows = published
             if result != signed_result:
@@ -209,6 +230,11 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
             verify_fault_claims(parse(result), observed, report, rows)
         if child is not None:
             verify_fault_claims(parse(result), observed, *child)
+    elif recovered is not None and child is not None:
+        _, rows = child
+        reported = parse(recovered)["results"]
+        if {case: reported[case] for case in FAULT_ONLY_CASES} != rows:
+            raise ValueError("signed recovered result differs from the authenticated child rows")
 
 
 def main():
@@ -235,9 +261,13 @@ def main():
     parser.add_argument("--fault-package-copy", nargs=2, type=Path,
                         metavar=("FAULT_PACKAGE_DIRECTORY", "TRUSTED_SIGNERS"),
                         help="authenticate a child fault package and compare any supplied stopped-disk result")
-    parser.add_argument("--incomplete-absence-copy", nargs=3, type=Path,
+    absence = parser.add_mutually_exclusive_group()
+    absence.add_argument("--incomplete-absence-copy", nargs=3, type=Path,
                         metavar=("RECEIPT", "RECEIPT_SIGNATURE", "OBSERVER_ALLOWED_SIGNERS"),
                         help="authenticate the ordinary absence receipt for an attempt without a signed result")
+    absence.add_argument("--recovered-absence-copy", nargs=4, type=Path,
+                         metavar=("EVIDENCE_DIRECTORY", "RECEIPT", "RECEIPT_SIGNATURE", "TRUSTED_SIGNERS"),
+                         help="authenticate the retained signed result and its digest-bound absence receipt")
     args = parser.parse_args()
     try:
         missing = verify_inputs(
@@ -247,6 +277,7 @@ def main():
             owner_approval=args.owner_approval, incomplete_stopped_disk=args.incomplete_stopped_disk,
             fault_package=args.fault_package_copy,
             incomplete_absence=args.incomplete_absence_copy,
+            recovered_absence=args.recovered_absence_copy,
         )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"verification failed: {error}\n")
@@ -270,6 +301,8 @@ def main():
             print("The authenticated child report and absence receipt match the approved child plan.")
     if args.incomplete_absence_copy is not None:
         print("The ordinary absence receipt authenticates cleanup for the incomplete attempt.")
+    if args.recovered_absence_copy is not None:
+        print("The observer receipt authenticates cleanup bound to the exact signed ordinary result.")
     if args.owner_approval is not None:
         print("The owner signature authenticates the exact supplied attempt binding.")
     print("Live measurements and protected publication status require independent review.")

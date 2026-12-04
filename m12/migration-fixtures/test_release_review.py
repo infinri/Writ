@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import installed_release
 
-from installed_release import stage_release
+from installed_release import stage_release, verify_staged_release
 from release_evidence import CATEGORIES, sha256
 from release_review import package, produce, verify, verify_package
 
@@ -129,6 +129,27 @@ class ReleaseReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bound release inputs"):
             verify_package(release, expected_package_sha256=sha256(release),
                            bindings=self.binding(), **(self.inputs | {"export": changed_export}))
+
+    def test_verifies_staged_bytes_with_only_the_reviewed_archive_digest(self):
+        release = package(self.binding(), **self.inputs)
+        expected = sha256(release)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            destination = stage_release(root, release, expected_package_sha256=expected,
+                                        bindings=self.binding(), **self.inputs)
+            verifier = Path(__file__).with_name("installed_release.py")
+            argv = [sys.executable, "-B", str(verifier),
+                    "--stage-root", str(root), "--package-sha256", expected]
+            self.assertEqual(subprocess.check_output(argv, text=True).strip(), str(destination))
+            build = destination / "code-artifact"
+            original = build.read_bytes()
+            build.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            with self.assertRaisesRegex(ValueError, "bytes differ"):
+                verify_staged_release(root, expected_package_sha256=expected)
+            build.write_bytes(original)
+            build.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "invalid metadata: code-artifact"):
+                verify_staged_release(root, expected_package_sha256=expected)
 
     def test_concurrent_stage_retries_verify_exact_files_and_refuse_tampering(self):
         release = package(self.binding(), **self.inputs)

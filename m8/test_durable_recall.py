@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from durable_recall import SQLiteRecall
-from projection_fixture import Projection, projected_advisory_walk
+from projection_fixture import Projection, ViewBinding, projected_advisory_walk
+from projection_snapshot import ProjectionLimitExceeded, ProjectionNode
 from recall_fixture import Consent, DeletionReport, Edge, GraphUnavailable, Memory, Provenance, Scope, Walk
 
 
@@ -45,6 +46,51 @@ class SQLiteRecallTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(candidate)) as dest:
             source.backup(dest)
         return SQLiteRecall(candidate, SCOPE, STORE)
+
+    def test_projection_snapshot_exports_only_exact_heads_and_eligible_edges(self):
+        first, second, future = memory(), memory("second", until=12), memory("future")
+        future = replace(future, consent=replace(future.consent, granted_at=14))
+        old_edge = Edge(SCOPE, "first", 1, "second", 1, "supports", EVIDENCE)
+        self.store.reconcile(0, [first, second, future], [old_edge])
+        old_binding = ViewBinding(SCOPE, STORE, 1)
+        successor = memory(revision=2)
+        edge = replace(old_edge, origin_revision=2, evidence=replace(EVIDENCE, observed_at=8))
+        ineligible = replace(edge, evidence=replace(EVIDENCE, observed_at=11))
+        future_edge = replace(edge, target="future", evidence=replace(EVIDENCE, observed_at=14))
+        self.store.reconcile(1, [successor], [ineligible, future_edge, edge])
+        self.store.revoke(2, second.consent.consent_id, 10)
+
+        adapter = self.reopen()
+        binding = ViewBinding(SCOPE, STORE, 3)
+        snapshot = adapter.projection_snapshot(binding, 8, max_nodes=3, max_edges=2)
+        self.assertEqual(snapshot.binding, binding)
+        self.assertEqual(snapshot.observed_at, 8)
+        self.assertEqual(snapshot.nodes, (
+            ProjectionNode("first", 2, 1, 20),
+            ProjectionNode("future", 1, 14, 20),
+            ProjectionNode("second", 1, 1, 10),
+        ))
+        self.assertEqual(snapshot.edges, (future_edge, edge))
+        self.assertNotIn(first.text, repr(snapshot))
+
+        later = adapter.projection_snapshot(binding, 10, max_nodes=2, max_edges=1)
+        self.assertEqual(later.nodes, snapshot.nodes[:2])
+        self.assertEqual(later.edges, (future_edge,))
+        with self.assertRaisesRegex(GraphUnavailable, "authority has advanced"):
+            adapter.projection_snapshot(old_binding, 8, max_nodes=3, max_edges=2)
+        with self.assertRaisesRegex(GraphUnavailable, "different scope or generation"):
+            adapter.projection_snapshot(replace(binding, store_id="old-store"), 8,
+                                        max_nodes=3, max_edges=2)
+        with self.assertRaisesRegex(ProjectionLimitExceeded, "node budget"):
+            adapter.projection_snapshot(binding, 8, max_nodes=2, max_edges=2)
+        with self.assertRaisesRegex(ProjectionLimitExceeded, "edge budget"):
+            adapter.projection_snapshot(binding, 8, max_nodes=3, max_edges=1)
+
+        adapter.apply_cleanup(adapter.preview_deletion("future"), operation_id="delete-future")
+        current = replace(binding, revision=4)
+        after_delete = adapter.projection_snapshot(current, 10, max_nodes=1, max_edges=0)
+        self.assertEqual(after_delete.nodes, snapshot.nodes[:1])
+        self.assertEqual(after_delete.edges, ())
 
     def test_restore_check_refuses_snapshots_older_than_current_deletion(self):
         first = memory()

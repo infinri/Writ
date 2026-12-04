@@ -248,6 +248,23 @@ def hybrid_navigation_checks(browser, origin):
         raise RuntimeError("hybrid response navigated after Back canceled its update")
     assert_view(browser, "audit", "current")
 
+    browser.navigate(f"{origin}/audit")
+    assert_view(browser, "audit", "current")
+    browser.script("""
+        window.originalDocument = document;
+        window.fetch = async () => new Response(
+            '<section id="result"><p role="status">Unexpected response</p>'
+            + '<div id="result-details"></div></section>',
+            {status: 401, headers: {'Content-Type': 'text/html'}}
+        );
+        document.querySelector('#result a').click();
+    """)
+    wait_for(lambda: browser.script("""
+        return location.search === '?state=next' && document.readyState === 'complete'
+            && !window.originalDocument;
+    """))
+    assert_view(browser, "audit", "next")
+
 
 def browser_checks(browser, origin, mode):
     browser.navigate(f"{origin}/audit")
@@ -439,12 +456,16 @@ def run_mode(driver, binary, mode, samples):
                         durations["browser_startup_and_initial_render_ms"].append((time.perf_counter() - start) * 1000)
                         browser.navigate(f"{origin}/audit")
                         assert_view(browser, "audit", "current")
+                        if mode == "hybrid":
+                            browser.script("window.timedAuditDocument = document")
                         start = time.perf_counter()
                         browser.script("document.querySelector('#result a').click()")
                         wait_for(lambda: browser.script("return location.search === '?state=next' && "
                                                         "document.querySelector('#result dt')?.textContent.startsWith('2')"))
                         assert_view(browser, "audit", "next")
                         durations["audit_navigation_ms"].append((time.perf_counter() - start) * 1000)
+                        if mode == "hybrid" and not browser.script("return window.timedAuditDocument === document"):
+                            raise RuntimeError("hybrid timing sample used full navigation")
                         host_rss.append(rss_bytes(host))
                         browser_rss.append(rss_bytes(browser.pid))
                     if not peaks["browser_tree_bytes"] or not peaks["fixture_bytes"]:

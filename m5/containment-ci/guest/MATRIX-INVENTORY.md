@@ -12,6 +12,14 @@ producers. The separate job-denial `/tmp` experiment is a diagnostic and the
 fault service does not dispatch it. The full fault roster and 44-case
 readiness gate remain blocked on open rows.
 
+At checkpoint `4459a7ba3211ad8093adffd0f4250f37c85e68e6`, the manifest,
+readiness validator, and inventory agreed on all row IDs. The ordinary
+matrix still emits diagnostics for the four open positive rows, and the
+fault service still lacks producers for the open descriptor and job-denial
+controls. Offline recovery review can authenticate a digest-bound observer
+receipt for an interrupted, already-evidenced attempt. This check adds no
+guest measurements. See the [SME handoff](../../../docs/implementation/M5A-SME-QUALIFICATION.md).
+
 | Manifest row | Implementation status | Measurement or remaining requirement |
 | --- | --- | --- |
 | P-USERNS-POSITIVE | Implementation complete | Compare all seven namespace identities through an ordinary launcher job and require its clean termination. |

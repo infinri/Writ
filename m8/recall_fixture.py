@@ -358,11 +358,15 @@ class RecallFixture:
         head = self._heads.get((scope, memory_id))
         memory = self._memories.get((scope, memory_id, head.revision)) if head else None
         if memory is not None:
-            starts, ends = visible_interval(memory)
-            revoked_at = self._revocations.get((scope, memory.consent.consent_id), ends)
-            if starts <= at < min(ends, revoked_at):
+            starts, ends = self._current_visibility(memory)
+            if starts <= at < ends:
                 return memory
         return None
+
+    def _current_visibility(self, memory):
+        consent = memory.consent
+        starts, ends = visible_interval(memory)
+        return starts, min(ends, self._revocations.get((consent.scope, consent.consent_id), ends))
 
     def has_visible_edge(self, edge, at):
         """Check a single edge against current visible endpoints and exact provenance."""

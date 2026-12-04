@@ -202,9 +202,14 @@ m5/model-contracts/package-curl.sh "$reviewed_curl" "$reviewed_sha256" "$new_bun
 
 When the installation uses a reviewed CA bundle, supply its source file and
 expected SHA-256 as two additional arguments. This stages `ca.pem` alongside
-curl and verifies both files against the checksum manifest before publication.
-Point the hosted settings at the published `ca.pem`. Review the effective
-trust sources of the target curl build as part of the deployment profile.
+curl, creates a read-only empty certificate directory, and verifies both
+files against the checksum manifest before publication. Install the entire
+directory under the installation administrator's ownership, including the
+path ancestors. Point version 2 settings at both trust paths. On the reviewed
+OpenSSL-backed curl profile, `--cacert` binds the bundle and `--capath` replaces
+the compiled-in CA directory. Keep the installed directory empty. The runtime
+refuses to open a provider connection if the directory is unavailable or
+populated.
 
 Pass a launcher-opened, non-secret settings file to
 `hosted::Installation::load`. The example uses a reserved address and a
@@ -213,7 +218,7 @@ actual installation.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "curl": "/opt/writ/managed-https/curl",
   "providers": [
     {
@@ -223,19 +228,29 @@ actual installation.
       "residency": "hosted_eu",
       "hostname": "provider.example",
       "address": "192.0.2.1:443",
-      "ca_bundle": "/opt/writ/managed-https/ca.pem"
+      "ca_bundle": "/opt/writ/managed-https/ca.pem",
+      "ca_directory": "/opt/writ/managed-https/empty-ca-directory"
     }
   ]
 }
 ```
 
-Use `null` for `ca_bundle` when the reviewed environment uses the platform
-trust store. The launcher calls `Installation::bind` with a resolver for
+Version 1 settings use the prior trust behavior and omit `ca_directory`.
+Those settings accept `null` for `ca_bundle` to use platform trust. An
+explicit bundle in version 1 may add to platform trust, depending on the
+curl build. The launcher calls `Installation::bind` with a resolver for
 each exact provider ID and model ID. The resolver supplies the credential
 and model-specific counter separately. Pass the resulting candidates and
 the separately supplied scoped routing policy to `Hosted`, using
 `Installation::curl` for the executable. Each eligible route still needs
 its exact approved endpoint.
+
+Stage an update at a fresh path and keep the prior verified directory.
+Select matching curl and trust paths together in the installation's settings
+before starting the updated runtime. Re-select the prior settings and
+directory together for rollback. Recheck the target's dynamic runtime and
+the prior curl's compatibility before rolling back across a system package
+update.
 
 Before committing a reservation, the runtime passes the exact serialized
 body to the local `InputCounter` for the selected model, including model
