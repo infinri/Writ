@@ -778,8 +778,9 @@ impl Store {
         if (operation == Operation::Publish) != candidate.is_some() {
             return Err(Error::Format);
         }
-        let connection = self.connection.lock().map_err(|_| Error::Storage)?;
-        let history = recover(&connection, &self.scope)?;
+        let mut connection = self.connection.lock().map_err(|_| Error::Storage)?;
+        let snapshot = connection.transaction().map_err(|_| Error::Storage)?;
+        let history = recover(&snapshot, &self.scope)?;
         if history.head.revision != expected_revision {
             return Err(Error::Conflict);
         }
@@ -801,14 +802,13 @@ impl Store {
         &self,
         use_selection: impl FnOnce(i64, i64, &Publication, &[Audit]) -> Result<R, Error>,
     ) -> Result<Option<R>, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::Storage)?;
-        let history = recover(&connection, &self.scope)?;
+        let mut connection = self.connection.lock().map_err(|_| Error::Storage)?;
+        let snapshot = connection.transaction().map_err(|_| Error::Storage)?;
+        let history = recover(&snapshot, &self.scope)?;
         let Some((version, publication)) = history.selected()? else {
             return Ok(None);
         };
-        let result = use_selection(history.head.revision, version, publication, &history.audit);
-        drop(connection);
-        result.map(Some)
+        use_selection(history.head.revision, version, publication, &history.audit).map(Some)
     }
 
     /// The owner verified the chain at open and before each commit. Reject any writes by
@@ -877,8 +877,9 @@ impl Store {
     }
 
     pub(crate) fn audit(&self) -> Result<Vec<Audit>, Error> {
-        let connection = self.connection.lock().map_err(|_| Error::Storage)?;
-        Ok(recover(&connection, &self.scope)?.audit)
+        let mut connection = self.connection.lock().map_err(|_| Error::Storage)?;
+        let snapshot = connection.transaction().map_err(|_| Error::Storage)?;
+        Ok(recover(&snapshot, &self.scope)?.audit)
     }
 }
 

@@ -137,6 +137,20 @@ impl DurableCatalog {
         .map(|(revision, ())| revision)
     }
 
+    /// Expire unpinned records from one scope in a single checkpoint revision.
+    pub fn expire_unpinned(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        cutoff_unix_secs: u64,
+    ) -> Result<(u64, usize), DurableError> {
+        self.update(expected_checkpoint, |catalog| {
+            catalog
+                .expire_unpinned(scope, cutoff_unix_secs)
+                .map_err(DurableError::Catalog)
+        })
+    }
+
     fn at(directory: &Path) -> Result<Self, DurableError> {
         Ok(Self {
             directory: directory.canonicalize()?,

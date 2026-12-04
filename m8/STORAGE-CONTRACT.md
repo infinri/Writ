@@ -120,3 +120,10 @@ commits its receipt with the cleanup transaction. Readback after an interrupted
 reply requires only the operation ID. An exact legacy plan replay can register
 an operation ID for recovery and retains the original cleanup revision. An
 unidentified cleanup still returns the existing plan receipt.
+
+`inspect_deletion` returns a deletion plan and its measured counts from one
+durable read. The counts distinguish retained payloads, expired revision
+metadata, consent bindings, revocations and affected graph edges. The read
+does not advance the revision. The existing cleanup write checks that the
+plan's scope, generation and revision still match before deleting the
+lineage and keeping its tombstones.

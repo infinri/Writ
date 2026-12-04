@@ -17,6 +17,14 @@ checkpoint revision, evidence bytes, observations and all retained
 generations. Opening verifies each content digest and validates all
 retained generation references.
 
+An explicit retention sweep expires scoped evidence when all its
+observations precede the caller's cutoff and no active or retained rollback
+manifest references its digest. The exact checkpoint revision fences the
+sweep, which commits all removals together. A new ingestion of the same
+bytes can record the digest again. The sweep removes records from the
+current checkpoint. Previously pinned reads, storage remnants and backups
+remain subject to deployment retention controls.
+
 A successful write syncs the staging file and directory. If directory
 sync fails after replacement, the outcome is uncertain. Reopen and
 inspect the checkpoint revision and exact expected change before

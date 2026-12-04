@@ -132,6 +132,81 @@ fn competing_handles_publish_only_one_update_from_an_expected_checkpoint() {
 }
 
 #[test]
+fn retention_respects_scope_all_observations_and_inactive_manifests_after_reopen() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 20).unwrap();
+    let old = || Observation {
+        source_ref: "old".to_owned(),
+        observed_at_unix_secs: 5,
+    };
+    let (checkpoint, expired) = store.record(0, SCOPE, b"expired".to_vec(), old()).unwrap();
+    let (checkpoint, _) = store
+        .record(checkpoint, OTHER_SCOPE, b"expired".to_vec(), old())
+        .unwrap();
+    let (checkpoint, fresh) = store
+        .record(checkpoint, SCOPE, b"fresh".to_vec(), old())
+        .unwrap();
+    let (checkpoint, _) = store
+        .record(
+            checkpoint,
+            SCOPE,
+            b"fresh".to_vec(),
+            Observation {
+                source_ref: "fresh".to_owned(),
+                observed_at_unix_secs: 10,
+            },
+        )
+        .unwrap();
+    let (checkpoint, pinned) = store
+        .record(checkpoint, SCOPE, b"pinned".to_vec(), old())
+        .unwrap();
+    let (checkpoint, prior) = store
+        .refresh_generation(checkpoint, SCOPE, None, &[pinned.as_str()])
+        .unwrap();
+    let (checkpoint, active) = store
+        .refresh_generation(checkpoint, SCOPE, Some(prior), &[])
+        .unwrap();
+    let (next, removed) = store.expire_unpinned(checkpoint, SCOPE, 10).unwrap();
+    assert_eq!(removed, 1);
+    assert!(matches!(
+        store.expire_unpinned(checkpoint, SCOPE, 10),
+        Err(DurableError::StaleRevision { current }) if current == next
+    ));
+    drop(store);
+    let reopened = DurableCatalog::open(&directory.0).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), next);
+    let catalog = snapshot.catalog();
+    assert_eq!(
+        catalog.resolve_all(SCOPE, &[expired.as_str()]),
+        Err(CatalogError::Unavailable)
+    );
+    assert_eq!(
+        catalog.resolve_all(SCOPE, &[fresh.as_str()]).unwrap()[0]
+            .observations()
+            .len(),
+        2
+    );
+    assert!(catalog.resolve_all(SCOPE, &[pinned.as_str()]).is_ok());
+    assert!(catalog
+        .resolve_all(OTHER_SCOPE, &[expired.as_str()])
+        .is_ok());
+    let checkpoint = reopened
+        .retire_generation(next, SCOPE, active, prior)
+        .unwrap();
+    let (_, removed) = reopened.expire_unpinned(checkpoint, SCOPE, 10).unwrap();
+    assert_eq!(removed, 1);
+    assert_eq!(
+        reopened
+            .snapshot()
+            .unwrap()
+            .catalog()
+            .resolve_all(SCOPE, &[pinned.as_str()]),
+        Err(CatalogError::Unavailable)
+    );
+}
+
+#[test]
 fn incomplete_staging_is_ignored_and_corrupt_commits_fail_closed() {
     let directory = TestDirectory::create();
     let store = DurableCatalog::create(&directory.0, 20).unwrap();

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from threading import RLock
 
 from projection_fixture import Projection, ViewBinding
-from recall_fixture import RecallFixture, RetentionReport, Scope, identifier, timestamp
+from recall_fixture import DeletionReport, RecallFixture, RetentionReport, Scope, identifier, timestamp
 
 
 @dataclass(frozen=True)
@@ -23,6 +23,12 @@ class DeletionPlan:
     store_id: str
     revision: int
     memory_id: str
+
+
+@dataclass(frozen=True)
+class DeletionPreview:
+    plan: DeletionPlan
+    impact: DeletionReport
 
 
 @dataclass(frozen=True)
@@ -121,10 +127,14 @@ class RecallManagement:
             return RetentionPlan(self._scope, self._store_id, self._revision, at, report)
 
     def preview_deletion(self, memory_id):
+        return self.inspect_deletion(memory_id).plan
+
+    def inspect_deletion(self, memory_id):
         identifier(memory_id)
         with self._lock:
-            deepcopy(self._graph).delete(self._scope, memory_id)
-            return DeletionPlan(self._scope, self._store_id, self._revision, memory_id)
+            impact = deepcopy(self._graph).delete(self._scope, memory_id)
+            plan = DeletionPlan(self._scope, self._store_id, self._revision, memory_id)
+            return DeletionPreview(plan, impact)
 
     def apply_cleanup(self, plan):
         validate_cleanup_plan(plan, self._scope, self._store_id)

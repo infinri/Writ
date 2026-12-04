@@ -44,6 +44,43 @@ impl Generations {
 }
 
 impl Catalog {
+    /// Remove unpinned evidence whose observations all predate the cutoff.
+    pub fn expire_unpinned(
+        &mut self,
+        scope: Scope<'_>,
+        cutoff_unix_secs: u64,
+    ) -> Result<usize, CatalogError> {
+        let pinned: BTreeSet<_> = self
+            .generations
+            .get(scope)?
+            .into_iter()
+            .flat_map(|history| history.manifests.values().flatten())
+            .map(String::as_str)
+            .collect();
+        let Some(tenant) = self.tenants.get_mut(scope.tenant) else {
+            return Ok(0);
+        };
+        let Some(project) = tenant.get_mut(scope.project) else {
+            return Ok(0);
+        };
+        let before = project.len();
+        project.retain(|digest, evidence| {
+            pinned.contains(digest.as_str())
+                || evidence
+                    .observations()
+                    .iter()
+                    .any(|observation| observation.observed_at_unix_secs >= cutoff_unix_secs)
+        });
+        let remaining = project.len();
+        if remaining == 0 {
+            tenant.remove(scope.project);
+            if tenant.is_empty() {
+                self.tenants.remove(scope.tenant);
+            }
+        }
+        Ok(before - remaining)
+    }
+
     pub fn active_revision(&self, scope: Scope<'_>) -> Result<Option<u64>, GenerationError> {
         Ok(self
             .generations

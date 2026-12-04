@@ -210,6 +210,15 @@ class RetentionReport:
     removed_edges: int
 
 
+@dataclass(frozen=True)
+class DeletionReport:
+    removed_payloads: int
+    removed_expired_revisions: int
+    removed_consents: int
+    removed_revocations: int
+    removed_edges: int
+
+
 class RecallFixture:
     contract = "writ-recall-graph-fixture/1"
 
@@ -293,6 +302,10 @@ class RecallFixture:
         if self._heads.pop(lineage, None) is None and lineage not in self._deleted:
             raise ValueError("unknown memory")
         self._deleted.add(lineage)
+        payloads_before = len(self._memories)
+        expired_before = len(self._expired_revisions)
+        consents_before = len(self._consents)
+        revocations_before = len(self._revocations)
         self._memories = {key: value for key, value in self._memories.items() if key[:2] != lineage}
         self._expired_revisions = {
             key: value for key, value in self._expired_revisions.items() if key[:2] != lineage
@@ -302,7 +315,13 @@ class RecallFixture:
                 del self._consents[key]
                 self._revocations.pop(key, None)
                 self._deleted_consents.add(key)
-        self._remove_missing_edges()
+        return DeletionReport(
+            payloads_before - len(self._memories),
+            expired_before - len(self._expired_revisions),
+            consents_before - len(self._consents),
+            revocations_before - len(self._revocations),
+            self._remove_missing_edges(),
+        )
 
     def purge_expired(self, scope: Scope, at: int) -> RetentionReport:
         """Permanently remove expired text and affected edges for exactly one scope."""

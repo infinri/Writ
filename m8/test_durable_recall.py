@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from durable_recall import SQLiteRecall
 from projection_fixture import Projection, projected_advisory_walk
-from recall_fixture import Consent, Edge, GraphUnavailable, Memory, Provenance, Scope, Walk
+from recall_fixture import Consent, DeletionReport, Edge, GraphUnavailable, Memory, Provenance, Scope, Walk
 
 
 SCOPE = Scope("test", "recall")
@@ -153,6 +153,33 @@ class SQLiteRecallTests(unittest.TestCase):
         self.assertEqual(view.binding.revision, 2)
         self.assertIsNone(view.get("first"))
         self.assertFalse(view.has_edge(edge))
+
+    def test_deletion_inspection_reads_exact_durable_impact_and_stale_plan_is_refused(self):
+        first, second, other = memory(), memory(revision=2, until=30), memory("other", until=30)
+        edge = Edge(SCOPE, "other", 1, "first", 2, "derived-from", EVIDENCE)
+        self.store.reconcile(0, [first, second, other], [edge])
+        self.store.revoke(1, first.consent.consent_id, 7)
+        self.store.apply_cleanup(self.store.preview_retention(20))
+        preview = self.reopen().inspect_deletion("first")
+        self.assertEqual(preview.impact, DeletionReport(1, 1, 2, 1, 1))
+        self.assertEqual(preview.plan, self.store.preview_deletion("first"))
+        self.assertEqual(preview.plan.revision, 3)
+        self.store.revoke(3, other.consent.consent_id, 8)
+        with self.assertRaisesRegex(ValueError, "preview is stale"):
+            self.store.apply_cleanup(preview.plan)
+        fresh = self.reopen().inspect_deletion("first")
+        self.assertEqual(fresh.impact, preview.impact)
+        self.assertEqual(self.store.apply_cleanup(fresh.plan).committed_revision, 5)
+        self.assertEqual(self.reopen().inspect_deletion("first").impact, DeletionReport(0, 0, 0, 0, 0))
+
+    def test_unadmitted_projection_does_not_open_store(self):
+        budget = {"max_depth": 1, "max_nodes": 2, "max_edges": 1}
+        with patch.object(self.store, "_connection") as connection:
+            with self.assertRaisesRegex(ValueError, "management scope"):
+                self.store.read(Scope("other", "recall"), "first", 8, **budget)
+            with self.assertRaises(ValueError):
+                self.store.read(SCOPE, "first", -1, **budget)
+            connection.assert_not_called()
 
     def test_write_rollback_preserves_visibility_and_preview(self):
         first = memory()

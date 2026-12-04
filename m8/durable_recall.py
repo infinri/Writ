@@ -14,7 +14,8 @@ from management_fixture import (
 )
 from projection_fixture import ViewBinding
 from recall_fixture import (
-    Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier, timestamp,
+    Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier,
+    timestamp, validate_walk,
 )
 
 _SCHEMA = """
@@ -287,6 +288,9 @@ class SQLiteRecall:
         return self._read(RecallManagement.read_view, scope, at)
 
     def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
+        if scope != self._binding.scope:
+            raise ValueError("projection differs from the management scope")
+        validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)
         return self._read(RecallManagement.read, scope, origin, at, max_depth=max_depth,
                           max_nodes=max_nodes, max_edges=max_edges)
 
@@ -319,6 +323,9 @@ class SQLiteRecall:
 
     def preview_deletion(self, memory_id):
         return self._read(RecallManagement.preview_deletion, memory_id)
+
+    def inspect_deletion(self, memory_id):
+        return self._read(RecallManagement.inspect_deletion, memory_id)
 
     def apply_cleanup(self, plan, *, operation_id=None):
         fingerprint = None
