@@ -155,9 +155,10 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
                   expected_deployment_inputs=None, prepared_deployment_inputs=None, publication=None,
                   owner_approval=None, incomplete_stopped_disk=None, fault_package=None,
                   incomplete_absence=None):
-    if (fault_package is not None or incomplete_absence is not None) and (
-            stopped_disk is not None or publication is not None):
-        raise ValueError("standalone copies cannot be combined with complete or signed publication evidence")
+    if fault_package is not None and publication is not None:
+        raise ValueError("a standalone child package cannot be combined with signed publication evidence")
+    if incomplete_absence is not None and (stopped_disk is not None or publication is not None):
+        raise ValueError("an incomplete absence copy cannot be combined with complete or signed publication evidence")
     if incomplete_stopped_disk is not None and (stopped_disk is not None or publication is not None):
         raise ValueError("incomplete review cannot be combined with complete or signed publication evidence")
     if ((expected_deployment_inputs is not None or prepared_deployment_inputs is not None)
@@ -212,6 +213,8 @@ def verify_inputs(checkout, source_archive, binding_bytes, image=None, *, stoppe
             if result != signed_result:
                 raise ValueError("stopped-disk result differs from the signed ordinary result")
             verify_fault_claims(parse(result), observed, report, rows)
+        if child is not None:
+            verify_fault_claims(parse(result), observed, *child)
 
 
 def main():
@@ -237,7 +240,7 @@ def main():
                         help="authenticate a publication evidence copy with independently pinned public signers")
     parser.add_argument("--fault-package-copy", nargs=2, type=Path,
                         metavar=("FAULT_PACKAGE_DIRECTORY", "TRUSTED_SIGNERS"),
-                        help="authenticate a child fault package and compare any supplied incomplete result")
+                        help="authenticate a child fault package and compare any supplied stopped-disk result")
     parser.add_argument("--incomplete-absence-copy", nargs=3, type=Path,
                         metavar=("RECEIPT", "RECEIPT_SIGNATURE", "OBSERVER_ALLOWED_SIGNERS"),
                         help="authenticate the ordinary absence receipt for an attempt without a signed result")
@@ -267,8 +270,8 @@ def main():
     if args.publication_copy is not None:
         print("The signed ordinary result, both absence receipts and the authorized fault package match.")
     if args.fault_package_copy is not None:
-        if args.incomplete_stopped_disk is not None:
-            print("The incomplete result's fault claims match the authenticated child report and absence receipt.")
+        if args.stopped_disk is not None or args.incomplete_stopped_disk is not None:
+            print("The stopped-disk result's fault claims match the authenticated child report and absence receipt.")
         else:
             print("The authenticated child report and absence receipt match the approved child plan.")
     if args.incomplete_absence_copy is not None:

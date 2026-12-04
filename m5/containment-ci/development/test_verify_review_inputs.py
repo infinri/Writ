@@ -182,6 +182,14 @@ class ReviewInputTests(unittest.TestCase):
         observations.write_bytes(VERIFY["encode"](observed))
         paths = (publication, receipts, signers)
         self.verify(stopped_disk=stopped, publication=paths, owner_approval=owner_approval)
+        reviewed = subprocess.run(
+            ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval,
+             "--stopped-disk", stopped, "--fault-package-copy", package, signers],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("fault claims match the authenticated child report and absence receipt", reviewed.stdout)
+        with self.assertRaisesRegex(ValueError, "standalone child package"):
+            self.verify(publication=paths, fault_package=(package, signers))
 
         result_path = stopped / "stopped-disk-result.json"
         incomplete = VERIFY["parse"](result)
@@ -235,13 +243,15 @@ class ReviewInputTests(unittest.TestCase):
         result_path.write_bytes(result)
         broker_summary.write_bytes(original_summary)
         observed["deployment"] = deployment
-        with self.assertRaisesRegex(ValueError, "standalone copies cannot be combined"):
-            self.verify(stopped_disk=stopped, fault_package=(package, signers))
+        with self.assertRaisesRegex(ValueError, "incomplete absence copy cannot be combined"):
+            self.verify(stopped_disk=stopped, incomplete_absence=absence)
 
         observed["reference"]["fault_guest"]["report_sha256"] = "0" * 64
         observations.write_bytes(VERIFY["encode"](observed))
         with self.assertRaisesRegex(ValueError, "differs from independently verified fault evidence"):
             self.verify(stopped_disk=stopped, publication=paths, owner_approval=owner_approval)
+        with self.assertRaisesRegex(ValueError, "differs from independently verified fault evidence"):
+            self.verify(stopped_disk=stopped, fault_package=(package, signers))
 
         signed(receipts / (run_id + ".json"), ordinary_receipt, receipts / (run_id + ".sig"),
                "controller", ABSENCE_NAMESPACE)
