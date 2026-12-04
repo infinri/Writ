@@ -101,26 +101,60 @@ impl DurableCatalog {
         scope: Scope<'_>,
         records: Vec<(Vec<u8>, Observation)>,
     ) -> Result<(u64, Vec<Digest>), DurableError> {
+        Self::validate_batch(scope, &records)?;
+        self.update(expected_checkpoint, |catalog| {
+            Self::apply_batch(catalog, scope, records)
+        })
+    }
+
+    /// Record observations and activate an exact manifest in the same checkpoint.
+    pub fn record_and_refresh(
+        &self,
+        expected_checkpoint: u64,
+        scope: Scope<'_>,
+        expected_active: Option<u64>,
+        records: Vec<(Vec<u8>, Observation)>,
+        digests: &[&str],
+    ) -> Result<(u64, u64), DurableError> {
+        Self::validate_batch(scope, &records)?;
+        self.update(expected_checkpoint, |catalog| {
+            Self::apply_batch(catalog, scope, records)?;
+            catalog
+                .refresh_generation(scope, expected_active, digests)
+                .map_err(DurableError::Generation)
+        })
+    }
+
+    fn validate_batch(
+        scope: Scope<'_>,
+        records: &[(Vec<u8>, Observation)],
+    ) -> Result<(), DurableError> {
         if !scope.is_valid() {
             return Err(DurableError::Catalog(CatalogError::InvalidScope));
         }
         let mut remaining = codec::MAX_BYTES as usize;
-        for (payload, observation) in &records {
+        for (payload, observation) in records {
             let bytes = codec::batch_record_bytes(payload, observation);
             remaining = remaining
                 .checked_sub(bytes)
                 .ok_or(DurableError::CheckpointLimit)?;
         }
-        self.update(expected_checkpoint, |catalog| {
-            records
-                .into_iter()
-                .map(|(payload, observation)| {
-                    catalog
-                        .record(scope, payload, observation)
-                        .map_err(DurableError::Catalog)
-                })
-                .collect()
-        })
+        Ok(())
+    }
+
+    fn apply_batch(
+        catalog: &mut Catalog,
+        scope: Scope<'_>,
+        records: Vec<(Vec<u8>, Observation)>,
+    ) -> Result<Vec<Digest>, DurableError> {
+        records
+            .into_iter()
+            .map(|(payload, observation)| {
+                catalog
+                    .record(scope, payload, observation)
+                    .map_err(DurableError::Catalog)
+            })
+            .collect()
     }
 
     pub fn refresh_generation(

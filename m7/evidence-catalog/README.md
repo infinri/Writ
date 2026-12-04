@@ -24,6 +24,12 @@ payloads still share one scoped record with separate source observations.
 The accepted batch fits the checkpoint byte limit when counted as separate
 records. The merged checkpoint must also fit after deduplication.
 
+`record_and_refresh` publishes a scoped batch and activates an explicit
+digest manifest in one checkpoint. Membership can combine previously
+cataloged evidence and evidence from the batch. A failure in either step
+discards both changes. Supply both the expected checkpoint and the expected
+active generation to fence stale writers.
+
 An explicit retention sweep expires scoped evidence when all its
 observations precede the caller's cutoff and no active or retained rollback
 manifest references its digest. The exact checkpoint revision fences the

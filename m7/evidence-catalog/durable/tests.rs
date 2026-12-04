@@ -132,6 +132,66 @@ fn competing_handles_publish_only_one_update_from_an_expected_checkpoint() {
 }
 
 #[test]
+fn ingest_and_refresh_publish_together_and_refusal_discards_new_observations() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 20).unwrap();
+    let first = Digest::of_bytes(b"first");
+    let second = Digest::of_bytes(b"second");
+    let (checkpoint, active) = store
+        .record_and_refresh(
+            0,
+            SCOPE,
+            None,
+            vec![(b"first".to_vec(), observation("initial"))],
+            &[first.as_str()],
+        )
+        .unwrap();
+    assert_eq!((checkpoint, active), (1, 1));
+    assert!(matches!(
+        store.record_and_refresh(
+            checkpoint,
+            SCOPE,
+            Some(active),
+            vec![(b"second".to_vec(), observation("refused"))],
+            &[second.as_str(), Digest::of_bytes(b"missing").as_str()],
+        ),
+        Err(DurableError::Generation(GenerationError::Catalog(
+            CatalogError::Unavailable
+        )))
+    ));
+    let reopened = DurableCatalog::open(&directory.0).unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), checkpoint);
+    assert_eq!(snapshot.catalog().active_revision(SCOPE), Ok(Some(active)));
+    assert_eq!(
+        snapshot.catalog().resolve_all(SCOPE, &[second.as_str()]),
+        Err(CatalogError::Unavailable)
+    );
+
+    let (checkpoint, active) = reopened
+        .record_and_refresh(
+            checkpoint,
+            SCOPE,
+            Some(active),
+            vec![(b"second".to_vec(), observation("accepted"))],
+            &[second.as_str(), first.as_str()],
+        )
+        .unwrap();
+    assert_eq!((checkpoint, active), (2, 2));
+    let snapshot = store.snapshot().unwrap();
+    assert_eq!(snapshot.revision(), checkpoint);
+    let evidence = snapshot
+        .catalog()
+        .resolve_all(SCOPE, &[second.as_str()])
+        .unwrap();
+    assert_eq!(
+        evidence[0].observations(),
+        &[observation("accepted")].into()
+    );
+    assert_eq!(snapshot.catalog().manifest(SCOPE, active).unwrap().len(), 2);
+}
+
+#[test]
 fn retention_respects_scope_all_observations_and_inactive_manifests_after_reopen() {
     let directory = TestDirectory::create();
     let store = DurableCatalog::create(&directory.0, 20).unwrap();
