@@ -44,7 +44,7 @@ checks byte, line, and event ceilings before retaining a partial frame.
 It requires clean transport EOF after completion and discards all output
 on cancellation, a broken read, an unterminated final line, or trailing
 data. The underlying adapter owns deadlines and interruption of blocked
-I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. Hosted transport, the metering producer and deployment integration remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
+I/O. The stream treats provider usage as a reported count. Adapters must map only documented successful completion to the normalized event, omit or null the finish reason, or supply the exact normalized reason `success`. Raw provider terminal reasons are refused. The metered entry point reserves separate input and output allowances before opening a transport. All attempts for one request share that budget, including fallback. The transport receives the reserved limits and the same request ID, provider ID and attempt sequence supplied to the independent meter. The meter returns its recorded identity with the final counts. Missing or mismatched measurements consume the full reservation. An independently measured failed attempt still consumes its measured usage, and exceeding either reserved limit closes the request budget. The stream releases successful proposals only after final measured counts agree with the provider report. The trusted caller supplies a unique request ID, the selected provider binding and a meter using the configured counting units. The hosted transport is described below. The deployed metering producer and installation integration remain pending. The offline consumer refuses structured-output objects and numeric cost metadata until their consumer and accounting contracts are defined.
 
 The managed streaming entry point uses the same eligibility function as
 the proposal runner. It passes each selected binding's exact configured
@@ -129,6 +129,27 @@ place. A lookup validates the stored reply and separates an unavailable charge
 from a measured zero. The offline boundary checks restart and readback through
 the existing Linux client. A deployed meter still needs a separately
 authenticated usage source and an installation-owned listener and database.
+
+## Durable requesting-side reservations
+
+The separate SQLite boundary also exposes `ReservationStore`. Attach an
+installation-owned on-disk database dedicated to the meter namespace and call
+`begin(request_id, allowance)` to claim the ID and obtain a journal-backed
+`TokenBudget`. Use that budget with the managed runtime. Each exact attempt
+and its limits commit before generation opens a transport. Exact final usage
+commits before the budget releases unused capacity or returns validated
+output. A failed reservation prevents dispatch. A failed charge write prevents
+reuse of the request budget.
+
+After restart, enumerate the original request's `reservations`. For each
+unsettled entry, use its exact request ID, provider ID and sequence with
+`Config::reconcile_charge`, then record the returned usage with
+`ReservationStore::reconcile`. If the authenticated meter has no final charge,
+retain the reservation. Claiming the original request again fails, including
+when the prior process stopped before opening the transport. The caller owns
+the request ID and must preserve it for readback. The SQLite boundary uses the
+existing reviewed SQLite dependency and is exercised by the exact-source
+offline CI tests.
 
 ## Hosted provider wire translation
 
