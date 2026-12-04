@@ -285,8 +285,17 @@ fn unavailable_clock_keys_and_revocation_block_use_and_reopen() {
     );
     authority.time_available(true);
     registry.publish(&attempt, &candidate, &proof).unwrap();
+    let audit = registry.audit().unwrap();
+    assert_eq!(
+        registry.audit_with_verification(),
+        Ok((audit.clone(), true))
+    );
     let broker = broker(dir.path(), &registry);
     authority.trust_available(false);
+    assert_eq!(
+        registry.audit_with_verification(),
+        Ok((audit.clone(), false))
+    );
     assert!(matches!(
         broker.execute(&request("trust-down"), None),
         Err(Error::Trust)
@@ -294,6 +303,7 @@ fn unavailable_clock_keys_and_revocation_block_use_and_reopen() {
     authority.trust_available(true);
     authority.set_key_expiry(KEY_ACCEPTANCE, now().plus_seconds(2));
     authority.advance_to(2);
+    assert_eq!(registry.audit_with_verification(), Ok((audit, false)));
     assert!(matches!(
         broker.execute(&request("trust-expired"), None),
         Err(Error::Time)

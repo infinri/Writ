@@ -877,9 +877,19 @@ impl Store {
     }
 
     pub(crate) fn audit(&self) -> Result<Vec<Audit>, Error> {
+        self.audit_with_selection(|_| Ok(()))
+            .map(|(audit, ())| audit)
+    }
+
+    pub(crate) fn audit_with_selection<T>(
+        &self,
+        inspect: impl FnOnce(Option<(i64, &Publication)>) -> Result<T, Error>,
+    ) -> Result<(Vec<Audit>, T), Error> {
         let mut connection = self.connection.lock().map_err(|_| Error::Storage)?;
         let snapshot = connection.transaction().map_err(|_| Error::Storage)?;
-        Ok(recover(&snapshot, &self.scope)?.audit)
+        let history = recover(&snapshot, &self.scope)?;
+        let selection = inspect(history.selected()?)?;
+        Ok((history.audit, selection))
     }
 }
 

@@ -603,6 +603,29 @@ impl<T: TrustAuthority> Registry<T> {
     pub fn audit(&self) -> Result<Vec<Audit>, Error> {
         self.store.audit()
     }
+
+    /// Return the audit and verify its selected publication in the same snapshot.
+    pub fn audit_with_verification(&self) -> Result<(Vec<Audit>, bool), Error> {
+        let trust = self.authority.current();
+        self.store.audit_with_selection(|selected| {
+            let result = match (trust, selected) {
+                (Ok(trust), Some((version, publication))) => {
+                    checked(publication, self.scope(), version, &trust).map(|_| ())
+                }
+                (Ok(_), None) => Ok(()),
+                (Err(error), _) => Err(error),
+            };
+            match result {
+                Ok(()) => Ok(true),
+                Err(Error::Trust | Error::Time | Error::Signature | Error::InvalidPolicy)
+                    if selected.is_some() =>
+                {
+                    Ok(false)
+                }
+                Err(error) => Err(error),
+            }
+        })
+    }
 }
 
 fn require_no_dependents(

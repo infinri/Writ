@@ -800,22 +800,17 @@ fn history(
     if after < 0 || !(1..=50).contains(&limit) {
         return Err(Error::InvalidRequest);
     }
-    let audit = registry.audit().map_err(registry_error)?;
+    let (audit, verified) = registry
+        .audit_with_verification()
+        .map_err(|error| match error {
+            RegistryError::Scope => Error::NotFound,
+            _ => Error::Unavailable,
+        })?;
     let audited_selection = audit
         .iter()
         .rev()
         .find(|event| event.operation != Operation::Retire)
         .map(event_commit);
-    let verified = match registry.current_selection() {
-        Ok(selected) if selected == audited_selection => true,
-        Err(
-            RegistryError::Trust
-            | RegistryError::Time
-            | RegistryError::Signature
-            | RegistryError::InvalidPolicy,
-        ) if audited_selection.is_some() => false,
-        _ => return Err(Error::Unavailable),
-    };
     let selected = audited_selection.map_or(Value::Null, |commit| {
         json::obj([
             ("revision", Value::Int(commit.revision)),

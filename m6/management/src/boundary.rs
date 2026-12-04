@@ -56,6 +56,9 @@ pub trait PublicationBoundary {
     ) -> Result<Commit, Error>;
     fn audit(&self) -> Result<Vec<Audit>, Error>;
     fn current_selection(&self) -> Result<Option<Commit>, Error>;
+    fn audit_with_verification(&self) -> Result<(Vec<Audit>, bool), Error> {
+        Err(Error::DependencyUnavailable)
+    }
 }
 
 impl<T: TrustAuthority> PublicationBoundary for Registry<T> {
@@ -147,5 +150,9 @@ impl<T: TrustAuthority> PublicationBoundary for Registry<T> {
 
     fn current_selection(&self) -> Result<Option<Commit>, Error> {
         Registry::current_selection(self)
+    }
+
+    fn audit_with_verification(&self) -> Result<(Vec<Audit>, bool), Error> {
+        Registry::audit_with_verification(self)
     }
 }

@@ -99,6 +99,10 @@ impl PublicationBoundary for Boundary {
     fn current_selection(&self) -> std::result::Result<Option<Commit>, RegistryError> {
         Ok(self.audit.borrow().last().map(event_commit))
     }
+
+    fn audit_with_verification(&self) -> std::result::Result<(Vec<Audit>, bool), RegistryError> {
+        Ok((self.audit.borrow().clone(), true))
+    }
 }
 
 struct Scenario {
