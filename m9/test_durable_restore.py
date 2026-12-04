@@ -13,7 +13,8 @@ from unittest.mock import patch
 
 from backup_fixture import inventory, sha256
 from durable_restore import (
-    StagingConflict, read_staged_backup, recover_staged_restore, stage_backup,
+    AuditReview, StagingConflict, read_staged_backup, recover_staged_restore,
+    recover_staged_review, review_staged_restore, stage_backup,
 )
 from restore_workflow import Destination, RestorePhase, preview_restore, restore_recovery_from_readback
 from test_install_fixture import FILES, PACKAGE_A, installation
@@ -89,3 +90,71 @@ class DurableRestoreTests(unittest.TestCase):
         with self.assertRaises(StagingConflict):
             self.stage()
         self.assertEqual(self.path.read_bytes(), target.read_bytes())
+
+
+    def review_inputs(self):
+        with closing(sqlite3.connect(":memory:")) as database:
+            database.execute("CREATE TABLE fixture (id INTEGER PRIMARY KEY)")
+            image = database.serialize()
+        files = FILES | {"ledger.sqlite": image, "snapshots.sqlite": image}
+        manifest = inventory(self.preview.backup.identity, files)
+        preview = preview_restore(
+            manifest, files, expected_identity=self.preview.backup.identity,
+            expected_manifest_sha256=sha256(manifest), destination=self.preview.destination,
+        )
+        staged = stage_backup(self.path, preview, manifest, files)
+        audit = AuditReview(staged.binding, sha256(b"independently reviewed audit fixture"), True)
+        return staged, {"observed_destination": staged.destination, "audit": audit}
+
+    def test_review_readback_requires_exact_retained_evidence_and_staged_bytes(self):
+        staged, review = self.review_inputs()
+        self.assertIsNone(recover_staged_review(self.path, staged, **review))
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            calls = [workers.submit(review_staged_restore, self.path, staged, **review) for _ in range(2)]
+            first, second = (call.result() for call in calls)
+        self.assertIs(first.phase, RestorePhase.REVIEW_READY)
+        self.assertEqual(first, second)
+        self.assertEqual(first, recover_staged_review(self.path, staged, **review))
+
+        different = review | {"audit": replace(review["audit"], evidence_sha256="0" * 64)}
+        with self.assertRaisesRegex(StagingConflict, "independently retained audit evidence"):
+            recover_staged_review(self.path, staged, **different)
+        with self.assertRaisesRegex(StagingConflict, "independently retained audit evidence"):
+            review_staged_restore(self.path, staged, **different)
+
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("UPDATE member SET body = X'00' WHERE name = 'ledger.sqlite'")
+        with self.assertRaisesRegex(StagingConflict, "reviewed backup bytes"):
+            recover_staged_review(self.path, staged, **review)
+
+    def test_review_checks_destination_and_real_sqlite_consistency(self):
+        staged = self.stage()
+        audit = AuditReview(staged.binding, "a" * 64, True)
+        with self.assertRaisesRegex(ValueError, "staged destination"):
+            review_staged_restore(self.path, staged, audit=audit,
+                                  observed_destination=replace(staged.destination, restore_target="other"))
+        with self.assertRaisesRegex(ValueError, "independently reviewed"):
+            review_staged_restore(self.path, staged, audit=replace(audit, continuous=False),
+                                  observed_destination=staged.destination)
+        with self.assertRaisesRegex(ValueError, "store consistency"):
+            review_staged_restore(self.path, staged, audit=audit, observed_destination=staged.destination)
+        self.assertIsNone(recover_staged_review(self.path, staged, audit=audit,
+                                                observed_destination=staged.destination))
+
+    def test_interrupted_review_insert_leaves_stage_recoverable_and_allows_retry(self):
+        staged, review = self.review_inputs()
+        with closing(sqlite3.connect(self.path)) as database:
+            database.executescript("""
+                CREATE TABLE restore_review (
+                    id INTEGER PRIMARY KEY, binding TEXT, audit_evidence_sha256 TEXT
+                );
+                CREATE TRIGGER interrupt_review BEFORE INSERT ON restore_review
+                BEGIN SELECT RAISE(ABORT, 'interrupted review'); END;
+            """)
+        with self.assertRaisesRegex(StagingConflict, "transaction could not be confirmed"):
+            review_staged_restore(self.path, staged, **review)
+        self.assertIsNone(recover_staged_review(self.path, staged, **review))
+        with closing(sqlite3.connect(self.path)) as database:
+            database.execute("DROP TRIGGER interrupt_review")
+        ready = review_staged_restore(self.path, staged, **review)
+        self.assertEqual(ready, recover_staged_review(self.path, staged, **review))

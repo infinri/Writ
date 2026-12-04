@@ -93,6 +93,17 @@ the physical consistency result for the review workflow. Audit continuity,
 ledger-specific semantics, authenticated provenance, and live restore
 authorization remain separate checks.
 
+`review_staged_restore` rechecks the staged destination and exact backup
+bytes, runs the physical SQLite checks, and records the plan binding and
+independent audit evidence digest in the staging file. Concurrent retries
+with the same evidence return the same review-ready phase. Use the separately
+retained `AuditReview` and observed destination with `recover_staged_review`
+after an interrupted reply. Readback confirms the receipt and exact staged
+bytes in one read-only transaction. A staged file from before this change
+can acquire its first receipt against those same inputs. The caller verifies
+the provenance and meaning of the audit evidence before supplying it. Actual
+restore still requires authorized operator review.
+
 `restore_preview.py` projects the restore workflow to a shared status view and
 renders the static HTML candidate for the [proposed ADR](UI-TECHNOLOGY-ADR.md).
 The view exercises current, stale and unavailable states and publishes

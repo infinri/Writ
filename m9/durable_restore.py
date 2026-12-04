@@ -1,49 +1,78 @@
 """Durable staging of one independently verified offline restore preview."""
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 
 from backup_fixture import MEMBERS
-from restore_workflow import RestorePhase, stage_restore, verify_staged_backup
+from restore_workflow import (
+    RestorePhase, VerificationReport, review_restore, stage_restore, verify_staged_backup,
+    verify_staged_sqlite,
+)
 
 
 class StagingConflict(ValueError):
     """Observed staging cannot confirm the exact reviewed backup and destination."""
 
 
-def read_staged_backup(path, progress):
-    """Recover exact staged bytes under a verified preview, or return None when absent."""
+@dataclass(frozen=True)
+class AuditReview:
+    """Binding and digest of an independently supplied audit continuity result."""
+
+    binding: str
+    evidence_sha256: str
+    continuous: bool
+
+
+@contextmanager
+def _staging_transaction(path, *, write=False):
     path = Path(path).absolute()
     try:
         mode = path.lstat().st_mode
     except FileNotFoundError:
-        return None
+        yield None
+        return
     if not stat.S_ISREG(mode):
         raise StagingConflict("restore staging must be a regular file")
 
+    access = "rw" if write else "ro"
     try:
-        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True,
-                                     isolation_level=None)) as sql:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode={access}", uri=True,
+                                     isolation_level=None)) as sql, sql:
             sql.execute("PRAGMA trusted_schema = OFF")
-            sql.execute("BEGIN")
-            binding = sql.execute("SELECT id, binding, manifest FROM preview LIMIT 2").fetchall()
-            members = sql.execute("SELECT name, body FROM member LIMIT ?", (len(MEMBERS) + 1,)).fetchall()
-            files = dict(members)
-            if len(members) != len(MEMBERS) or len(files) != len(MEMBERS):
-                raise StagingConflict("restore staging does not contain exactly one of each member")
-            if len(binding) != 1 or binding[0][:2] != (1, progress.binding):
-                raise StagingConflict("restore staging differs from the reviewed destination or backup")
-            manifest = binding[0][2]
-            verify_staged_backup(progress, manifest, files)
-    except StagingConflict:
-        raise
-    except (sqlite3.Error, ValueError) as error:
+            if write:
+                sql.execute("PRAGMA synchronous = FULL")
+            sql.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield sql
+    except sqlite3.Error as error:
+        raise StagingConflict("restore staging transaction could not be confirmed") from error
+
+
+def _read_staged_backup(sql, progress):
+    binding = sql.execute("SELECT id, binding, manifest FROM preview LIMIT 2").fetchall()
+    members = sql.execute("SELECT name, body FROM member LIMIT ?", (len(MEMBERS) + 1,)).fetchall()
+    files = dict(members)
+    if len(members) != len(MEMBERS) or len(files) != len(MEMBERS):
+        raise StagingConflict("restore staging does not contain exactly one of each member")
+    if len(binding) != 1 or binding[0][:2] != (1, progress.binding):
+        raise StagingConflict("restore staging differs from the reviewed destination or backup")
+    manifest = binding[0][2]
+    try:
+        verify_staged_backup(progress, manifest, files)
+    except ValueError as error:
         raise StagingConflict("restore staging could not confirm the reviewed backup bytes") from error
     return manifest, files
+
+
+def read_staged_backup(path, progress):
+    """Recover exact staged bytes under a verified preview, or return None when absent."""
+    with _staging_transaction(path) as sql:
+        return None if sql is None else _read_staged_backup(sql, progress)
 
 
 def stage_backup(path, progress, manifest, files):
@@ -99,3 +128,68 @@ def recover_staged_restore(path, progress):
     finally:
         os.close(parent_fd)
     return stage_restore(progress, progress.binding, *observed)
+
+
+def _review_inputs(progress, observed_destination, audit):
+    if progress.phase is not RestorePhase.STAGED or observed_destination != progress.destination:
+        raise ValueError("restore review differs from the staged destination")
+    if (type(audit) is not AuditReview or audit.binding != progress.binding
+            or audit.continuous is not True or type(audit.evidence_sha256) is not str
+            or not re.fullmatch(r"[0-9a-f]{64}", audit.evidence_sha256)):
+        raise ValueError("expected exact independently reviewed audit continuity evidence")
+
+
+def _review_receipt(sql, audit):
+    table = sql.execute(
+        "SELECT type FROM sqlite_schema WHERE name = 'restore_review'",
+    ).fetchone()
+    if table is None:
+        return False
+    if table != ("table",):
+        raise StagingConflict("invalid staged restore review table")
+    rows = sql.execute(
+        "SELECT id, binding, audit_evidence_sha256 FROM restore_review LIMIT 2",
+    ).fetchall()
+    if not rows:
+        return False
+    if rows != [(1, audit.binding, audit.evidence_sha256)]:
+        raise StagingConflict("restore review differs from independently retained audit evidence")
+    return True
+
+
+def review_staged_restore(path, progress, *, observed_destination, audit):
+    """Record review readiness with exact staged bytes and independent audit evidence."""
+    _review_inputs(progress, observed_destination, audit)
+    with _staging_transaction(path, write=True) as sql:
+        if sql is None:
+            raise StagingConflict("restore review requires a staged backup")
+        raw, files = _read_staged_backup(sql, progress)
+        consistent = verify_staged_sqlite(
+            progress, observed_destination=observed_destination, raw=raw, files=files,
+        )
+        ready = review_restore(progress, VerificationReport(audit.binding, consistent, audit.continuous))
+        if not _review_receipt(sql, audit):
+            sql.execute(
+                "CREATE TABLE IF NOT EXISTS restore_review ("
+                "id INTEGER PRIMARY KEY CHECK (id = 1), binding TEXT NOT NULL, "
+                "audit_evidence_sha256 TEXT NOT NULL) STRICT",
+            )
+            receipt = sql.execute(
+                "INSERT INTO restore_review VALUES (1, ?, ?)",
+                (audit.binding, audit.evidence_sha256),
+            )
+            if receipt.rowcount != 1 or not _review_receipt(sql, audit):
+                raise StagingConflict("restore review receipt was not recorded")
+        return ready
+
+
+def recover_staged_review(path, progress, *, observed_destination, audit):
+    """Reopen exact staged bytes and confirm the bound review receipt without writing."""
+    _review_inputs(progress, observed_destination, audit)
+    with _staging_transaction(path) as sql:
+        if sql is None:
+            return None
+        _read_staged_backup(sql, progress)
+        if not _review_receipt(sql, audit):
+            return None
+        return review_restore(progress, VerificationReport(audit.binding, True, audit.continuous))
