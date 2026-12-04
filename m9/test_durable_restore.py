@@ -93,9 +93,11 @@ class DurableRestoreTests(unittest.TestCase):
 
 
     def review_inputs(self):
-        with closing(sqlite3.connect(":memory:")) as database:
+        with closing(sqlite3.connect(self.path.with_name("source.sqlite"))) as database:
+            self.assertEqual(database.execute("PRAGMA journal_mode = WAL").fetchone(), ("wal",))
             database.execute("CREATE TABLE fixture (id INTEGER PRIMARY KEY)")
             image = database.serialize()
+            self.assertEqual(image[18:20], b"\x02\x02")
         files = FILES | {"ledger.sqlite": image, "snapshots.sqlite": image}
         manifest = inventory(self.preview.backup.identity, files)
         preview = preview_restore(
@@ -108,6 +110,7 @@ class DurableRestoreTests(unittest.TestCase):
 
     def test_review_readback_requires_exact_retained_evidence_and_staged_bytes(self):
         staged, review = self.review_inputs()
+        before = read_staged_backup(self.path, staged)
         self.assertIsNone(recover_staged_review(self.path, staged, **review))
         with ThreadPoolExecutor(max_workers=2) as workers:
             calls = [workers.submit(review_staged_restore, self.path, staged, **review) for _ in range(2)]
@@ -115,6 +118,7 @@ class DurableRestoreTests(unittest.TestCase):
         self.assertIs(first.phase, RestorePhase.REVIEW_READY)
         self.assertEqual(first, second)
         self.assertEqual(first, recover_staged_review(self.path, staged, **review))
+        self.assertEqual(before, read_staged_backup(self.path, staged))
 
         different = review | {"audit": replace(review["audit"], evidence_sha256="0" * 64)}
         with self.assertRaisesRegex(StagingConflict, "independently retained audit evidence"):

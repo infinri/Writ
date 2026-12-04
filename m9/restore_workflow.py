@@ -84,13 +84,22 @@ def verify_staged_sqlite(progress, *, observed_destination, raw, files):
         raise ValueError("SQLite check differs from the staged restore destination")
     verify_staged_backup(progress, raw, files)
     for name in ("ledger.sqlite", "snapshots.sqlite"):
-        if not files[name].startswith(b"SQLite format 3\x00"):
+        image = files[name]
+        if not image.startswith(b"SQLite format 3\x00"):
+            return False
+        # A self-contained WAL-mode image stores format version 2 in bytes 18 and 19.
+        # SQLite deserialization cannot open a WAL file, so switch only the private
+        # validation copy to rollback mode. The stored and verified bytes stay exact.
+        versions = image[18:20]
+        if versions == b"\x02\x02":
+            image = image[:18] + b"\x01\x01" + image[20:]
+        elif versions != b"\x01\x01":
             return False
         with closing(sqlite3.connect(":memory:")) as db:
             db.execute("PRAGMA trusted_schema = OFF")
             db.execute("PRAGMA query_only = ON")
             try:
-                db.deserialize(files[name])
+                db.deserialize(image)
                 if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     return False
                 if db.execute("PRAGMA foreign_key_check").fetchone() is not None:

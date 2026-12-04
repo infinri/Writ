@@ -2,7 +2,9 @@
 
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 import sqlite3
+from tempfile import TemporaryDirectory
 import unittest
 
 from backup_fixture import inventory, sha256
@@ -86,6 +88,26 @@ class RestoreWorkflowTests(unittest.TestCase):
             with self.subTest(ledger_valid=ledger == consistent, snapshot_size=len(snapshots)):
                 staged, observed = staged_files(ledger, snapshots)
                 self.assertFalse(verify_staged_sqlite(staged, **observed))
+
+        with TemporaryDirectory() as directory, closing(sqlite3.connect(Path(directory) / "wal.sqlite")) as database:
+            self.assertEqual(database.execute("PRAGMA journal_mode = WAL").fetchone(), ("wal",))
+            database.executescript("""
+                CREATE TABLE parent (id INTEGER PRIMARY KEY);
+                CREATE TABLE child (parent_id INTEGER REFERENCES parent (id));
+                INSERT INTO parent VALUES (1);
+                INSERT INTO child VALUES (1);
+            """)
+            wal = database.serialize()
+            self.assertEqual(wal[18:20], b"\x02\x02")
+            database.execute("INSERT INTO child VALUES (2)")
+            wal_orphan = database.serialize()
+
+        staged, observed = staged_files(wal, wal)
+        self.assertTrue(verify_staged_sqlite(staged, **observed))
+        self.assertEqual(observed["files"]["ledger.sqlite"], wal)
+        for image in (wal_orphan, wal[:18] + b"\x02\x01" + wal[20:]):
+            staged, observed = staged_files(wal, image)
+            self.assertFalse(verify_staged_sqlite(staged, **observed))
 
     def test_recovery_checks_independent_inventory_at_every_phase(self):
         preview = self.preview()

@@ -89,7 +89,10 @@ staging path and supplies the trusted destination and audit evidence.
 `verify_staged_sqlite` runs SQLite integrity and foreign-key checks against
 the exact staged ledger and snapshot bytes in isolated in-memory connections.
 The offline check needs Python's SQLite deserialization support and supplies
-the physical consistency result for the review workflow. Audit continuity,
+the physical consistency result for the review workflow. Self-contained
+WAL-mode backup images are supported by adapting their header only in the
+private validation copy. The producer must capture complete committed
+snapshots including any changes still in the source WAL. Audit continuity,
 ledger-specific semantics, authenticated provenance, and live restore
 authorization remain separate checks.
 
