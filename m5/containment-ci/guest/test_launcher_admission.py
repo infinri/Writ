@@ -128,6 +128,30 @@ class LauncherAdmissionTest(unittest.TestCase):
             self.assertFalse(admission.expected_job_root_events("symlink_source", self.UNIT, []))
             self.assertFalse(admission.expected_job_root_events("symlink_source", "writ-job-launcher@other.service", events))
 
+    def test_jobs_root_watch_drains_queued_events_after_a_short_read(self):
+        entry = b"job-test\0".ljust(16, b"\0")
+        created = admission.IN_RECORD.pack(2, 0x100 | admission.IN_ISDIR, 0, len(entry)) + entry
+        deleted = admission.IN_RECORD.pack(2, 0x200 | admission.IN_ISDIR, 0, len(entry)) + entry
+        with patch.object(admission.os, "read", side_effect=[created, deleted, BlockingIOError]):
+            self.assertEqual(admission.job_root_events(5, 2), [
+                {"action": "created", "name": "job-test", "directory": True},
+                {"action": "deleted", "name": "job-test", "directory": True},
+            ])
+
+    def test_jobs_root_watch_refuses_incomplete_or_overflowed_queue(self):
+        entry = b"job-test\0".ljust(16, b"\0")
+        created = admission.IN_RECORD.pack(2, 0x100 | admission.IN_ISDIR, 0, len(entry)) + entry
+        overflow = admission.IN_RECORD.pack(-1, 0x4000, 0, 0)
+        for trailing in (overflow, b"\0", b""):
+            with self.subTest(trailing=trailing):
+                with patch.object(admission.os, "read", side_effect=[created, trailing]):
+                    with self.assertRaises(ValueError):
+                        admission.job_root_events(5, 2)
+        with (patch.object(admission, "JOB_ROOT_EVENT_BUDGET", len(created)),
+              patch.object(admission.os, "read", side_effect=[created, created])):
+            with self.assertRaisesRegex(ValueError, "event budget"):
+                admission.job_root_events(5, 2)
+
     def test_peer_dac_requires_exact_identity_and_actual_permission_error(self):
         account = SimpleNamespace(pw_uid=811, pw_gid=812)
         service = SimpleNamespace(pw_uid=813, pw_gid=813)

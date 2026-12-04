@@ -10,6 +10,10 @@
 //! `LISTEN_FDS` and `LISTEN_FDNAMES` and executes the child (as systemd does).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "The test driver starts and signals service fixtures"
+)]
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

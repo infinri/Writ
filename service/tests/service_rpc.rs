@@ -10,6 +10,10 @@
 //! pass (`$XDG_RUNTIME_DIR`, then `$HOME`); none qualifying fails the test (no silent skip).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::disallowed_types,
+    reason = "Integration tests invoke the service binary"
+)]
 
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

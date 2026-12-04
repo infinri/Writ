@@ -1,3 +1,5 @@
+#![forbid(clippy::disallowed_types)]
+
 //! `writ-serviced`: the trusted Writ service (M5a-04; D-045 M5-D3, M5-D7; D-046;
 //! [M5-INTERFACES](../../docs/implementation/M5-INTERFACES.md) J-1, J-2, J-3, J-6, J-9,
 //! J-11.8).

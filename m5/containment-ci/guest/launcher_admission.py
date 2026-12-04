@@ -59,6 +59,7 @@ IN_EVENTS = {0x40: "moved_from", 0x80: "moved_to", 0x100: "created", 0x200: "del
 IN_WATCH_MASK = sum(IN_EVENTS) | 0x400 | 0x800  # deletion or move of the inventory root
 IN_ISDIR = 0x40000000
 IN_RECORD = struct.Struct("iIII")
+JOB_ROOT_EVENT_BUDGET = 65536
 CASES = {
     "before_hello": ("before-hello", "closed", r"bytes before hello: closed"),
     "oversized": ("oversized", "closed", r"no request: TooLong"),
@@ -121,27 +122,32 @@ def watch_jobs_root():
 
 
 def job_root_events(descriptor, watch):
-    try:
-        raw = os.read(descriptor, 65536)
-    except BlockingIOError:
-        return []
-    offset = 0
     events = []
-    while offset < len(raw):
-        wd, mask, _, length = IN_RECORD.unpack_from(raw, offset)
-        offset += IN_RECORD.size
-        action = IN_EVENTS.get(mask & ~IN_ISDIR)
-        if wd != watch or not action or not length or offset + length > len(raw):
-            raise ValueError("invalid or incomplete jobs-root event")
-        name = os.fsdecode(raw[offset:offset + length].split(b"\0", 1)[0])
-        offset += length
-        if not name:
-            raise ValueError("jobs-root event lacks an entry name")
-        events.append({"action": action, "name": name, "directory": bool(mask & IN_ISDIR)})
-    # A read of the entire configured budget may have left more records pending.
-    if len(raw) >= 65536 - IN_RECORD.size - 256:
-        raise ValueError("jobs-root event budget exceeded")
-    return events
+    pending_bytes = 0
+    while True:
+        try:
+            raw = os.read(descriptor, JOB_ROOT_EVENT_BUDGET)
+        except BlockingIOError:
+            return events
+        if not raw:
+            raise ValueError("jobs-root watch ended before its queue was drained")
+        pending_bytes += len(raw)
+        if pending_bytes > JOB_ROOT_EVENT_BUDGET:
+            raise ValueError("jobs-root event budget exceeded")
+        offset = 0
+        while offset < len(raw):
+            if len(raw) - offset < IN_RECORD.size:
+                raise ValueError("incomplete jobs-root event header")
+            wd, mask, _, length = IN_RECORD.unpack_from(raw, offset)
+            offset += IN_RECORD.size
+            action = IN_EVENTS.get(mask & ~IN_ISDIR)
+            if wd != watch or not action or not length or offset + length > len(raw):
+                raise ValueError("invalid or incomplete jobs-root event")
+            name, terminator, _ = raw[offset:offset + length].partition(b"\0")
+            offset += length
+            if not name or not terminator:
+                raise ValueError("jobs-root event lacks a terminated entry name")
+            events.append({"action": action, "name": os.fsdecode(name), "directory": bool(mask & IN_ISDIR)})
 
 
 def expected_job_root_events(name, unit, events):

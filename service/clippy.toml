@@ -1,0 +1,4 @@
+# The M5a-11 decision retains socket-activation descriptors for the service lifetime.
+disallowed-types = [
+  { path = "std::process::Command", reason = "writ-serviced must not spawn child processes" },
+]

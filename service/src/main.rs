@@ -1,3 +1,5 @@
+#![forbid(clippy::disallowed_types)]
+
 //! `writ-serviced` (M5a-04; J-1, J-2): the single-owner trusted service.
 //!
 //! Usage: `writ-serviced --config <path>` serves; `writ-serviced --init --config <path>`
