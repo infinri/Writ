@@ -3,6 +3,7 @@
 const status = document.querySelector("#result [role=status]");
 const details = document.querySelector("#result-details");
 const heading = document.querySelector("h1");
+let renderedState = location.search;
 
 if (location.search) {
   heading.focus();
@@ -26,10 +27,15 @@ details.addEventListener("click", async (event) => {
     status.textContent = updatedStatus.textContent;
     // A fresh navigation is always available with Back or Reload.
     history.pushState({}, "", link.href);
+    renderedState = location.search;
     heading.focus();
   } catch {
     location.assign(link.href);
   }
 });
 
-window.addEventListener("popstate", () => location.reload());
+window.addEventListener("popstate", () => {
+  if (renderedState !== location.search) {
+    location.reload();
+  }
+});

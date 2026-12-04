@@ -37,7 +37,10 @@ class ComparisonTests(unittest.TestCase):
                     self.assertNotIn(private, repr(view))
                     self.assertNotIn(private, markup)
                 self.assertIn('<nav aria-label="Control Center">', markup)
-                self.assertIn('<main><h1 tabindex="-1">Restore preview</h1>', markup)
+                self.assertIn('<a class="skip-link" href="#main-content">Skip to main content</a>'
+                              '<nav aria-label="Control Center">', markup)
+                self.assertIn('<main id="main-content" tabindex="-1"><h1 tabindex="-1">'
+                              'Restore preview</h1>', markup)
                 self.assertIn('<p role="status">' + ("" if mode == "client" else view["status"]) + '</p>', markup)
                 self.assertEqual(view["status"] in markup, mode != "client")
 

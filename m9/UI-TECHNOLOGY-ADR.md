@@ -226,3 +226,16 @@ region in the accessibility tree across all three workflows, four viewport
 widths and both themes. It also checks status element identity through the
 hybrid keyboard restart. Verify actual announcements in the supported
 screen-reader runs.
+
+## Keyboard navigation to main content
+
+The three prototypes share a skip link before the top navigation. Its focus
+indicator appears on the first Tab. Enter moves focus to the main landmark
+using a native fragment link, and the next Tab reaches the current
+workflow's first control. The hybrid prototype preserves the live region
+and page during fragment-only navigation and reloads on Back when the
+selected audit state changes.
+
+A single-sample run of the Chromium harness verified the keyboard sequence
+in all three prototypes, including the hybrid audit Back path. Supported
+screen-reader announcement checks remain pending.

@@ -126,7 +126,9 @@ def document(mode, page, view):
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
             f'content="width=device-width, initial-scale=1"><title>{heading} | Control Center</title>'
             f'<link rel="stylesheet" href="/common.css">{script}</head><body>'
-            f'<nav aria-label="Control Center">{nav}</nav><main><h1 tabindex="-1">{heading}</h1>'
+            '<a class="skip-link" href="#main-content">Skip to main content</a>'
+            f'<nav aria-label="Control Center">{nav}</nav>'
+            f'<main id="main-content" tabindex="-1"><h1 tabindex="-1">{heading}</h1>'
             f'<section id="result" aria-label="{heading} status"><p role="status">{status}</p>'
             f'<div id="result-details">{content}</div></section></main></body></html>')
 

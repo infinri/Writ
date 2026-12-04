@@ -155,6 +155,15 @@ class Browser:
     def navigate(self, url):
         self.call("/url", {"url": url})
 
+    def press_keys(self, *keys):
+        self.call("/actions", {"actions": [{
+            "type": "key", "id": "keyboard", "actions": [
+                {"type": event, "value": key}
+                for key in keys
+                for event in ("keyDown", "keyUp")
+            ],
+        }]})
+
     def close(self):
         self.call("", method="DELETE")
 
@@ -181,6 +190,27 @@ def assert_view(browser, page, state):
 
 
 def browser_checks(browser, origin, mode):
+    browser.navigate(f"{origin}/audit")
+    assert_view(browser, "audit", "current")
+    browser.script("window.skipStatus = document.querySelector('#result [role=status]')")
+    browser.press_keys("\uE004")
+    if not browser.script("""
+        const link = document.querySelector('a.skip-link');
+        return document.activeElement === link && link.getBoundingClientRect().width > 1
+            && getComputedStyle(link).clipPath === 'none';
+    """):
+        raise RuntimeError(f"{mode} lacks a visible skip link on first Tab")
+    browser.press_keys("\uE007")
+    wait_for(lambda: browser.script("""
+        return location.hash === '#main-content'
+            && document.activeElement === document.querySelector('main#main-content');
+    """))
+    if not browser.script("return window.skipStatus === document.querySelector('#result [role=status]')"):
+        raise RuntimeError(f"{mode} skip link unexpectedly reloaded the page")
+    browser.press_keys("\uE004")
+    if not browser.script("return document.activeElement === document.querySelector('#result a')"):
+        raise RuntimeError(f"{mode} skip link did not advance tab order past navigation")
+
     for page, state in (("install", "conflict"), ("install", "rollback"), ("restore", "stale"),
                         ("restore", "unavailable"), ("audit", "changed")):
         browser.navigate(f"{origin}/{page}?state={state}")
@@ -189,10 +219,7 @@ def browser_checks(browser, origin, mode):
         raise RuntimeError("audit recovery page lacks heading focus")
     if mode == "hybrid":
         browser.script("window.originalStatus = document.querySelector('#result [role=status]')")
-    browser.call("/actions", {"actions": [{"type": "key", "id": "keyboard", "actions": [
-        {"type": "keyDown", "value": "\uE004"}, {"type": "keyUp", "value": "\uE004"},
-        {"type": "keyDown", "value": "\uE007"}, {"type": "keyUp", "value": "\uE007"},
-    ]}]})
+    browser.press_keys("\uE004", "\uE007")
     wait_for(lambda: browser.script("return location.search === '?state=restart' && "
                                     "document.querySelector('#result [role=status]')?.textContent === 'Audit snapshot'"))
     assert_view(browser, "audit", "restart")
@@ -201,6 +228,10 @@ def browser_checks(browser, origin, mode):
     if mode == "hybrid" and not browser.script(
             "return window.originalStatus === document.querySelector('#result [role=status]')"):
         raise RuntimeError("audit restart replaced the existing live status region")
+    if mode == "hybrid":
+        browser.call("/back", {})
+        wait_for(lambda: browser.script("return location.search === '?state=changed' && document.readyState === 'complete'"))
+        assert_view(browser, "audit", "changed")
 
     for width in (320, 360, 768, 1280):
         browser.cdp("Emulation.setDeviceMetricsOverride", width=width, height=900, deviceScaleFactor=1, mobile=False)
@@ -371,6 +402,7 @@ def run_mode(driver, binary, mode, samples):
         "package_lifecycle": lifecycle,
         "chromium_page_zoom_percent": 200,
         "chromium_accessible_status": True,
+        "chromium_keyboard_skip_to_main": True,
         "shared_source_bytes": sum((ROOT / name).stat().st_size for name in SHARED_SOURCES),
         "mode_asset_bytes": (ASSETS / "common.css").stat().st_size + (ASSETS / f"{mode}.js").stat().st_size,
         "fixture_rss_bytes_median": int(statistics.median(host_rss)),
