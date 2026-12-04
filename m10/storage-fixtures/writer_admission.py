@@ -65,6 +65,11 @@ class WriterAdmission:
         with _transaction(sql, write=False):
             return self._read(sql, expected_epoch)
 
+    def read_current(self, sql):
+        """Discover the durable fence and admission after an uncertain commit."""
+        with _transaction(sql, write=False):
+            return self._read(sql, expected_epoch=None)
+
     def record_admission(self, sql, expected_epoch):
         """Record a fixture caller's already-made decision at the expected fence."""
         _validate_epoch(expected_epoch)
@@ -99,9 +104,12 @@ class WriterAdmission:
             "SELECT tenant, project, source_digest, staged_digest, epoch, admitted_epoch "
             "FROM fixture_writer_admission LIMIT 2",
         ).fetchall()
-        if len(rows) != 1 or rows[0][:5] != (*self._binding, expected_epoch):
+        if len(rows) != 1 or rows[0][:4] != self._binding:
             raise WriterAdmissionConflict("writer admission database differs from the migration or fence")
         tenant, project, source, staged, epoch, admitted = rows[0]
+        _validate_epoch(epoch)
+        if expected_epoch is not None and epoch != expected_epoch:
+            raise WriterAdmissionConflict("writer admission database differs from the migration or fence")
         if admitted is not None and (type(admitted) is not int or not 1 <= admitted <= epoch):
             raise WriterAdmissionConflict("invalid recorded writer admission epoch")
         return WriterAdmissionReadback((tenant, project), source, staged, epoch, admitted)

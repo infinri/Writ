@@ -63,7 +63,9 @@ and plan, then initialize at the fixture's starting fence. With no outer
 transaction active on the caller-provided connection, recording an
 already-decided admission and advancing the fence each run in a serialized
 write transaction. Readback confirms the actual current fence and exact
-migration binding. A later fence preserves the first admission, so lost
+migration binding. After losing a fence advance reply, use `read_current`
+to discover the committed fence before deciding whether another advance is
+appropriate. A later fence preserves the first admission, so lost
 acknowledgements still route to reviewed write recovery. A failed write
 leaves the prior absence observable. This fixture supplies durable
 readback for the model. Production admission comes from the reviewed

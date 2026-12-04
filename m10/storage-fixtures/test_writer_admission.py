@@ -71,5 +71,25 @@ class WriterAdmissionTests(unittest.TestCase):
             with self.assertRaisesRegex(WriterAdmissionConflict, "migration or fence"):
                 other.read(sql, 2)
             with self.assertRaises(WriterAdmissionConflict):
+                other.read_current(sql)
+            with self.assertRaises(WriterAdmissionConflict):
                 other.record_admission(sql, 2)
             self.assertIsNone(self.ledger.read(sql, 2).admitted_epoch)
+
+    def test_recover_fence_after_lost_reply_and_rolled_back_advance(self):
+        with closing(sqlite3.connect(self.path)) as sql:
+            self.ledger.initialize(sql, 4)
+            self.ledger.record_admission(sql, 4)
+            self.ledger.advance_fence(sql, 4)
+        with closing(sqlite3.connect(self.path)) as sql:
+            current = self.ledger.read_current(sql)
+            self.assertEqual((current.observed_epoch, current.admitted_epoch), (5, 4))
+            sql.executescript("""
+                CREATE TRIGGER block_fence BEFORE UPDATE OF epoch
+                ON fixture_writer_admission BEGIN SELECT RAISE(IGNORE); END;
+            """)
+            with self.assertRaises(WriterAdmissionConflict):
+                self.ledger.advance_fence(sql, 5)
+        with closing(sqlite3.connect(self.path)) as sql:
+            self.assertEqual(self.ledger.read_current(sql), current)
+            self.assertEqual(self.rollback(current), ("request-reviewed-write-recovery",))
