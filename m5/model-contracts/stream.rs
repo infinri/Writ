@@ -226,8 +226,8 @@ pub fn consume_managed_ndjson<'a, R: BufRead>(
         .eligible_providers(input.scope, input.request.capability)
         .map_err(ManagedFailure::Routing)?;
     consume_eligible_ndjson(
-        providers.map(|provider| (provider.id, provider.egress)),
-        input,
+        providers.map(|provider| (provider.id, provider.egress, input.limits)),
+        input.request,
         budget,
         &mut open,
         &mut cancelled,
@@ -236,22 +236,23 @@ pub fn consume_managed_ndjson<'a, R: BufRead>(
 }
 
 /// The production adapter passes only routes already resolved against its
-/// trusted configuration. Each eligible route shares the same token budget.
+/// trusted configuration. Each eligible route applies its prepared limits
+/// and shares the same request budget.
 pub(crate) fn consume_eligible_ndjson<'a, P, R: BufRead>(
-    providers: impl Iterator<Item = (&'a str, P)>,
-    input: ManagedRequest<'_>,
+    providers: impl Iterator<Item = (&'a str, P, Limits)>,
+    request: Request<'_>,
     budget: &mut TokenBudget<'a>,
     mut open: impl FnMut(TransportAttempt<'a>, P, Usage, &Request<'_>) -> io::Result<R>,
     mut cancelled: impl FnMut() -> bool,
     mut independently_measure: impl FnMut(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
 ) -> Result<Completed, ManagedFailure> {
     let mut failure = ManagedFailure::NoEligibleProvider;
-    for (provider_id, provider) in providers {
-        let result = Stream::new(budget.request_id(), input.request.capability, input.limits)
+    for (provider_id, provider, limits) in providers {
+        let result = Stream::new(budget.request_id(), request.capability, limits)
             .consume_metered_ndjson(
                 budget,
                 provider_id,
-                |attempt, limit| open(attempt, provider, limit, &input.request),
+                |attempt, limit| open(attempt, provider, limit, &request),
                 &mut cancelled,
                 &mut independently_measure,
             );
@@ -264,7 +265,6 @@ pub(crate) fn consume_eligible_ndjson<'a, P, R: BufRead>(
                     MeteredFailure::Stream(Failure::Cancelled)
                         | MeteredFailure::InvalidAttempt
                         | MeteredFailure::AccountingUnavailable
-                        | MeteredFailure::InsufficientAllowance
                         | MeteredFailure::MeasurementExceedsReservation
                 ) {
                     break;

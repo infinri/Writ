@@ -121,7 +121,7 @@ impl Hosted<'_> {
                     if control.cancelled() {
                         // Let the common stream path report cancellation without
                         // preparing a body or reserving an attempt.
-                        return Some((provider.id, (*provider, *url, String::new(), limits)));
+                        return Some((provider.id, (*provider, *url, String::new()), limits));
                     }
                     let body =
                         chat_completions_body(provider.model, &request, limits.output_tokens)
@@ -130,38 +130,42 @@ impl Hosted<'_> {
                                 if count > limits.input_tokens {
                                     return Err(Failure::Budget);
                                 }
-                                Ok((
-                                    body,
-                                    Limits {
-                                        input_tokens: count,
-                                        ..limits
-                                    },
-                                ))
+                                Ok((body, count))
                             });
                     if control.cancelled() {
-                        return Some((provider.id, (*provider, *url, String::new(), limits)));
+                        return Some((provider.id, (*provider, *url, String::new()), limits));
                     }
                     if control.check().is_err() {
                         return None;
                     }
                     match body {
-                        Ok((body, limits)) => Some((provider.id, (*provider, *url, body, limits))),
+                        Ok((body, count)) => Some((
+                            provider.id,
+                            (*provider, *url, body),
+                            Limits {
+                                input_tokens: count,
+                                ..limits
+                            },
+                        )),
                         Err(_) => {
                             preflight_refused.set(true);
                             None
                         }
                     }
                 }),
-            input,
+            request,
             budget,
-            |attempt, (provider, url, body, limits), _, request| {
+            |attempt, (provider, url, body), limit, request| {
                 self.exchange(
                     provider,
                     url,
                     &control,
                     attempt,
                     request.capability,
-                    limits,
+                    Limits {
+                        input_tokens: limit.input_tokens,
+                        ..limits
+                    },
                     &body,
                 )
                 .map(Cursor::new)

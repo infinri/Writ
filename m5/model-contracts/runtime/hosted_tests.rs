@@ -243,19 +243,26 @@ fn exchange(provider: &Provider<'_>, control: &Control<'_>) -> Result<Vec<u8>, F
 #[test]
 fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let dir = FixtureDir::new();
+    let expensive = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    expensive.set_nonblocking(true).unwrap();
     dir.issue_cert("model.example");
     let (outage_port, mut outage, _) = dir.provider("unavailable");
     let (healthy_port, mut healthy, _) = dir.provider("healthy");
     let ca_bundle = dir.cert();
     let count = Count(3);
     let providers = [
+        provider(
+            expensive.local_addr().unwrap().port(),
+            &ca_bundle,
+            &Count(8),
+            "expensive",
+        ),
         provider(outage_port, &ca_bundle, &count, "outage"),
         provider(healthy_port, &ca_bundle, &count, "healthy"),
     ];
-    let first_url = providers[0].url().unwrap();
-    let second_url = providers[1].url().unwrap();
-    let endpoints = [first_url.as_str(), second_url.as_str()];
-    let policies = approved(&["outage", "healthy"], &endpoints);
+    let endpoints = providers.each_ref().map(|provider| provider.url().unwrap());
+    let endpoints = endpoints.each_ref().map(String::as_str);
+    let policies = approved(&["expensive", "outage", "healthy"], &endpoints);
     let path = dir.0.join("meter.sock");
     let meter_config = meter(&path);
     let listener = UnixListener::bind(path).unwrap();
@@ -269,7 +276,7 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let mut budget = TokenBudget::with_journal(
         "req",
         Usage {
-            input_tokens: 16,
+            input_tokens: 7,
             output_tokens: 8,
         },
         &mut journal,
@@ -294,17 +301,21 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     assert_eq!(
         budget.remaining(),
         Usage {
-            input_tokens: 5,
+            input_tokens: 1,
             output_tokens: 2,
         }
     );
     let reserved = Usage {
-        input_tokens: LIMITS.input_tokens,
+        input_tokens: 3,
         output_tokens: LIMITS.output_tokens,
     };
     drop(budget);
     assert_eq!(journal.reserved, vec![(1, reserved), (2, reserved)]);
     assert_eq!(journal.measured, vec![(2, FIXTURE_USAGE)]);
+    assert_eq!(
+        expensive.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     observations.join().unwrap();
     assert!(outage.0.wait().unwrap().success());
     assert!(healthy.0.wait().unwrap().success());
@@ -436,10 +447,20 @@ fn provider_report_above_preflight_bound_is_withheld_and_still_charged() {
     dir.issue_cert("model.example");
     let (port, mut child, _) = dir.provider("healthy");
     let ca = dir.cert();
-    let providers = [provider(port, &ca, &Count(2), "test")];
-    let url = providers[0].url().unwrap();
-    let urls = [url.as_str()];
-    let policies = approved(&["test"], &urls);
+    let fallback = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    fallback.set_nonblocking(true).unwrap();
+    let providers = [
+        provider(port, &ca, &Count(2), "test"),
+        provider(
+            fallback.local_addr().unwrap().port(),
+            &ca,
+            &Count(3),
+            "fallback",
+        ),
+    ];
+    let endpoints = providers.each_ref().map(|provider| provider.url().unwrap());
+    let endpoints = endpoints.each_ref().map(String::as_str);
+    let policies = approved(&["test", "fallback"], &endpoints);
     let runtime = hosted(&providers, &policies);
     let path = dir.0.join("meter.sock");
     let meter = meter(&path);
@@ -451,7 +472,7 @@ fn provider_report_above_preflight_bound_is_withheld_and_still_charged() {
         "req",
         Usage {
             input_tokens: 8,
-            output_tokens: 4,
+            output_tokens: 8,
         },
         &mut journal,
     );
@@ -466,11 +487,15 @@ fn provider_report_above_preflight_bound_is_withheld_and_still_charged() {
             |_| {},
         ),
         Err(RunError::Managed(ManagedFailure::Attempts(
-            MeteredFailure::Stream(Failure::Transport)
+            MeteredFailure::MeasurementExceedsReservation
         )))
     ));
     drop(budget);
     assert_eq!(journal.measured, vec![(1, FIXTURE_USAGE)]);
+    assert_eq!(
+        fallback.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     meter_worker.join().unwrap();
     assert!(child.0.wait().unwrap().success());
 }

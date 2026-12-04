@@ -113,8 +113,8 @@ impl Config {
                     }
                     !timed_out.get()
                 })
-                .map(|provider| (provider.id(), provider)),
-            input,
+                .map(|provider| (provider.id(), provider, input.limits)),
+            input.request,
             budget,
             |attempt, provider, limit, request| {
                 open_provider(provider, control, scope, attempt, limit, request)
