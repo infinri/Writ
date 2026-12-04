@@ -346,6 +346,8 @@ class SQLiteRecall:
                       closing(sqlite3.connect(staging)) as target):
                     target.execute("PRAGMA synchronous = FULL")
                     source.backup(target, progress=_backup_progress)
+                    if target.execute("PRAGMA journal_mode = DELETE").fetchone() != ("delete",):
+                        raise GraphUnavailable("Recall backup did not produce a standalone image")
             except sqlite3.Error as error:
                 raise GraphUnavailable("Recall backup unavailable") from error
             staged.verify_restore_candidate(checkpoint)

@@ -106,6 +106,21 @@ class SQLiteRecallTests(unittest.TestCase):
             self.assertFalse(destination.exists())
         self.assertEqual(self.store.stage_backup(destination, checkpoint), checkpoint)
 
+    def test_stage_backup_contains_committed_wal_records_without_target_sidecars(self):
+        destination = self.path.with_name("backup-of-wal.sqlite")
+        with closing(sqlite3.connect(self.path)) as wal_reader:
+            self.assertEqual(wal_reader.execute("PRAGMA journal_mode = WAL").fetchone(), ("wal",))
+            wal_reader.execute("BEGIN")
+            self.assertEqual(wal_reader.execute("SELECT revision FROM recall_state").fetchone(), (0,))
+            self.store.reconcile(0, [memory()], operation_id="import-first")
+            self.assertTrue(Path(f"{self.path}-wal").exists())
+            checkpoint = self.store.restore_checkpoint()
+            self.store.stage_backup(destination, checkpoint)
+            candidate = SQLiteRecall(destination, SCOPE, STORE)
+            self.assertEqual(candidate.verify_restore_candidate(checkpoint), checkpoint)
+            self.assertIsNotNone(candidate.read_operation_receipt("import-first"))
+        self.assertEqual(list(destination.parent.glob(destination.name + "*")), [destination])
+
     def test_create_publishes_only_complete_store_and_preserves_existing_file(self):
         target = self.path.with_name("new.sqlite")
         with patch("durable_recall._encode", side_effect=ValueError("serialization failed")):
