@@ -22,6 +22,26 @@
 5. Repeat PF-1 through PF-8 from the historical sandbox setup in the actual designated VM. Record the operator, timing, and observed status of each check. Confirm guest mounts against the hypervisor definition and confirm negative network checks against the egress policy. Review credential absence without dumping environment values or complete Git configuration. Repeat the checks after any change of VM, version, identity or network profile.
 6. After M5a verification and M5b-03 integration and review, stage the reviewed V2 adapter for the same SHA. Current host contracts and portability fixtures do not provide the governed Claude Code adapter, its live hook/MCP wiring or a live-host trial harness. Resolve those gaps before claiming M5b-07 complete. Perform only syntax and planning checks until the designated guest and reviewed executable path exist.
 
+### Offline staging verification
+
+Supply a reviewed JSON manifest with `version: 1`, the full
+`source_commit`, `claude_code_version: "2.1.318"`, and a `sha256`
+map with lowercase hex digests for `claude`, `adapter`, `settings_a`,
+and `settings_b`. The adapter input is the reviewed bundle before
+installation. Run against a clean staged checkout and regular files.
+
+```bash
+python3 -B m5/live-host/preflight.py staged-inputs.json /path/to/clean-checkout \
+  --claude /path/to/claude-artifact --adapter /path/to/adapter-bundle \
+  --settings-a /path/to/arm-a-settings.json --settings-b /path/to/arm-b-settings.json
+```
+
+This checks the source and file bytes and prints their bindings. Repeat the
+guest-side identity, installed version, and loaded settings checks after
+installation. The preflight requires neither a model credential nor an
+installed Claude Code executable. Its synthetic dry run is available with
+`python3 -B -m unittest discover -s m5/live-host`.
+
 Read-only identity and version checks for the trial user inside the prepared guest:
 
 ```bash
