@@ -88,6 +88,15 @@ ranking under the same budgets.
 An opt-in title match improved golden document MRR@5 from 0.694 to 0.833
 without improving golden document hit@5. Original held-out document hit@5
 fell from 2/2 to 1/2. Retain this arm for comparison only.
+
+The local historical V1 dependency freeze records Neo4j Python driver 5.28.8,
+HNSWLib 0.8.0, NumPy 2.4.6, ONNX Runtime 1.31.1, Tokenizers 0.23.3,
+Tantivy 0.27.0 and markdown-it-py 4.2.0. V1 source `ebdafe54` expects the
+384-dimensional all-MiniLM-L6-v2 ONNX model and its tokenizer JSON. Its
+export script uses a model name without a revision pin. Obtain the original
+authenticated artifacts or review an explicitly revision-pinned reconstruction
+with documented differences. Reproduce scoped document ingestion and its
+context budget as well as vector, graph and routing stages.
 [Raw comparison methodology and results](../../m7/retrieval-harness/README.md)
 
 ## M8 graph

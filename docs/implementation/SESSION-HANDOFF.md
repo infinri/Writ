@@ -4,6 +4,27 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+Recover on `v2/architecture-rebuild`. Verify the local and remote tips
+and their exact-source hosted CI, then read the
+[consolidated technology review](V2-TECHNOLOGY-REVIEW.md). The recovered
+source `1e0501a6e092070d8a5a7400e7ae712da064b4a2` passed all six hosted jobs,
+with the reviewed dependency checkpoint `bac12a55` in its ancestry.
+[Recovered exact-source run](https://github.com/infinri/Writ/actions/runs/47248314473)
+
+The implementation batch through `42e6b91da964ff9e90e2721c3ce44d74b1daed5e`
+adds defensive M5a evidence binding, M5b trust staging and usage batch
+ingestion, M7 atomic catalog activation and a measured ranking experiment,
+M8 verified standalone backup, M9 coordinated capture, M10 quota uncertainty
+fixtures and M12 exact release staging. Ordinary engineering can continue
+independently under the approved boundaries while deployment and specialist
+evidence is pending. Preserve the 44-case readiness and 48-row publication
+gates, J-2/J-8, the recorded startup attribution, all governed integration
+prerequisites, and the M11 deferral. All 48 M5a rows await live qualification.
+M6 has exhausted the discrete disposable items in the current assessment.
+No technology decision or milestone acceptance was granted by this batch.
+
+### Earlier recovery record
+
 The post-D-062 development batch extends verified checkpoint `aea6d53d4682215d5e355f75578867dad7453ab2`. Both that checkpoint and its correction `9b4bac4` passed all six required jobs. The [finite checklist](M6-CLOSURE-CHECKLIST.md) and [E-110](TEST-EVIDENCE.md#e-110-authenticated-management-and-lifecycle-ui) record the authenticated lifecycle UI, active and recorded comparisons, audit and explanation service, and contract and pack administration. Carry forward the D-062 browser, enforcement-label, full-Decision and isolation regressions.
 
 Verify the six jobs for the exact published SHA in the v2-docs workflow. Keep the original divergent checkout at `a1eee0d`, main, private audit material and unrelated work intact. Use a separate checkout for the next batch.
