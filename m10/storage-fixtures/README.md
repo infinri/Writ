@@ -57,6 +57,17 @@ with a live store. Rollback planning verifies the retained source and the target
 boundary and routes any changes admitted by a new writer to reviewed
 recovery.
 
+`WriterAdmission` implements the admission and reconnect contract in a
+disposable SQLite staging database. Give it the exact reviewed inventories
+and plan, then initialize at the fixture's starting fence. With no outer
+transaction active on the caller-provided connection, recording an
+already-decided admission and advancing the fence each run in a serialized
+write transaction. Readback confirms the actual current fence and exact
+migration binding. A later fence preserves the first admission, so lost
+acknowledgements still route to reviewed write recovery. A failed write
+leaves the prior absence observable. This fixture supplies durable
+readback for the model. Production admission comes from the reviewed
+PostgreSQL transaction, ownership gate and authorized writer control.
 
 The quota fixture models acknowledgement loss while committing observer
 reconciliation. On the committed branch, receipt finalization and quota
