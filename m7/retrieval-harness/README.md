@@ -500,3 +500,15 @@ running concurrently.
 
 The compact representation preserves the ranking gaps recorded above.
 The latency and setup results are exploratory measurements under concurrent load.
+
+A separate review found that compaction could give an ordered-pair boost
+to a verb-folded fallback result. The corrected ranker limits the boost
+to the primary ordered-pair mode. A focused regression checks the
+fallback order, and the corrected candidate reproduced the original
+ordered IDs and statuses for all 288 frozen cases.
+
+The fresh same-input V1 keyword replay confirmed these golden hit@5 counts,
+V2 followed by V1: ambiguous 20/47 and 23/47, symptom 10/14 and 11/14,
+documents 10/12 and 11/12. Negative abstention was 11/20 and 0/20.
+Original held-out ambiguous hit@5 was 1/3 and 3/3. Expanded held-out
+ambiguous and symptom hit@5 tied at 2/4, with lower V2 recall@10.

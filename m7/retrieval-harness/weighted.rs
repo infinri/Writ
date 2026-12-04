@@ -215,7 +215,11 @@ impl<'a> WeightedIndex<'a> {
                 *score += weight * (16 + boost);
             }
         }
-        if let Some(index) = &self.ordered_pairs {
+        if let Some(index) = self
+            .ordered_pairs
+            .as_ref()
+            .filter(|_| matches!(mode, Mode::FrequencyOrderedPairs))
+        {
             let pairs: BTreeSet<_> = index.pairs(query, mode).collect();
             for documents in pairs.iter().filter_map(|pair| index.postings.get(pair)) {
                 for document in documents {
@@ -462,7 +466,7 @@ mod tests {
     #[test]
     fn ordered_pairs_prefer_matching_order_without_admitting_weak_overlap() {
         let mut catalog = Catalog::new(1024);
-        let digests: Vec<_> = ["ledger repair ledger repair", "repair repair ledger ledger"]
+        let digests: Vec<_> = ["ledger repair", "repair ledger"]
             .into_iter()
             .map(|payload| {
                 catalog
@@ -493,6 +497,9 @@ mod tests {
         let hits = ordered.retrieve("ledger repair", 2, 1024).unwrap();
         assert_eq!(hits[0].evidence.digest(), &digests[0]);
         assert_eq!(hits[1].evidence.digest(), &digests[1]);
+        let fallback = ordered.retrieve("ledgered repairing", 2, 1024).unwrap();
+        assert_eq!(fallback[0].evidence.digest(), &digests[1]);
+        assert_eq!(fallback[1].evidence.digest(), &digests[0]);
         assert!(ordered
             .retrieve("unknown diet ledger art drink nutrition", 2, 1024)
             .unwrap()
