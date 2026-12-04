@@ -1,7 +1,7 @@
 {
   "version": "writ-fixture-test-result/1",
   "profile": "fixture-host/fixture-1.0/schema-fixture",
-  "implementation_digest": "sha256:17c802cfa898701163ad41b5d01f66ef8e6fe6a4cb65c647f977e782f1c6e53d",
+  "implementation_digest": "sha256:285c9de18c1eb1c0154bda5d2d29fda07335c44836c89263fb3ea2aac3272d46",
   "passed": [
     "both_advisory_paths_project_paired_fixture_inputs",
     "embedded_advisory_claims_do_not_change_projection",
