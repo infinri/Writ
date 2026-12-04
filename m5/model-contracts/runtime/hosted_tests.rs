@@ -122,10 +122,14 @@ impl InputCounter for Count {
 struct Journal {
     reserved: Vec<(u64, Usage)>,
     measured: Vec<(u64, Usage)>,
+    refuse: bool,
 }
 
 impl ReservationJournal for Journal {
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
+        if self.refuse {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         self.reserved.push((attempt.sequence, limit));
         Ok(())
     }
@@ -189,6 +193,33 @@ fn meter(meter_path: &Path) -> Config {
     .unwrap()
 }
 
+fn meter_reply(listener: &UnixListener, sequence: u64, id: &str, usage: Option<Usage>) {
+    use writ_kernel::json::{self, Value};
+
+    let (mut peer, _) = listener.accept().unwrap();
+    let mut request = Vec::new();
+    peer.read_to_end(&mut request).unwrap();
+    let attempt = TransportAttempt {
+        request_id: "req",
+        provider_id: id,
+        sequence,
+    };
+    let mut expected = crate::meter::lookup_message(attempt).unwrap();
+    assert_eq!(json::parse(&request), Ok(Value::Obj(expected.clone())));
+    if let Some(usage) = usage {
+        expected.insert(
+            "input_tokens".into(),
+            Value::Int(usage.input_tokens.try_into().unwrap()),
+        );
+        expected.insert(
+            "output_tokens".into(),
+            Value::Int(usage.output_tokens.try_into().unwrap()),
+        );
+        peer.write_all(Value::Obj(expected).to_json_text().as_bytes())
+            .unwrap();
+    }
+}
+
 fn control(cancelled: &AtomicBool, timeout: Duration) -> Control<'_> {
     Control {
         deadline: Instant::now() + timeout,
@@ -229,25 +260,8 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let meter_config = meter(&path);
     let listener = UnixListener::bind(path).unwrap();
     let observations = thread::spawn(move || {
-        for (sequence, id) in [(1, "outage"), (2, "healthy")] {
-            let (mut peer, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            peer.read_to_end(&mut request).unwrap();
-            let attempt = TransportAttempt {
-                request_id: "req",
-                provider_id: id,
-                sequence,
-            };
-            let mut expected = crate::meter::lookup_message(attempt).unwrap();
-            use writ_kernel::json::{self, Value};
-            assert_eq!(json::parse(&request), Ok(Value::Obj(expected.clone())));
-            if id == "healthy" {
-                expected.insert("input_tokens".into(), Value::Int(3));
-                expected.insert("output_tokens".into(), Value::Int(2));
-                peer.write_all(Value::Obj(expected).to_json_text().as_bytes())
-                    .unwrap();
-            }
-        }
+        meter_reply(&listener, 1, "outage", None);
+        meter_reply(&listener, 2, "healthy", Some(FIXTURE_USAGE));
     });
 
     let runtime = hosted(&providers, &policies);
@@ -288,6 +302,7 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
         input_tokens: LIMITS.input_tokens,
         output_tokens: LIMITS.output_tokens,
     };
+    drop(budget);
     assert_eq!(journal.reserved, vec![(1, reserved), (2, reserved)]);
     assert_eq!(journal.measured, vec![(2, FIXTURE_USAGE)]);
     observations.join().unwrap();
@@ -352,6 +367,7 @@ fn no_connection_or_reservation_for_unapproved_or_over_budget_input() {
             }
         );
         assert_eq!(budget.remaining(), allowance);
+        drop(budget);
         assert!(journal.reserved.is_empty());
         assert!(journal.measured.is_empty());
         assert_eq!(
@@ -359,6 +375,173 @@ fn no_connection_or_reservation_for_unapproved_or_over_budget_input() {
             io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[test]
+fn journal_failure_prevents_any_provider_or_meter_connection() {
+    let dir = FixtureDir::new();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let meter_listener = UnixListener::bind(dir.0.join("meter.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    meter_listener.set_nonblocking(true).unwrap();
+    let ca = dir.cert();
+    let providers = [provider(
+        listener.local_addr().unwrap().port(),
+        &ca,
+        &Count(3),
+        "test",
+    )];
+    let url = providers[0].url().unwrap();
+    let urls = [url.as_str()];
+    let policies = approved(&["test"], &urls);
+    let runtime = hosted(&providers, &policies);
+    let meter = meter(&dir.0.join("meter.sock"));
+    let mut journal = Journal {
+        refuse: true,
+        ..Journal::default()
+    };
+    let allowance = Usage {
+        input_tokens: 8,
+        output_tokens: 4,
+    };
+    let mut budget = TokenBudget::with_journal("req", allowance, &mut journal);
+    assert_eq!(
+        runtime.run(
+            &meter,
+            input(),
+            &mut budget,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| panic!("attempted charge"),
+        ),
+        Err(RunError::Managed(ManagedFailure::Attempts(
+            MeteredFailure::AccountingUnavailable
+        )))
+    );
+    assert_eq!(budget.remaining(), Usage::default());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        meter_listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn provider_report_above_preflight_bound_is_withheld_and_still_charged() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("model.example");
+    let (port, mut child, _) = dir.provider("healthy");
+    let ca = dir.cert();
+    let providers = [provider(port, &ca, &Count(2), "test")];
+    let url = providers[0].url().unwrap();
+    let urls = [url.as_str()];
+    let policies = approved(&["test"], &urls);
+    let runtime = hosted(&providers, &policies);
+    let path = dir.0.join("meter.sock");
+    let meter = meter(&path);
+    let listener = UnixListener::bind(path).unwrap();
+    let meter_worker =
+        thread::spawn(move || meter_reply(&listener, 1, "test", Some(FIXTURE_USAGE)));
+    let mut journal = Journal::default();
+    let mut budget = TokenBudget::with_journal(
+        "req",
+        Usage {
+            input_tokens: 8,
+            output_tokens: 4,
+        },
+        &mut journal,
+    );
+    assert!(matches!(
+        runtime.run(
+            &meter,
+            input(),
+            &mut budget,
+            Duration::from_secs(4),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| {},
+        ),
+        Err(RunError::Managed(ManagedFailure::Attempts(
+            MeteredFailure::Stream(Failure::Transport)
+        )))
+    ));
+    drop(budget);
+    assert_eq!(journal.measured, vec![(1, FIXTURE_USAGE)]);
+    meter_worker.join().unwrap();
+    assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
+fn generation_deadline_expires_during_accounting_and_precludes_fallback() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("model.example");
+    let (port, mut outage, _) = dir.provider("unavailable");
+    let fallback = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    fallback.set_nonblocking(true).unwrap();
+    let ca = dir.cert();
+    let providers = [
+        provider(port, &ca, &Count(3), "outage"),
+        provider(
+            fallback.local_addr().unwrap().port(),
+            &ca,
+            &Count(3),
+            "fallback",
+        ),
+    ];
+    let first_url = providers[0].url().unwrap();
+    let second_url = providers[1].url().unwrap();
+    let urls = [first_url.as_str(), second_url.as_str()];
+    let policies = approved(&["outage", "fallback"], &urls);
+    let runtime = hosted(&providers, &policies);
+    let path = dir.0.join("meter.sock");
+    let meter = meter(&path);
+    let listener = UnixListener::bind(path).unwrap();
+    let generation_timeout = Duration::from_secs(2);
+    let meter_worker = thread::spawn(move || {
+        let (peer, _) = listener.accept().unwrap();
+        thread::sleep(generation_timeout);
+        drop(peer);
+    });
+
+    let mut journal = Journal::default();
+    let mut budget = TokenBudget::with_journal(
+        "req",
+        Usage {
+            input_tokens: 16,
+            output_tokens: 8,
+        },
+        &mut journal,
+    );
+    let mut attempts = Vec::new();
+    assert_eq!(
+        runtime.run(
+            &meter,
+            input(),
+            &mut budget,
+            generation_timeout,
+            Duration::from_secs(4),
+            &AtomicBool::new(false),
+            |observation| attempts.push(observation),
+        ),
+        Err(RunError::DeadlineExceeded(ManagedFailure::Attempts(
+            MeteredFailure::MeasurementUnavailable
+        )))
+    );
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].attempt.provider_id, "outage");
+    assert_eq!(attempts[0].measured, None);
+    drop(budget);
+    assert_eq!(journal.reserved.len(), 1);
+    assert_eq!(
+        fallback.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    meter_worker.join().unwrap();
+    assert!(outage.0.wait().unwrap().success());
 }
 
 #[test]
