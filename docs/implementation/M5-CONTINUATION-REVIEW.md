@@ -8,6 +8,39 @@ review branch commit and artifact manifest for engineering results. Use a
 separately issued attempt and the approved canonical archive for any live
 qualification. [Sequencing authority](Writ-V2-sequencing-amendment.md)
 
+## Continuation from `d661438`
+
+The permanent branch retains `bac12a55`. The recovered source passed all
+six ordinary jobs in [run 47228207531](https://github.com/infinri/Writ/actions/runs/47228207531).
+The [current M5b inventory](M5B-COMPLETION-INVENTORY.md) tracks implementation,
+conventional tests and outstanding adoption requirements by task.
+
+- M5a verifies standalone retained cleanup and authorized child evidence
+  independently of ordinary stopped-disk collection. This offline review
+  leaves the 44 readiness cases and 48 publication rows in force.
+  The inventory identifies 42 implementation-complete rows, four partial
+  rows and two diagnostic-only rows. Reviewed fault/control and live
+  producer methods remain with the independent SME. The owner must
+  designate the protected attempt and desktop hardware.
+  [Row inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) ·
+  [SME handoff](M5A-SME-QUALIFICATION.md)
+- M5b stages the advisory hook and installation-bound registration and
+  imports exact scoped delegation history atomically into the isolated
+  store. The managed client reads back exact-attempt meter evidence after
+  restart. Offline OpenAI Chat Completions translation normalizes bounded
+  text and tool streams. The isolated meter store persists final counts
+  supplied by the measurement owner. Trusted deployment, production
+  proof binding, hosted transport and independent measurement integration
+  remain open.
+- D-051 development now persists and reopens scoped M7 evidence and
+  generation history, and records exact M9 offline restore review inputs
+  for independent readback. M10 records and recovers fenced writer
+  admission in the disposable migration database. M12 verifies the
+  resulting projection and receipt before committing imports or rollbacks.
+  M6 offline enforcement, lifecycle and host-coverage replay passed on
+  `f6cafe4`. The host-coverage seal was renewed from that replay. M11
+  remains deferred.
+
 ## Continuation from `aee5523`
 
 - M5a can review unsigned incomplete stopped-disk records against the

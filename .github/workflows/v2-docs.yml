@@ -114,6 +114,14 @@ jobs:
             --extern "writ_model_stub_b=$model_debug/libwrit_model_stub_b.rlib" \
             -o "$check_dir/model-boundary-tests"
           "$check_dir/model-boundary-tests"
+          rustfmt --edition 2021 --check m5/model-contracts/meter_store_boundary.rs
+          rustc --edition 2021 -D warnings --test m5/model-contracts/meter_store_boundary.rs \
+            -L "dependency=$check_dir/debug/deps" -L "dependency=$model_debug/deps" \
+            -L "native=$SQLITE3_LIB_DIR" \
+            --extern "rusqlite=$1" \
+            --extern "writ_managed_model=$model_debug/libwrit_managed_model.rlib" \
+            -o "$check_dir/meter-store-tests"
+          "$check_dir/meter-store-tests"
       - name: M7 evidence catalog and weighted retrieval regressions
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
