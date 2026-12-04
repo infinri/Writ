@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
+import errno
 from hashlib import sha256
 import json
 import os
@@ -73,6 +74,14 @@ def _state_digest(binding, raw):
 def _publish_database(staging, destination):
     parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
+        for suffix in ("-journal", "-wal", "-shm"):
+            sidecar = destination.name + suffix
+            try:
+                os.stat(sidecar, dir_fd=parent_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise FileExistsError(errno.EEXIST, "Recall destination has an existing SQLite sidecar",
+                                  destination.with_name(sidecar))
         os.link(staging, destination.name, dst_dir_fd=parent_fd)
         os.fsync(parent_fd)
     finally:

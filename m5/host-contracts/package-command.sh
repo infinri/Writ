@@ -24,6 +24,10 @@ if [[ $socket != /* || ${#socket} -gt 107 || ! $uid =~ ^[1-9][0-9]{0,9}$ ]] ||
     exit 2
 fi
 : "${SQLITE3_LIB_DIR:?set the reviewed static SQLite library directory}"
+if [[ -e $output || -L $output ]]; then
+    echo "host command destination already exists: $output" >&2
+    exit 1
+fi
 
 source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 build="$target/$profile"
@@ -43,5 +47,6 @@ WRIT_HOST_SOCKET="$socket" WRIT_HOST_SERVICE_UID="$uid" \
     --extern "writ_service=$build/libwrit_service.rlib" \
     -o "$stage/writ-host"
 
-# Publish only once both compiler invocations succeed.
-mv -fT -- "$stage/writ-host" "$output"
+# The temporary directory shares the destination filesystem. Link atomically
+# so a concurrent publisher cannot replace a candidate at the same path.
+ln -T -- "$stage/writ-host" "$output"

@@ -248,6 +248,24 @@ sys.stdin.readline()
                     finally:
                         child.communicate("\n", timeout=5)
 
+    def test_writable_descriptor_snapshot_rejects_churn_and_missing_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory)
+            inside = str(profile / "inside")
+            first = {"3": (inside, 1, 2, os.O_RDWR)}
+            for changed in ({}, {"3": (inside, 1, 2, os.O_WRONLY)}, {"3": (inside, 1, 3, os.O_RDWR)}):
+                with self.subTest(changed=changed), patch(
+                    "desktop_observe.writable_regular_descriptors", side_effect=[first, changed],
+                ):
+                    with self.assertRaisesRegex(ValueError, "descriptor inventory changed"):
+                        writable_browser_files(profile, profile)
+
+            descriptors = profile / "fd"
+            descriptors.mkdir()
+            (descriptors / "3").symlink_to(inside)
+            with self.assertRaisesRegex(ValueError, "descriptor vanished"):
+                writable_browser_files(profile, profile)
+
     def test_shared_writable_file_range_remains_after_original_descriptor_closes(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "dummy"

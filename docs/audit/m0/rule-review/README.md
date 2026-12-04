@@ -13,6 +13,17 @@
 
 Claude must not fill reviewer columns. Batches are domain-grouped, at most 25 rules each.
 
+The inventory contains 288 distinct rule IDs. The proposed dispositions are
+251 advisory, 23 candidate-enforced, 11 obsolete and 3 unverified. These
+counts describe the automated first pass.
+
+| Activity | Evidence required |
+|---|---|
+| Conventional review preparation | Match every CSV row to its pinned source, verify that batches cover each identity once, collect source references, and flag possible duplicates, conflicts and missing enforcement bindings for review. Keep the reviewer fields open. |
+| Independent semantic review | A named human reviewer decides each disposition, including whether the intent survives in V2, its destination and the effect of any conflict, then records the date and rationale. |
+| Enforced import preparation | Once the reviewed disposition supports enforcement, map the rule to its evaluator and produce scoped positive, negative and missing-enforcer fixtures. The missing-enforcer case must yield UNVERIFIED. |
+| Governed enforcement verification | An authorized independent reviewer confirms the actual deployed enforcement point and attributable observations. Record separate import authority and preserve the M6 publication, ingress and audit prerequisites before a rule is admitted. |
+
 | Batch | Domains | Rules | Reviewed | Status |
 |---|---|---|---|---|
 | [batch-01](batch-01.md) | api-design | 12 | 0 | not started |

@@ -229,7 +229,9 @@ pub fn consume_managed_ndjson<'a, R: BufRead>(
         providers.map(|provider| (provider.id, provider.egress, input.limits)),
         input.request,
         budget,
-        &mut open,
+        |attempt, provider, limit, request| {
+            open(attempt, provider, limit, request).map_err(|_| Failure::Transport)
+        },
         &mut cancelled,
         &mut independently_measure,
     )
@@ -242,14 +244,14 @@ pub(crate) fn consume_eligible_ndjson<'a, P, R: BufRead>(
     providers: impl Iterator<Item = (&'a str, P, Limits)>,
     request: Request<'_>,
     budget: &mut TokenBudget<'a>,
-    mut open: impl FnMut(TransportAttempt<'a>, P, Usage, &Request<'_>) -> io::Result<R>,
+    mut open: impl FnMut(TransportAttempt<'a>, P, Usage, &Request<'_>) -> Result<R, Failure>,
     mut cancelled: impl FnMut() -> bool,
     mut independently_measure: impl FnMut(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
 ) -> Result<Completed, ManagedFailure> {
     let mut failure = ManagedFailure::NoEligibleProvider;
     for (provider_id, provider, limits) in providers {
         let result = Stream::new(budget.request_id(), request.capability, limits)
-            .consume_metered_ndjson(
+            .consume_metered_transport(
                 budget,
                 provider_id,
                 |attempt, limit| open(attempt, provider, limit, &request),
@@ -321,6 +323,23 @@ impl<'a> Stream<'a> {
         budget: &mut TokenBudget<'a>,
         provider_id: &'a str,
         open: impl FnOnce(TransportAttempt<'a>, Usage) -> io::Result<R>,
+        cancelled: impl FnMut() -> bool,
+        independently_measure: impl FnOnce(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
+    ) -> Result<Completed, MeteredFailure> {
+        self.consume_metered_transport(
+            budget,
+            provider_id,
+            |attempt, limit| open(attempt, limit).map_err(|_| Failure::Transport),
+            cancelled,
+            independently_measure,
+        )
+    }
+
+    fn consume_metered_transport<R: BufRead>(
+        self,
+        budget: &mut TokenBudget<'a>,
+        provider_id: &'a str,
+        open: impl FnOnce(TransportAttempt<'a>, Usage) -> Result<R, Failure>,
         mut cancelled: impl FnMut() -> bool,
         independently_measure: impl FnOnce(TransportAttempt<'a>) -> Option<MeterReading<'a>>,
     ) -> Result<Completed, MeteredFailure> {
@@ -346,7 +365,7 @@ impl<'a> Stream<'a> {
         let attempt = budget.reserve(provider_id, limit)?;
         let response = match open(attempt, limit) {
             Ok(input) => self.consume_ndjson(input, &mut cancelled),
-            Err(_) => Err(Failure::Transport),
+            Err(failure) => Err(failure),
         };
         let was_cancelled = response == Err(Failure::Cancelled) || cancelled();
         let measured = match independently_measure(attempt) {

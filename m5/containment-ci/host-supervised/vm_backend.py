@@ -29,7 +29,7 @@ from fault_result import (
 )
 from gate_evidence import (
     OBSERVATION_LIMIT, check_binding, encode, parse, parse_bound_result, validate, validate_broker_observation,
-    validate_deployment_proof, validate_observations,
+    validate_cutover_order, validate_observations,
 )
 from guest_command import ROOT, command
 from resolve_facts import digest
@@ -266,12 +266,14 @@ def record_result(run_id, raw, binding, *, broker_detail, observations, fault_re
     verify_fault_claims(result, observed, fault_report, fault_rows or {})
     if fault_report is not None:
         write_private(evidence / "fault-report.json", fault_report)
-    if encode(result["results"].get("BROKER-CRASH")) == encode({"outcome": "pass", "exit_code": 0}):
+    results = result["results"]
+    broker_passed = encode(results.get("BROKER-CRASH")) == encode({"outcome": "pass", "exit_code": 0})
+    validate_cutover_order(results, observed["deployment"], binding, broker_passed=broker_passed)
+    if broker_passed:
         details = broker_detail()
         validate_broker_observation(details, binding)
         write_private(evidence / "broker-crash.json", details)
     validate(raw, binding, bounded(MANIFEST))
-    validate_deployment_proof(observed["deployment"], binding)
     row(run_id, {"running"})
     if fault_report is None:
         raise ValueError("complete result lacks authenticated fault evidence")

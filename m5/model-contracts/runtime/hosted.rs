@@ -175,7 +175,6 @@ impl Hosted<'_> {
                     &body,
                 )
                 .map(Cursor::new)
-                .map_err(|_| io::ErrorKind::InvalidData.into())
             },
             || control.cancelled(),
             |attempt| {

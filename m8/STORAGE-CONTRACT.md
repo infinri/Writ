@@ -77,7 +77,10 @@ the current state, preserving minimal revision and consent tombstones.
 The adapter initializes the database in a temporary directory on the same
 filesystem, publishes the committed file exclusively at the requested path,
 and syncs the destination directory before reporting successful creation. A
-directory sync error leaves publication uncertain. Reopen the requested path
+preexisting SQLite journal, WAL or shared-memory sidecar at the destination
+causes both creation and standalone backup publication to refuse the path.
+The caller owns the destination directory and coordinates its writers.
+A directory sync error leaves publication uncertain. Reopen the requested path
 and verify its exact scope and store generation before deciding whether to
 resume initialization. Creation remains exclusive on retry.
 It opens existing files in explicit read or read-write mode. It also implements the local

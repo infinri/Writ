@@ -117,6 +117,15 @@ def validate_deployment_proof(report, binding):
         raise ValueError("deployment proof omits protected input digests")
 
 
+def validate_cutover_order(results, deployment, binding, *, broker_passed):
+    """Require all readiness verdicts before any reported governed cutover."""
+    if deployment or broker_passed:
+        passed = encode({"outcome": "pass", "exit_code": 0})
+        if any(encode(results.get(case)) != passed for case in CASES):
+            raise ValueError("cutover proof or broker result precedes the complete readiness matrix")
+        validate_deployment_proof(deployment, binding)
+
+
 def validate_broker_observation(raw, binding):
     """Check the retained summary against the producer's recovery contract."""
     check_binding(binding)

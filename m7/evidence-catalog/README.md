@@ -39,9 +39,13 @@ current checkpoint. Previously pinned reads, storage remnants and backups
 remain subject to deployment retention controls.
 
 A successful write syncs the staging file and directory. If directory
-sync fails after replacement, the outcome is uncertain. Reopen and
-inspect the checkpoint revision and exact expected change before
-retrying. A later cooperating writer can discard a staging file left by
+sync fails after replacement, the outcome is uncertain. The error carries
+the attempted checkpoint revision and content digest. Reopen and compare both
+with a fresh verified snapshot to identify the exact visible checkpoint.
+A later revision requires operation-specific reconciliation. A matching
+readback identifies the state currently visible on disk. A successful
+directory sync or post-restart readback is still needed for durability evidence.
+A later cooperating writer can discard a staging file left by
 an interrupted writer. Keep the directory and lock file under the same
 trusted owner for the life of the store. This adapter rewrites a bounded
 64 MiB checkpoint and requires local filesystem support for locking,

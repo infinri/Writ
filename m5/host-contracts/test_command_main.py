@@ -87,19 +87,40 @@ class HostCommandProcess(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(self.bound.stat(), original)
 
-    def test_packager_preserves_existing_output_on_compiler_failure(self):
+    def test_packager_refuses_to_replace_an_existing_candidate(self):
         original = self.bound.stat()
+        dangling = self.directory / "dangling"
+        target = self.directory / "absent-target"
+        dangling.symlink_to(target)
+        self.addCleanup(dangling.unlink)
+        for output in (self.bound, dangling):
+            with self.subTest(output=output):
+                result = subprocess.run(
+                    [
+                        SOURCE.with_name("package-command.sh"), BUILD, PROFILE,
+                        self.endpoint, str(os.geteuid()), output,
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.bound.stat(), original)
+        self.assertEqual(dangling.readlink(), target)
+        self.assertFalse(target.exists())
+
+    def test_packager_leaves_no_output_on_compiler_failure(self):
         missing_build = self.directory / "missing-build"
+        output = self.directory / "unpublished"
         result = subprocess.run(
             [
                 SOURCE.with_name("package-command.sh"), missing_build, PROFILE,
-                self.endpoint, str(os.geteuid()), self.bound,
+                self.endpoint, str(os.geteuid()), output,
             ],
             capture_output=True,
             check=False,
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.bound.stat(), original)
+        self.assertFalse(output.exists())
         self.assertEqual(list(self.directory.glob(".writ-host.*")), [])
 
     def setUp(self):

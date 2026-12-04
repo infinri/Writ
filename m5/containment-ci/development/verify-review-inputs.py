@@ -18,8 +18,8 @@ from fault_publication import (  # noqa: E402
     PACKAGE_DIR, PACKAGE_FILES, RECORD_STEM, verify_signed_fault_link,
 )
 from gate_evidence import (  # noqa: E402
-    CASES, DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, parse_bound_result, validate,
-    validate_broker_observation, validate_deployment_proof, validate_observations,
+    DEPLOYMENT_INPUT_PATHS, OBSERVATION_LIMIT, check_binding, encode, parse, parse_bound_result, validate,
+    validate_broker_observation, validate_cutover_order, validate_deployment_proof, validate_observations,
 )
 from resolve_facts import digest, verify_archive  # noqa: E402
 
@@ -74,10 +74,7 @@ def verify_incomplete_records(evidence, binding, manifest, expected_inputs, prep
 
     observed = validate_observations(read_evidence_record(evidence / "observations.json", limit=OBSERVATION_LIMIT), binding)
     deployment = observed["deployment"]
-    if deployment or "BROKER-CRASH" in results:
-        if not CASES <= results.keys():
-            raise ValueError("cutover proof or broker result precedes the complete readiness matrix")
-        validate_deployment_proof(deployment, binding)
+    validate_cutover_order(results, deployment, binding, broker_passed="BROKER-CRASH" in results)
     verify_deployment_inputs(deployment, binding, expected_inputs, prepared_inputs)
     broker_path = evidence / "broker-crash.json"
     if "BROKER-CRASH" in results:

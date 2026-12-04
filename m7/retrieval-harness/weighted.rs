@@ -13,6 +13,20 @@ pub enum Mode {
     FrequencyInflectionFallback,
     FrequencyOrderedPairs,
     FrequencyDocumentTitle,
+    FrequencyAdmittedDocumentTitle,
+}
+
+impl Mode {
+    fn uses_document_titles(self) -> bool {
+        matches!(
+            self,
+            Self::FrequencyDocumentTitle | Self::FrequencyAdmittedDocumentTitle
+        )
+    }
+
+    fn uses_ordered_pairs(self) -> bool {
+        matches!(self, Self::FrequencyOrderedPairs) || self.uses_document_titles()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -56,14 +70,14 @@ impl<'a> WeightedIndex<'a> {
             Mode::FrequencyInflectionFallback
                 | Mode::FrequencyOrderedPairs
                 | Mode::FrequencyDocumentTitle
+                | Mode::FrequencyAdmittedDocumentTitle
         )
         .then(|| Self::folded_overrides(&postings));
-        let ordered_pairs = matches!(
-            mode,
-            Mode::FrequencyOrderedPairs | Mode::FrequencyDocumentTitle
-        )
-        .then(|| Self::build_ordered_pairs(&entries, mode, &postings));
-        let document_titles = matches!(mode, Mode::FrequencyDocumentTitle)
+        let ordered_pairs = mode
+            .uses_ordered_pairs()
+            .then(|| Self::build_ordered_pairs(&entries, mode, &postings));
+        let document_titles = mode
+            .uses_document_titles()
             .then(|| Self::build_document_titles(&entries, mode));
         Self {
             entries,
@@ -215,6 +229,7 @@ impl<'a> WeightedIndex<'a> {
     ) -> Vec<AdvisoryMatch<'a>> {
         let mut total_weight = 0;
         let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
+        let mut deferred_title_scores = BTreeMap::<usize, usize>::new();
         let use_frequency = matches!(
             mode,
             Mode::Frequency
@@ -223,6 +238,7 @@ impl<'a> WeightedIndex<'a> {
                 | Mode::FrequencyInflectionFallback
                 | Mode::FrequencyOrderedPairs
                 | Mode::FrequencyDocumentTitle
+                | Mode::FrequencyAdmittedDocumentTitle
         );
         let vocabulary: BTreeSet<_> = terms(query, mode).collect();
         for term in vocabulary {
@@ -250,22 +266,26 @@ impl<'a> WeightedIndex<'a> {
             if let Some(documents) = self
                 .document_titles
                 .as_ref()
-                .filter(|_| matches!(mode, Mode::FrequencyDocumentTitle))
+                .filter(|_| mode.uses_document_titles())
                 .and_then(|titles| titles.get(&term))
             {
                 for document in documents {
                     if let Some((_, _, score)) = matches.get_mut(document) {
-                        *score += weight * 16;
+                        match mode {
+                            Mode::FrequencyDocumentTitle => *score += weight * 16,
+                            _ => {
+                                *deferred_title_scores.entry(*document).or_default() += weight * 16
+                            }
+                        }
                     }
                 }
             }
         }
-        if let Some(index) = self.ordered_pairs.as_ref().filter(|_| {
-            matches!(
-                mode,
-                Mode::FrequencyOrderedPairs | Mode::FrequencyDocumentTitle
-            )
-        }) {
+        if let Some(index) = self
+            .ordered_pairs
+            .as_ref()
+            .filter(|_| mode.uses_ordered_pairs())
+        {
             let pairs: BTreeSet<_> = index.pairs(query, mode).collect();
             for documents in pairs.iter().filter_map(|pair| index.postings.get(pair)) {
                 for document in documents {
@@ -288,12 +308,14 @@ impl<'a> WeightedIndex<'a> {
                     | Mode::FrequencyInflection
                     | Mode::FrequencyInflectionFallback
                     | Mode::FrequencyOrderedPairs
-                    | Mode::FrequencyDocumentTitle => {
+                    | Mode::FrequencyDocumentTitle
+                    | Mode::FrequencyAdmittedDocumentTitle => {
                         coverage * 4 >= total_weight || matched_terms >= 3
                     }
                 };
                 admitted.then_some((
                     score,
+                    deferred_title_scores.get(&index).copied().unwrap_or(0),
                     AdvisoryMatch {
                         evidence: self.entries[index],
                         matched_terms,
@@ -301,21 +323,34 @@ impl<'a> WeightedIndex<'a> {
                 ))
             })
             .collect();
-        ranked.sort_by(|(score_a, a), (score_b, b)| {
+        ranked.sort_by(|(score_a, _, a), (score_b, _, b)| {
             score_b
                 .cmp(score_a)
                 .then_with(|| a.evidence.digest().cmp(b.evidence.digest()))
         });
 
         let mut remaining = context_bytes;
-        ranked
+        let mut selected: Vec<_> = ranked
             .into_iter()
-            .filter_map(|(_, hit)| {
-                remaining = remaining.checked_sub(hit.evidence.payload().len())?;
-                Some(hit)
+            .filter(|(_, _, hit)| {
+                let Some(after) = remaining.checked_sub(hit.evidence.payload().len()) else {
+                    return false;
+                };
+                remaining = after;
+                true
             })
             .take(max_matches)
-            .collect()
+            .collect();
+        if matches!(mode, Mode::FrequencyAdmittedDocumentTitle) {
+            // A title match can change the order of results, with no cost to
+            // the evidence already selected by the count and byte budgets.
+            selected.sort_by(|(score_a, title_a, a), (score_b, title_b, b)| {
+                (score_b + title_b)
+                    .cmp(&(score_a + title_a))
+                    .then_with(|| a.evidence.digest().cmp(b.evidence.digest()))
+            });
+        }
+        selected.into_iter().map(|(_, _, hit)| hit).collect()
     }
 }
 
@@ -327,6 +362,7 @@ fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
             | Mode::FrequencyInflectionFallback
             | Mode::FrequencyOrderedPairs
             | Mode::FrequencyDocumentTitle
+            | Mode::FrequencyAdmittedDocumentTitle
     );
     let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
     text.split(|ch: char| !ch.is_alphanumeric())
@@ -628,7 +664,8 @@ mod tests {
         let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
         let entries = catalog.resolve_all(SCOPE, &pins).unwrap();
         let reference = WeightedIndex::new(entries.clone(), Mode::FrequencyOrderedPairs);
-        let candidate = WeightedIndex::new(entries, Mode::FrequencyDocumentTitle);
+        let candidate = WeightedIndex::new(entries.clone(), Mode::FrequencyDocumentTitle);
+        let admitted = WeightedIndex::new(entries, Mode::FrequencyAdmittedDocumentTitle);
         assert_eq!(
             reference.retrieve("ledger", 2, 1024).unwrap()[0]
                 .evidence
@@ -641,6 +678,22 @@ mod tests {
                 .digest(),
             &digests[0]
         );
+        assert_eq!(
+            admitted.retrieve("ledger", 2, 1024).unwrap(),
+            candidate.retrieve("ledger", 2, 1024).unwrap()
+        );
+        for (count, bytes) in [(1, 1024), (2, payloads[1].len())] {
+            assert_eq!(
+                admitted.retrieve("ledger", count, bytes).unwrap(),
+                reference.retrieve("ledger", count, bytes).unwrap()
+            );
+            assert_eq!(
+                candidate.retrieve("ledger", count, bytes).unwrap()[0]
+                    .evidence
+                    .digest(),
+                &digests[0]
+            );
+        }
         assert!(candidate
             .retrieve("ledger daffodil avocado avalanche breakfast", 2, 1024)
             .unwrap()

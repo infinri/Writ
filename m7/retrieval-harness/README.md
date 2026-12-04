@@ -542,3 +542,32 @@ evaluation.
 Workloads ran concurrently under Rust 1.99.1. Two held-out ordered-pair
 runs had millisecond-scale p95 timing spikes. The table records sandbox
 observations and gives no basis for a production latency claim.
+
+## Title ranking after candidate selection
+
+Use `--weighted-frequency-admitted-document-title` to apply the same title
+score after the ordered-pair ranker selects candidates within the count and
+byte budgets. The full-score title experiment changed which documents could
+fit, including the previously retrieved live-reload ADR. This arm changes
+only the order of the selected documents. All non-document queries continue
+to use the ordered-pair arm, and the inflection fallback keeps its existing
+behavior.
+
+Three alternating runs per arm reproduced each arm's ordered IDs and
+completion statuses on the same 288 frozen queries. The selected IDs and
+completion statuses were identical across arms. Five golden document
+result orders changed. Three expected documents moved to rank one, lifting
+golden document reciprocal rank at 5 from 0.694 to 0.833 and nDCG@10 from
+0.730 to 0.833. Golden document hit@5 stayed 10/12. Both original held-out
+document orders were identical to the ordered-pair arm, retaining the 2/2
+hit@5. These results leave the ambiguity and symptom gaps and the full
+V1 pipeline and independent judgment requirements open.
+
+| Median ordered-pair / title after selection | Golden | Held-out | Expansion |
+| --- | ---: | ---: | ---: |
+| Query p95 (µs) | 36.73 / 50.58 | 66.24 / 53.75 | 19.63 / 28.08 |
+| Setup (ms) | 266.95 / 192.58 | 181.42 / 196.74 | 179.18 / 179.62 |
+| Peak RSS (KiB) | 30,076 / 30,084 | 29,388 / 29,548 | 29,488 / 29,496 |
+
+These are Rust 1.99.1 sandbox observations under concurrent development.
+The arm remains opt-in pending representative retrieval measurements.

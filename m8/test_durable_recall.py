@@ -132,6 +132,33 @@ class SQLiteRecallTests(unittest.TestCase):
             SQLiteRecall.create(target, SCOPE, "other-store")
         self.assertEqual(SQLiteRecall(target, SCOPE, STORE).read_view(SCOPE, 0).binding.revision, 0)
 
+    def test_database_publication_preserves_and_refuses_existing_sqlite_sidecars(self):
+        checkpoint = self.store.restore_checkpoint()
+        for name, publish in (
+            ("create", lambda path: SQLiteRecall.create(path, SCOPE, STORE)),
+            ("backup", lambda path: self.store.stage_backup(path, checkpoint)),
+        ):
+            target = self.path.with_name(name + ".sqlite")
+            for suffix in ("-journal", "-wal", "-shm"):
+                with self.subTest(name=name, suffix=suffix):
+                    sidecar = target.with_name(target.name + suffix)
+                    sidecar.write_bytes(b"retained sidecar")
+                    with self.assertRaisesRegex(FileExistsError, "existing SQLite sidecar"):
+                        publish(target)
+                    self.assertFalse(target.exists())
+                    self.assertEqual(sidecar.read_bytes(), b"retained sidecar")
+                    sidecar.unlink()
+
+            sidecar = target.with_name(target.name + "-wal")
+            sidecar.symlink_to("missing.sqlite-wal")
+            with self.assertRaisesRegex(FileExistsError, "existing SQLite sidecar"):
+                publish(target)
+            self.assertFalse(target.exists())
+            self.assertTrue(sidecar.is_symlink())
+            sidecar.unlink()
+            publish(target)
+            self.assertEqual(SQLiteRecall(target, SCOPE, STORE).verify_restore_candidate(checkpoint), checkpoint)
+
     def test_create_syncs_published_directory_before_returning(self):
         target = self.path.with_name("new.sqlite")
         real_sync = os.fsync

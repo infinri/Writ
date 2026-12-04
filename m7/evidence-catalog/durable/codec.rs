@@ -43,11 +43,10 @@ impl Encoder {
     }
 }
 
-pub(super) fn encode(snapshot: &Snapshot) -> Result<Vec<u8>, DurableError> {
-    let catalog = &snapshot.catalog;
+pub(super) fn encode(revision: u64, catalog: &Catalog) -> Result<(Vec<u8>, Digest), DurableError> {
     let mut out = Encoder(Vec::new());
     out.append(HEADER)?;
-    out.number(snapshot.revision)?;
+    out.number(revision)?;
     out.number(catalog.max_evidence_bytes as u64)?;
     out.number(catalog.tenants.len() as u64)?;
     for (tenant, projects) in &catalog.tenants {
@@ -84,7 +83,7 @@ pub(super) fn encode(snapshot: &Snapshot) -> Result<Vec<u8>, DurableError> {
     }
     let digest = Digest::of_bytes(&out.0);
     out.append(digest.as_str().as_bytes())?;
-    Ok(out.0)
+    Ok((out.0, digest))
 }
 
 struct Decoder<'a>(&'a [u8]);
@@ -204,7 +203,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Snapshot, DurableError> {
     }
     let content_length = bytes.len().checked_sub(DIGEST_BYTES).ok_or_else(invalid)?;
     let (content, claimed) = bytes.split_at(content_length);
-    if Digest::of_bytes(content).as_str().as_bytes() != claimed {
+    let checkpoint_digest = Digest::of_bytes(content);
+    if checkpoint_digest.as_str().as_bytes() != claimed {
         return Err(invalid());
     }
     let mut input = Decoder(content.strip_prefix(HEADER).ok_or_else(invalid)?);
@@ -248,5 +248,9 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Snapshot, DurableError> {
     if !input.0.is_empty() {
         return Err(invalid());
     }
-    Ok(Snapshot { revision, catalog })
+    Ok(Snapshot {
+        revision,
+        checkpoint_digest,
+        catalog,
+    })
 }

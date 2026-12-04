@@ -1006,9 +1006,8 @@ def browser_file_location(target, profile):
     return "profile" if profile in Path(target).parents else "outside profile"
 
 
-def writable_browser_files(proc, profile):
-    """Classify live writable regular-file descriptors without reading their contents."""
-    locations = set()
+def writable_regular_descriptors(proc):
+    descriptors = {}
     for fd in (proc / "fd").iterdir():
         if not fd.name.isascii() or not fd.name.isdecimal():
             raise ValueError("unexpected browser descriptor identifier")
@@ -1026,12 +1025,20 @@ def writable_browser_files(proc, profile):
                     or (current.st_dev, current.st_ino, current.st_mode)
                        != (identity.st_dev, identity.st_ino, identity.st_mode)):
                 raise ValueError("browser descriptor identity changed during inspection")
-        except FileNotFoundError:
-            continue
+        except FileNotFoundError as error:
+            raise ValueError("browser descriptor vanished during inspection") from error
         if not stat.S_ISREG(identity.st_mode) or flags & os.O_ACCMODE == os.O_RDONLY:
             continue
-        locations.add(browser_file_location(target, profile))
-    return locations
+        descriptors[fd.name] = (target, identity.st_dev, identity.st_ino, flags & os.O_ACCMODE)
+    return descriptors
+
+
+def writable_browser_files(proc, profile):
+    """Classify a stable snapshot of writable regular-file descriptors without reading their contents."""
+    descriptors = writable_regular_descriptors(proc)
+    if writable_regular_descriptors(proc) != descriptors:
+        raise ValueError("browser writable descriptor inventory changed during inspection")
+    return {browser_file_location(target, profile) for target, _, _, _ in descriptors.values()}
 
 
 def shared_writable_ranges(proc):
@@ -1081,6 +1088,7 @@ def chromium_process_evidence(uid, revision, profile):
         raise ValueError("browser observation has no verified Chromium revision")
     snap = Path("/snap/chromium") / revision
     locations = set()
+    descriptors_verified = True
     mappings = set()
     mappings_verified = True
     browser = None
@@ -1113,7 +1121,11 @@ def chromium_process_evidence(uid, revision, profile):
                     raise ValueError("Chromium main process has an unexpected profile binding")
                 browser = (pid, start)
                 confined = (proc / "attr/current").read_text().strip() == "snap.chromium.chromium (enforce)"
-        locations.update(writable_browser_files(proc, profile))
+        if descriptors_verified:
+            try:
+                locations.update(writable_browser_files(proc, profile))
+            except (OSError, ValueError):
+                descriptors_verified = False
         if mappings_verified:
             try:
                 mappings.update(writable_browser_mappings(proc, profile))
@@ -1127,7 +1139,7 @@ def chromium_process_evidence(uid, revision, profile):
         "browser_pid": int(browser[0]), "browser_start": browser[1],
         "browser_snap_apparmor_enforced": confined,
         "renderer_count": renderers, "renderer_seccomp_and_no_new_privileges": renderers == sandboxed,
-        "writable_regular_descriptor_locations": sorted(locations),
+        "writable_regular_descriptor_locations": sorted(locations) if descriptors_verified else "unverified",
         "writable_shared_mapping_locations": sorted(mappings) if mappings_verified else "unverified",
     }
 

@@ -16,11 +16,17 @@ const LOCK: &str = "catalog.lock";
 pub enum DurableError {
     Io(io::Error),
     AlreadyInitialized,
-    StaleRevision { current: u64 },
+    StaleRevision {
+        current: u64,
+    },
     RevisionExhausted,
     InvalidCheckpoint,
     CheckpointLimit,
-    CommitUncertain { revision: u64, source: io::Error },
+    CommitUncertain {
+        revision: u64,
+        checkpoint_digest: Digest,
+        source: io::Error,
+    },
     Catalog(CatalogError),
     Generation(GenerationError),
 }
@@ -34,12 +40,18 @@ impl From<io::Error> for DurableError {
 #[derive(Debug)]
 pub struct Snapshot {
     revision: u64,
+    checkpoint_digest: Digest,
     catalog: Catalog,
 }
 
 impl Snapshot {
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Digest of the verified checkpoint contents preceding the checksum.
+    pub fn checkpoint_digest(&self) -> &Digest {
+        &self.checkpoint_digest
     }
 
     pub fn catalog(&self) -> &Catalog {
@@ -59,10 +71,7 @@ impl DurableCatalog {
         if store.directory.join(CHECKPOINT).try_exists()? {
             return Err(DurableError::AlreadyInitialized);
         }
-        store.publish(&Snapshot {
-            revision: 0,
-            catalog: Catalog::new(max_evidence_bytes),
-        })?;
+        store.publish(0, &Catalog::new(max_evidence_bytes))?;
         Ok(store)
     }
 
@@ -244,19 +253,19 @@ impl DurableCatalog {
                 current: snapshot.revision,
             });
         }
-        snapshot.revision = snapshot
+        let revision = snapshot
             .revision
             .checked_add(1)
             .ok_or(DurableError::RevisionExhausted)?;
         let result = apply(&mut snapshot.catalog)?;
-        self.publish(&snapshot)?;
-        Ok((snapshot.revision, result))
+        self.publish(revision, &snapshot.catalog)?;
+        Ok((revision, result))
     }
 
     // Hold the lock before entering this method. A retry can discard a staging
     // file left by a writer that stopped before publication.
-    fn publish(&self, snapshot: &Snapshot) -> Result<(), DurableError> {
-        let bytes = codec::encode(snapshot)?;
+    fn publish(&self, revision: u64, catalog: &Catalog) -> Result<(), DurableError> {
+        let (bytes, checkpoint_digest) = codec::encode(revision, catalog)?;
         let directory = File::open(&self.directory)?;
         let staging = self.directory.join(STAGING);
         match fs::remove_file(&staging) {
@@ -275,7 +284,8 @@ impl DurableCatalog {
         directory
             .sync_all()
             .map_err(|source| DurableError::CommitUncertain {
-                revision: snapshot.revision,
+                revision,
+                checkpoint_digest,
                 source,
             })
     }

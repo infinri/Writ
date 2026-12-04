@@ -189,7 +189,10 @@ def recover_staged_review(path, progress, *, observed_destination, audit):
     with _staging_transaction(path) as sql:
         if sql is None:
             return None
-        _read_staged_backup(sql, progress)
+        raw, files = _read_staged_backup(sql, progress)
         if not _review_receipt(sql, audit):
             return None
-        return review_restore(progress, VerificationReport(audit.binding, True, audit.continuous))
+        consistent = verify_staged_sqlite(
+            progress, observed_destination=observed_destination, raw=raw, files=files,
+        )
+        return review_restore(progress, VerificationReport(audit.binding, consistent, audit.continuous))

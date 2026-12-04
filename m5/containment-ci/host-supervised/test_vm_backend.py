@@ -1,4 +1,5 @@
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from authority import issue, open_ledger, verify_signature
-from gate_evidence import DIGESTS, MANIFEST, REF, REPO, encode
+from fault_evidence import FAULT_ONLY_CASES
+from gate_evidence import CASES, DEPLOYMENT_INPUT_PATHS, DIGESTS, MANIFEST, REF, REPO, encode, readiness_probes
 from resolve_facts import verify_archive
 import vm_backend as backend
 
@@ -413,6 +415,18 @@ class BackendTest(unittest.TestCase):
     def measurements(self):
         return encode({"binding": self.binding, "reference": {}, "desktop": {}, "deployment": {}})
 
+    def cutover_measurements(self, fault_report, fault_rows):
+        deployment = {
+            "contract": "writ-readiness/1", "governed_ready": True, "blocking": [],
+            "probes": readiness_probes(), "qualification_binding": self.binding,
+            "static_facts": {"contract": "writ-static-facts/1", "facts": {"process": "uid=100"}},
+            "protected_input_sha256": dict.fromkeys(DEPLOYMENT_INPUT_PATHS, "b" * 64),
+        }
+        reference = {"fault_guest": {
+            "report_sha256": hashlib.sha256(fault_report).hexdigest(), "cases": sorted(fault_rows),
+        }}
+        return encode({"binding": self.binding, "reference": reference, "desktop": {}, "deployment": deployment})
+
     def broker_detail(self):
         return {"binding": self.binding, "observation": {
             "run_id": self.run_id, "source_sha": self.binding["source_sha"],
@@ -462,22 +476,43 @@ class BackendTest(unittest.TestCase):
     def test_broker_detail_is_retained_for_its_exact_attempt(self):
         evidence = self.root / "evidence" / self.run_id
         evidence.parent.mkdir()
-        payload = encode({"binding": self.binding,
-                          "results": {"BROKER-CRASH": {"exit_code": 0, "outcome": "pass"}}})
+        results = dict.fromkeys(CASES | {"BROKER-CRASH"}, {"exit_code": 0, "outcome": "pass"})
+        payload = encode({"binding": self.binding, "results": results})
+        report = b"retained fixture report"
+        fault_rows = {name: results[name] for name in CASES & FAULT_ONLY_CASES}
+        observed = self.cutover_measurements(report, fault_rows)
         detail = self.broker_detail()
         detail["observation"]["run_id"] = "f" * 64
         with self.assertRaisesRegex(ValueError, "broker observation differs"):
             backend.record_result(self.run_id, payload, self.binding, broker_detail=lambda: encode(detail),
-                                  observations=self.measurements)
+                                  observations=lambda: observed, fault_report=report, fault_rows=fault_rows)
         self.assertFalse((evidence / "broker-crash.json").exists())
         (evidence / "stopped-disk-result.json").unlink()
         (evidence / "observations.json").unlink()
+        (evidence / "fault-report.json").unlink()
         evidence.rmdir()
         detail["observation"]["run_id"] = self.run_id
         with self.assertRaisesRegex(ValueError, "incomplete or unsuccessful matrix"):
             backend.record_result(self.run_id, payload, self.binding, broker_detail=lambda: encode(detail),
-                                  observations=self.measurements)
+                                  observations=lambda: observed, fault_report=report, fault_rows=fault_rows)
         self.assertEqual((evidence / "broker-crash.json").read_bytes(), encode(detail))
+        self.assertFalse((evidence / "result.sig").exists())
+
+    def test_premature_cutover_keeps_unsigned_records_without_collecting_broker_detail(self):
+        evidence = self.root / "evidence" / self.run_id
+        evidence.parent.mkdir()
+        results = dict.fromkeys(CASES | {"BROKER-CRASH"}, {"exit_code": 0, "outcome": "pass"})
+        results["P-USERNS-POSITIVE"] = {"exit_code": False, "outcome": "pass"}
+        payload = encode({"binding": self.binding, "results": results})
+        report = b"retained fixture report"
+        fault_rows = {name: results[name] for name in CASES & FAULT_ONLY_CASES}
+        observed = self.cutover_measurements(report, fault_rows)
+        with self.assertRaisesRegex(ValueError, "precedes the complete readiness matrix"):
+            backend.record_result(self.run_id, payload, self.binding, broker_detail=assert_no_detail,
+                                  observations=lambda: observed, fault_report=report, fault_rows=fault_rows)
+        self.assertEqual((evidence / "stopped-disk-result.json").read_bytes(), payload)
+        self.assertEqual((evidence / "observations.json").read_bytes(), observed)
+        self.assertFalse((evidence / "broker-crash.json").exists())
         self.assertFalse((evidence / "result.sig").exists())
 
     def test_unbound_result_is_preserved_without_collecting_observations(self):

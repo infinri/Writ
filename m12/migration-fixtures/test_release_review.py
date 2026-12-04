@@ -81,6 +81,19 @@ class ReleaseReviewTests(unittest.TestCase):
             self.assertEqual(release, package(self.binding(), **self.inputs))
             subprocess.run([*argv, "verify-package", "--package", str(packet),
                             "--package-sha256", sha256(release)], check=True)
+            stage_root = root / "staged"
+            stage_root.mkdir(mode=0o700)
+            stage_args = [*argv, "stage-package", "--package", str(packet),
+                          "--package-sha256", sha256(release), "--stage-root", str(stage_root)]
+            destination = stage_root.resolve() / sha256(release)
+            for _ in range(2):
+                self.assertEqual(subprocess.check_output(stage_args, text=True).strip(), str(destination))
+            self.assertEqual((destination / "code-artifact").read_bytes(), self.artifacts["code_artifact"])
+            packet.write_bytes(release + b"\0")
+            rejected = subprocess.run(stage_args, text=True, capture_output=True)
+            self.assertEqual(rejected.returncode, 1)
+            self.assertEqual(rejected.stdout, "")
+            self.assertIn("package differs from the reviewed digest", rejected.stderr)
 
     def test_package_contains_exact_build_and_release_metadata_with_fixed_headers(self):
         release = package(self.binding(), **self.inputs)

@@ -34,8 +34,9 @@ runtime environment variables and the working directory cannot select a
 separate listening socket.
 The unbound build refuses to connect. For release staging, build the
 locked workspace dependencies and supply the installation socket and UID
-to the packager. The destination parent must already exist. The packager
-publishes the executable only after both compiler invocations succeed.
+to the packager. The destination parent must already exist and the output
+path must be new. The packager publishes the executable atomically after both
+compiler invocations succeed and fails if another process claims that path.
 
 ```bash
 cargo build --release --locked --target-dir "$host_check" \

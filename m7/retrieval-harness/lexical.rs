@@ -83,6 +83,9 @@ impl Candidate {
             Self::Weighted(weighted::Mode::FrequencyDocumentTitle) => {
                 "v2-weighted-frequency-document-title/1"
             }
+            Self::Weighted(weighted::Mode::FrequencyAdmittedDocumentTitle) => {
+                "v2-weighted-frequency-admitted-document-title/1"
+            }
             Self::Weighted(weighted::Mode::CoverageFrequency) => "v2-weighted-coverage-frequency/1",
         }
     }
@@ -133,7 +136,10 @@ fn run(raw: &[u8], candidate: Candidate) -> Result<Value, String> {
             .resolve_all(Scope { tenant, project }, &references)
             .map_err(|error| format!("cannot index project {project}: {error:?}"))?;
         let project_mode = match mode {
-            weighted::Mode::FrequencyDocumentTitle if project != "docs" => {
+            weighted::Mode::FrequencyDocumentTitle
+            | weighted::Mode::FrequencyAdmittedDocumentTitle
+                if project != "docs" =>
+            {
                 weighted::Mode::FrequencyOrderedPairs
             }
             _ => mode,
@@ -228,12 +234,15 @@ fn main() -> Result<(), String> {
         [argument] if argument == "--weighted-frequency-document-title" => {
             Candidate::Weighted(weighted::Mode::FrequencyDocumentTitle)
         }
+        [argument] if argument == "--weighted-frequency-admitted-document-title" => {
+            Candidate::Weighted(weighted::Mode::FrequencyAdmittedDocumentTitle)
+        }
         [argument] if argument == "--weighted-coverage-frequency" => {
             Candidate::Weighted(weighted::Mode::CoverageFrequency)
         }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title]".to_owned(),
+                "usage: retrieval-lexical [--weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title | --weighted-frequency-admitted-document-title]".to_owned(),
             );
         }
     };

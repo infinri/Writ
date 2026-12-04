@@ -635,6 +635,51 @@ fn provider_report_above_preflight_bound_is_withheld_and_still_charged() {
 }
 
 #[test]
+fn provider_rejection_is_reported_after_persisting_the_exact_charge() {
+    let dir = FixtureDir::new();
+    dir.issue_cert("model.example");
+    let (port, mut child, _) = dir.provider("unavailable");
+    let ca = dir.cert();
+    let providers = [provider(port, &ca, &Count(3), "test")];
+    let url = providers[0].url().unwrap();
+    let endpoints = [url.as_str()];
+    let policies = approved(&["test"], &endpoints);
+    let runtime = hosted(&providers, &policies);
+    let path = dir.0.join("meter.sock");
+    let meter = meter(&path);
+    let listener = UnixListener::bind(path).unwrap();
+    let meter_worker =
+        thread::spawn(move || meter_reply(&listener, 1, "test", Some(FIXTURE_USAGE)));
+    let mut journal = Journal::default();
+    let mut budget = TokenBudget::with_journal(
+        "req",
+        Usage {
+            input_tokens: FIXTURE_USAGE.input_tokens,
+            output_tokens: LIMITS.output_tokens,
+        },
+        &mut journal,
+    );
+    assert_eq!(
+        runtime.run(
+            &meter,
+            input(),
+            &mut budget,
+            Duration::from_secs(4),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| {},
+        ),
+        Err(RunError::Managed(ManagedFailure::Attempts(
+            MeteredFailure::Stream(Failure::ProviderError)
+        )))
+    );
+    drop(budget);
+    assert_eq!(journal.measured, vec![(1, FIXTURE_USAGE)]);
+    meter_worker.join().unwrap();
+    assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
 fn generation_deadline_expires_during_accounting_and_precludes_fallback() {
     let dir = FixtureDir::new();
     dir.issue_cert("model.example");

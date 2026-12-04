@@ -39,6 +39,32 @@ fn observation(source: &str) -> Observation {
 }
 
 #[test]
+fn checkpoint_identity_distinguishes_states_at_the_same_revision() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 20).unwrap();
+    store
+        .record(0, SCOPE, b"first".to_vec(), observation("source"))
+        .unwrap();
+    let before = store.snapshot().unwrap();
+    let (raw, attempted) = codec::encode(before.revision(), before.catalog()).unwrap();
+    let readback = codec::decode(&raw).unwrap();
+    assert_eq!(readback.checkpoint_digest(), &attempted);
+    assert_eq!(before.checkpoint_digest(), &attempted);
+
+    let other_directory = TestDirectory::create();
+    let other = DurableCatalog::create(&other_directory.0, 20).unwrap();
+    other
+        .record(0, SCOPE, b"second".to_vec(), observation("source"))
+        .unwrap();
+    let other_snapshot = other.snapshot().unwrap();
+    assert_eq!(before.revision(), other_snapshot.revision());
+    assert_ne!(
+        before.checkpoint_digest(),
+        other_snapshot.checkpoint_digest()
+    );
+}
+
+#[test]
 fn reopens_scoped_payloads_and_generation_history() {
     let directory = TestDirectory::create();
     let store = DurableCatalog::create(&directory.0, 20).unwrap();

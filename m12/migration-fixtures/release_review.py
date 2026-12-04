@@ -124,6 +124,10 @@ def main():
     package_checker = modes.add_parser("verify-package")
     package_checker.add_argument("--package", required=True, type=Path)
     package_checker.add_argument("--package-sha256", required=True)
+    stager = modes.add_parser("stage-package", help="stage the reviewed bundle in a private directory")
+    stager.add_argument("--package", required=True, type=Path)
+    stager.add_argument("--package-sha256", required=True)
+    stager.add_argument("--stage-root", required=True, type=Path)
     args = parser.parse_args()
     try:
         paths = {path.name: path for path in args.artifacts.iterdir()}
@@ -142,6 +146,12 @@ def main():
             verify(args.packet.read_bytes(), expected_packet_sha256=args.packet_sha256, **inputs)
         elif args.mode == "verify-package":
             verify_package(args.package.read_bytes(), expected_package_sha256=args.package_sha256, **inputs)
+        elif args.mode == "stage-package":
+            from installed_release import stage_release
+
+            destination = stage_release(args.stage_root, args.package.read_bytes(),
+                                        expected_package_sha256=args.package_sha256, **inputs)
+            print(destination)
         elif args.mode == "package":
             sys.stdout.buffer.write(package(**inputs))
         else:

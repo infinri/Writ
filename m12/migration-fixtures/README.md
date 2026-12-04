@@ -147,4 +147,10 @@ python3 -B m12/migration-fixtures/release_review.py \
   --bindings review.json --artifacts evidence --lockfile Cargo.lock \
   --export v1-export.json verify-package --package release.tar \
   --package-sha256 "$REVIEWED_PACKAGE_SHA256"
+python3 -B m12/migration-fixtures/release_review.py \
+  --bindings review.json --artifacts evidence --lockfile Cargo.lock \
+  --export v1-export.json stage-package --package release.tar \
+  --package-sha256 "$REVIEWED_PACKAGE_SHA256" --stage-root "$PRIVATE_STAGE_ROOT"
 ```
+
+`stage-package` prints the verified destination after publication or exact replay.

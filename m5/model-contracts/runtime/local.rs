@@ -118,6 +118,7 @@ impl Config {
             budget,
             |attempt, provider, limit, request| {
                 open_provider(provider, control, scope, attempt, limit, request)
+                    .map_err(|_| Failure::Transport)
             },
             || cancellation.load(Ordering::Acquire),
             |attempt| {

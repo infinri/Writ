@@ -162,3 +162,14 @@ class DurableRestoreTests(unittest.TestCase):
             database.execute("DROP TRIGGER interrupt_review")
         ready = review_staged_restore(self.path, staged, **review)
         self.assertEqual(ready, recover_staged_review(self.path, staged, **review))
+
+    def test_recovery_checks_sqlite_even_with_an_exact_review_receipt(self):
+        staged = self.stage()
+        audit = AuditReview(staged.binding, "a" * 64, True)
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("CREATE TABLE restore_review ("
+                             "id INTEGER PRIMARY KEY, binding TEXT, audit_evidence_sha256 TEXT)")
+            database.execute("INSERT INTO restore_review VALUES (1, ?, ?)",
+                             (audit.binding, audit.evidence_sha256))
+        with self.assertRaisesRegex(ValueError, "store consistency"):
+            recover_staged_review(self.path, staged, observed_destination=staged.destination, audit=audit)
