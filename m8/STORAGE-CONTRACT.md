@@ -127,3 +127,13 @@ metadata, consent bindings, revocations and affected graph edges. The read
 does not advance the revision. The existing cleanup write checks that the
 plan's scope, generation and revision still match before deleting the
 lineage and keeping its tombstones.
+
+`restore_checkpoint` reads the exact scope, generation, revision, verified
+state digest and ordered mutation-receipt digest in one SQLite snapshot. A
+coordinator can retain this checkpoint independently of the backup. A replay
+that adds a receipt without advancing visibility still changes the checkpoint.
+`verify_restore_candidate` checks an offline staged database against the supplied
+current checkpoint using a read-only transaction. A stale copy that precedes
+deletion, revocation or retention is refused. Restore activation requires the
+coordinator's live fencing, independently retained current checkpoint and new
+store generation. Existing physical-erasure and restore policies still apply.

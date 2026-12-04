@@ -48,6 +48,19 @@ class OperationReceipt:
     fingerprint: str
 
 
+@dataclass(frozen=True)
+class RestoreCheckpoint:
+    binding: ViewBinding
+    state_sha256: str
+    operations_sha256: str
+
+    def __post_init__(self):
+        if type(self.binding) is not ViewBinding:
+            raise ValueError("expected an exact Recall restore binding")
+        digest(self.state_sha256)
+        digest(self.operations_sha256)
+
+
 def _state_digest(binding, raw):
     scope = binding.scope
     header = json.dumps([1, scope.tenant, scope.project, binding.store_id, binding.revision],
@@ -167,6 +180,10 @@ class SQLiteRecall:
                 yield sql
 
     def _load(self, sql):
+        state, _ = self._load_with_digest(sql)
+        return state
+
+    def _load_with_digest(self, sql):
         scope, store_id = self._binding.scope, self._binding.store_id
         row = sql.execute(
             "SELECT revision, state, state_sha256 FROM recall_state "
@@ -180,7 +197,7 @@ class SQLiteRecall:
         if _state_digest(binding, raw) != state_sha256:
             raise GraphUnavailable("stored Recall state digest differs")
         try:
-            return _decode(binding, raw)
+            return _decode(binding, raw), state_sha256
         except (KeyError, TypeError, ValueError) as error:
             raise GraphUnavailable("invalid stored Recall state") from error
 
@@ -267,6 +284,41 @@ class SQLiteRecall:
                 return self._read_receipt_row(operation_id, row, state.revision)
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall authority unavailable") from error
+
+    def restore_checkpoint(self):
+        """Pin state and all mutation receipts in one read-only SQLite view."""
+        try:
+            with self._connection(write=False) as sql:
+                state, state_sha256 = self._load_with_digest(sql)
+                binding = ViewBinding(self._binding.scope, self._binding.store_id, state.revision)
+                operations = sha256(b"writ-recall-restore-operations/1\0")
+                table = sql.execute(
+                    "SELECT type FROM sqlite_schema WHERE name = 'recall_operation'",
+                ).fetchone()
+                if table is not None:
+                    if table != ("table",):
+                        raise GraphUnavailable("Recall operation records are unavailable")
+                    for operation_id, fingerprint, revision in sql.execute(
+                        "SELECT id, fingerprint, committed_revision FROM recall_operation ORDER BY id",
+                    ):
+                        try:
+                            identifier(operation_id)
+                        except ValueError as error:
+                            raise GraphUnavailable("invalid stored Recall operation identity") from error
+                        self._read_receipt_row(operation_id, (fingerprint, revision), binding.revision)
+                        row = json.dumps([operation_id, fingerprint, revision], separators=(",", ":"))
+                        operations.update(row.encode() + b"\n")
+                return RestoreCheckpoint(binding, state_sha256, operations.hexdigest())
+        except sqlite3.Error as error:
+            raise GraphUnavailable("Recall restore checkpoint unavailable") from error
+
+    def verify_restore_candidate(self, checkpoint):
+        """Verify this staged copy against an independently retained current checkpoint."""
+        if type(checkpoint) is not RestoreCheckpoint:
+            raise ValueError("expected a current Recall restore checkpoint")
+        if self.restore_checkpoint() != checkpoint:
+            raise GraphUnavailable("staged Recall snapshot differs from the current checkpoint")
+        return checkpoint
 
     def _fingerprint(self, operation_id, kind, expected_revision, payload):
         identifier(operation_id)

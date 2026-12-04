@@ -40,6 +40,39 @@ class SQLiteRecallTests(unittest.TestCase):
     def reopen(self):
         return SQLiteRecall(self.path, SCOPE, STORE)
 
+    def stage_copy(self):
+        candidate = self.path.with_name("restore.sqlite")
+        with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(candidate)) as dest:
+            source.backup(dest)
+        return SQLiteRecall(candidate, SCOPE, STORE)
+
+    def test_restore_check_refuses_snapshots_older_than_current_deletion(self):
+        first = memory()
+        self.store.reconcile(0, [first], operation_id="first-import")
+        current = self.store.restore_checkpoint()
+        candidate = self.stage_copy()
+        self.assertEqual(candidate.verify_restore_candidate(current), current)
+        self.store.apply_cleanup(self.store.preview_deletion("first"), operation_id="delete-first")
+        with self.assertRaisesRegex(GraphUnavailable, "differs from the current checkpoint"):
+            candidate.verify_restore_candidate(self.reopen().restore_checkpoint())
+        self.assertIsNone(self.reopen().read_view(SCOPE, 8).get("first"))
+        candidate = self.stage_copy()
+        self.assertEqual(candidate.verify_restore_candidate(self.reopen().restore_checkpoint()).binding.revision, 2)
+
+    def test_restore_check_binds_receipt_only_commits_at_the_same_revision(self):
+        first = memory()
+        self.store.reconcile(0, [first])
+        candidate = self.stage_copy()
+        before = self.store.restore_checkpoint()
+        self.assertEqual(candidate.verify_restore_candidate(before), before)
+        self.store.reconcile(1, [first], operation_id="replay-first")
+        after = self.reopen().restore_checkpoint()
+        self.assertEqual(before.binding, after.binding)
+        self.assertEqual(before.state_sha256, after.state_sha256)
+        self.assertNotEqual(before.operations_sha256, after.operations_sha256)
+        with self.assertRaisesRegex(GraphUnavailable, "differs from the current checkpoint"):
+            candidate.verify_restore_candidate(after)
+
     def test_create_publishes_only_complete_store_and_preserves_existing_file(self):
         target = self.path.with_name("new.sqlite")
         with patch("durable_recall._encode", side_effect=ValueError("serialization failed")):
