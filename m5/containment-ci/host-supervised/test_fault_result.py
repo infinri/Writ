@@ -122,10 +122,39 @@ class FaultResultTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT state FROM attempts").fetchone(), ("fault-evidenced",))
         self.assertTrue(self.finalize(receipt).is_dir())
 
+    def test_finalize_recovers_after_receipt_staging_write_is_interrupted(self):
+        self.record()
+        receipt = fault_result.fault_absence_payload(self.db, self.child)
+        pending = self.evidence / ("." + self.child["run_id"] + ".pending")
+        write = fault_result.write_private
+
+        def interrupted(path, data):
+            if path.name == "absence.json":
+                path.write_bytes(data[:8])
+                raise OSError("synthetic receipt write interruption")
+            return write(path, data)
+
+        with patch.object(fault_result, "write_private", side_effect=interrupted):
+            with self.assertRaisesRegex(OSError, "receipt write interruption"):
+                self.finalize(receipt)
+        self.assertFalse((pending / "absence.json").exists())
+        self.assertEqual(self.db.execute("SELECT state FROM attempts").fetchone(), ("fault-evidenced",))
+        retained_signature = (pending / "absence.json.sig").read_bytes()
+        final = self.finalize(receipt)
+        self.assertEqual((final / "absence.json").read_bytes(), receipt)
+        self.assertEqual((final / "absence.json.sig").read_bytes(), retained_signature)
+
     def test_finalize_recovers_after_commit_before_publication(self):
         self.record()
         receipt = fault_result.fault_absence_payload(self.db, self.child)
-        with patch.object(Path, "rename", side_effect=OSError("synthetic interruption")):
+        rename = Path.rename
+
+        def interrupted(path, target):
+            if target == self.evidence / self.parent["run_id"]:
+                raise OSError("synthetic interruption")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", interrupted):
             with self.assertRaisesRegex(OSError, "synthetic interruption"):
                 self.finalize(receipt)
         self.assertEqual(self.db.execute("SELECT state FROM attempts").fetchone(), ("fault-complete",))

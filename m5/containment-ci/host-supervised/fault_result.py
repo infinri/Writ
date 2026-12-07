@@ -174,6 +174,19 @@ def fault_observation(db, child_id):
     return binding, row[1]
 
 
+def _install_receipt_file(path, data, evidence_root):
+    # The backend lifecycle lock serializes finalization. Stage outside the
+    # package so a partial write cannot occupy a required receipt path.
+    if os.path.lexists(path):
+        return
+    with tempfile.TemporaryDirectory(prefix=".receipt-staging-", dir=evidence_root) as scratch:
+        staged = Path(scratch) / path.name
+        write_private(staged, data)
+        if os.path.lexists(path):
+            raise ValueError("fault cleanup receipt appeared during staging")
+        staged.rename(path)
+
+
 def finalize_fault_report(db, receipt, receipt_signature, *, evidence_root, parent_binding,
                           child_binding, owner_signers, controller_signers, observer_signers, now=None):
     """Finalize the package exclusively after verifying the observer's receipt."""
@@ -212,8 +225,7 @@ def finalize_fault_report(db, receipt, receipt_signature, *, evidence_root, pare
     stored = pending / "absence.json"
     stored_signature = pending / "absence.json.sig"
     for path, data in ((stored_signature, absence_sig), (stored, receipt)):
-        if not os.path.lexists(path):
-            write_private(path, data)
+        _install_receipt_file(path, data, evidence_root)
     if read_bounded(stored, protected=True) != receipt:
         raise ValueError("stored fault cleanup receipt changed")
     stored_absence_sig = read_bounded(stored_signature, protected=True)
@@ -225,6 +237,7 @@ def finalize_fault_report(db, receipt, receipt_signature, *, evidence_root, pare
     if set(entry.name for entry in pending.iterdir()) != FILES | {stored.name, stored_signature.name}:
         raise ValueError("unexpected file in the fault evidence package")
     if status == "fault-evidenced":
+        sync_directory(pending)
         updated = db.execute(
             """UPDATE attempts SET state='fault-complete' WHERE id=? AND binding=?
                AND state='fault-evidenced' AND evidence_sha256=? AND deadline=? AND deadline>?""",

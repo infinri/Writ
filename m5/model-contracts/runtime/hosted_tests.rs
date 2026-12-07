@@ -9,6 +9,7 @@ use std::{
     sync::atomic::AtomicUsize,
 };
 
+use writ_kernel::json::{Digest, Value};
 use writ_model_contract::{Proposal, Request, Scope, Task};
 
 use crate::stream::{ReservationJournal, Usage};
@@ -198,6 +199,77 @@ fn counting_review_vectors_use_the_selected_model_and_actual_message_and_tool_bo
     assert_eq!(
         binding.validate_input_references(&cases),
         Err(CountingError::InvalidReference { case: 1 }),
+    );
+}
+
+fn input_reference(expected: u64, capability: Capability) -> String {
+    let request = Request {
+        capability,
+        ..REQUEST
+    };
+    let body = chat_completions_body("fixture", &request, LIMITS.output_tokens).unwrap();
+    let digest = Digest::of_bytes(body.as_bytes());
+    let capability = match capability {
+        Capability::Text => "text",
+        Capability::StructuredTools => "structured_tools",
+    };
+    let prompt = Value::Str(request.prompt.into()).to_json_text();
+    format!(
+        r#"{{"capability":"{capability}","prompt":{prompt},"output_limit":4,
+            "expected_input_tokens":{expected},"body_sha256":"{}"}}"#,
+        digest.hex(),
+    )
+}
+
+#[test]
+fn reference_admission_refuses_encoder_drift_counter_mismatch_and_missing_coverage() {
+    let text = input_reference(3, Capability::Text);
+    let tools = input_reference(3, Capability::StructuredTools);
+    let settings = |capabilities: &str, references: &str| {
+        format!(
+            r#"{{"version":3,"curl":"/opt/writ/curl","providers":[{{
+            "id":"one","model":"fixture","capabilities":[{capabilities}],
+            "residency":"hosted_eu","hostname":"model.example","address":"127.0.0.1:443",
+            "ca_bundle":"/opt/writ/ca.pem","ca_directory":"/opt/writ/empty-ca-directory",
+            "input_references":[{references}]
+            }}]}}"#,
+        )
+    };
+    let text_only = r#""text""#;
+    let both = r#""text","structured_tools""#;
+    let bind = |settings: &str, counter: &dyn InputCounter| {
+        Installation::load(settings.as_bytes())?
+            .bind(|_, _| {
+                Some(ProviderBindings {
+                    bearer: "dummy-fixture",
+                    input_counter: counter,
+                })
+            })
+            .map(|providers| providers.len())
+    };
+    assert_eq!(
+        bind(&settings(both, &format!("{text},{tools}")), &Count(3)),
+        Ok(1)
+    );
+    for invalid in [
+        settings(text_only, ""),
+        settings(both, &text),
+        settings(text_only, &format!("{text},{text}")),
+        settings(text_only, &format!("{text},{tools}")),
+        settings(
+            text_only,
+            &text.replace(r#""output_limit":4"#, r#""output_limit":5"#),
+        ),
+        settings(text_only, &text).replace(r#""model":"fixture""#, r#""model":"fixture-rev2""#),
+    ] {
+        assert_eq!(
+            bind(&invalid, &Count(3)),
+            Err(crate::ConfigError::InputReferences)
+        );
+    }
+    assert_eq!(
+        bind(&settings(text_only, &text), &Count(4)),
+        Err(crate::ConfigError::InputReferences)
     );
 }
 
@@ -394,14 +466,19 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     assert!(package(&curl_digest, &ca_digest).success());
     assert!(!package(&curl_digest, &ca_digest).success());
     let expensive_port = expensive.local_addr().unwrap().port();
+    let reference = input_reference(3, Capability::Text);
+    let expensive_reference = input_reference(8, Capability::Text);
     let settings = format!(
-        r#"{{"version":2,"curl":"{curl}","providers":[
+        r#"{{"version":3,"curl":"{curl}","providers":[
           {{"id":"expensive","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
-            "hostname":"model.example","address":"127.0.0.1:{expensive_port}","ca_bundle":"{ca}","ca_directory":"{capath}"}},
+            "hostname":"model.example","address":"127.0.0.1:{expensive_port}","ca_bundle":"{ca}","ca_directory":"{capath}",
+            "input_references":[{expensive_reference}]}},
           {{"id":"outage","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
-            "hostname":"model.example","address":"127.0.0.1:{outage_port}","ca_bundle":"{ca}","ca_directory":"{capath}"}},
+            "hostname":"model.example","address":"127.0.0.1:{outage_port}","ca_bundle":"{ca}","ca_directory":"{capath}",
+            "input_references":[{reference}]}},
           {{"id":"healthy","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
-            "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}","ca_directory":"{capath}"}}]}}"#,
+            "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}","ca_directory":"{capath}",
+            "input_references":[{reference}]}}]}}"#,
         curl = bundle.join("curl").display(),
         ca = bundle.join("ca.pem").display(),
         capath = bundle.join("empty-ca-directory").display(),

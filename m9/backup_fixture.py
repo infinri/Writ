@@ -60,11 +60,15 @@ def inventory(identity, files):
         raise ValueError("expected exact backup identity")
     if set(files) != set(MEMBERS) or any(type(value) is not bytes for value in files.values()):
         raise ValueError("expected exactly the authoritative backup byte streams")
+    return _inventory(identity, {name: (len(data), sha256(data)) for name, data in files.items()})
+
+
+def _inventory(identity, members):
     manifest = {
         "contract": CONTRACT,
         "identity": asdict(identity),
         "members": [
-            {"name": name, "size": len(files[name]), "sha256": sha256(files[name])}
+            {"name": name, "size": members[name][0], "sha256": members[name][1]}
             for name in MEMBERS
         ],
     }
@@ -137,11 +141,16 @@ def capture_backup(identity, coordinated_sources, *, max_payload_bytes=None):
 
 def plan_restore(raw, files, *, expected_identity, expected_manifest_sha256, target_schema_epoch):
     """Bind expected inventory, bytes and target compatibility before producing a plan."""
+    return _verified_plan(raw, inventory(expected_identity, files), expected_identity,
+                          expected_manifest_sha256, target_schema_epoch)
+
+
+def _verified_plan(raw, rebuilt, expected_identity, expected_manifest_sha256, target_schema_epoch):
     if (type(raw) is not bytes or type(expected_manifest_sha256) is not str
             or not re.fullmatch(r"[a-f0-9]{64}", expected_manifest_sha256)
             or sha256(raw) != expected_manifest_sha256):
         raise ValueError("backup manifest differs from the expected digest")
-    if raw != inventory(expected_identity, files):
+    if raw != rebuilt:
         raise ValueError("backup manifest differs from the expected identity or stored bytes")
     if type(target_schema_epoch) is not int or target_schema_epoch != expected_identity.schema_epoch:
         raise ValueError("backup schema is incompatible with the restore target")

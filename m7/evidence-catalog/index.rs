@@ -1,8 +1,8 @@
 use super::{
-    rank_within_budget, terms, AdvisoryMatch, Catalog, CatalogError, Evidence, GenerationError,
-    Scope, MAX_QUERY_BYTES,
+    terms, AdvisoryMatch, Catalog, CatalogError, Evidence, GenerationError, Scope, MAX_QUERY_BYTES,
 };
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 /// Reusable advisory index over the verified active evidence in one scope.
 /// It borrows the catalog so its results cannot outlive the pinned snapshot.
@@ -21,7 +21,9 @@ impl Catalog {
         scope: Scope<'_>,
         max_postings: usize,
     ) -> Result<ActiveLexicalIndex<'_>, GenerationError> {
-        let (revision, documents) = self.active_evidence(scope)?;
+        let (revision, mut documents) = self.active_evidence(scope)?;
+        // Lower document IDs win score ties, in the same digest order as the scan.
+        documents.sort_unstable_by(|first, second| first.digest.cmp(&second.digest));
         let mut postings = BTreeMap::<String, Vec<u32>>::new();
         let mut remaining = max_postings;
         for (index, evidence) in documents.iter().enumerate() {
@@ -72,14 +74,9 @@ impl<'a> ActiveLexicalIndex<'a> {
                 .filter_map(|term| self.postings.get(term))
         };
         let visits = lists().fold(0_usize, |visits, list| visits.saturating_add(list.len()));
-        let collect = |document, matched_terms| {
-            let evidence: &Evidence = self.documents[document];
-            (matched_terms != 0 && evidence.payload().len() <= context_bytes).then_some(
-                AdvisoryMatch {
-                    evidence,
-                    matched_terms,
-                },
-            )
+        let collect = |(document, matched_terms): (usize, usize)| {
+            (matched_terms != 0 && self.documents[document].payload().len() <= context_bytes)
+                .then_some((matched_terms, Reverse(document)))
         };
         let matches = if visits >= self.documents.len() && visits != 0 {
             // Dense queries already traverse at least this many posting IDs.
@@ -91,8 +88,8 @@ impl<'a> ActiveLexicalIndex<'a> {
             scores
                 .into_iter()
                 .enumerate()
-                .filter_map(|(document, count)| collect(document, count))
-                .collect()
+                .filter_map(collect)
+                .collect::<Vec<_>>()
         } else {
             let mut scores = BTreeMap::new();
             for &document in lists().flatten() {
@@ -100,11 +97,24 @@ impl<'a> ActiveLexicalIndex<'a> {
                     *scores.entry(document as usize).or_default() += 1;
                 }
             }
-            scores
-                .into_iter()
-                .filter_map(|(document, count)| collect(document, count))
-                .collect()
+            scores.into_iter().filter_map(collect).collect()
         };
-        Ok(rank_within_budget(matches, max_matches, context_bytes))
+        let mut ranked = BinaryHeap::from(matches);
+        let mut remaining = context_bytes;
+        let mut results = Vec::with_capacity(max_matches.min(ranked.len()));
+        while results.len() < max_matches {
+            let Some((matched_terms, Reverse(document))) = ranked.pop() else {
+                break;
+            };
+            let evidence = self.documents[document];
+            if let Some(after) = remaining.checked_sub(evidence.payload().len()) {
+                remaining = after;
+                results.push(AdvisoryMatch {
+                    evidence,
+                    matched_terms,
+                });
+            }
+        }
+        Ok(results)
     }
 }

@@ -639,3 +639,13 @@ V1 keyword results reproduced the golden hit@5 gaps. V2 and V1 scored
 and 11/12 for documents. V2 abstained on 11/20 negatives and the V1
 keyword arm abstained on 0/20. The dense counter change preserves the
 active lexical algorithm and leaves the quality decision open.
+
+The index now assigns document IDs in digest order and uses a heap to
+emit the highest scores first. It stops when the requested result count
+is met while still skipping candidates that exceed the remaining context.
+Against `77c2e9b`, the exact ordered IDs and statuses again matched on all
+288 frozen queries. Three pinned optimized runs per arm on the same
+25,000-record checkpoint measured median query p95 of 5.07 ms before and
+0.236 ms after, median throughput of 339 and 6,121 queries/s, and median
+peak RSS of 81,440 and 81,444 KiB. The individual after p95 values ranged
+from 0.235 to 1.209 ms while database tests shared the sandbox.

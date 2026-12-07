@@ -292,6 +292,20 @@ the separately supplied scoped routing policy to `Hosted`, using
 `Installation::curl` for the executable. Each eligible route still needs
 its exact approved endpoint.
 
+Version 3 uses the same explicit CA settings and requires a nonempty
+`input_references` array for each provider. Each reviewed reference has
+`capability`, `prompt`, `output_limit`, `expected_input_tokens`, and
+`body_sha256` fields. Use non-sensitive prompts reviewed against the exact
+provider endpoint and immutable model revision, with at least one reference
+for each configured capability. Record `body_sha256` as the lowercase hex
+SHA-256 of the UTF-8 request body returned by
+`openai::chat_completions_body`, without an added newline. Deploy the reviewed
+settings with the corresponding counter artifact. Binding re-encodes the
+requests and verifies their digests and expected counts before returning any
+routes. These startup checks verify the supplied references. The tokenizer
+and framing review must separately establish the upper bound used for
+arbitrary production inputs.
+
 Stage an update at a fresh path and keep the prior verified directory.
 Select matching curl and trust paths together in the installation's settings
 before starting the updated runtime. Re-select the prior settings and

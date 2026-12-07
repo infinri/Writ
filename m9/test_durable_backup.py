@@ -9,10 +9,11 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
 from unittest.mock import patch
+from zipfile import ZIP_STORED, ZipFile
 
 from backup_fixture import BackupIdentity, SnapshotSources, inventory, sha256
 from durable_backup import (
-    BackupConflict, BackupPublicationUncertain, capture_durable_backup, publish_backup, recover_backup,
+    BackupConflict, BackupPublicationUncertain, capture_durable_backup, publish_backup, recover_backup, verify_backup,
 )
 from restore_workflow import Destination, preview_restore
 
@@ -74,6 +75,34 @@ class DurableBackupTests(unittest.TestCase):
             self.assertEqual(first.result(), second.result())
         self.assertEqual(list(self.directory.iterdir()), [self.path])
         self.assertIsNotNone(self.recover())
+
+    def test_status_verifies_streamed_content_even_with_valid_archive_checksums(self):
+        self.files["ledger.sqlite"] = b"a" * (1024 * 1024)
+        self.manifest = inventory(self.identity, self.files)
+        budget = 2 * 1024 * 1024
+        expected = self.publish(max_payload_bytes=budget)
+
+        def check():
+            return verify_backup(
+                self.path, expected_identity=self.identity, expected_manifest_sha256=sha256(self.manifest),
+                target_schema_epoch=2, max_payload_bytes=budget,
+            )
+
+        original_read = ZipFile.read
+
+        def manifest_only(archive, member, *args, **kwargs):
+            self.assertEqual(member.filename, "manifest.json")
+            return original_read(archive, member, *args, **kwargs)
+
+        with patch.object(ZipFile, "read", manifest_only):
+            self.assertEqual(check(), expected)
+        with ZipFile(self.path, "w", compression=ZIP_STORED) as archive:
+            archive.writestr("manifest.json", self.manifest)
+            altered = self.files | {"ledger.sqlite": b"b" + self.files["ledger.sqlite"][1:]}
+            for name, value in altered.items():
+                archive.writestr(name, value)
+        with self.assertRaisesRegex(BackupConflict, "independently retained binding"):
+            check()
 
     def test_conflicting_file_is_preserved_and_budget_checked(self):
         with self.assertRaises(BackupConflict):

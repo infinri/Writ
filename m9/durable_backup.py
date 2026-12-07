@@ -1,13 +1,16 @@
 """Durable publication and exact readback for a coordinated Writ backup."""
 
 from dataclasses import dataclass
+from hashlib import sha256 as new_sha256
 import os
 from pathlib import Path
 import stat
 from tempfile import NamedTemporaryFile
 from zipfile import BadZipFile, ZIP_STORED, ZipFile, ZipInfo
 
-from backup_fixture import MEMBERS, BackupIdentity, RestorePlan, capture_backup, plan_restore, sha256
+from backup_fixture import (
+    MEMBERS, BackupIdentity, RestorePlan, _inventory, _verified_plan, capture_backup, plan_restore, sha256,
+)
 
 
 MANIFEST = "manifest.json"
@@ -46,8 +49,23 @@ def _sync(descriptor, plan):
         raise BackupPublicationUncertain(plan) from error
 
 
+def _member_inventory(archive, members):
+    inventory = {}
+    for member in members:
+        digest = new_sha256()
+        size = 0
+        with archive.open(member) as stream:
+            while chunk := stream.read(256 * 1024):
+                size += len(chunk)
+                digest.update(chunk)
+        if size != member.file_size:
+            raise BackupConflict("backup archive has a truncated member")
+        inventory[member.filename] = (size, digest.hexdigest())
+    return inventory
+
+
 def _read_at(parent_fd, filename, *, expected_identity, expected_manifest_sha256, target_schema_epoch,
-             max_payload_bytes, sync=False):
+             max_payload_bytes, retain_payload):
     try:
         descriptor = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
     except FileNotFoundError:
@@ -69,7 +87,11 @@ def _read_at(parent_fd, filename, *, expected_identity, expected_manifest_sha256
                         or sum(item.file_size for item in members[1:]) > max_payload_bytes):
                     raise BackupConflict("backup archive has unexpected members or sizes")
                 manifest = archive.read(members[0])
-                files = {item.filename: archive.read(item) for item in members[1:]}
+                if retain_payload:
+                    files = {item.filename: archive.read(item) for item in members[1:]}
+                else:
+                    files = None
+                    inventory = _member_inventory(archive, members[1:])
         except (BadZipFile, EOFError, RuntimeError, ValueError) as error:
             raise BackupConflict("backup archive could not be verified") from error
         after = os.fstat(descriptor)
@@ -78,31 +100,51 @@ def _read_at(parent_fd, filename, *, expected_identity, expected_manifest_sha256
         ):
             raise BackupConflict("backup archive changed during verification")
         try:
-            plan = plan_restore(
-                manifest, files, expected_identity=expected_identity,
-                expected_manifest_sha256=expected_manifest_sha256, target_schema_epoch=target_schema_epoch,
-            )
+            if files is None:
+                plan = _verified_plan(manifest, _inventory(expected_identity, inventory),
+                                      expected_identity, expected_manifest_sha256, target_schema_epoch)
+            else:
+                plan = plan_restore(
+                    manifest, files, expected_identity=expected_identity,
+                    expected_manifest_sha256=expected_manifest_sha256, target_schema_epoch=target_schema_epoch,
+                )
         except ValueError as error:
             raise BackupConflict("backup differs from the independently retained binding") from error
-        if sync:
-            _sync(descriptor, plan)
-        return StoredBackup(plan, manifest, files)
+        _sync(descriptor, plan)
+        return plan if files is None else StoredBackup(plan, manifest, files)
 
 
 def recover_backup(path, *, expected_identity, expected_manifest_sha256, target_schema_epoch,
                    max_payload_bytes):
     """Read and sync an exact archive against a separately retained manifest digest."""
+    return _recover_backup(path, expected_identity=expected_identity,
+                           expected_manifest_sha256=expected_manifest_sha256, target_schema_epoch=target_schema_epoch,
+                           max_payload_bytes=max_payload_bytes, retain_payload=True)
+
+
+def verify_backup(path, *, expected_identity, expected_manifest_sha256, target_schema_epoch,
+                  max_payload_bytes):
+    """Verify and sync an exact archive with bounded memory for its member payloads."""
+    return _recover_backup(path, expected_identity=expected_identity,
+                           expected_manifest_sha256=expected_manifest_sha256, target_schema_epoch=target_schema_epoch,
+                           max_payload_bytes=max_payload_bytes, retain_payload=False)
+
+
+def _recover_backup(path, *, expected_identity, expected_manifest_sha256, target_schema_epoch,
+                    max_payload_bytes, retain_payload):
     _validate_budget(max_payload_bytes)
+    if type(expected_identity) is not BackupIdentity:
+        raise ValueError("expected exact backup identity")
     destination = Path(path).absolute()
     parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         observed = _read_at(
             parent_fd, destination.name, expected_identity=expected_identity,
             expected_manifest_sha256=expected_manifest_sha256, target_schema_epoch=target_schema_epoch,
-            max_payload_bytes=max_payload_bytes, sync=True,
+            max_payload_bytes=max_payload_bytes, retain_payload=retain_payload,
         )
         if observed is not None:
-            _sync(parent_fd, observed.plan)
+            _sync(parent_fd, observed.plan if retain_payload else observed)
         return observed
     finally:
         os.close(parent_fd)
@@ -129,7 +171,7 @@ def publish_backup(path, manifest, files, *, expected_identity, expected_manifes
         "target_schema_epoch": expected_identity.schema_epoch, "max_payload_bytes": max_payload_bytes,
     }
     try:
-        observed = _read_at(parent_fd, destination.name, **expected, sync=True)
+        observed = _read_at(parent_fd, destination.name, **expected, retain_payload=False)
         if observed is None:
             with NamedTemporaryFile(dir=destination.parent, prefix=".writ-backup-") as staged:
                 with ZipFile(staged, "w", compression=ZIP_STORED) as archive:
@@ -145,7 +187,7 @@ def publish_backup(path, manifest, files, *, expected_identity, expected_manifes
                     os.link(staged.name, destination.name, dst_dir_fd=parent_fd, follow_symlinks=False)
                 except FileExistsError:
                     pass
-            observed = _read_at(parent_fd, destination.name, **expected, sync=True)
+            observed = _read_at(parent_fd, destination.name, **expected, retain_payload=False)
         if observed is None:
             raise BackupConflict("backup destination disappeared before readback")
         _sync(parent_fd, plan)

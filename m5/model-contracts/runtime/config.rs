@@ -12,6 +12,7 @@ pub enum ConfigError {
     Size,
     Schema,
     UnknownProvider,
+    InputReferences,
 }
 
 pub struct Config {
@@ -178,14 +179,18 @@ pub(crate) fn read_document(source: impl Read) -> Result<Value, ConfigError> {
     json::parse(&bytes).map_err(|_| ConfigError::Schema)
 }
 
+pub(crate) fn parse_capability(value: &Value) -> Result<Capability, ConfigError> {
+    match value.as_str() {
+        Some("text") => Ok(Capability::Text),
+        Some("structured_tools") => Ok(Capability::StructuredTools),
+        _ => Err(ConfigError::Schema),
+    }
+}
+
 pub(crate) fn parse_capabilities(values: &[Value]) -> Result<Vec<Capability>, ConfigError> {
     let mut capabilities = Vec::new();
     for value in values {
-        let capability = match value.as_str() {
-            Some("text") => Capability::Text,
-            Some("structured_tools") => Capability::StructuredTools,
-            _ => return Err(ConfigError::Schema),
-        };
+        let capability = parse_capability(value)?;
         if capabilities.contains(&capability) {
             return Err(ConfigError::Schema);
         }

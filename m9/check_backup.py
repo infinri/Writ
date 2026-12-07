@@ -9,7 +9,7 @@ import re
 import stat
 
 from backup_fixture import BackupIdentity
-from durable_backup import BackupConflict, BackupPublicationUncertain, recover_backup
+from durable_backup import BackupConflict, BackupPublicationUncertain, verify_backup
 from install_fixture import canonical
 from operations_fixture import unique_fields
 
@@ -61,7 +61,7 @@ class BackupCheck:
     def check(self):
         """Read the archive afresh and return only bounded operational statuses."""
         try:
-            observed = recover_backup(
+            observed = verify_backup(
                 self.archive, expected_identity=self.identity,
                 expected_manifest_sha256=self.manifest_sha256, target_schema_epoch=self.target_schema_epoch,
                 max_payload_bytes=self.max_payload_bytes,

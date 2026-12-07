@@ -128,6 +128,16 @@ If capture and publication happen in one call and sync fails after
 verification, `BackupPublicationUncertain.plan` carries the exact identity
 and manifest digest for readback.
 
+For publication confirmation and the shared CLI and API status check,
+`verify_backup` hashes archive members in 256 KiB chunks and reconstructs
+the exact canonical manifest before syncing the archive and directory.
+Restore continues to use `recover_backup` when it needs member bytes.
+On a 16,810,953-byte local archive with two disposable SQLite images,
+two streamed checks took 54.24 ms each and peaked at 0.63 MiB of tracked
+Python allocations. Two materialized readbacks took 65.17 and 72.07 ms
+and peaked at 16.16 MiB. These allocations are Python allocator
+measurements from `tracemalloc`.
+
 `review_staged_restore` rechecks the staged destination and exact backup
 bytes, runs the physical SQLite checks, and records the plan binding and
 independent audit evidence digest in the staging file. Concurrent retries

@@ -1,5 +1,43 @@
 # Consolidated Rust registry acquisition
 
+## Permanent release remediation and outstanding authenticated inputs
+
+The live OSV recheck against the 270-package root lock at `77c2e9b`
+passed the development gate and failed the release gate on Chrono
+`0.4.45` (RUSTSEC-2026-0543) and RSA `0.10.0-rc.19`
+(RUSTSEC-2023-0071 and GHSA-c38w-74pg-36hr). Separate package queries
+returned zero findings for `crypto-glue 0.2.3`, `rsa 0.10.0` and
+`rmcp 3.12.1`. These queries cover the named versions only. The existing
+Neo4j and PostgreSQL locks returned zero findings across 70 and 118
+registry packages respectively.
+
+The reviewed WebAuthn 0.6.2 manifests permit `crypto-glue ^0.2.1`. Obtain
+the official sparse records and canonical archives to resolve and build the
+`crypto-glue 0.2.3` and stable RSA `0.10.0` combination, then repeat the
+WebAuthn and approval browser suites. Trial `rmcp 3.12.1` with the
+existing server and async read/write features, checking all four shim
+fingerprints and transport and lifecycle behavior. The independent
+Chrono path is WebAuthn's `serde_with` closure. The cached
+`serde_with 3.24.0` declares optional `chrono_0_4`; removing a built
+shim edge alone leaves release remediation outstanding. Require a
+compatible upstream closure whose actual lock omits Chrono, then run
+the unchanged full release gate. Record and review the exact resolved
+security-sensitive fingerprints before admitting changes.
+
+The official Rust sparse and archive endpoints returned explicit local-rule
+denials. Gather the candidate archives and transitives together on the
+authorized acquisition runner. The same offline handoff can carry the
+pinned V1 MiniLM ONNX export and matching tokenizer files, exact Python
+runtime and wheel or build closure for the pinned V1 pipeline (including
+the actual ONNX runtime, tokenizers, Tantivy, Neo4j client and HNSW
+inputs), and the pinned axe-core package with its canonical registry
+integrity metadata. The npm registry also returned an explicit local-rule
+denial. Include source identities, package metadata, licenses and
+independently retained checksums for each group. Candidate acquisition
+does not change D-049's expiry at the start of 2026-12-18 UTC.
+
+## Historical registry remediation and adapter acquisition
+
 The live OSV gate on `d1e3b19e4ab2be8604db3182839bb6afe077bc5a`
 checked 270 locked packages and exited 1. Its new finding was
 `serde_json 1.0.154` under RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
