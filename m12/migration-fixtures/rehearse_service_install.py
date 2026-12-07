@@ -11,6 +11,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
+ELF_MACHINE = {"aarch64": 183, "x86_64": 62}
+
+
 def sha256(path):
     with path.open("rb") as artifact:
         return file_digest(artifact, "sha256").hexdigest()
@@ -28,6 +31,10 @@ def rehearse(binary, architecture):
         installed = root / "writ-serviced"
         shutil.copyfile(binary, installed)
         installed.chmod(0o700)
+        with installed.open("rb") as artifact:
+            header = artifact.read(20)
+        if header[:7] != b"\x7fELF\x02\x01\x01" or int.from_bytes(header[18:20], "little") != ELF_MACHINE[architecture]:
+            raise ValueError("the installed executable does not match the native ELF architecture")
         digest = sha256(installed)
         if digest != sha256(binary):
             raise ValueError("the installed executable differs from the build")
@@ -70,6 +77,6 @@ def rehearse(binary, architecture):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--architecture", required=True, choices=("aarch64", "x86_64"))
+    parser.add_argument("--architecture", required=True, choices=ELF_MACHINE)
     args = parser.parse_args()
     rehearse(args.binary, args.architecture)

@@ -88,3 +88,45 @@ receipt concepts in memory.
 The [PostgreSQL candidate review](POSTGRESQL-CANDIDATES.md) records exact
 local package-index entries, compatibility considerations and outstanding
 measurement requirements for the server, client and Rust driver choices.
+
+## Read-only preflight on an actual SQLite source
+
+Run the source preflight from the repository checkout against a retained
+SQLite ledger or a coordinated snapshot.
+
+```sh
+python3 -B m10/storage-fixtures/sqlite_preflight.py /path/to/ledger.sqlite
+```
+
+The preflight opens the database in SQLite's read-only mode and pins one
+transaction for schema, integrity, referential, permit and inventory checks.
+It compares the actual schema objects to the same versioned SQL definitions
+used by the Rust SQLite ledger. It reports aggregate counts and a
+deterministic commitment to every source table, including binary data and
+SQLite's sequence counters. It does not print receipt identities, raw rows,
+audit content or credential material. Keep the output with the source
+migration evidence.
+
+The `writ-ledger-6` receipt schema stores tenant and idempotency key alongside
+the opaque request fingerprint, without a stored project. A nullable grant
+label and the absence of the original request mean approval data cannot
+supply project ownership for every receipt. The clock floor and refusal
+audit are ledger-global. The preflight reports the number of unbound receipt
+projects, counts by status and absent historical permits. Its first
+unallocated permit is a translation of that SQLite ledger's last issued
+number. Multiple source ledgers can allocate the same permit number and
+require an explicitly reviewed collision-free mapping that preserves external
+effect bindings.
+
+PostgreSQL write conversion requires the independently established receipt
+and global-state scope allocation, exact approvals and revocation mapping,
+and a verified PostgreSQL target stage and inventory readback. Take the
+source ledger, independent effect observations and any applicable companion
+stores under the governed consistency boundary. The source census has no
+target-write credentials and requires no changes to either writer's
+admission.
+
+Conventional verification covered real SQLite files using the production
+schema, including existing Rust-run ledger artifacts with an unresolved
+receipt and with approval and revocation history. Repeating the census
+produced identical results and left the database file bytes unchanged.
