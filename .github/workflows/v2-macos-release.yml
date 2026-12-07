@@ -14,6 +14,7 @@ on:
       - 'containment/**'
       - 'hostsys/**'
       - 'kernel/**'
+      - 'm6/compiler/**'
       - 'keys/**'
       - 'persistence/sqlite/**'
       - 'rpc/**'
@@ -34,6 +35,7 @@ on:
       - 'containment/**'
       - 'hostsys/**'
       - 'kernel/**'
+      - 'm6/compiler/**'
       - 'keys/**'
       - 'persistence/sqlite/**'
       - 'rpc/**'
@@ -66,6 +68,34 @@ jobs:
           # Use a physical path so staged paths compare exactly on macOS.
           export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
           python -B -m unittest discover -v -s m12/migration-fixtures
+      - name: Install the native Rust policy compiler and verify its output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          stage="$RUNNER_TEMP/writ-native-install"
+          cargo +1.99.1 install --locked --path m6/compiler --root "$stage"
+          installed="$stage/bin/writ-policy-compile"
+          test "$(lipo -archs "$installed")" = x86_64
+          "$installed" m6/compiler/fixtures/deny.input.json > "$stage/accepted.json"
+          status=0
+          "$installed" - </dev/null > "$stage/refused.json" || status=$?
+          test "$status" -eq 1
+          python3 - "$stage" <<'PYTHON'
+          import json
+          from pathlib import Path
+          import sys
+
+          stage = Path(sys.argv[1])
+          seal = json.loads(Path("m6/compiler/fixtures/deny.seal.json").read_bytes())
+          accepted = json.loads((stage / "accepted.json").read_bytes())
+          assert accepted["bundle_digest"] == seal["bundle_digest"]
+          assert accepted["status"] == "accepted_offline"
+          assert accepted["runtime_authority"] is False
+          assert json.loads((stage / "refused.json").read_bytes())["status"] == "refused"
+          PYTHON
+          shasum -a 256 "$installed"
   m12-linux-arm64:
     name: M12 Linux ARM64 installed service
     if: github.event.repository.private == false

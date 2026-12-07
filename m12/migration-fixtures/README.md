@@ -296,3 +296,10 @@ and does not build or install native Writ Rust binaries. The public job
 records the successful step. The public raw step-log URL returned HTTP 404.
 [Workflow](../../.github/workflows/v2-macos-release.yml)
 · [Hosted job](https://github.com/infinri/Writ/actions/runs/47918842095/job/146976020213)
+
+The Intel macOS staging job also installs the locked Rust offline policy
+compiler in a private runner prefix, checks its Mach-O architecture and runs
+the installed program against the reviewed deny fixture and an invalid input.
+The output bundle digest must match the existing seal. Native macOS service
+installation still requires the service identity, socket and activation
+contracts on that platform.
