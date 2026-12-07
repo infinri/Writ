@@ -14,7 +14,7 @@ CALL (slot, same) {
     CALL (slot) {
         MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode)
               -[edge:WRIT_RECALL_EDGE]->(target:WritRecallNode)
-              <-[:WRIT_RECALL_CONTAINS]-(slot)
+        WHERE slot IN [(target)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
         WITH DISTINCT edge
         DELETE edge
     }
@@ -37,10 +37,10 @@ CALL (slot, same) {
         UNWIND $edges AS item
         MATCH (source:WritRecallNode {memory_id: item.origin})
         USING INDEX source:WritRecallNode(memory_id)
-        WHERE EXISTS { MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(source) }
+        WHERE slot IN [(source)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
         MATCH (target:WritRecallNode {memory_id: item.target})
         USING INDEX target:WritRecallNode(memory_id)
-        WHERE EXISTS { MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(target) }
+        WHERE slot IN [(target)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
         CREATE (source)-[relation:WRIT_RECALL_EDGE]->(target)
         SET relation = item
     }

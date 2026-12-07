@@ -184,7 +184,9 @@ candidate before marking truncation. Revocation, deletion or generation
 changes at the authority can therefore withhold a stale graph immediately.
 The adapter reads and checks the complete capped topology before walking.
 It parses directly into typed records and uses the index for write
-lookup. The bounded adjacency experiment remains in the Python reference.
+lookup. Each edge check follows the candidate endpoint’s incoming scope
+membership to avoid expanding from the scope on every edge. The bounded
+adjacency experiment remains in the Python reference.
 A Rust comparison with a durable authority and larger, concurrent
 enterprise workloads is still open.
 
@@ -240,21 +242,29 @@ retained disposable database during the session.
 | Initial unindexed Rust path | 1,024 | 100 | 3,594.978 | 1,692.125 | 3,101.283 | 54.301 | 75.808 | 17.391 |
 | Indexed typed path with scoped deletion guard | 1,024 | 100 | 4,136.783 | 2,451.484 | 3,062.538 | 46.436 | 67.975 | 19.950 |
 | Indexed typed path before scoped deletion guard | 4,096 | 30 | 26,820.369 | 14,632.365 | 19,869.771 | 145.843 | 169.916 | 6.792 |
+| Indexed endpoint membership lookup | 1,024 | 100 | 170.276 | 90.627 | 223.177 | 41.543 | 66.888 | 22.157 |
+| Indexed endpoint membership lookup | 4,096 | 30 | 812.086 | 359.722 | 1,490.397 | 141.937 | 173.155 | 6.889 |
 
 The initial 4,096-node unindexed attempt exceeded the 30-second import
 deadline. A subsequent 4,096-node run with the scoped deletion guard
 completed import, replay and the lookup samples, then exceeded the
-30-second rebuild deadline. The working tree retains the indexed full snapshot path based on
-the initial scale result and its complete topology digest and authority
-checks. Publication had substantial cold-query overhead. The measurements
-are single local runs under shared sandbox load.
+30-second rebuild deadline. Looking up each candidate's incoming scope
+membership brought the guarded rebuild under that deadline. The complete
+topology digest and authority checks still apply. These are single local
+runs under shared sandbox load and have different server warmup histories.
 
 The guarded 1,024-node run peaked at 17,264 KiB client RSS and 580,136 KiB
 sampled server RSS. At that point the shared database files totaled
 11,264,029 bytes and the transaction logs totaled 538,968,064 bytes,
 including preallocated logs and previously retained fixture scopes. The
 first indexed 4,096-node run peaked at 17,196 KiB client RSS and 647,160
-KiB sampled server RSS. The authenticated restart check took 8,838 ms
+KiB sampled server RSS. With endpoint membership lookup, the 1,024-node
+run peaked at 17,116 KiB client RSS and 664,040 KiB sampled server RSS, and
+the 4,096-node run peaked at 17,200 KiB client RSS and 671,952 KiB sampled
+server RSS. After the 4,096-node run the shared database files totaled
+12,224,169 bytes, with 538,968,064 bytes in the transaction logs.
+
+The authenticated restart check took 8,838 ms
 from issuing the Neo4j start command to completing checkpoint verification
 and a bounded read. The outage phase withheld the projection, and the
 restarted instance returned the retained five nodes and four edges. The

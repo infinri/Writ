@@ -8,7 +8,7 @@ CALL (slot) {
 CALL (slot) {
     MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode)
           -[relation:WRIT_RECALL_EDGE]->(target:WritRecallNode)
-          <-[:WRIT_RECALL_CONTAINS]-(slot)
+    WHERE slot IN [(target)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
     WITH source, target, relation LIMIT $edge_limit
     RETURN collect(relation {.*, origin: source.memory_id, target: target.memory_id}) AS edges
 }
