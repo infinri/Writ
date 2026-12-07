@@ -111,6 +111,15 @@ def _read_at(parent_fd, filename, *, expected_identity, expected_manifest_sha256
         except ValueError as error:
             raise BackupConflict("backup differs from the independently retained binding") from error
         _sync(descriptor, plan)
+        _sync(parent_fd, plan)
+        try:
+            named = os.stat(filename, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError as error:
+            raise BackupConflict("backup destination disappeared during readback") from error
+        if (not os.path.samestat(metadata, named)
+                or (metadata.st_size, metadata.st_mtime_ns, metadata.st_mode, metadata.st_uid)
+                != (named.st_size, named.st_mtime_ns, named.st_mode, named.st_uid)):
+            raise BackupConflict("backup destination changed during readback")
         return plan if files is None else StoredBackup(plan, manifest, files)
 
 
@@ -138,14 +147,11 @@ def _recover_backup(path, *, expected_identity, expected_manifest_sha256, target
     destination = Path(path).absolute()
     parent_fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        observed = _read_at(
+        return _read_at(
             parent_fd, destination.name, expected_identity=expected_identity,
             expected_manifest_sha256=expected_manifest_sha256, target_schema_epoch=target_schema_epoch,
             max_payload_bytes=max_payload_bytes, retain_payload=retain_payload,
         )
-        if observed is not None:
-            _sync(parent_fd, observed.plan if retain_payload else observed)
-        return observed
     finally:
         os.close(parent_fd)
 
@@ -190,7 +196,6 @@ def publish_backup(path, manifest, files, *, expected_identity, expected_manifes
             observed = _read_at(parent_fd, destination.name, **expected, retain_payload=False)
         if observed is None:
             raise BackupConflict("backup destination disappeared before readback")
-        _sync(parent_fd, plan)
         return plan
     finally:
         os.close(parent_fd)

@@ -104,6 +104,22 @@ class DurableBackupTests(unittest.TestCase):
         with self.assertRaisesRegex(BackupConflict, "independently retained binding"):
             check()
 
+    def test_replacement_during_directory_sync_invalidates_receipt(self):
+        self.publish()
+        replacement = self.directory / "replacement.zip"
+        replacement.write_bytes(b"unverified")
+        sync = os.fsync
+
+        def replace_on_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                replacement.replace(self.path)
+            sync(fd)
+
+        with patch("durable_backup.os.fsync", side_effect=replace_on_sync):
+            with self.assertRaisesRegex(BackupConflict, "destination changed"):
+                self.recover()
+        self.assertEqual(self.path.read_bytes(), b"unverified")
+
     def test_conflicting_file_is_preserved_and_budget_checked(self):
         with self.assertRaises(BackupConflict):
             self.publish(max_payload_bytes=1)
