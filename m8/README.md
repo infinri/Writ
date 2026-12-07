@@ -244,14 +244,20 @@ retained disposable database during the session.
 | Indexed typed path before scoped deletion guard | 4,096 | 30 | 26,820.369 | 14,632.365 | 19,869.771 | 145.843 | 169.916 | 6.792 |
 | Indexed endpoint membership lookup | 1,024 | 100 | 170.276 | 90.627 | 223.177 | 41.543 | 66.888 | 22.157 |
 | Indexed endpoint membership lookup | 4,096 | 30 | 812.086 | 359.722 | 1,490.397 | 141.937 | 173.155 | 6.889 |
+| Indexed endpoint membership lookup, 512 MiB heap | 10,000 | 20 | 12,810.518 | 1,180.679 | 5,460.369 | 343.586 | 382.390 | 2.848 |
 
 The initial 4,096-node unindexed attempt exceeded the 30-second import
 deadline. A subsequent 4,096-node run with the scoped deletion guard
 completed import, replay and the lookup samples, then exceeded the
 30-second rebuild deadline. Looking up each candidate's incoming scope
-membership brought the guarded rebuild under that deadline. The complete
-topology digest and authority checks still apply. These are single local
-runs under shared sandbox load and have different server warmup histories.
+membership brought the guarded 4,096-node rebuild under that deadline.
+At 10,000 nodes the final path completed import, replay and 20 lookup
+samples, but the server returned `Neo.TransientError.General.OutOfMemoryError`
+on rebuild with a 256 MiB maximum heap. The 512 MiB run completed all
+phases, peaked at 29,288 KiB client RSS and 914,672 KiB sampled server RSS,
+and left 29,031,766 apparent bytes (26,591,232 allocated) in the shared
+database files. The complete topology digest and authority checks still apply. These are single local runs under shared
+sandbox load and have different server warmup histories.
 
 The guarded 1,024-node run peaked at 17,264 KiB client RSS and 580,136 KiB
 sampled server RSS. At that point the shared database files totaled
