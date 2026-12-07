@@ -10,8 +10,9 @@ use postgres::Config;
 use writ_broker::approval::{ApprovalRequest, ApprovalStatus, NewApprovalRequest};
 use writ_broker::approval_store::RequestRecorded;
 use writ_broker::clock::{ClockEvent, ClockEventKind};
+use writ_broker::execute::{Evidence, TxName, TxRecord};
 use writ_broker::human::SubjectId;
-use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxStage};
+use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxFailure, TxStage};
 use writ_broker::writ_kernel::json;
 use writ_ledger_postgres::{
     Admission, FenceReceipt, MigrationBinding, MigrationStore, PostgresLedger,
@@ -566,5 +567,59 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
         .err()
         .ok_or_else(|| io::Error::other("stale approval operation allowed"))?;
     assert_eq!(failure.error, StoreError::Fenced { mine: 1, stored: 2 });
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn failure_audit_is_atomic_and_fenced() -> io::Result<()> {
+    let (migrator, ca) = inputs()?;
+    let config = std::env::var("WRIT_M10_TEST_POSTGRES_WORKER_DSN")
+        .map_err(io_error)?
+        .parse::<Config>()
+        .map_err(io_error)?;
+    let ledger = PostgresLedger::connect_tls(&config, &ca, binding("failure-audit")?, 1)
+        .map_err(io_error)?;
+    let failure = |code: &str| {
+        Evidence {
+            transactions: vec![
+                TxRecord {
+                    name: TxName::Reserve,
+                    committed: true,
+                    failure: None,
+                },
+                TxRecord {
+                    name: TxName::Dispatch,
+                    committed: true,
+                    failure: None,
+                },
+                TxRecord {
+                    name: TxName::Adapter,
+                    committed: false,
+                    failure: Some(TxFailure::effect_unknown(StoreError::Unavailable {
+                        category: "effect".into(),
+                        code: code.into(),
+                    })),
+                },
+            ],
+        }
+        .failure_record()
+        .ok_or_else(|| io::Error::other("missing failure"))
+    };
+    ledger
+        .record_failure(StoreError::EXTERNAL_CODE, &failure("TRANSPORT")?)
+        .map_err(io_error)?;
+    assert!(ledger
+        .record_failure(StoreError::EXTERNAL_CODE, &failure("SUPPRESSED")?)
+        .is_err());
+    let mut migration = store(&migrator, &ca, "failure-audit")?;
+    assert!(migration
+        .advance_fence(1, FIRST)
+        .map_err(io_error)?
+        .is_some());
+    assert_eq!(
+        ledger.record_failure(StoreError::EXTERNAL_CODE, &failure("STALE")?),
+        Err(StoreError::Fenced { mine: 1, stored: 2 })
+    );
     Ok(())
 }

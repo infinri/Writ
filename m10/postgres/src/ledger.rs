@@ -5,7 +5,7 @@ use postgres::{Client, Config, Row};
 use writ_broker::approval::{ApprovalRequest, ApprovalStatus};
 use writ_broker::approval_store::RequestRecorded;
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
-use writ_broker::execute::{Observation, PendingReceipt, Reconciled, Resolution};
+use writ_broker::execute::{FailureRecord, Observation, PendingReceipt, Reconciled, Resolution};
 use writ_broker::grants::ReceiptStatus;
 use writ_broker::policy::ExclusiveHold;
 use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxFailure, TxStage};
@@ -389,6 +389,43 @@ impl PostgresLedger {
             self.read_floor_row(CATEGORY, row)?
                 .map(Finish::Commit)
                 .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
+        })
+        .map_err(StoreError::from)
+    }
+
+    /// Commits a lifecycle failure and its refusal audit together under the
+    /// current fence, including the furthest possibly durable effect progress.
+    pub fn record_failure(&self, code: &str, record: &FailureRecord) -> Result<(), StoreError> {
+        const CATEGORY: &str = "transaction audit";
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let stored = tx
+                .query_one(
+                    "SELECT writ_ledger.record_failure($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                    &[
+                        tenant,
+                        project,
+                        source,
+                        staged,
+                        epoch,
+                        &code,
+                        &record.transaction(),
+                        &record.stage(),
+                        &record.category(),
+                        &record.code(),
+                        &record.progress(),
+                        &record.possible_progress(),
+                        &record.outcome_unknown(),
+                    ],
+                )
+                .and_then(|row| row.try_get(0))
+                .map_err(|error| driver_error(CATEGORY, &error))?;
+            self.verify_epoch(stored).map(Finish::Commit)
         })
         .map_err(StoreError::from)
     }

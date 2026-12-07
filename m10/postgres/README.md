@@ -364,3 +364,10 @@ challenge, subject, credential, role, verdict and use-time revocations.
 The SQLite D-042 direct insertion path refuses executable grants. General
 reservation and dispatch also require governed ingress key revocation and
 active workflow/acceptance facts in the same PostgreSQL transaction.
+
+The fenced failure-audit transaction records the broker refusal, lifecycle
+transaction and stage, sanitized category and code, definite progress,
+furthest possible progress and unknown-outcome flag together. The live Rust
+case exercised an uncertain effect, failed insertion of its audit detail,
+and a stale writer. SQL readback after restart confirmed that exactly one
+complete, scope-bound audit record survived.

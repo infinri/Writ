@@ -89,8 +89,11 @@ INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, sta
 SELECT 'integration', project, repeat('a', 64), repeat('b', 64), 1
 FROM (VALUES ('admission'), ('replay'), ('worker'), ('other'), ('race'), ('rollback'), ('commit-failure'), ('no-admission')) AS seeds(project);
 INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch, admitted_epoch)
-VALUES ('integration','approval',repeat('a',64),repeat('b',64),1,1);
-INSERT INTO writ_ledger.scope_role VALUES ('integration','approval','fixture_worker');
+VALUES ('integration','approval',repeat('a',64),repeat('b',64),1,1),
+       ('integration','failure-audit',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES ('integration','approval','fixture_worker'), ('integration','failure-audit','fixture_worker');
+GRANT EXECUTE ON FUNCTION writ_ledger.record_failure(text,text,text,text,bigint,text,text,text,text,text,text,text,boolean)
+TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)
 TO fixture_worker;
 INSERT INTO writ_ledger.approval_request VALUES
@@ -99,6 +102,8 @@ INSERT INTO writ_ledger.approval_request VALUES
 CREATE FUNCTION writ_ledger.fixture_suppress_request_event() RETURNS trigger LANGUAGE plpgsql AS \$fixture\$
 BEGIN RETURN NULL; END;
 \$fixture\$;
+CREATE TRIGGER fixture_broken_failure_event BEFORE INSERT ON writ_ledger.failure_record
+FOR EACH ROW WHEN (NEW.code = 'SUPPRESSED') EXECUTE FUNCTION writ_ledger.fixture_suppress_request_event();
 CREATE TRIGGER fixture_broken_request_event BEFORE INSERT ON writ_ledger.approval_request_event
 FOR EACH ROW WHEN (NEW.request_id = 'broken-event') EXECUTE FUNCTION writ_ledger.fixture_suppress_request_event();
 INSERT INTO writ_ledger.scope_role VALUES ('integration', 'worker', 'fixture_worker');
@@ -256,3 +261,10 @@ test "$(owner_sql -Atc "
       AND e.provenance_version = 'writ-provenance-2'")" = 1
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval'")" = 2
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.approval_request WHERE request_id IN ('broken-event','wrong')")" = 0
+
+test "$(owner_sql -Atc "
+    SELECT a.epoch, a.code, f.transaction_name, f.stage, f.category, f.code,
+           f.progress, f.possible_progress, f.outcome_unknown
+    FROM writ_ledger.audit_event a LEFT JOIN writ_ledger.failure_record f ON f.audit_seq = a.sequence
+    WHERE a.tenant = 'integration' AND a.project = 'failure-audit'")" = \
+'1|LEDGER_UNAVAILABLE|adapter|effect|effect|TRANSPORT|dispatched_without_effect|dispatched_with_effect|t'

@@ -145,5 +145,48 @@ BEGIN
 END;
 $$;
 
+-- D-035 lifecycle failures retain definite and possible progress with the
+-- same refusal event. The effect stage covers an uncertain external result.
+CREATE TABLE writ_ledger.failure_record (
+    audit_seq bigint PRIMARY KEY REFERENCES writ_ledger.audit_event (sequence),
+    transaction_name text NOT NULL CHECK (transaction_name IN ('reserve','dispatch','adapter','observe')),
+    stage text NOT NULL CHECK (stage IN ('begin','body','commit','effect')),
+    category text NOT NULL,
+    code text NOT NULL,
+    progress text NOT NULL CHECK (progress IN ('no_change','reserved','dispatched_without_effect','dispatched_with_effect','observed')),
+    possible_progress text NOT NULL CHECK (possible_progress IN ('no_change','reserved','dispatched_without_effect','dispatched_with_effect','observed')),
+    outcome_unknown boolean NOT NULL
+);
+
+CREATE FUNCTION writ_ledger.record_failure(
+    p_tenant text, p_project text, p_source text, p_staged text, p_epoch bigint,
+    p_refusal text, p_transaction text, p_stage text, p_category text, p_code text,
+    p_progress text, p_possible text, p_unknown boolean
+)
+RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    current_epoch bigint;
+BEGIN
+    current_epoch := writ_ledger.current_epoch(p_tenant, p_project, p_source, p_staged, true);
+    IF current_epoch = p_epoch THEN
+        WITH refusal AS (
+            INSERT INTO writ_ledger.audit_event (tenant, project, epoch, event_class, code)
+            VALUES (p_tenant, p_project, p_epoch, 'refusal', p_refusal)
+            RETURNING sequence
+        )
+        INSERT INTO writ_ledger.failure_record (audit_seq, transaction_name, stage, category,
+                                               code, progress, possible_progress, outcome_unknown)
+        SELECT sequence, p_transaction, p_stage, p_category, p_code, p_progress, p_possible, p_unknown FROM refusal;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'lifecycle failure record did not persist';
+        END IF;
+    END IF;
+    RETURN current_epoch;
+END;
+$$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA writ_ledger FROM PUBLIC;
 COMMIT;
