@@ -15,10 +15,8 @@ CALL (slot) {
     WHERE EXISTS { (slot)-[:WRIT_RECALL_CONTAINS]->(target) }
     WITH source, target, relation LIMIT $edge_limit
     RETURN collect(CASE
-        WHEN all(key IN keys(relation) WHERE key IN [
-            'origin', 'origin_revision', 'target', 'target_revision', 'relation',
-            'source_id', 'evidence_sha256', 'observed_at'
-        ])
+        WHEN size(keys(relation)) = 8 AND relation.origin = source.memory_id
+             AND relation.target = target.memory_id
         THEN [source.memory_id, relation.origin_revision, target.memory_id,
               relation.target_revision, relation.relation, relation.source_id,
               relation.evidence_sha256, relation.observed_at]

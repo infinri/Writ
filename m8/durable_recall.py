@@ -309,27 +309,45 @@ class SQLiteRecall:
         try:
             with self._connection(write=False) as sql:
                 state, state_sha256 = self._load_with_digest(sql)
-                binding = ViewBinding(self._binding.scope, self._binding.store_id, state.revision)
-                operations = sha256(b"writ-recall-restore-operations/1\0")
-                table = sql.execute(
-                    "SELECT type FROM sqlite_schema WHERE name = 'recall_operation'",
-                ).fetchone()
-                if table is not None:
-                    if table != ("table",):
-                        raise GraphUnavailable("Recall operation records are unavailable")
-                    for operation_id, fingerprint, revision in sql.execute(
-                        "SELECT id, fingerprint, committed_revision FROM recall_operation ORDER BY id",
-                    ):
-                        try:
-                            identifier(operation_id)
-                        except ValueError as error:
-                            raise GraphUnavailable("invalid stored Recall operation identity") from error
-                        self._read_receipt_row(operation_id, (fingerprint, revision), binding.revision)
-                        row = json.dumps([operation_id, fingerprint, revision], separators=(",", ":"))
-                        operations.update(row.encode() + b"\n")
-                return RestoreCheckpoint(binding, state_sha256, operations.hexdigest())
+                return self._restore_checkpoint(sql, state, state_sha256)
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall restore checkpoint unavailable") from error
+
+    def _restore_checkpoint(self, sql, state, state_sha256):
+        binding = ViewBinding(self._binding.scope, self._binding.store_id, state.revision)
+        operations = sha256(b"writ-recall-restore-operations/1\0")
+        table = sql.execute(
+            "SELECT type FROM sqlite_schema WHERE name = 'recall_operation'",
+        ).fetchone()
+        if table is not None:
+            if table != ("table",):
+                raise GraphUnavailable("Recall operation records are unavailable")
+            for operation_id, fingerprint, revision in sql.execute(
+                "SELECT id, fingerprint, committed_revision FROM recall_operation ORDER BY id",
+            ):
+                try:
+                    identifier(operation_id)
+                except ValueError as error:
+                    raise GraphUnavailable("invalid stored Recall operation identity") from error
+                self._read_receipt_row(operation_id, (fingerprint, revision), binding.revision)
+                row = json.dumps([operation_id, fingerprint, revision], separators=(",", ":"))
+                operations.update(row.encode() + b"\n")
+        return RestoreCheckpoint(binding, state_sha256, operations.hexdigest())
+
+    def restore_projection_snapshot(self, checkpoint, at, *, max_nodes, max_edges):
+        """Export topology only from the exact checkpointed candidate in one SQLite view."""
+        if type(checkpoint) is not RestoreCheckpoint:
+            raise ValueError("expected a current Recall restore checkpoint")
+        for number in (at, max_nodes, max_edges):
+            timestamp(number)
+        try:
+            with self._connection(write=False) as sql:
+                state, state_sha256 = self._load_with_digest(sql)
+                if self._restore_checkpoint(sql, state, state_sha256) != checkpoint:
+                    raise GraphUnavailable("staged Recall snapshot differs from the current checkpoint")
+                return self._project(state, checkpoint.binding, at, max_nodes, max_edges)
+        except sqlite3.Error as error:
+            raise GraphUnavailable("Recall restore projection unavailable") from error
 
     def projection_snapshot(self, binding, at, *, max_nodes, max_edges):
         """Read complete scoped topology for one exact authoritative binding."""

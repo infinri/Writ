@@ -129,6 +129,52 @@ class Neo4jGraphPortTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
                          "requires an isolated authenticated loopback Neo4j instance")
+    def test_retained_edges_require_stored_and_physical_endpoints_to_agree(self):
+        password = Path(os.environ["WRIT_M8_NEO4J_PASSWORD_FILE"]).read_text().strip()
+        query = LocalNeo4jQueryApi(int(os.environ["WRIT_M8_NEO4J_PORT"]), "neo4j", password)
+        graph = Neo4jGraphPort(query, self.authority, node_limit=4, edge_limit=4)
+        graph.initialize_schema()
+        self.assertEqual(graph.publish(self.snapshot), self.binding)
+        bounded = Neo4jBoundedGraphPort(query, self.authority, node_limit=4, edge_limit=4)
+        rust_source = Path(__file__).parent / "neo4j" / "src"
+        retained = (rust_source / "read.cypher").read_text() + (rust_source / "retained.cypher").read_text()
+        params = {"tenant": self.scope.tenant, "project": self.scope.project,
+                  "origin": self.names[0], "at": 8, "node_limit": 5, "edge_limit": 5}
+        def compact_edges():
+            rows = query(retained, params)
+            self.assertEqual(len(rows), 1)
+            return rows[0][-1]
+
+        authority_checkpoint = self.authority.restore_checkpoint()
+        expected_digest = self.response[0][3]
+        graph.verify_restore_candidate(authority_checkpoint, 8, expected_digest)
+        with self.assertRaisesRegex(GraphUnavailable, "authority differs"):
+            graph.verify_restore_candidate(authority_checkpoint, 9, expected_digest)
+        with self.assertRaisesRegex(GraphUnavailable, "current checkpoint"):
+            graph.verify_restore_candidate(replace(authority_checkpoint, operations_sha256="0" * 64), 8, expected_digest)
+        self.assertTrue(all(len(edge) == 8 for edge in compact_edges()))
+        for property_name in ("origin", "target"):
+            for value in (None, "different"):
+                with self.subTest(property_name=property_name, value=value):
+                    assignments = {"origin": self.names[0], "target": self.names[1], property_name: value}
+                    rows = query(
+                        "MATCH (slot:WritRecallScope {tenant:$tenant, project:$project})"
+                        "-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode {memory_id:$origin})"
+                        "-[r:WRIT_RECALL_EDGE]->(:WritRecallNode)<-[:WRIT_RECALL_CONTAINS]-(slot)"
+                        " SET r += $assignments RETURN count(r)", {**params, "assignments": assignments},
+                    )
+                    self.assertEqual(rows, [[1]])
+                    self.assertEqual(compact_edges().count([]), 1)
+                    with self.assertRaises(GraphContractError):
+                        graph.verify_restore_candidate(authority_checkpoint, 8, expected_digest)
+                    with self.assertRaises(GraphContractError):
+                        graph.publish(self.snapshot)
+                    for reader in (graph, bounded):
+                        with self.assertRaises(GraphContractError):
+                            self.walk(reader)
+
+    @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
+                         "requires an isolated authenticated loopback Neo4j instance")
     def test_real_query_api_scope_replay_revocation_and_fencing(self):
         password = Path(os.environ["WRIT_M8_NEO4J_PASSWORD_FILE"]).read_text().strip()
         query = LocalNeo4jQueryApi(int(os.environ["WRIT_M8_NEO4J_PORT"]), "neo4j", password)

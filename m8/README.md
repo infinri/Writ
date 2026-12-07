@@ -175,6 +175,14 @@ and input. The Query API can commit before client verification completes.
 Resolve a lost or invalid response by replaying the exact input or checking
 an independently retained checkpoint. Backup inspection of a staged
 instance checks its latest topology against that checkpoint.
+For coordinated candidate inspection, the SQLite authority can check its
+state and ordered operation receipts and export the complete payload-free
+projection in the same read transaction. The Python graph port checks that
+export and the staged graph against the coordinator's expected projection
+digest. Rust `verify_restore_with_authority` accepts the equivalent verified
+authority export and checks the complete scoped checkpoint in both stores.
+These operations are read-only. The coordinator retains the current
+checkpoints and supplies its fence and new generation at activation.
 
 A successful advisory read follows scope admission, the bounded Neo4j
 read, a fresh transaction-pinned authority view, and final confirmation
@@ -185,7 +193,8 @@ candidate before marking truncation. Revocation, deletion or generation
 changes at the authority can therefore withhold a stale graph immediately.
 The adapter reads and checks the complete capped topology before walking.
 It decodes compact positional records, rejects unexpected topology
-properties, and recomputes the exact checkpoint digest. It then seeks each
+properties, requires each stored relationship's endpoint IDs to agree with
+the actual source and target, and recomputes the exact checkpoint digest. It then seeks each
 visited origin's sorted outgoing edge range and the visible target nodes
 directly. The bounded network adjacency experiment remains in the Python
 reference. Workload qualification with a durable authority remains open.
@@ -205,10 +214,10 @@ cargo test --offline --locked --manifest-path "$manifest" --test disposable -- \
   --ignored --skip measure_chain --skip measure_concurrent_chain \
   --skip server_restart_phase --skip tls_requires_correct_server_name
 WRIT_M8_MEASURE_NODES=1024 WRIT_M8_MEASURE_SAMPLES=100 \
-  cargo test --offline --locked --manifest-path "$manifest" \
+  cargo test --release --offline --locked --manifest-path "$manifest" \
   --test disposable measure_chain -- --exact --ignored --nocapture
 WRIT_M8_MEASURE_NODES=4096 WRIT_M8_MEASURE_SAMPLES=10 WRIT_M8_MEASURE_WORKERS=4 \
-  cargo test --offline --locked --manifest-path "$manifest" \
+  cargo test --release --offline --locked --manifest-path "$manifest" \
   --test disposable measure_concurrent_chain -- --exact --ignored --nocapture
 ```
 
@@ -319,3 +328,38 @@ per-request latency also increased. The loopback restart, outage,
 checkpoint readback, tenant isolation, revocation, competing revision
 fence, foreign relationship rollback, retained property validation and
 HTTPS server-name checks passed with the optimized adapter.
+
+### Coordinated restore and release-profile measurements
+
+The Rust and Python adapters verified both relationship endpoint properties
+against the stored graph endpoints. The live SQLite/Neo4j candidate check
+rejected a mismatched receipt digest, a different observation time and
+inconsistent or absent endpoint properties. A Rust candidate check also
+rejected an authority export missing an edge.
+
+The December 7 release-profile run used pinned Rust 1.99.1, a warm Neo4j
+5.26.32 instance with 512 MiB maximum heap and 64 MiB page cache, and
+synthetic scoped chains. Each serial run used ten warmups and twenty
+measured four-hop reads, including full checkpoint and authority checks.
+The client capped the request buffer during JSON serialization.
+
+| Nodes | Import ms | Exact replay ms | Rebuild ms | Query p95 ms | Serial queries/s | Client peak KiB | Sampled server peak KiB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 89.783 | 39.176 | 119.704 | 16.126 | 76.026 | 15,792 | 778,972 |
+| 4,096 | 361.715 | 152.248 | 587.402 | 66.085 | 22.564 | 15,728 | 782,800 |
+| 10,000 | 673.936 | 423.311 | 1,156.189 | 136.502 | 9.017 | 25,084 | 948,892 |
+
+Four independent Rust threads, each with its own warmed runtime and
+connection, completed forty verified reads of the 4,096-node projection at
+41.368 queries/s and 129.830 ms p95. Earlier interleaved release-profile
+controls on the same server before adding the request-buffer cap returned
+35.88–38.11 queries/s with a shared runtime and 35.01–37.63 queries/s with
+independent runtimes. Both groups used the same synthetic authority.
+The earlier serial pass had query p95 of 39.524, 266.449 and 265.958 ms
+at the same three sizes. Server warmup and concurrent sandbox engineering
+varied across runs, so these measurements cannot attribute the differences
+to a code change or establish enterprise capacity.
+
+The release-profile restart exercise published a fresh scope and checkpoint,
+withheld reads while the server was stopped, and reopened the retained
+checkpoint and verified walk after restarting the same disposable database.

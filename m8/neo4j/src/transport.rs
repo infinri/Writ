@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -18,6 +19,31 @@ use serde_json::Value;
 use crate::GraphError;
 
 const MAX_WIRE_BYTES: usize = 16 * 1024 * 1024;
+
+// Refuse oversized publications while serializing. A scoped graph can reach
+// the topology count ceiling before its JSON representation fits on the wire.
+struct RequestBuffer(Vec<u8>);
+
+impl Write for RequestBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_WIRE_BYTES - self.0.len() {
+            return Err(io::Error::other("Neo4j request exceeds wire limit"));
+        }
+        let needed = self.0.len() + bytes.len();
+        if needed > self.0.capacity() {
+            let capacity = (self.0.capacity() * 2).clamp(needed, MAX_WIRE_BYTES);
+            self.0
+                .try_reserve_exact(capacity - self.0.len())
+                .map_err(io::Error::other)?;
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 struct RequestBody(Option<Bytes>);
 
@@ -165,19 +191,20 @@ impl QueryApi {
             statement: &'a str,
             parameters: P,
         }
-        let encoded = serde_json::to_vec(&Statement {
-            statement,
-            parameters,
-        })
+        let mut encoded = RequestBuffer(Vec::with_capacity(256));
+        serde_json::to_writer(
+            &mut encoded,
+            &Statement {
+                statement,
+                parameters,
+            },
+        )
         .map_err(|_| GraphError::Contract)?;
-        if encoded.len() > MAX_WIRE_BYTES {
-            return Err(GraphError::Contract);
-        }
         let request = Request::post(self.uri.clone())
             .header(AUTHORIZATION, self.authorization.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json")
-            .body(RequestBody(Some(Bytes::from(encoded))))
+            .body(RequestBody(Some(Bytes::from(encoded.0))))
             .map_err(|_| GraphError::Contract)?;
         let response = self
             .client
@@ -293,6 +320,17 @@ mod tests {
         let result = runtime.block_on(query.statement("RETURN 1", json!({})));
         server.join().expect("test server");
         result
+    }
+
+    #[test]
+    fn permits_exact_request_limit_and_rejects_overflow_before_appending() {
+        let mut buffer = RequestBuffer(vec![0; MAX_WIRE_BYTES - 1]);
+        assert!(buffer.write_all(&[1, 2]).is_err());
+        assert_eq!(buffer.0.len(), MAX_WIRE_BYTES - 1);
+        buffer.write_all(&[3]).expect("last byte");
+        assert_eq!(buffer.0.last(), Some(&3));
+        assert!(buffer.write_all(&[4]).is_err());
+        assert_eq!(buffer.0.len(), MAX_WIRE_BYTES);
     }
 
     #[test]

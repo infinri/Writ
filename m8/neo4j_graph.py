@@ -65,7 +65,8 @@ CALL (slot) {
           -[relation:WRIT_RECALL_EDGE]->(target:WritRecallNode)
           <-[:WRIT_RECALL_CONTAINS]-(slot)
     WITH source, target, relation LIMIT $edge_limit
-    RETURN collect(relation {.*, origin: source.memory_id, target: target.memory_id}) AS edges
+    RETURN collect(CASE WHEN relation.origin = source.memory_id AND relation.target = target.memory_id
+        THEN properties(relation) ELSE {} END) AS edges
 }
 RETURN store_id, revision, observed_at, digest, nodes, edges
 """
@@ -97,7 +98,8 @@ CALL (slot, source) {
     ORDER BY target.memory_id, edge.target_revision, edge.relation, edge.source_id,
              edge.evidence_sha256, edge.observed_at
     LIMIT $limit
-    RETURN collect(edge {.*, origin: source.memory_id, target: target.memory_id}) AS edges
+    RETURN collect(CASE WHEN edge.origin = source.memory_id AND edge.target = target.memory_id
+        THEN properties(edge) ELSE {} END) AS edges
 }
 RETURN edges
 """
@@ -159,6 +161,11 @@ def _edge_row(edge):
 
 
 def _decode_edge(scope, row):
+    if type(row) is not dict or row.keys() != {
+        "origin", "origin_revision", "target", "target_revision", "relation",
+        "source_id", "evidence_sha256", "observed_at",
+    }:
+        raise GraphContractError("invalid retained edge properties")
     return Edge(
         scope, row["origin"], row["origin_revision"], row["target"], row["target_revision"],
         row["relation"], Provenance(row["source_id"], row["evidence_sha256"], row["observed_at"]),
@@ -261,6 +268,22 @@ class Neo4jGraphPort:
         if retained_digest != digest:
             raise GraphUnavailable("Neo4j retained projection differs from the published snapshot")
         return retained.binding
+
+    def verify_restore_candidate(self, authority_checkpoint, observed_at, expected_digest):
+        """Verify both staged stores against independently retained coordinator values."""
+        digest(expected_digest)
+        authority = self._authority.restore_projection_snapshot(
+            authority_checkpoint, observed_at, max_nodes=self._node_limit, max_edges=self._edge_limit,
+        )
+        if _snapshot_digest(_snapshot_rows(authority, self._node_limit, self._edge_limit)) != expected_digest:
+            raise GraphUnavailable("staged Recall authority differs from the graph checkpoint")
+        scope = authority.binding.scope
+        rows = self._query(_READ, {**_scope(scope), "at": 2**63 - 1, **self._readback_limits()})
+        if not rows:
+            raise GraphUnavailable("staged Neo4j projection unavailable")
+        _, retained_digest = _retained_snapshot(scope, rows, self._node_limit, self._edge_limit)
+        if retained_digest != expected_digest:
+            raise GraphUnavailable("staged Neo4j projection differs from the graph checkpoint")
 
     def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
         validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)

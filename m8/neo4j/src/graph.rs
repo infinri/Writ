@@ -492,6 +492,21 @@ impl Neo4jGraphPort {
         Ok(())
     }
 
+    /// Checks both staged stores against the coordinator's independent checkpoint.
+    /// The caller supplies the complete payload-free export from a single verified
+    /// authority restore transaction at the checkpoint's observation time.
+    pub async fn verify_restore_with_authority(
+        &self,
+        expected: &Checkpoint,
+        mut authority: Snapshot,
+    ) -> Result<(), GraphError> {
+        normalize(&mut authority, self.limits)?;
+        if checkpoint(&authority)? != *expected {
+            return Err(GraphError::Unavailable);
+        }
+        self.verify_restore_candidate(expected).await
+    }
+
     async fn read_snapshot(
         &self,
         scope: &Scope,

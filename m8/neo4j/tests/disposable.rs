@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use writ_neo4j::{
@@ -42,7 +43,7 @@ struct Authority {
     binding: Binding,
     nodes: HashMap<String, Node>,
     edges: HashSet<Edge>,
-    reads: Cell<usize>,
+    reads: AtomicUsize,
 }
 
 impl From<&Snapshot> for Authority {
@@ -55,7 +56,7 @@ impl From<&Snapshot> for Authority {
                 .map(|node| (node.memory_id.clone(), node.clone()))
                 .collect(),
             edges: snapshot.edges.iter().cloned().collect(),
-            reads: Cell::new(0),
+            reads: AtomicUsize::new(0),
         }
     }
 }
@@ -106,7 +107,7 @@ impl AuthorityReadPort for Authority {
 
     fn read_view(&self, scope: &Scope, at: i64) -> Result<View<'_>, GraphError> {
         assert_eq!(scope, &self.binding.scope);
-        self.reads.set(self.reads.get() + 1);
+        self.reads.fetch_add(1, Ordering::Relaxed);
         Ok(View {
             authority: self,
             at,
@@ -206,6 +207,18 @@ fn persistent_graph_replay_revocation_and_restore() {
             .verify_restore_candidate(&checkpoint)
             .await
             .expect("retained topology");
+        reopened
+            .verify_restore_with_authority(&checkpoint, snapshot.clone())
+            .await
+            .expect("matched authority and projection");
+        let mut incomplete = snapshot.clone();
+        incomplete.edges.pop();
+        assert_eq!(
+            reopened
+                .verify_restore_with_authority(&checkpoint, incomplete)
+                .await,
+            Err(GraphError::Unavailable)
+        );
         let scope = &snapshot.binding.scope;
         let session = Session {
             at: AT,
@@ -225,12 +238,12 @@ fn persistent_graph_replay_revocation_and_restore() {
         assert_eq!(outcome.memories[0].value, "authority-only memory-000000");
         assert_eq!(outcome.edges.len(), 4);
         assert!(!outcome.truncated);
-        assert_eq!(authority.reads.get(), 1);
+        assert_eq!(authority.reads.load(Ordering::Relaxed), 1);
         let outcome = reopened
             .read(&session, &authority, "unadmitted", &read)
             .await;
         assert!(matches!(outcome, Err(GraphError::Unauthorized)));
-        assert_eq!(authority.reads.get(), 1);
+        assert_eq!(authority.reads.load(Ordering::Relaxed), 1);
         session.confirm.set(false);
         let outcome = reopened.read(&session, &authority, "session", &read).await;
         assert!(matches!(outcome, Err(GraphError::Unauthorized)));
@@ -437,76 +450,83 @@ fn measure_chain() {
 #[test]
 #[ignore = "requires the authenticated disposable Neo4j instance"]
 fn measure_concurrent_chain() {
-    use std::rc::Rc;
+    let setting = |name| {
+        std::env::var(name)
+            .expect("measurement setting")
+            .parse::<usize>()
+            .expect("count")
+    };
+    let size = setting("WRIT_M8_MEASURE_NODES");
+    let samples = setting("WRIT_M8_MEASURE_SAMPLES");
+    let workers = setting("WRIT_M8_MEASURE_WORKERS");
+    assert!((8..=10_000).contains(&size));
+    assert!(samples > 0);
+    assert!((2..=32).contains(&workers));
 
-    runtime().block_on(tokio::task::LocalSet::new().run_until(async {
-        let setting = |name| {
-            std::env::var(name)
-                .expect("measurement setting")
-                .parse::<usize>()
-                .expect("count")
-        };
-        let size = setting("WRIT_M8_MEASURE_NODES");
-        let samples = setting("WRIT_M8_MEASURE_SAMPLES");
-        let workers = setting("WRIT_M8_MEASURE_WORKERS");
-        assert!((8..=10_000).contains(&size));
-        assert!(samples > 0);
-        assert!((2..=32).contains(&workers));
-
-        let graph = Rc::new(port());
+    let snapshot = fixture(size);
+    let authority = Authority::from(&snapshot);
+    let checkpoint = runtime().block_on(async {
+        let graph = port();
         graph.initialize_schema().await.expect("schema");
-        let snapshot = Rc::new(fixture(size));
-        let checkpoint = graph
-            .publish((*snapshot).clone(), None)
-            .await
-            .expect("setup");
-        let authority = Rc::new(Authority::from(snapshot.as_ref()));
+        graph.publish(snapshot.clone(), None).await.expect("setup")
+    });
+
+    // Warm each worker's own runtime and connection before the timed workload.
+    let mut clients = Vec::with_capacity(workers);
+    for worker in 0..workers {
+        let executor = runtime();
+        let graph = port();
         let session = Session {
             at: AT,
             confirm: Cell::new(true),
         };
-        for index in 0..10 {
-            let index = (index * 17) % (size - 4);
-            measure_lookup(&graph, &session, &authority, &snapshot, &checkpoint, index).await;
-        }
+        executor.block_on(async {
+            for i in 0..10 {
+                let index = ((i * workers + worker) * 17) % (size - 4);
+                measure_lookup(&graph, &session, &authority, &snapshot, &checkpoint, index).await;
+            }
+        });
+        clients.push((executor, graph, session));
+    }
 
-        let started = Instant::now();
-        let mut tasks = tokio::task::JoinSet::new();
-        for worker in 0..workers {
-            let graph = Rc::clone(&graph);
-            let snapshot = Rc::clone(&snapshot);
-            let authority = Rc::clone(&authority);
-            let checkpoint = checkpoint.clone();
-            tasks.spawn_local(async move {
-                let session = Session {
-                    at: AT,
-                    confirm: Cell::new(true),
-                };
-                let mut durations = Vec::with_capacity(samples);
-                for i in 0..samples {
-                    let index = ((i * workers + worker) * 17) % (size - 4);
-                    durations.push(
-                        measure_lookup(&graph, &session, &authority, &snapshot, &checkpoint, index)
+    let started = Instant::now();
+    let authority = &authority;
+    let snapshot = &snapshot;
+    let checkpoint = &checkpoint;
+    let mut durations = std::thread::scope(|scope| {
+        let mut threads = Vec::with_capacity(workers);
+        for (worker, (executor, graph, session)) in clients.into_iter().enumerate() {
+            threads.push(scope.spawn(move || {
+                executor.block_on(async {
+                    let mut durations = Vec::with_capacity(samples);
+                    for i in 0..samples {
+                        let index = ((i * workers + worker) * 17) % (size - 4);
+                        durations.push(
+                            measure_lookup(
+                                &graph, &session, authority, snapshot, checkpoint, index,
+                            )
                             .await,
-                    );
-                }
-                durations
-            });
+                        );
+                    }
+                    durations
+                })
+            }));
         }
         let mut durations = Vec::with_capacity(samples * workers);
-        while let Some(result) = tasks.join_next().await {
-            durations.extend(result.expect("lookup worker"));
+        for thread in threads {
+            durations.extend(thread.join().expect("lookup worker"));
         }
-        let elapsed = started.elapsed();
-        durations.sort_unstable();
-        let p95 = durations[(durations.len() * 95).div_ceil(100) - 1];
-        println!(
-            "nodes={size} workers={workers} samples={} p95_ms={:.3} lookups_per_sec={:.3}",
-            durations.len(),
-            p95.as_secs_f64() * 1000.0,
-            durations.len() as f64 / elapsed.as_secs_f64()
-        );
-    }));
+        durations
+    });
+    let elapsed = started.elapsed();
+    durations.sort_unstable();
+    let p95 = durations[(durations.len() * 95).div_ceil(100) - 1];
+    println!(
+        "nodes={size} workers={workers} samples={} p95_ms={:.3} lookups_per_sec={:.3}",
+        durations.len(),
+        p95.as_secs_f64() * 1000.0,
+        durations.len() as f64 / elapsed.as_secs_f64()
+    );
 }
 
 #[test]
