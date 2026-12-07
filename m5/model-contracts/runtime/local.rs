@@ -73,7 +73,7 @@ impl Config {
         attempt: TransportAttempt<'_>,
         timeout: Duration,
     ) -> io::Result<Option<Usage>> {
-        lookup_charge(&self.meter, timeout, attempt)
+        lookup_charge(&self.meter, timeout, attempt, self.meter_namespace())
     }
 
     /// Run one scoped request through eligible local peers in configured order.
@@ -207,8 +207,10 @@ fn lookup_charge(
     meter: &LocalPeer,
     timeout: Duration,
     attempt: TransportAttempt<'_>,
+    namespace: Option<&str>,
 ) -> io::Result<Option<Usage>> {
-    let message = lookup_message(attempt).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let message =
+        meter::lookup_message_for(attempt, namespace).map_err(|_| io::ErrorKind::InvalidInput)?;
     let control = Control {
         deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
         cancellation: None,
@@ -220,6 +222,10 @@ fn lookup_charge(
     exchange(meter, control, message)?
         .take((MAX_METER_BYTES + 1) as u64)
         .read_to_end(&mut response)?;
+    if let Some(namespace) = namespace {
+        return meter::read_bound_charge(&response, attempt, namespace)
+            .map_err(|_| io::ErrorKind::InvalidData.into());
+    }
     if response.is_empty() {
         return Ok(None);
     }
@@ -236,12 +242,44 @@ pub fn serve_meter_lookup(
     timeout: Duration,
     reply: impl FnOnce(&meter::Lookup) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
+    serve_lookup(stream, client_uid, timeout, None, reply)
+}
+
+/// Serve a lookup for the independently configured durable meter namespace.
+/// The namespace match precedes all reads. Even a missing charge is bound to
+/// the server namespace and exact attempt.
+pub fn serve_bound_meter_lookup(
+    stream: UnixStream,
+    client_uid: u32,
+    timeout: Duration,
+    namespace: &str,
+    reply: impl FnOnce(&meter::Lookup) -> io::Result<Option<String>>,
+) -> io::Result<()> {
+    serve_lookup(stream, client_uid, timeout, Some(namespace), reply)
+}
+
+fn serve_lookup(
+    stream: UnixStream,
+    client_uid: u32,
+    timeout: Duration,
+    namespace: Option<&str>,
+    reply: impl FnOnce(&meter::Lookup) -> io::Result<Option<String>>,
+) -> io::Result<()> {
     let mut connection = authenticated_meter_connection(stream, client_uid, timeout)?;
     let request = read_meter_frame(&mut connection)?;
-    let lookup = meter::Lookup::decode(&request).map_err(|_| io::ErrorKind::InvalidData)?;
-    if let Some(response) = reply(&lookup)? {
-        meter::read_charge(response.as_bytes(), lookup.attempt())
+    let lookup =
+        meter::Lookup::decode_bound(&request, namespace).map_err(|_| io::ErrorKind::InvalidData)?;
+    let response = reply(&lookup)?;
+    let usage = response
+        .as_ref()
+        .map(|response| meter::read_charge(response.as_bytes(), lookup.attempt()))
+        .transpose()
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    if let Some(namespace) = namespace {
+        let bound = meter::bound_charge(lookup.attempt(), namespace, usage)
             .map_err(|_| io::ErrorKind::InvalidData)?;
+        connection.write_all(bound.as_bytes())?;
+    } else if let Some(response) = response {
         connection.write_all(response.as_bytes())?;
     }
     Ok(())
@@ -256,10 +294,32 @@ pub fn serve_meter_ingest(
     timeout: Duration,
     persist: impl FnOnce(&meter::FinalCharge) -> io::Result<()>,
 ) -> io::Result<()> {
+    serve_ingest(stream, producer_uid, timeout, None, persist)
+}
+
+/// Accept a producer charge for this exact durable meter ledger.
+pub fn serve_bound_meter_ingest(
+    stream: UnixStream,
+    producer_uid: u32,
+    timeout: Duration,
+    namespace: &str,
+    persist: impl FnOnce(&meter::FinalCharge) -> io::Result<()>,
+) -> io::Result<()> {
+    serve_ingest(stream, producer_uid, timeout, Some(namespace), persist)
+}
+
+fn serve_ingest(
+    stream: UnixStream,
+    producer_uid: u32,
+    timeout: Duration,
+    namespace: Option<&str>,
+    persist: impl FnOnce(&meter::FinalCharge) -> io::Result<()>,
+) -> io::Result<()> {
     let mut connection = authenticated_meter_connection(stream, producer_uid, timeout)?;
     let request = read_meter_frame(&mut connection)?;
-    let charge = meter::FinalCharge::decode(&request).map_err(|_| io::ErrorKind::InvalidData)?;
-    let response = meter::final_charge(charge.attempt(), charge.usage())
+    let charge = meter::FinalCharge::decode_bound(&request, namespace)
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    let response = charge_frame(charge.attempt(), charge.usage(), namespace)
         .map_err(|_| io::ErrorKind::InvalidData)?;
     connection.control.remaining()?;
     persist(&charge)?;
@@ -276,8 +336,33 @@ pub fn submit_meter_charge(
     attempt: TransportAttempt<'_>,
     usage: Usage,
 ) -> io::Result<()> {
+    submit_charge(stream, meter_uid, timeout, attempt, usage, None)
+}
+
+/// Submit a producer-verified charge and require acknowledgment from the
+/// configured meter namespace.
+pub fn submit_bound_meter_charge(
+    stream: UnixStream,
+    meter_uid: u32,
+    timeout: Duration,
+    attempt: TransportAttempt<'_>,
+    usage: Usage,
+    namespace: &str,
+) -> io::Result<()> {
+    submit_charge(stream, meter_uid, timeout, attempt, usage, Some(namespace))
+}
+
+fn submit_charge(
+    stream: UnixStream,
+    meter_uid: u32,
+    timeout: Duration,
+    attempt: TransportAttempt<'_>,
+    usage: Usage,
+    namespace: Option<&str>,
+) -> io::Result<()> {
     let mut connection = authenticated_meter_connection(stream, meter_uid, timeout)?;
-    let request = meter::final_charge(attempt, usage).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let request =
+        charge_frame(attempt, usage, namespace).map_err(|_| io::ErrorKind::InvalidInput)?;
     connection.write_all(request.as_bytes())?;
     connection.write_all(b"\n")?;
     connection.stream.shutdown(Shutdown::Write)?;
@@ -289,6 +374,17 @@ pub fn submit_meter_charge(
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(())
+}
+
+fn charge_frame(
+    attempt: TransportAttempt<'_>,
+    usage: Usage,
+    namespace: Option<&str>,
+) -> Result<String, meter::ProtocolError> {
+    match namespace {
+        Some(namespace) => meter::bound_charge(attempt, namespace, Some(usage)),
+        None => meter::final_charge(attempt, usage),
+    }
 }
 
 fn authenticated_meter_connection(
@@ -631,7 +727,7 @@ mod tests {
                     .write_all(Value::Obj(response).to_json_text().as_bytes())
                     .unwrap();
             });
-            let observed = lookup_charge(&socket.peer(), Duration::from_secs(1), ATTEMPT);
+            let observed = lookup_charge(&socket.peer(), Duration::from_secs(1), ATTEMPT, None);
             if accepted {
                 assert_eq!(observed.unwrap(), Some(LIMIT));
             } else {

@@ -18,7 +18,7 @@ use super::reservation_store::{
     ChargeRecovery, RecoveryPage, RecoveryStatus, Reservation, ReservationStore,
 };
 use writ_managed_model::{
-    meter::{final_charge, read_charge, submit_meter_charge},
+    meter::{final_charge, read_charge, submit_bound_meter_charge, submit_meter_charge},
     stream::{TransportAttempt, Usage},
     Config,
 };
@@ -248,6 +248,38 @@ fn restarted_store_answers_the_existing_authenticated_client() {
         CHARGE
     );
     server.join().unwrap();
+}
+
+#[test]
+fn bound_meter_ingest_refuses_wrong_namespace_before_persistence() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("bound-meter.sqlite");
+    let mut meter =
+        Store::attach_for_namespace(Connection::open(&path).unwrap(), "expected").unwrap();
+    let uid = std::fs::metadata(&fixture.0).unwrap().uid();
+    let timeout = Duration::from_secs(2);
+    for (namespace, accepted) in [("wrong", false), ("expected", true), ("expected", true)] {
+        let (producer, receiver) = UnixStream::pair().unwrap();
+        let sender = thread::spawn(move || {
+            submit_bound_meter_charge(producer, uid, timeout, ATTEMPT, CHARGE, namespace)
+        });
+        assert_eq!(meter.serve_ingest(receiver, uid, timeout).is_ok(), accepted);
+        assert_eq!(sender.join().unwrap().is_ok(), accepted);
+        assert_eq!(
+            meter.reply(REQUEST).unwrap(),
+            accepted.then(|| final_charge(ATTEMPT, CHARGE).unwrap()),
+        );
+    }
+    drop(meter);
+    let legacy = fixture.store();
+    assert!(matches!(
+        Store::attach_for_namespace(
+            Connection::open(fixture.0.join("meter.sqlite")).unwrap(),
+            "expected",
+        ),
+        Err(StoreError::MeterBinding)
+    ));
+    assert_eq!(legacy.reply(REQUEST).unwrap(), None);
 }
 
 #[test]
@@ -535,9 +567,31 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
     );
     listener.set_nonblocking(false).unwrap();
 
-    let mut meter = fixture.store();
+    let path = fixture.0.join("meter.sqlite");
+    let mut meter =
+        Store::attach_for_namespace(Connection::open(&path).unwrap(), "original-ledger").unwrap();
+    assert!(matches!(
+        Store::attach_for_namespace(Connection::open(&path).unwrap(), "different-ledger"),
+        Err(StoreError::MeterBinding)
+    ));
+    assert!(matches!(
+        Store::attach(Connection::open(&path).unwrap()),
+        Err(StoreError::MeterBinding)
+    ));
     meter.record_final(second, CHARGE).unwrap();
+    drop(meter);
+    let mut meter =
+        Store::attach_for_namespace(Connection::open(&path).unwrap(), "original-ledger").unwrap();
+    let wrong_meter = Store::attach_for_namespace(
+        Connection::open(fixture.0.join("wrong-meter.sqlite")).unwrap(),
+        "different-ledger",
+    )
+    .unwrap();
     let server = thread::spawn(move || {
+        let error = wrong_meter
+            .serve(listener.accept().unwrap().0, uid, timeout)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         for _ in 0..2 {
             meter
                 .serve(listener.accept().unwrap().0, uid, timeout)
@@ -553,6 +607,13 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
         requester.recover_pending(&config, ATTEMPT.request_id, 0, 0, timeout),
         Err(StoreError::InvalidRecoveryLimit)
     ));
+    let wrong = requester
+        .recover_pending(&config, ATTEMPT.request_id, 0, 1, timeout)
+        .unwrap();
+    assert_eq!(
+        wrong.attempts[0].status,
+        RecoveryStatus::Unverified(io::ErrorKind::InvalidData)
+    );
     let first = requester
         .recover_pending(&config, ATTEMPT.request_id, 0, 1, timeout)
         .unwrap();

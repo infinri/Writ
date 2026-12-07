@@ -92,17 +92,15 @@ impl DurableCatalog {
         codec::decode(&bytes)
     }
 
-    /// Confirm the exact checkpoint from a previously uncertain commit.
+    /// Open a read snapshot matching the caller's retained checkpoint identity.
     ///
-    /// The writer lock covers verification and directory sync. If a later
-    /// writer already replaced the checkpoint, reconcile the original
-    /// operation through its scoped evidence and generation records.
-    pub fn confirm_commit(
+    /// The snapshot can serve multiple advisory queries from a single verified
+    /// generation even while a writer publishes a newer checkpoint.
+    pub fn snapshot_at(
         &self,
         expected_revision: u64,
         expected_digest: &Digest,
     ) -> Result<Snapshot, DurableError> {
-        let _lock = self.lock()?;
         let snapshot = self.snapshot()?;
         if snapshot.revision != expected_revision {
             return Err(DurableError::StaleRevision {
@@ -114,6 +112,21 @@ impl DurableCatalog {
                 revision: snapshot.revision,
             });
         }
+        Ok(snapshot)
+    }
+
+    /// Confirm the exact checkpoint from a previously uncertain commit.
+    ///
+    /// The writer lock covers verification and directory sync. If a later
+    /// writer already replaced the checkpoint, reconcile the original
+    /// operation through its scoped evidence and generation records.
+    pub fn confirm_commit(
+        &self,
+        expected_revision: u64,
+        expected_digest: &Digest,
+    ) -> Result<Snapshot, DurableError> {
+        let _lock = self.lock()?;
+        let snapshot = self.snapshot_at(expected_revision, expected_digest)?;
         let directory = File::open(&self.directory)?;
         Self::sync_checkpoint_directory(&directory, snapshot.revision, expected_digest)?;
         Ok(snapshot)

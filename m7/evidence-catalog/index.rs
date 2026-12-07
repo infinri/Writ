@@ -65,22 +65,46 @@ impl<'a> ActiveLexicalIndex<'a> {
             return Ok(Vec::new());
         }
 
-        let mut scores = BTreeMap::new();
-        for term in terms(query) {
-            for &document in self.postings.get(&term).into_iter().flatten() {
-                let evidence = self.documents[document as usize];
-                if evidence.payload().len() <= context_bytes {
-                    *scores.entry(document).or_default() += 1;
+        let query_terms = terms(query);
+        let lists = || {
+            query_terms
+                .iter()
+                .filter_map(|term| self.postings.get(term))
+        };
+        let visits = lists().fold(0_usize, |visits, list| visits.saturating_add(list.len()));
+        let collect = |document, matched_terms| {
+            let evidence: &Evidence = self.documents[document];
+            (matched_terms != 0 && evidence.payload().len() <= context_bytes).then_some(
+                AdvisoryMatch {
+                    evidence,
+                    matched_terms,
+                },
+            )
+        };
+        let matches = if visits >= self.documents.len() && visits != 0 {
+            // Dense queries already traverse at least this many posting IDs.
+            // An indexed counter avoids a tree lookup for each visit.
+            let mut scores = vec![0_usize; self.documents.len()];
+            for &document in lists().flatten() {
+                scores[document as usize] += 1;
+            }
+            scores
+                .into_iter()
+                .enumerate()
+                .filter_map(|(document, count)| collect(document, count))
+                .collect()
+        } else {
+            let mut scores = BTreeMap::new();
+            for &document in lists().flatten() {
+                if self.documents[document as usize].payload().len() <= context_bytes {
+                    *scores.entry(document as usize).or_default() += 1;
                 }
             }
-        }
-        let matches = scores
-            .into_iter()
-            .map(|(document, matched_terms)| AdvisoryMatch {
-                evidence: self.documents[document as usize],
-                matched_terms,
-            })
-            .collect();
+            scores
+                .into_iter()
+                .filter_map(|(document, count)| collect(document, count))
+                .collect()
+        };
         Ok(rank_within_budget(matches, max_matches, context_bytes))
     }
 }

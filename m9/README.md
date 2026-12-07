@@ -181,3 +181,40 @@ link also works with browser scripts disabled. The route is disabled without
 `--config`. Production deployment uses the approved authenticated
 management boundary and still requires installer verification of the
 configured directories.
+
+## Offline backup verification
+
+Read back a durable archive against the identity and digest retained
+independently when the coordinator published it.
+
+```sh
+python3 -B m9/check_backup.py backup.zip backup-binding.json
+python3 -B m9/ui_comparison.py hybrid --backup backup.zip backup-binding.json
+```
+
+The binding is a private, operator-owned regular file with contract
+`writ-m9-backup-binding/1`. It contains `identity` with the exact
+`tenant`, `project`, `source_revision`, `generation`, and `schema_epoch`,
+plus `manifest_sha256`, `target_schema_epoch`, and `max_payload_bytes`.
+Retain this binding separately from the archive and keep the file and archive
+paths under operator control. The browser listener loads the binding once
+before serving any request.
+
+Open `http://127.0.0.1:8090/backup` for the verification result. The page
+renders a complete result and a native recheck link. The corresponding
+`/api/backup` returns the same redacted report as the CLI. An unconfigured
+listener omits both routes. Browser requests cannot select a backup or
+change the independently retained binding. Verification reports a missing
+archive, conflicting bytes or metadata, unreadable storage, or uncertain
+durability. It reads the bounded archive and confirms durability without
+activating a restore. Store consistency, independent audit continuity,
+and authenticated operational integration are still required.
+
+The deterministic offline hybrid archive contains 11 files totaling 58,960
+uncompressed bytes and occupies 20,605 bytes for the `release-1` fixture.
+A fresh installed-archive rehearsal on Chromium 156.0.8078.79 verified the
+heading, status text and recheck link in the browser accessibility tree.
+Keyboard navigation reached recheck, updated a verified status after removal
+of the archive, and returned focus to the heading. With script execution
+disabled, the same keyboard action used the native recheck URL. Axe and
+supported screen-reader trials remain outstanding.

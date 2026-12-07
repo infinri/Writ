@@ -69,8 +69,10 @@ configured namespace against the live request journal before dispatch.
 Restart reconciliation checks the persisted binding before opening a meter
 connection. Version 1 settings preserve the legacy live-call contract.
 
-The namespace comes from trusted installation settings. The independent
-usage producer still needs the selected provider's authenticated usage
+The namespace comes from trusted installation settings and persists in
+the independently provisioned local meter database. The version 2 lookup
+and producer protocols bind the same namespace on both peers, including
+an explicit result for a missing exact charge. The independent usage producer still needs the selected provider's authenticated usage
 contract and exact upstream attempt correlation. [Requesting store and recovery](README.md#durable-requesting-side-reservations)
 
 ## Curl deployment profile

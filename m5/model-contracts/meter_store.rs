@@ -12,6 +12,10 @@ use writ_managed_model::{
 const MAX_FINAL_CHARGE_BATCH: usize = 128;
 
 const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS writ_meter_namespace_v1 (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        namespace TEXT
+    ) STRICT, WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS writ_meter_final_v1 (
         request_id TEXT NOT NULL,
         provider_id TEXT NOT NULL,
@@ -53,14 +57,72 @@ pub enum Recorded {
 
 pub struct Store {
     connection: Connection,
+    namespace: Option<String>,
 }
 
 impl Store {
     /// Use an installation-owned, dedicated on-disk database for this meter.
     pub fn attach(connection: Connection) -> Result<Self, StoreError> {
+        Self::attach_meter(connection, None)
+    }
+
+    /// Set the independent namespace on an empty ledger, or reopen it under
+    /// the original identity. Existing unbound charges remain legacy data.
+    pub fn attach_for_namespace(
+        connection: Connection,
+        namespace: &str,
+    ) -> Result<Self, StoreError> {
+        if !(1..=128).contains(&namespace.len())
+            || !namespace
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:".contains(&byte))
+        {
+            return Err(StoreError::MeterBinding);
+        }
+        Self::attach_meter(connection, Some(namespace))
+    }
+
+    fn attach_meter(
+        mut connection: Connection,
+        expected: Option<&str>,
+    ) -> Result<Self, StoreError> {
         require_durability(&connection)?;
-        connection.execute_batch(SCHEMA)?;
-        Ok(Self { connection })
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute_batch(SCHEMA)?;
+        let namespace: Option<Option<String>> = transaction
+            .query_row(
+                "SELECT namespace FROM writ_meter_namespace_v1 WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(namespace) = namespace {
+            if namespace.as_deref() != expected {
+                return Err(StoreError::MeterBinding);
+            }
+        } else {
+            let written = transaction.execute(
+                "INSERT INTO writ_meter_namespace_v1 (singleton, namespace)
+                 SELECT 1, ?1 WHERE ?1 IS NULL OR NOT EXISTS (SELECT 1 FROM writ_meter_final_v1)",
+                [expected],
+            )?;
+            if written != 1 {
+                return Err(StoreError::MeterBinding);
+            }
+            let retained: Option<String> = transaction.query_row(
+                "SELECT namespace FROM writ_meter_namespace_v1 WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            if retained.as_deref() != expected {
+                return Err(StoreError::WriteNotRetained);
+            }
+        }
+        transaction.commit()?;
+        Ok(Self {
+            connection,
+            namespace: expected.map(str::to_owned),
+        })
     }
 
     /// Persist an independently measured final count once. On an uncertain
@@ -137,10 +199,16 @@ impl Store {
         client_uid: u32,
         timeout: std::time::Duration,
     ) -> std::io::Result<()> {
-        writ_managed_model::meter::serve_meter_lookup(peer, client_uid, timeout, |lookup| {
+        let reply = |lookup: &Lookup| {
             self.reply_lookup(lookup)
                 .map_err(|_| std::io::ErrorKind::InvalidData.into())
-        })
+        };
+        match self.namespace.as_deref() {
+            Some(namespace) => writ_managed_model::meter::serve_bound_meter_lookup(
+                peer, client_uid, timeout, namespace, reply,
+            ),
+            None => writ_managed_model::meter::serve_meter_lookup(peer, client_uid, timeout, reply),
+        }
     }
 
     /// Accept one charge on the separately provisioned producer socket.
@@ -152,14 +220,27 @@ impl Store {
         producer_uid: u32,
         timeout: std::time::Duration,
     ) -> std::io::Result<()> {
-        writ_managed_model::meter::serve_meter_ingest(peer, producer_uid, timeout, |charge| {
+        let namespace = self.namespace.clone();
+        let persist = |charge: &writ_managed_model::meter::FinalCharge| {
             self.record_final(charge.attempt(), charge.usage())
                 .map(|_| ())
                 .map_err(|error| match error {
                     StoreError::Conflict => std::io::ErrorKind::AlreadyExists.into(),
                     _ => std::io::Error::other(format!("meter persistence failed: {error:?}")),
                 })
-        })
+        };
+        match namespace {
+            Some(namespace) => writ_managed_model::meter::serve_bound_meter_ingest(
+                peer,
+                producer_uid,
+                timeout,
+                &namespace,
+                persist,
+            ),
+            None => {
+                writ_managed_model::meter::serve_meter_ingest(peer, producer_uid, timeout, persist)
+            }
+        }
     }
 
     /// Resolve the exact approved wire request. An absent attempt has no final

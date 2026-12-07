@@ -210,3 +210,45 @@ integration, and D-049 disposition occur after the handoff. On receipt,
 authenticate the manifest and recheck it with `sha256sum -c SHA256SUMS`
 before preparing the offline vendor directory or changing the root
 lockfile.
+
+## Permanent advisory remediation candidates, December 7, 2026
+
+The authenticated acquisition index supersedes the earlier RSA compatibility
+finding. It contains non-yanked `crypto-glue 0.2.3`, which requests
+`rsa ^0.10.0` with the `pkcs1v15` feature. WebAuthn 0.6.2's core and
+attestation crates permit that glue version. Live OSV records RSA 0.10.0 as
+the fix. Removing RSA through features is unavailable in this glue release.
+Use the glue update as the first compatibility trial and retain the existing
+WebAuthn ceremony and ES256 enrollment checks. The trial needs canonical
+archives for at least `crypto-glue 0.2.3`, `rsa 0.10.0`, and a compatible
+`crypto-bigint >=0.7.11,<0.8`, plus any further deltas from pinned resolution.
+[Live RSA advisory](https://api.osv.dev/v1/vulns/RUSTSEC-2023-0071)
+
+Live OSV still lists no fixed Chrono version. The authenticated index
+contains `rmcp 3.12.0` and `3.12.1`, the first records in this bundle that
+make Chrono optional and drop the unconditional `schemars/chrono04` edge.
+Trial `rmcp 3.12.1` with default features disabled and the existing stdio
+server features. Its new mandatory dependencies include Jiff 1.x and
+Unicode general-category data. The bundle has no canonical records and
+archives for the complete new closure. The Chrono package also persists
+in the root lock through `serde_with` optional dependency resolution. A
+pinned offline trial excluding the MCP shim confirmed that only
+`serde_with 3.24.0` references Chrono in the new lock and that Chrono is
+absent from the resolved all-target build tree. The index through
+`serde_with 3.25.0` retains the optional Chrono declaration. The MCP
+upgrade can address the built dependency, while permanent release
+eligibility requires a resolution that also removes the locked Chrono.
+A compatible upstream release that removes the optional lock edge is the
+preferred route. Any replacement WebAuthn stack needs separate
+compatibility and security review.
+[Live Chrono advisory](https://api.osv.dev/v1/vulns/RUSTSEC-2026-0543)
+
+Resolve both trials on one authorized acquisition runner against the exact
+checkpoint's lock. Retain exact target and feature evidence, both generated
+locks, official index records, and only the verified archive delta from the
+351-input bundle. Include any Chrono-free WebAuthn closure when an upstream
+compatible candidate exists. The listed packages define the initial
+missing inputs. The authenticated all-target lock union determines the
+complete delta. Keep the branch's reviewed lock and D-049 fingerprints in
+force while the trials are evaluated. The built development exception
+expires at the start of December 18, 2026 UTC.

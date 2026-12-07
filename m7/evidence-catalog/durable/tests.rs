@@ -86,6 +86,48 @@ fn checkpoint_identity_distinguishes_states_at_the_same_revision() {
 }
 
 #[test]
+fn advisory_reader_pins_a_verified_checkpoint_across_refresh() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 32).unwrap();
+    let first = Digest::of_bytes(b"first entry");
+    let next = Digest::of_bytes(b"next entry");
+    let (revision, generation) = store
+        .record_and_refresh(
+            0,
+            SCOPE,
+            None,
+            vec![(b"first entry".to_vec(), observation("first"))],
+            &[first.as_str()],
+        )
+        .unwrap();
+    let digest = store.snapshot().unwrap().checkpoint_digest().clone();
+    let reader = store.snapshot_at(revision, &digest).unwrap();
+    let index = reader.catalog().index_active(SCOPE, 2).unwrap();
+    store
+        .record_and_refresh(
+            revision,
+            SCOPE,
+            Some(generation),
+            vec![(b"next entry".to_vec(), observation("next"))],
+            &[next.as_str()],
+        )
+        .unwrap();
+    assert_eq!(index.revision(), generation);
+    assert_eq!(
+        index.retrieve("entry", 2, 32).unwrap()[0].evidence.digest(),
+        &first
+    );
+    assert!(matches!(
+        store.snapshot_at(revision, &digest),
+        Err(DurableError::StaleRevision { current: 2 })
+    ));
+    assert!(matches!(
+        store.snapshot_at(2, &digest),
+        Err(DurableError::CheckpointMismatch { revision: 2 })
+    ));
+}
+
+#[test]
 fn reopens_scoped_payloads_and_generation_history() {
     let directory = TestDirectory::create();
     let store = DurableCatalog::create(&directory.0, 20).unwrap();

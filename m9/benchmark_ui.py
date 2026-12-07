@@ -27,6 +27,7 @@ WAIT_SECONDS = 15
 RSS_SAMPLE_SECONDS = 0.02
 SHARED_SOURCES = ("backup_fixture.py", "check_config.py", "install_fixture.py", "operations_fixture.py",
                   "restore_preview.py", "restore_workflow.py", "ui_comparison.py")
+HYBRID_SOURCES = ("check_backup.py", "durable_backup.py")
 
 
 def request(port, method, path, payload=None):
@@ -375,6 +376,8 @@ def browser_checks(browser, origin, mode):
 def prototype_package(mode, release):
     """Build a reproducible, mode-specific fixture release for local installation."""
     sources = {name: (ROOT / name).read_bytes() for name in SHARED_SOURCES}
+    if mode == "hybrid":
+        sources.update({name: (ROOT / name).read_bytes() for name in HYBRID_SOURCES})
     stylesheet = (ASSETS / "common.css").read_bytes()
     sources["ui_assets/common.css"] = stylesheet + (
         f"\n:root {{ --writ-fixture-release: {release}; }}\n".encode()

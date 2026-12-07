@@ -19,8 +19,9 @@ from restore_workflow import Destination, preview_restore
 MODES = ("server", "client", "hybrid")
 PAGES = ("install", "audit", "restore")
 CONFIGURATION = "configuration"
+BACKUP = "backup"
 LINKS = {"install": "Install and update", "audit": "Operations audit", "restore": "Restore preview",
-         CONFIGURATION: "Configuration"}
+         CONFIGURATION: "Configuration", BACKUP: "Verify backup"}
 ASSETS = Path(__file__).parent / "ui_assets"
 
 
@@ -115,10 +116,10 @@ def render_details(page, view):
     return details + next_page
 
 
-def document(mode, page, view, *, include_configuration=False):
+def document(mode, page, view, *, operational_pages=()):
     heading = LINKS[page]
     nav = "".join(f'<a href="{href(key)}"{ " aria-current=\"page\"" if key == page else ""}>{label}</a> '
-                  for key, label in LINKS.items() if include_configuration or key != CONFIGURATION)
+                  for key, label in LINKS.items() if key in PAGES or key in operational_pages)
     if mode == "client":
         status = ""
         content = '<noscript><p>Enable JavaScript to view the management projection.</p></noscript>'
@@ -137,9 +138,15 @@ def document(mode, page, view, *, include_configuration=False):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def __init__(self, *args, mode, config_path=None, **kwargs):
+    def __init__(self, *args, mode, config_path=None, backup_check=None, **kwargs):
         self.mode = mode
         self.config_path = config_path if mode == "hybrid" else None
+        self.backup_check = backup_check if mode == "hybrid" else None
+        self.operational_pages = {
+            page for page, enabled in (
+                (CONFIGURATION, self.config_path is not None), (BACKUP, self.backup_check is not None),
+            ) if enabled
+        }
         super().__init__(*args, **kwargs)
 
     def log_message(self, format, *args):
@@ -154,7 +161,7 @@ class Handler(BaseHTTPRequestHandler):
         route = url.path.strip("/").split("/")
         api = len(route) == 2 and route[0] == "api"
         page = route[-1] or "install"
-        if (len(route) == 1 or api) and page == CONFIGURATION and self.config_path is not None:
+        if (len(route) == 1 or api) and page in self.operational_pages:
             host, port = self.server.server_address
             allowed_hosts = {f"{host}:{port}"}
             if port == 80:
@@ -162,17 +169,22 @@ class Handler(BaseHTTPRequestHandler):
             supplied_hosts = self.headers.get_all("Host", [])
             if (url.scheme or url.netloc or len(supplied_hosts) != 1
                     or supplied_hosts[0] not in allowed_hosts):
-                return self.respond(400, "text/plain", b"Invalid configuration request authority")
-            report = check_config(self.config_path)
+                return self.respond(400, "text/plain", f"Invalid {page} request authority".encode())
+            if page == CONFIGURATION:
+                report = check_config(self.config_path)
+                label = "Configuration"
+            else:
+                report = self.backup_check.check()
+                label = "Backup"
             if api:
                 return self.respond(200, "application/json", canonical(report))
             view = {
-                "status": "Configuration verified" if report["diagnostic"] is None else "Configuration unavailable",
+                "status": f"{label} {report['status']}",
                 "rows": [["Diagnostic", report["diagnostic"]]] if report["diagnostic"] is not None else [],
-                "next": ["Recheck configuration", "recheck"],
+                "next": [f"Recheck {label.lower()}", "recheck"],
             }
             return self.respond(200, "text/html", document(
-                self.mode, page, view, include_configuration=True,
+                self.mode, page, view, operational_pages=self.operational_pages,
             ).encode())
         if (len(route) != 1 and not api) or page not in PAGES:
             return self.respond(404, "text/plain", b"Unknown workflow")
@@ -182,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(code, "application/json", canonical(view))
         return self.respond(code if self.mode != "client" else 200, "text/html",
                             document(self.mode, page, view,
-                                     include_configuration=self.config_path is not None).encode())
+                                     operational_pages=self.operational_pages).encode())
 
     def respond(self, code, content_type, body):
         self.send_response(code)
@@ -199,6 +211,8 @@ def main():
     parser.add_argument("mode", choices=MODES)
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--config", type=Path, help="Fixed local configuration file for the hybrid shell")
+    parser.add_argument("--backup", type=Path, nargs=2, metavar=("ARCHIVE", "BINDING"),
+                        help="Fixed private archive and independent binding for the hybrid shell")
     parser.add_argument("--json", action="store_true", help="Print the shared CLI and API projection")
     parser.add_argument("--page", choices=PAGES, default="install")
     parser.add_argument("--state", default="current")
@@ -207,10 +221,22 @@ def main():
         parser.error("--config cannot be combined with --json; use check_config.py")
     if arguments.config is not None and arguments.mode != "hybrid":
         parser.error("--config requires hybrid mode")
+    if arguments.backup and arguments.json:
+        parser.error("--backup cannot be combined with --json; use check_backup.py")
     if arguments.json:
         print(json.dumps(projection(arguments.page, arguments.state)[1], ensure_ascii=False))
         return
-    handler = partial(Handler, mode=arguments.mode, config_path=arguments.config)
+    backup_check = None
+    if arguments.backup:
+        if arguments.mode != "hybrid":
+            parser.error("--backup requires hybrid mode")
+        from check_backup import BackupCheck
+
+        try:
+            backup_check = BackupCheck.load(*arguments.backup)
+        except (OSError, ValueError):
+            parser.exit(2, "Invalid backup binding\n")
+    handler = partial(Handler, mode=arguments.mode, config_path=arguments.config, backup_check=backup_check)
     with HTTPServer(("127.0.0.1", arguments.port), handler) as server:
         server.serve_forever()
 

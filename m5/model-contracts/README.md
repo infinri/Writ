@@ -153,6 +153,17 @@ restarts. Conflicting readings are refused and preserve the first
 committed charge. The producer owns provider-source authentication and the
 reviewed upstream attempt correlation.
 
+For version 2 deployments, provision the meter database with the exact
+installation namespace using `Store::attach_for_namespace`. The SQLite
+file persists that identity and refuses to reopen under a different identity.
+Use `submit_bound_meter_charge` on the producer-only socket with the same
+namespace. Both lookup requests and producer submissions require the durable
+meter namespace before querying or writing the charge ledger. Responses bind
+the namespace and exact attempt. An authenticated missing reading has an
+explicit identity-bearing response, so an empty or substituted response
+leaves the charge unverified. Existing legacy databases keep the version 1
+lookup and ingestion protocols through `Store::attach`.
+
 ## Durable requesting-side reservations
 
 The separate SQLite boundary also exposes `ReservationStore`. Attach an

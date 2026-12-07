@@ -8,7 +8,10 @@ use crate::{
 };
 
 #[cfg(target_os = "linux")]
-pub use crate::local::{serve_meter_ingest, serve_meter_lookup, submit_meter_charge};
+pub use crate::local::{
+    serve_bound_meter_ingest, serve_bound_meter_lookup, serve_meter_ingest, serve_meter_lookup,
+    submit_bound_meter_charge, submit_meter_charge,
+};
 
 pub(crate) const MAX_METER_BYTES: usize = 4096;
 
@@ -30,10 +33,17 @@ impl Lookup {
     /// Decode a complete request body after the transport has bounded and
     /// authenticated it.
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        Self::decode_bound(bytes, None)
+    }
+
+    pub(crate) fn decode_bound(
+        bytes: &[u8],
+        namespace: Option<&str>,
+    ) -> Result<Self, ProtocolError> {
         let document = document(bytes)?;
         let value = document.as_obj().ok_or(ProtocolError::Schema)?;
         let lookup = Self::from_fields(value)?;
-        if *value != lookup_message(lookup.attempt())? {
+        if *value != lookup_message_for(lookup.attempt(), namespace)? {
             return Err(ProtocolError::Schema);
         }
         Ok(lookup)
@@ -68,10 +78,17 @@ pub struct FinalCharge {
 
 impl FinalCharge {
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        Self::decode_bound(bytes, None)
+    }
+
+    pub(crate) fn decode_bound(
+        bytes: &[u8],
+        namespace: Option<&str>,
+    ) -> Result<Self, ProtocolError> {
         let document = document(bytes)?;
         let value = document.as_obj().ok_or(ProtocolError::Schema)?;
         let lookup = Lookup::from_fields(value)?;
-        let usage = usage_from_fields(value, lookup.attempt())?;
+        let usage = usage_from_fields(value, lookup.attempt(), namespace)?;
         Ok(Self { lookup, usage })
     }
 
@@ -89,7 +106,15 @@ pub fn final_charge(attempt: TransportAttempt<'_>, usage: Usage) -> Result<Strin
     Ok(Value::Obj(charge_message(attempt, usage)?).to_json_text())
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn lookup_message(attempt: TransportAttempt<'_>) -> Result<Map, ProtocolError> {
+    lookup_message_for(attempt, None)
+}
+
+pub(crate) fn lookup_message_for(
+    attempt: TransportAttempt<'_>,
+    namespace: Option<&str>,
+) -> Result<Map, ProtocolError> {
     if !valid_request_id(attempt.request_id)
         || !valid_identifier(attempt.provider_id)
         || attempt.sequence == 0
@@ -97,33 +122,82 @@ pub(crate) fn lookup_message(attempt: TransportAttempt<'_>) -> Result<Map, Proto
         return Err(ProtocolError::Identity);
     }
     let sequence = integer(attempt.sequence).ok_or(ProtocolError::Identity)?;
-    Ok(Map::from([
-        ("version".into(), Value::Int(1)),
+    let mut message = Map::from([
+        (
+            "version".into(),
+            Value::Int(if namespace.is_some() { 2 } else { 1 }),
+        ),
         ("request_id".into(), Value::Str(attempt.request_id.into())),
         ("provider_id".into(), Value::Str(attempt.provider_id.into())),
         ("attempt".into(), sequence),
-    ]))
+    ]);
+    if let Some(namespace) = namespace {
+        if !valid_identifier(namespace) {
+            return Err(ProtocolError::Identity);
+        }
+        message.insert("namespace".into(), Value::Str(namespace.into()));
+    }
+    Ok(message)
 }
 
 pub fn read_charge(bytes: &[u8], attempt: TransportAttempt<'_>) -> Result<Usage, ProtocolError> {
     let document = document(bytes)?;
     let value = document.as_obj().ok_or(ProtocolError::Schema)?;
-    usage_from_fields(value, attempt)
+    usage_from_fields(value, attempt, None)
 }
 
-fn usage_from_fields(value: &Map, attempt: TransportAttempt<'_>) -> Result<Usage, ProtocolError> {
+#[cfg(target_os = "linux")]
+pub(crate) fn read_bound_charge(
+    bytes: &[u8],
+    attempt: TransportAttempt<'_>,
+    namespace: &str,
+) -> Result<Option<Usage>, ProtocolError> {
+    let document = document(bytes)?;
+    let value = document.as_obj().ok_or(ProtocolError::Schema)?;
+    if *value == lookup_message_for(attempt, Some(namespace))? {
+        return Ok(None);
+    }
+    usage_from_fields(value, attempt, Some(namespace)).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn bound_charge(
+    attempt: TransportAttempt<'_>,
+    namespace: &str,
+    usage: Option<Usage>,
+) -> Result<String, ProtocolError> {
+    let message = match usage {
+        Some(usage) => charge_message_for(attempt, usage, Some(namespace))?,
+        None => lookup_message_for(attempt, Some(namespace))?,
+    };
+    Ok(Value::Obj(message).to_json_text())
+}
+
+fn usage_from_fields(
+    value: &Map,
+    attempt: TransportAttempt<'_>,
+    namespace: Option<&str>,
+) -> Result<Usage, ProtocolError> {
     let usage = Usage {
         input_tokens: count(value, "input_tokens")?,
         output_tokens: count(value, "output_tokens")?,
     };
-    if *value != charge_message(attempt, usage)? {
+    if *value != charge_message_for(attempt, usage, namespace)? {
         return Err(ProtocolError::Schema);
     }
     Ok(usage)
 }
 
 fn charge_message(attempt: TransportAttempt<'_>, usage: Usage) -> Result<Map, ProtocolError> {
-    let mut value = lookup_message(attempt)?;
+    charge_message_for(attempt, usage, None)
+}
+
+fn charge_message_for(
+    attempt: TransportAttempt<'_>,
+    usage: Usage,
+    namespace: Option<&str>,
+) -> Result<Map, ProtocolError> {
+    let mut value = lookup_message_for(attempt, namespace)?;
     value.insert(
         "input_tokens".into(),
         integer(usage.input_tokens).ok_or(ProtocolError::Count)?,

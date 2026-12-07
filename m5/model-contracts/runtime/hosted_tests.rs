@@ -430,8 +430,21 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let meter_config = bound_meter(&path);
     let listener = UnixListener::bind(path).unwrap();
     let observations = thread::spawn(move || {
-        meter_reply(&listener, 1, "outage", None);
-        meter_reply(&listener, 2, "healthy", Some(FIXTURE_USAGE));
+        let uid = rustix::process::geteuid().as_raw();
+        for (sequence, id, usage) in [(1, "outage", None), (2, "healthy", Some(FIXTURE_USAGE))] {
+            crate::meter::serve_bound_meter_lookup(
+                listener.accept().unwrap().0,
+                uid,
+                Duration::from_secs(1),
+                "fixture-ledger",
+                |lookup| {
+                    let attempt = lookup.attempt();
+                    assert_eq!((attempt.sequence, attempt.provider_id), (sequence, id));
+                    Ok(usage.map(|usage| crate::meter::final_charge(attempt, usage).unwrap()))
+                },
+            )
+            .unwrap();
+        }
     });
 
     let runtime = Hosted {

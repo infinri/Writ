@@ -600,3 +600,42 @@ including 0/20 golden negative abstentions and 8/12 document hit@5. The
 experimental rankers remain isolated. Production-scale sizing, the full
 V1 pipeline comparison and independently authored relevance judgments
 remain open.
+
+## Durable catalog scale and dense queries
+
+The checkpoint reader can require both a retained revision and its digest
+before constructing the scoped advisory index. An open snapshot pins the
+generation across later writer commits. A new reader requesting the older
+checkpoint receives a stale-revision result. The index uses a contiguous
+counter array when posting visits meet or exceed the document count and
+uses sparse counters otherwise. Both paths use the same lexical score,
+digest tie-break and result budget. The exact ordered results and refusal
+statuses were reproduced on all 288 frozen queries.
+
+A local scale run used one scoped generation of distinct synthetic
+documents of approximately 1 KiB each. Every query included a common term
+and one of 100 cluster terms, with ten results and a 64 KiB context cap.
+The query samples below are medians of three alternating fresh processes
+per implementation. Each process reopened the same on-disk checkpoint,
+constructed the index and issued 1,000 queries. Rust 1.99.1 used
+optimizations, and other development workloads shared the sandbox.
+
+| Documents | Checkpoint bytes | Query p95 before / after | Queries/s before / after | Peak RSS before / after (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 500 | 590,468 | 47.3 / 20.8 µs | 12,040 / 30,266 | 3,928 / 3,892 |
+| 5,000 | 5,912,518 | 691 / 354 µs | 1,771 / 3,452 | 19,832 / 19,860 |
+| 25,000 | 29,600,518 | 5.83 / 3.23 ms | 250 / 408 | 81,408 / 81,364 |
+
+The 25,000-document batch took 4.13 seconds to ingest and activate in one
+checkpoint. In the updated arm its median verified reopen and index setup
+times were 1.48 seconds and 1.23 seconds. The scale workload measures the
+durable catalog and baseline lexical index under deliberately dense
+matching. Independently judged relevance, the full V1 pipeline comparison
+and production data and service integration remain open.
+
+A fresh optimized Rust ordered-pair run against the retained same-input
+V1 keyword results reproduced the golden hit@5 gaps. V2 and V1 scored
+20/47 and 23/47 for ambiguity, 10/14 and 11/14 for symptoms, and 10/12
+and 11/12 for documents. V2 abstained on 11/20 negatives and the V1
+keyword arm abstained on 0/20. The dense counter change preserves the
+active lexical algorithm and leaves the quality decision open.
