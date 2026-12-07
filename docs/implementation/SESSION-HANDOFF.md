@@ -4,6 +4,61 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+### Continuation from the verified `36eaca1` checkpoint
+
+The exact source `36eaca1bfa843eff3dee5b27f00fc19405b091ca` passed
+[all six required jobs](https://github.com/infinri/Writ/actions/runs/47930899876)
+and [both native jobs](https://github.com/infinri/Writ/actions/runs/47930899900).
+Use the current permanent branch tip for subsequent work. The release gate
+remains closed. Preserve D-047, D-049, D-050, D-051 and D-063 and the
+existing M11 deferral.
+
+- The reviewed Rust manifest and its 351 archives were reverified. At the
+  recovered source the development gate had zero problems and the release
+  gate had three problems over the 270-package root lock. Offline Cargo
+  first lacks the `phc` and `unicode-general-category` sparse records on
+  the separate trials. The authorized acquisition runner procedure resolves
+  both complete locks, verifies the delta and the axe-core tarball, and
+  reproduces all four shim feature graphs. The current exception expires
+  at the start of December 18 UTC. [Acquisition](REGISTRY-ACQUISITION.md)
+- M5a reproduced 48 inventory rows, with 42 implementation-complete,
+  four partial and two diagnostic-only, zero missing, 48 awaiting live
+  qualification. The 44-case readiness and 48-row publication requirements
+  remain. M5b binds recovered delegation history to its expected scope
+  revision and verifies exact retained rows before commit. The installed
+  transport rejects malformed status prefixes. Tokenizer, framing, provider
+  correlation and settlement still require the immutable model and authenticated
+  provider evidence. [Delegation](../../m5/host-contracts/DURABLE-DELEGATION.md)
+- M10 binds pending approvals and refusal audits, observations and
+  reconciliation to fenced transactions. All 42 supported SQLite tables can
+  be converted to PostgreSQL binary COPY within one source snapshot. A
+  populated prior stage requires the ordered schema upgrades and a new
+  staged inventory before protected writer admission. Live grant issuance,
+  reservation, dispatch and authoritative conversion remain open.
+  [PostgreSQL](../../m10/postgres/README.md) ·
+  [Source conversion](../../m10/storage-fixtures/README.md)
+- M8 compares the persisted relationship endpoints and exact retained
+  topology to the scoped authority export. The 512 MiB optimized runs used
+  disposable Neo4j and different warmup histories. See the conditions
+  and results before comparing runs. Restore activation, erasure qualification
+  and authenticated service integration remain open. [Graph](../../m8/README.md)
+- M6 regenerated all 30 worksheets byte-for-byte, covering 288 identities.
+  Independent semantic and enforcement judgments remain 0/288. M7
+  reproduced both active and comparison ranker results across 288 cases.
+  BM25 improved some golden cohorts and regressed on expansion symptoms.
+  It remains opt-in. Original V1 model/runtime export and independently
+  judged queries are outstanding. [M7](../../m7/retrieval-harness/README.md)
+- M9 verifies the archive name after directory sync and ships an offline,
+  destination-bound restore staging command. The axe runner requires
+  authenticated axe-core 4.11.0. Supported screen-reader validation and
+  governed management remain open. [Control Center](../../m9/README.md)
+- M12's installed native Intel macOS policy compiler and Linux ARM64
+  service passed [on source 8a11737](https://github.com/infinri/Writ/actions/runs/47938852855).
+  Linux service installation now inventories resolved ELF files. Native
+  macOS service contracts, full shipped dependency accounting, signed
+  provenance and owner release approval remain open.
+  [M12](../../m12/migration-fixtures/README.md)
+
 ### Production engineering continuation from `77c2e9b`
 
 Recover on `v2/architecture-rebuild` and verify the exact local and remote
