@@ -61,3 +61,152 @@ fingerprints, exception scope, expiry, and release refusal until the
 required disposition is recorded. Rerun live OSV against the exact
 candidate before reporting a clean dependency gate.
 [Decision log](DECISION-LOG.md)
+
+## Authorized offline handoff procedure
+
+The live policy recheck returned explicit local denials for both registry
+hosts. The requests created no approval IDs. Leave those rules in place.
+Perform the following once on an acquisition runner whose existing policy
+permits the official crates.io sparse registry and archives. Use a Linux
+runner, a clean directory and a preinstalled Rust and Cargo 1.99.1. Start from the exact
+Writ source to be remediated. Run these commands from that checkout in Bash.
+
+For Neo4j, acquire the Hyper 1.12.0 HTTP/1 client with Tokio 1.54.1 and
+hyper-rustls 0.27.10, using the Ring provider and an explicit trust input
+for qualification. The hyper-rustls manifest supports those Hyper and
+Tokio versions and declares Rust 1.85 as its minimum. This graph keeps
+Chrono outside the adapter. For PostgreSQL, acquire synchronous postgres
+0.19.15 with postgres-native-tls 0.5.3 for the TLS trial. The connector
+declares a compatible tokio-postgres range and Rust 1.85 minimum. Runtime
+qualification must enforce verified peer names and review the target TLS
+library and trust store. These are exact acquisition selections for
+qualification. Protected deployment retains its existing review gates.
+[Hyper TLS manifest](https://github.com/rustls/hyper-rustls/blob/v/0.27.10/Cargo.toml) ·
+[PostgreSQL TLS manifest](https://github.com/sfackler/rust-postgres/blob/postgres-native-tls-v0.5.3/postgres-native-tls/Cargo.toml)
+
+```bash
+set -euo pipefail
+cargo --version | grep -q '^cargo 1\.99\.1 '
+rustc --version | grep -q '^rustc 1\.99\.1 '
+writ_registry_repo=$(git rev-parse --show-toplevel)
+writ_registry_work=$(mktemp -d)
+writ_registry_handoff="$writ_registry_work/handoff"
+writ_registry_source="$writ_registry_work/source"
+mkdir -p "$writ_registry_source" "$writ_registry_handoff"/{root/approval,root/m5/mcp-shim,neo4j/src,postgres/src,index}
+git -C "$writ_registry_repo" rev-parse HEAD > "$writ_registry_handoff/source-id"
+git -C "$writ_registry_repo" archive HEAD | tar -x -C "$writ_registry_source"
+cp "$writ_registry_source/Cargo.lock" "$writ_registry_handoff/verified-base.lock"
+
+python3 - "$writ_registry_source" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+for name in ("approval/Cargo.toml", "m5/mcp-shim/Cargo.toml"):
+    manifest = root / name
+    text = manifest.read_text()
+    old = 'serde_json = { version = "=1.0.154"'
+    if text.count(old) != 1:
+        raise SystemExit(f"unexpected serde_json pin in {name}")
+    manifest.write_text(text.replace(old, 'serde_json = { version = "=1.0.157"'))
+PY
+
+cat > "$writ_registry_handoff/neo4j/Cargo.toml" <<'TOML'
+[package]
+name = "writ-neo4j-registry-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "ring", "tls12"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["net", "rt", "time"] }
+TOML
+cat > "$writ_registry_handoff/postgres/Cargo.toml" <<'TOML'
+[package]
+name = "writ-postgresql-registry-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+postgres = "=0.19.15"
+postgres-native-tls = "=0.5.3"
+TOML
+touch "$writ_registry_handoff"/{neo4j,postgres}/src/lib.rs
+
+export CARGO_HOME="$writ_registry_work/cargo-home"
+export CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+cd "$writ_registry_work"
+cargo update --manifest-path "$writ_registry_source/Cargo.toml" -p serde_json --precise 1.0.157
+for entry in Cargo.lock approval/Cargo.toml m5/mcp-shim/Cargo.toml; do
+  cp "$writ_registry_source/$entry" "$writ_registry_handoff/root/$entry"
+done
+for profile in neo4j postgres; do
+  cargo generate-lockfile --manifest-path "$writ_registry_handoff/$profile/Cargo.toml"
+done
+
+# Use the full union unless the receiver has verified archives for the full baseline.
+python3 -B "$writ_registry_source/m5/containment-ci/development/prepare-crates.py" download \
+  "$writ_registry_handoff/root/Cargo.lock" "$writ_registry_handoff/crates" \
+  --include-lock "$writ_registry_handoff/neo4j/Cargo.lock" \
+  --include-lock "$writ_registry_handoff/postgres/Cargo.lock"
+
+python3 - "$writ_registry_handoff" <<'PY'
+import json
+from pathlib import Path
+import sys
+import tomllib
+from urllib.request import urlopen
+
+root = Path(sys.argv[1])
+registry = "registry+https://github.com/rust-lang/crates.io-index"
+packages = {}
+for profile in ("root", "neo4j", "postgres"):
+    with (root / profile / "Cargo.lock").open("rb") as stream:
+        lock = tomllib.load(stream)
+    for package in lock["package"]:
+        if "source" not in package:
+            continue
+        if package["source"] != registry:
+            raise SystemExit(f"unsupported registry source: {package['name']}")
+        versions = packages.setdefault(package["name"], {})
+        if versions.setdefault(package["version"], package["checksum"]) != package["checksum"]:
+            raise SystemExit(f"conflicting registry checksum: {package['name']} {package['version']}")
+
+for name, versions in sorted(packages.items()):
+    lower = name.lower()
+    relative = (f"{len(lower)}/{lower}" if len(lower) < 3 else
+                f"3/{lower[0]}/{lower}" if len(lower) == 3 else
+                f"{lower[:2]}/{lower[2:4]}/{lower}")
+    with urlopen(f"https://index.crates.io/{relative}", timeout=60) as response:
+        raw = response.read()
+    records = [json.loads(line) for line in raw.splitlines()]
+    for version, checksum in versions.items():
+        matches = [r for r in records if r["name"] == name and r["vers"] == version]
+        if len(matches) != 1 or matches[0]["cksum"] != checksum or matches[0]["yanked"]:
+            raise SystemExit(f"registry record failed verification: {name} {version}")
+    destination = root / "index" / relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(raw)
+PY
+
+cd "$writ_registry_handoff"
+find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+sha256sum SHA256SUMS
+printf '%s\n' "$writ_registry_handoff"
+```
+
+Stop on a policy denial, unexpected exact pin, yanked package, conflicting
+record, or checksum mismatch. Transfer the resulting directory once
+through the approved authenticated channel, along with an independently
+retained SHA-256 of `SHA256SUMS` and the acquisition runner identity. The
+operation creates temporary source, index, and archive copies on the
+acquisition runner. It makes no branch, sandbox policy, or service
+changes. The compatibility check, advisory and feature review, source
+integration, and D-049 disposition occur after the handoff. On receipt,
+authenticate the manifest and recheck it with `sha256sum -c SHA256SUMS`
+before preparing the offline vendor directory or changing the root
+lockfile.
