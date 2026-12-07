@@ -290,3 +290,37 @@ missing inputs. The authenticated all-target lock union determines the
 complete delta. Keep the branch's reviewed lock and D-049 fingerprints in
 force while the trials are evaluated. The built development exception
 expires at the start of December 18, 2026 UTC.
+
+### Reproduce the December 7 candidate resolution
+
+The retained handoff manifest reproduced
+`27c234cc800a05ba45015ea71eebe8175339c67c32b6618dc5b8084d883378e1`.
+At source `36eaca1bfa843eff3dee5b27f00fc19405b091ca`, Cargo 1.99.1,
+using that sparse index offline, first requested the absent `phc` record
+through crypto-glue → argon2 → password-hash. The independent shim trial
+first requested the absent `unicode-general-category` record. The index
+contains Jiff 1.x records. Both missing records prevent Cargo from
+enumerating all resolved archives in this sandbox.
+
+On the authorized Linux acquisition runner, use the reviewed 351-archive
+handoff and an exact checkout containing the acquisition script. Run with
+Cargo and rustc 1.99.1 and the official crates.io sparse registry:
+
+```sh
+python3 -B scripts/acquire-advisory-trial.py /path/to/retained-handoff /path/to/new-rust-trial
+```
+
+The procedure authenticates the retained handoff, resolves the RSA trial
+and the combined shim trial from the exact source, then verifies canonical
+archives and creates a single delta for both locks. It writes the originating
+commit, generated locks, shim manifest, required new index records, and
+`archive-delta.json`. Only transfer a completed directory with its final
+`SHA256SUMS`, independently retained manifest digest and runner identity.
+Use the same authenticated transfer for the V1 model/tokenizer and target
+runtime wheels and axe-core distribution with their source pins, licenses
+and integrity records. Exact runtime and model artifact identities must
+accompany those files. The V1 Python dependency ranges alone leave those
+identities undetermined. Upon receipt, reproduce the graphs and four shim
+fingerprints, test the WebAuthn ceremonies and transports, and run both
+OSV gates. The three approved WebAuthn 0.6.2 packages using serde_with
+are webauthn-attestation-ca, webauthn-rs-core and webauthn-rs-proto.

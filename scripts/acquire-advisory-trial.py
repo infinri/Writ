@@ -1,0 +1,110 @@
+"""Resolve the reviewed Rust candidates on an authorized acquisition runner."""
+
+import argparse
+import json
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+
+TOOLS = Path(__file__).resolve().parents[1] / "m5/containment-ci/development"
+registry = runpy.run_path(str(TOOLS / "resume-registry-handoff.py"))
+digest = registry["digest"]
+combined_crates = registry["combined_crates"]
+record_path = registry["record_path"]
+
+
+def acquire(locks, retained, output):
+    packages = sorted(combined_crates(locks))
+    reviewed = set(combined_crates([retained / profile / "Cargo.lock" for profile in registry["PROFILES"]]))
+    delta = []
+    records = {}
+    for name, version, checksum in packages:
+        filename = f"{name}-{version}.crate"
+        old = retained / "crates" / filename
+        if (name, version, checksum) in reviewed:
+            if digest(old) != checksum:
+                raise ValueError(f"retained archive disagrees with lock: {filename}")
+            continue
+        if name not in records:
+            relative = record_path(name)
+            with urlopen(f"https://index.crates.io/{relative}", timeout=60) as response:
+                raw = response.read()
+            records[name] = [json.loads(line) for line in raw.splitlines()]
+            path = output / "index" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+        selected = [r for r in records[name] if r["name"] == name and r["vers"] == version]
+        if len(selected) != 1 or selected[0]["yanked"] or selected[0]["cksum"] != checksum:
+            raise ValueError(f"invalid canonical index record: {filename}")
+        destination = output / "crates" / filename
+        with urlopen(f"https://static.crates.io/crates/{name}/{filename}", timeout=60) as response:
+            with destination.open("xb") as stream:
+                shutil.copyfileobj(response, stream)
+        if digest(destination) != checksum:
+            raise ValueError(f"canonical archive disagrees with lock: {filename}")
+        delta.append({"name": name, "version": version, "sha256": checksum})
+    (output / "archive-delta.json").write_text(json.dumps(delta, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("retained", type=Path, help="previously authenticated registry handoff")
+    parser.add_argument("output", type=Path, help="new output directory")
+    args = parser.parse_args()
+    for tool in ("cargo", "rustc"):
+        if not subprocess.check_output([tool, "--version"], text=True).startswith(f"{tool} 1.99.1 "):
+            parser.error(f"expected {tool} 1.99.1")
+    repo = TOOLS.parents[2]
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    retained = args.retained.resolve(strict=True)
+    expected = "27c234cc800a05ba45015ea71eebe8175339c67c32b6618dc5b8084d883378e1"
+    if digest(retained / "SHA256SUMS") != expected:
+        parser.error("retained registry manifest disagrees with the reviewed digest")
+    subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=retained, check=True)
+    output = args.output.absolute()
+    output.mkdir(mode=0o700)
+    (output / "crates").mkdir()
+    with TemporaryDirectory(prefix="writ-advisory-") as tmp:
+        work = Path(tmp)
+        archive = work / "source.tar"
+        subprocess.run(["git", "archive", commit, "-o", str(archive)], cwd=repo, check=True)
+        source = work / "source"
+        with tarfile.open(archive) as refs:
+            refs.extractall(source, filter="data")
+        (output / "source-id").write_text(commit + "\n")
+        shutil.copyfile(source / "Cargo.lock", output / "baseline.lock")
+
+        def update(package, version):
+            subprocess.run(["cargo", "update", "-p", package, "--precise", version], cwd=source, check=True)
+
+        update("crypto-glue", "0.2.3")
+        update("rsa", "0.10.0")
+        rsa_lock = output / "rsa.lock"
+        shutil.copyfile(source / "Cargo.lock", rsa_lock)
+        shim = source / "m5/mcp-shim/Cargo.toml"
+        original = shim.read_text()
+        pin = 'rmcp = { version = "=3.9.0"'
+        if original.count(pin) != 1:
+            raise ValueError("unexpected shim manifest")
+        shim.write_text(original.replace(pin, pin.replace("3.9.0", "3.12.1")))
+        update("rmcp", "3.12.1")
+        shutil.copyfile(shim, output / "shim.toml")
+        combined_lock = output / "combined.lock"
+        shutil.copyfile(source / "Cargo.lock", combined_lock)
+        actual = {(n, v) for n, v, _ in combined_crates([combined_lock])}
+        for name, version in (("crypto-glue", "0.2.3"), ("rsa", "0.10.0"), ("rmcp", "3.12.1")):
+            if {v for n, v in actual if n == name} != {version}:
+                raise ValueError(f"unexpected final resolution for {name}")
+        acquire([rsa_lock, combined_lock], retained, output)
+    files = sorted(p for p in output.rglob("*") if p.is_file())
+    sums = output / "SHA256SUMS"
+    sums.write_text("".join(f"{digest(p)}  ./{p.relative_to(output)}\n" for p in files))
+    print(f"{digest(sums)}  SHA256SUMS")
+
+
+if __name__ == "__main__":
+    main()
