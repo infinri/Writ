@@ -1,9 +1,12 @@
 //! Read-only adapter for the version-one SQLiteRecall scope image.
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Deserialize;
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -20,6 +23,7 @@ pub struct SqliteAuthority {
     scope: Scope,
     store_id: String,
     max_state_bytes: i64,
+    index: Mutex<Option<Arc<ValidatedIndex>>>,
 }
 
 impl SqliteAuthority {
@@ -39,6 +43,7 @@ impl SqliteAuthority {
             return Err(GraphError::Contract);
         }
         Ok(Self {
+            index: Mutex::new(None),
             path: std::path::absolute(path).map_err(|_| GraphError::Unavailable)?,
             scope,
             store_id,
@@ -64,7 +69,7 @@ impl SqliteAuthority {
     /// Compute both state and operation receipt commitments from a single transaction.
     pub fn restore_checkpoint(&self) -> Result<SqliteRestoreCheckpoint, GraphError> {
         self.with_view(&self.scope, 0, |db, view, state_sha256| {
-            restore_checkpoint(db, view.binding, state_sha256)
+            restore_checkpoint(db, view.binding().clone(), state_sha256)
         })
     }
 
@@ -77,7 +82,7 @@ impl SqliteAuthority {
         limits: Limits,
     ) -> Result<Snapshot, GraphError> {
         self.with_view(&expected.binding.scope, at, |db, view, state_sha256| {
-            if restore_checkpoint(db, view.binding.clone(), state_sha256)? != *expected {
+            if restore_checkpoint(db, view.binding().clone(), state_sha256)? != *expected {
                 return Err(GraphError::Unavailable);
             }
             view.projection_snapshot(limits)
@@ -128,8 +133,35 @@ impl SqliteAuthority {
         if !matches_digest(&actual, &digest) {
             return Err(GraphError::Unavailable);
         }
-        let state: State = serde_json::from_str(&raw).map_err(|_| GraphError::Unavailable)?;
-        finish(&tx, state.view(binding, at)?, digest)
+        let index = self.validated_index(binding, &digest, &raw)?;
+        finish(&tx, SqliteAuthorityView::new(index, at, &raw)?, digest)
+    }
+
+    // The caller has hashed the complete row, including its scope, generation and
+    // revision. Cold readers share a single validation, and the lock is released
+    // before a reader copies any content or checks the operation journal.
+    fn validated_index(
+        &self,
+        binding: Binding,
+        digest: &str,
+        raw: &str,
+    ) -> Result<Arc<ValidatedIndex>, GraphError> {
+        let mut retained = self.index.lock().map_err(|_| GraphError::Unavailable)?;
+        if let Some(prior) = retained.as_ref() {
+            if prior.binding == binding && prior.digest == digest {
+                return Ok(Arc::clone(prior));
+            }
+        }
+        let state: State = serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?;
+        let index = Arc::new(state.index(binding, digest, raw)?);
+        // An already pinned, older read may reach this lock after a newer one.
+        if retained
+            .as_ref()
+            .is_none_or(|prior| prior.binding.revision <= index.binding.revision)
+        {
+            *retained = Some(Arc::clone(&index));
+        }
+        Ok(index)
     }
 }
 
@@ -192,44 +224,103 @@ fn restore_checkpoint(
     })
 }
 
-/// Immutable content and evidence materialized from one verified SQLite read.
-pub struct SqliteAuthorityView {
+struct IndexedMemory {
+    head: Node,
+    text: Range<usize>,
+    slot: usize,
+}
+
+// Only payload-free topology and locations in an exact hashed image survive a read.
+struct ValidatedIndex {
     binding: Binding,
-    at: i64,
-    memories: HashMap<String, (Node, String)>,
+    digest: String,
+    memories: HashMap<String, IndexedMemory>,
     edges: HashSet<Edge>,
 }
 
+/// Content and evidence materialized from one verified SQLite read.
+pub struct SqliteAuthorityView {
+    index: Arc<ValidatedIndex>,
+    at: i64,
+    visible_text: String,
+    text_offsets: Vec<Range<usize>>,
+}
+
 impl SqliteAuthorityView {
+    fn new(index: Arc<ValidatedIndex>, at: i64, raw: &str) -> Result<Self, GraphError> {
+        let visible = || {
+            index
+                .memories
+                .values()
+                .filter(|memory| memory.head.visible(at))
+        };
+        let mut visible_text =
+            String::with_capacity(visible().map(|memory| memory.text.len()).sum());
+        let mut text_offsets = vec![0..0; index.memories.len()];
+        for memory in visible() {
+            let text = raw
+                .get(memory.text.clone())
+                .ok_or(GraphError::Unavailable)?;
+            let start = visible_text.len();
+            visible_text.push_str(text);
+            text_offsets[memory.slot] = start..visible_text.len();
+        }
+        Ok(Self {
+            index,
+            at,
+            visible_text,
+            text_offsets,
+        })
+    }
+
     /// Export the payload-free projection, including heads becoming visible later
     /// within their consent interval, from this exact materialized view.
     pub fn projection_snapshot(&self, limits: Limits) -> Result<Snapshot, GraphError> {
         if !(1..=100_000).contains(&limits.nodes) || !(1..=100_000).contains(&limits.edges) {
             return Err(GraphError::Contract);
         }
-        if self.memories.len() > limits.nodes || self.edges.len() > limits.edges {
-            return Err(GraphError::Unavailable);
-        }
         let mut nodes: Vec<_> = self
+            .index
             .memories
             .values()
-            .map(|(head, _)| head.clone())
+            .filter(|m| m.head.visible_until > self.at)
+            .take(limits.nodes + 1)
+            .map(|m| m.head.clone())
             .collect();
+        let mut edges: Vec<_> = self
+            .index
+            .edges
+            .iter()
+            .filter(|edge| {
+                let retained = |id: &str| {
+                    self.index
+                        .memories
+                        .get(id)
+                        .is_some_and(|m| m.head.visible_until > self.at)
+                };
+                retained(&edge.origin) && retained(&edge.target)
+            })
+            .take(limits.edges + 1)
+            .cloned()
+            .collect();
+        if nodes.len() > limits.nodes || edges.len() > limits.edges {
+            return Err(GraphError::Unavailable);
+        }
         nodes.sort_unstable_by(|a, b| a.memory_id.cmp(&b.memory_id));
-        let mut edges: Vec<_> = self.edges.iter().cloned().collect();
         edges.sort_unstable_by(|a, b| a.traversal_order().cmp(&b.traversal_order()));
         Ok(Snapshot {
-            binding: self.binding.clone(),
+            binding: self.binding().clone(),
             observed_at: self.at,
             nodes,
             edges,
         })
     }
 
-    fn visible_head(&self, id: &str) -> Option<&(Node, String)> {
-        self.memories
+    fn visible_head(&self, id: &str) -> Option<&IndexedMemory> {
+        self.index
+            .memories
             .get(id)
-            .filter(|(head, _)| head.visible(self.at))
+            .filter(|memory| memory.head.visible(self.at))
     }
 }
 
@@ -237,23 +328,30 @@ impl AuthorityView for SqliteAuthorityView {
     type Payload = String;
 
     fn binding(&self) -> &Binding {
-        &self.binding
+        &self.index.binding
     }
     fn observed_at(&self) -> i64 {
         self.at
     }
 
     fn visible_memory(&self, id: &str) -> Result<Option<Memory<String>>, GraphError> {
-        Ok(self.visible_head(id).map(|(head, text)| Memory {
-            scope: self.binding.scope.clone(),
-            head: head.clone(),
-            value: text.clone(),
+        let Some(memory) = self.visible_head(id) else {
+            return Ok(None);
+        };
+        let raw = self
+            .visible_text
+            .get(self.text_offsets[memory.slot].clone())
+            .ok_or(GraphError::Unavailable)?;
+        Ok(Some(Memory {
+            scope: self.binding().scope.clone(),
+            head: memory.head.clone(),
+            value: serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?,
         }))
     }
 
     fn contains_visible_edge(&self, edge: &Edge) -> Result<bool, GraphError> {
         Ok(edge.observed_at <= self.at
-            && self.edges.contains(edge)
+            && self.index.edges.contains(edge)
             && self.visible_head(&edge.origin).is_some()
             && self.visible_head(&edge.target).is_some())
     }
@@ -294,9 +392,10 @@ struct Consent {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredMemory {
+struct StoredMemory<'a> {
     consent: Consent,
-    text: String,
+    #[serde(borrow)]
+    text: &'a RawValue,
     retained_until: i64,
 }
 
@@ -314,8 +413,9 @@ struct StoredEdge {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct State {
-    memories: Vec<StoredMemory>,
+struct State<'a> {
+    #[serde(borrow)]
+    memories: Vec<StoredMemory<'a>>,
     expired: Vec<(Consent, i64)>,
     edges: Vec<StoredEdge>,
     revoked: Vec<(String, i64)>,
@@ -388,14 +488,19 @@ impl CleanupReceipt {
     }
 }
 
-struct Revision {
+struct Revision<'a> {
     consent: Consent,
     retained_until: i64,
-    text: Option<String>,
+    text: Option<&'a RawValue>,
 }
 
-impl State {
-    fn view(self, binding: Binding, at: i64) -> Result<SqliteAuthorityView, GraphError> {
+impl State<'_> {
+    fn index(
+        self,
+        binding: Binding,
+        digest: &str,
+        raw: &str,
+    ) -> Result<ValidatedIndex, GraphError> {
         let invalid = GraphError::Unavailable;
         if self.purged_through < 0 {
             return Err(invalid);
@@ -454,7 +559,8 @@ impl State {
             {
                 return Err(invalid);
             }
-            if let Some(text) = &item.text {
+            if let Some(text) = item.text {
+                let text: String = serde_json::from_str(text.get()).map_err(|_| invalid)?;
                 if text.is_empty()
                     || !matches_digest(&Sha256::digest(text.as_bytes()), &c.content_sha256)
                 {
@@ -495,9 +601,11 @@ impl State {
                     .min(last.retained_until)
                     .min(revocations.get(&c.consent_id).copied().unwrap_or(i64::MAX)),
             };
-            if at.max(head.visible_from) < head.visible_until {
+            if head.visible_from < head.visible_until {
                 if let Some(text) = last.text {
-                    memories.insert(id, (head, text));
+                    let text = raw.substr_range(text.get()).ok_or(invalid)?.into();
+                    let slot = memories.len();
+                    memories.insert(id, IndexedMemory { head, text, slot });
                 }
             }
         }
@@ -530,23 +638,25 @@ impl State {
             }
         }
         edges.retain(|edge| {
-            let Some((source, _)) = memories.get(&edge.origin) else {
+            let Some(source) = memories.get(&edge.origin) else {
                 return false;
             };
-            let Some((target, _)) = memories.get(&edge.target) else {
+            let Some(target) = memories.get(&edge.target) else {
                 return false;
             };
+            let source = &source.head;
+            let target = &target.head;
             source.revision == edge.origin_revision
                 && target.revision == edge.target_revision
-                && at
-                    .max(edge.observed_at)
+                && edge
+                    .observed_at
                     .max(source.visible_from)
                     .max(target.visible_from)
                     < source.visible_until.min(target.visible_until)
         });
-        Ok(SqliteAuthorityView {
+        Ok(ValidatedIndex {
             binding,
-            at,
+            digest: digest.into(),
             memories,
             edges,
         })

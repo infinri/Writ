@@ -239,8 +239,11 @@ fn state_and_ordered_receipts_match_the_existing_authority() {
 fn consistent_outer_digest_cannot_substitute_for_valid_authority_facts() {
     for operation in ["invalid-cleanup", "invalid-content", "invalid-edge"] {
         let store = Store::new();
-        store.write(operation);
         let reader = store.reader();
+        reader
+            .read_view(&store.scope, 3)
+            .expect("prime exact scope image");
+        store.write(operation);
         assert!(matches!(
             reader.read_view(&store.scope, 3),
             Err(GraphError::Unavailable)
@@ -250,6 +253,122 @@ fn consistent_outer_digest_cannot_substitute_for_valid_authority_facts() {
             Err(GraphError::Unavailable)
         ));
     }
+}
+
+#[test]
+fn unchanged_revision_requires_current_bytes_and_current_visibility() {
+    let store = Store::new();
+    store.write("replace");
+    let reader = store.reader();
+    let old = reader
+        .read_view(&store.scope, 5)
+        .expect("visible replacement");
+    assert_eq!(
+        old.visible_memory("memory-0")
+            .expect("read")
+            .expect("head")
+            .value,
+        "Second observation λ"
+    );
+    let early = reader
+        .read_view(&store.scope, 3)
+        .expect("same image, earlier time");
+    assert!(early.visible_memory("memory-0").expect("read").is_none());
+    let late = reader
+        .read_view(&store.scope, 6)
+        .expect("same image, expired");
+    assert!(late.visible_memory("memory-0").expect("read").is_none());
+    let projection = late
+        .projection_snapshot(Limits { nodes: 2, edges: 1 })
+        .expect("time-filtered export");
+    assert_eq!(projection.nodes.len(), 2);
+    assert_eq!(projection.edges.len(), 1);
+    store.write("reformat");
+    let reformatted = reader
+        .read_view(&store.scope, 5)
+        .expect("changed byte offsets");
+    assert_eq!(reformatted.binding(), old.binding());
+    assert_eq!(
+        reformatted
+            .visible_memory("memory-0")
+            .expect("read")
+            .expect("head")
+            .value,
+        "Second observation λ"
+    );
+    let db = rusqlite::Connection::open(&store.path).expect("disposable database");
+    db.execute("UPDATE recall_state SET state=state || ' '", [])
+        .expect("uncertified bytes");
+    assert!(matches!(
+        reader.read_view(&store.scope, 5),
+        Err(GraphError::Unavailable)
+    ));
+    assert!(matches!(
+        reader.restore_checkpoint(),
+        Err(GraphError::Unavailable)
+    ));
+    assert_eq!(
+        old.visible_memory("memory-0")
+            .expect("previously pinned")
+            .expect("head")
+            .value,
+        "Second observation λ"
+    );
+}
+
+#[test]
+fn concurrent_readers_keep_old_views_and_observe_new_generation_of_heads() {
+    let store = Store::new();
+    let reader = store.reader();
+    let ready = std::sync::mpsc::channel();
+    std::thread::scope(|threads| {
+        let mut releases = Vec::new();
+        for _ in 0..4 {
+            let (release, resume) = std::sync::mpsc::channel();
+            releases.push(release);
+            let ready = ready.0.clone();
+            let reader = &reader;
+            let scope = &store.scope;
+            threads.spawn(move || {
+                let old = reader.read_view(scope, 5).expect("old view");
+                ready.send(()).expect("old read ready");
+                resume
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("writer committed");
+                let new = reader.read_view(scope, 5).expect("new view");
+                assert_eq!((old.binding().revision, new.binding().revision), (1, 2));
+                assert!(old.contains_visible_edge(&first_edge()).expect("old edge"));
+                assert!(!new
+                    .contains_visible_edge(&first_edge())
+                    .expect("superseded edge"));
+                assert_eq!(
+                    new.visible_memory("memory-0")
+                        .expect("read")
+                        .expect("head")
+                        .value,
+                    "Second observation λ"
+                );
+                assert_eq!(
+                    old.visible_memory("memory-0")
+                        .expect("read")
+                        .expect("head")
+                        .value,
+                    "Synthetic Recall observation for memory-0"
+                );
+            });
+        }
+        drop(ready.0);
+        for _ in &releases {
+            ready
+                .1
+                .recv_timeout(Duration::from_secs(10))
+                .expect("workers pinned old views");
+        }
+        store.write("replace");
+        for release in releases {
+            release.send(()).expect("resume worker");
+        }
+    });
 }
 
 struct Session;

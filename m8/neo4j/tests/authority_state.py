@@ -42,6 +42,12 @@ elif action == "checkpoint":
     ]))
 elif action == "receipt-only":
     store.reconcile(1, memories, edges, operation_id="exact-replay")
+elif action == "reformat":
+    with sqlite3.connect(path) as sql:
+        revision, raw = sql.execute("SELECT revision,state FROM recall_state").fetchone()
+        raw = json.dumps(json.loads(raw), sort_keys=False, indent=2, ensure_ascii=False)
+        sql.execute("UPDATE recall_state SET state=?,state_sha256=?",
+                    (raw, _state_digest(ViewBinding(scope, store_id, revision), raw)))
 elif action in ("invalid-cleanup", "invalid-content", "invalid-edge"):
     with sqlite3.connect(path) as sql:
         revision, raw = sql.execute("SELECT revision,state FROM recall_state").fetchone()

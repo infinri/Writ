@@ -427,3 +427,42 @@ they do not isolate the SQLite cost. Reproduce this workload with the
 existing disposable Neo4j port and password-file settings, node count,
 sample count and worker count, using the feature-enabled test
 `measure_durable_authority_chain` in the `sqlite_authority` test target.
+
+### Reuse of validated authority metadata
+
+Each Rust SQLite reader keeps one payload-free index for its scope. Before
+consulting the index, every read opens a fresh SQLite transaction, checks
+the row identity and byte limit, and hashes the complete state with its
+scope, store generation and revision. A changed image undergoes complete
+structural, content and provenance verification. The optional
+`serde_json/raw_value` feature identifies the exact byte range of each
+JSON string in that verified image. Each returned view copies just the
+encoded payloads visible at its own observation time from the current
+read. The reader retains identifiers, intervals, provenance and byte
+ranges between requests. It releases the cache lock before copying content.
+Restore still verifies the ordered mutation receipt journal in the same
+transaction, including receipt-only changes.
+
+The following alternating unoptimized Rust runs used 4,096 nodes, actual
+SQLite and Neo4j, three warmups per worker and ten measured reads per
+worker. Baseline and candidate had the same pinned dependencies and
+verification boundary. The earlier binary performed a full decode on
+every read. Shared sandbox load and server warmup varied between runs.
+
+| Pass | One worker reads/s | One worker p95 ms | Four workers reads/s | Four workers p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Full decode 1 | 2.693 | 444.163 | 5.270 | 873.162 |
+| Indexed 1 | 4.057 | 267.227 | 7.243 | 651.520 |
+| Full decode 2 | 2.728 | 393.991 | 5.234 | 886.833 |
+| Indexed 2 | 4.055 | 299.348 | 7.641 | 636.918 |
+
+A separate 1,024-node four-worker run alternated the same binaries using
+five measured reads per worker. Rust process peak RSS was 36,924 and
+37,252 KiB for full decode, and 25,288 and 25,708 KiB for indexed reads.
+Process high-water marks and Neo4j RSS were sampled every 25 ms. The
+server's sampled RSS grew from 729,440 to 732,816 KiB over the four runs.
+The first read of a changed image still pays full verification cost and
+concurrent cold readers of the same handle wait for index construction.
+Hashing remains linear in scoped state bytes. Each live view keeps the
+eligible text and observation from its pinned read; live views of different
+revisions can therefore retain different metadata indexes until dropped.

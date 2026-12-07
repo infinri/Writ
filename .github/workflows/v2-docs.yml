@@ -229,15 +229,24 @@ jobs:
           rustfmt --edition 2021 --check m5/mcp-contracts/lib.rs
           rustc --edition 2021 -D warnings --test m5/mcp-contracts/lib.rs -o "$RUNNER_TEMP/writ-mcp-contract-tests"
           "$RUNNER_TEMP/writ-mcp-contract-tests"
-      - name: Format, lint, build and test (locked)
+      - name: Check workspace formatting
+        run: cargo fmt --all --check
+      - name: Lint the locked workspace
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build the locked workspace
+        run: cargo build --workspace --locked
+      - name: Test the locked workspace
         id: locked-workspace
         run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo build --workspace --locked
-          # The runner sandbox refuses jobs while an inherited descriptor above 2 lacks
-          # close-on-exec (E-071); the CI runner provides such descriptors, so tests start clean.
-          m3/tools/run-with-clean-fds.sh cargo test --workspace --locked
+          # The runner provides inherited descriptors above 2 without close-on-exec (E-071).
+          log="$RUNNER_TEMP/writ-workspace-tests.log"
+          if m3/tools/run-with-clean-fds.sh cargo test --workspace --locked > "$log" 2>&1; then
+            cat "$log"
+          else
+            cat "$log"
+            awk '/^test [[:alnum:]_:.-]+ \.\.\. FAILED$/ { print "::error title=Workspace regression::" $2 }' "$log"
+            exit 1
+          fi
       - name: M6 offline synthetic policy compiler, kernel proof and optional removal
         run: |
           cargo fmt --manifest-path m6/compiler/Cargo.toml --all --check

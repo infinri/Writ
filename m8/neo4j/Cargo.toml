@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [features]
-sqlite-authority = ["dep:rusqlite"]
+sqlite-authority = ["dep:rusqlite", "serde_json/raw_value"]
 
 [dependencies]
 rusqlite = { version = "=0.41.1", default-features = false, optional = true }
