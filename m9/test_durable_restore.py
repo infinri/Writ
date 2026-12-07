@@ -63,6 +63,52 @@ class DurableRestoreTests(unittest.TestCase):
         self.assertIs(recovered.phase, RestorePhase.STAGED)
         self.assertEqual(recovered, self.stage())
 
+    def test_final_sync_detects_staged_name_or_permission_change(self):
+        real_sync = os.fsync
+        for change in ("replace", "permissions"):
+            for operation in (self.stage, lambda: recover_staged_restore(self.path, self.preview)):
+                with self.subTest(change=change, operation=operation):
+                    self.stage()
+
+                    def alter_stage(fd):
+                        if stat.S_ISDIR(os.fstat(fd).st_mode):
+                            if change == "replace":
+                                self.path.replace(self.path.with_suffix(".old"))
+                                self.path.write_bytes(b"unverified replacement")
+                            else:
+                                self.path.chmod(0o644)
+                        real_sync(fd)
+
+                    try:
+                        with patch("durable_restore.os.fsync", side_effect=alter_stage):
+                            with self.assertRaises(StagingConflict):
+                                operation()
+                    finally:
+                        self.path.unlink()
+
+    def test_stage_command_rechecks_private_directory_before_acknowledgment(self):
+        from check_backup import BackupCheck
+        from durable_backup import publish_backup
+        from stage_restore import stage
+
+        identity = self.preview.backup.identity
+        archive = self.path.with_suffix(".zip")
+        check = BackupCheck(archive, identity, sha256(self.manifest), 1, 64 * 1024)
+        publish_backup(archive, self.manifest, FILES, expected_identity=identity,
+                       expected_manifest_sha256=check.manifest_sha256, max_payload_bytes=check.max_payload_bytes)
+        stage_dir = self.path.parent / "stage"
+        stage_dir.mkdir(mode=0o700)
+        real_sync = os.fsync
+
+        def change_directory(fd):
+            if os.path.samestat(os.fstat(fd), stage_dir.stat()):
+                stage_dir.chmod(0o711)
+            real_sync(fd)
+
+        with patch("durable_restore.os.fsync", side_effect=change_directory):
+            with self.assertRaisesRegex(ValueError, "private"):
+                stage(check, self.preview.destination, stage_dir / self.path.name)
+
     def test_bound_destination_and_bytes_cannot_be_substituted(self):
         self.stage()
         other = replace(self.preview, destination=replace(self.preview.destination, restore_target="other"))

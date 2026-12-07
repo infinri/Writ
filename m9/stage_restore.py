@@ -13,14 +13,20 @@ from restore_preview import project_restore_preview
 from restore_workflow import Destination, preview_restore
 
 
+def _private_parent(path):
+    directory = path.parent.lstat()
+    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+            or directory.st_mode & 0o077):
+        raise ValueError("staging directory must be private")
+    return directory
+
+
 def stage(check, destination, path):
     identity = check.identity
     if (destination.scope != (identity.tenant, identity.project)
             or destination.schema_epoch != check.target_schema_epoch):
         raise ValueError("incompatible restore destination")
-    parent = path.parent.lstat()
-    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o077:
-        raise ValueError("staging directory must be private")
+    parent = _private_parent(path)
     archive = recover_backup(check.archive, expected_identity=identity,
                              expected_manifest_sha256=check.manifest_sha256,
                              target_schema_epoch=destination.schema_epoch,
@@ -29,7 +35,11 @@ def stage(check, destination, path):
         raise ValueError("backup missing")
     preview = preview_restore(archive.manifest, archive.files, expected_identity=identity,
                               expected_manifest_sha256=check.manifest_sha256, destination=destination)
+    if not os.path.samestat(parent, _private_parent(path)):
+        raise ValueError("private staging directory changed before publication")
     progress = stage_backup(path, preview, archive.manifest, archive.files)
+    if not os.path.samestat(parent, _private_parent(path)):
+        raise ValueError("private staging directory changed during publication")
     return project_restore_preview(progress, current_state=(progress.binding, progress.phase))
 
 

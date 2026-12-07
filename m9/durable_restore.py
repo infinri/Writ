@@ -29,6 +29,11 @@ class AuditReview:
     continuous: bool
 
 
+def _private_regular(metadata):
+    return (stat.S_ISREG(metadata.st_mode) and not metadata.st_mode & 0o077
+            and metadata.st_uid == os.geteuid())
+
+
 @contextmanager
 def _staging_transaction(path, *, write=False):
     path = Path(path).absolute()
@@ -37,8 +42,7 @@ def _staging_transaction(path, *, write=False):
     except FileNotFoundError:
         yield None
         return
-    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077
-            or metadata.st_uid != os.geteuid()):
+    if not _private_regular(metadata):
         raise StagingConflict("restore staging must be a private regular file owned by the operator")
 
     access = "rw" if write else "ro"
@@ -76,6 +80,37 @@ def read_staged_backup(path, progress):
         return None if sql is None else _read_staged_backup(sql, progress)
 
 
+def _confirmed_stage(destination, parent_fd, progress):
+    try:
+        descriptor = os.open(destination.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW,
+                             dir_fd=parent_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise StagingConflict("restore staging must be a private regular file") from error
+    try:
+        original = os.fstat(descriptor)
+        if not _private_regular(original):
+            raise StagingConflict("restore staging must be a private regular file owned by the operator")
+        observed = read_staged_backup(destination, progress)
+        if observed is None:
+            raise StagingConflict("restore staging disappeared during readback")
+        os.fsync(descriptor)
+        os.fsync(parent_fd)
+        try:
+            named = os.stat(destination.name, dir_fd=parent_fd, follow_symlinks=False)
+            directory = destination.parent.stat()
+        except FileNotFoundError as error:
+            raise StagingConflict("restore staging disappeared during readback") from error
+        if (not os.path.samestat(original, named) or not _private_regular(named)
+                or (original.st_mtime_ns, original.st_size) != (named.st_mtime_ns, named.st_size)
+                or not os.path.samestat(os.fstat(parent_fd), directory)):
+            raise StagingConflict("restore staging changed during readback")
+        return stage_restore(progress, progress.binding, *observed)
+    finally:
+        os.close(descriptor)
+
+
 def stage_backup(path, progress, manifest, files):
     """Publish the exact backup exclusively and advance the preview after durable readback."""
     if progress.phase is not RestorePhase.PREVIEW:
@@ -85,8 +120,8 @@ def stage_backup(path, progress, manifest, files):
     destination = Path(path).absolute()
     parent_fd = os.open(destination.parent, os.O_DIRECTORY | os.O_RDONLY)
     try:
-        observed = read_staged_backup(destination, progress)
-        if observed is None:
+        staged = _confirmed_stage(destination, parent_fd, progress)
+        if staged is None:
             with TemporaryDirectory(dir=destination.parent) as directory:
                 candidate = Path(directory) / "restore.sqlite"
                 os.close(os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
@@ -106,11 +141,10 @@ def stage_backup(path, progress, manifest, files):
                 except FileExistsError:
                     # A concurrent publish wins. Its exact committed bytes must match the preview.
                     pass
-            observed = read_staged_backup(destination, progress)
-        if observed is None:
+            staged = _confirmed_stage(destination, parent_fd, progress)
+        if staged is None:
             raise StagingConflict("restore staging disappeared before readback")
-        os.fsync(parent_fd)
-        return stage_restore(progress, progress.binding, *observed)
+        return staged
     finally:
         os.close(parent_fd)
 
@@ -120,15 +154,14 @@ def recover_staged_restore(path, progress):
     if progress.phase is not RestorePhase.PREVIEW:
         raise ValueError("restore recovery requires the reviewed preview")
     destination = Path(path).absolute()
-    observed = read_staged_backup(destination, progress)
-    if observed is None:
-        return None
-    parent_fd = os.open(destination.parent, os.O_DIRECTORY | os.O_RDONLY)
     try:
-        os.fsync(parent_fd)
+        parent_fd = os.open(destination.parent, os.O_DIRECTORY | os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    try:
+        return _confirmed_stage(destination, parent_fd, progress)
     finally:
         os.close(parent_fd)
-    return stage_restore(progress, progress.binding, *observed)
 
 
 def _review_inputs(progress, observed_destination, audit):
