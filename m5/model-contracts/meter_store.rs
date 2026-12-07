@@ -141,6 +141,25 @@ impl Store {
         })
     }
 
+    /// Accept one charge on the separately provisioned producer socket.
+    /// Acknowledgment is emitted only after the charge is durably recorded.
+    #[cfg(target_os = "linux")]
+    pub fn serve_ingest(
+        &mut self,
+        peer: std::os::unix::net::UnixStream,
+        producer_uid: u32,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<()> {
+        writ_managed_model::meter::serve_meter_ingest(peer, producer_uid, timeout, |charge| {
+            self.record_final(charge.attempt(), charge.usage())
+                .map(|_| ())
+                .map_err(|error| match error {
+                    StoreError::Conflict => std::io::ErrorKind::AlreadyExists.into(),
+                    _ => std::io::Error::other(format!("meter persistence failed: {error:?}")),
+                })
+        })
+    }
+
     /// Resolve the exact approved wire request. An absent attempt has no final
     /// reading, whereas a measured zero charge has a normal final response.
     pub fn reply(&self, request: &[u8]) -> Result<Option<String>, StoreError> {

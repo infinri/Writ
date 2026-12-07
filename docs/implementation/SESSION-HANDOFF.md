@@ -23,6 +23,31 @@ prerequisites, and the M11 deferral. All 48 M5a rows await live qualification.
 M6 has exhausted the discrete disposable items in the current assessment.
 No technology decision or milestone acceptance was granted by this batch.
 
+### 2026-12-07 Neo4j and recovery checkpoint
+
+Verified the retained Neo4j Community 5.26.32 archive and extracted the
+hash-verified Debian OpenJDK 21 headless runtime inside the sandbox.
+The authenticated, loopback-only instance exercised the Python Query
+API adapter against actual Neo4j. It survived restart and exact publication
+replay. The 1,024-node, 100-query workload reproduced the ordered results
+of both references. The Rust production adapter, bounded in-database
+traversal strategy and authenticated integration remain open.
+[Runtime provenance and measurements](M8-NEO4J-CONVENTIONAL.md)
+
+The M5b meter accepts exact-attempt final usage from a separately
+authenticated local producer socket and acknowledges durable storage.
+Provider-source authentication, production identity provisioning and
+reviewed attempt correlation remain open.
+[M5b implementation](../../m5/model-contracts/README.md)
+
+M10 added exact UUID-bound fence receipts, verified against PostgreSQL
+through concurrent writes, rollback and restart. The receipt and fence
+are retained together. Enterprise Rust and protected adapter qualification
+remain open. M12 can materialize a reviewed archive using its independent
+digest and retains no-clobber publication and exact readback.
+[PostgreSQL admission](../../m10/postgres/README.md) ·
+[Release staging](../../m12/migration-fixtures/README.md)
+
 ### D-063 engineering checkpoint
 
 Hosted run [47257486518](https://github.com/infinri/Writ/actions/runs/47257486518)

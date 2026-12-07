@@ -218,33 +218,89 @@ pub fn serve_meter_lookup(
     timeout: Duration,
     reply: impl FnOnce(&meter::Lookup) -> io::Result<Option<String>>,
 ) -> io::Result<()> {
-    let control = Control {
-        deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
-        cancellation: None,
-        timed_out: None,
-    };
-    if socket_peercred(&stream)?.uid.as_raw() != client_uid {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    stream.set_nonblocking(true)?;
-    let mut connection = Connection { stream, control };
-    let mut request = Vec::new();
-    (&mut connection)
-        .take((MAX_METER_BYTES + 2) as u64)
-        .read_to_end(&mut request)?;
-    // The request is a single LF-terminated frame followed by write EOF.
-    // Refuse any trailing bytes or incomplete prefix before querying storage.
-    let request = request
-        .strip_suffix(b"\n")
-        .filter(|line| !line.contains(&b'\n'))
-        .ok_or(io::ErrorKind::InvalidData)?;
-    let lookup = meter::Lookup::decode(request).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut connection = authenticated_meter_connection(stream, client_uid, timeout)?;
+    let request = read_meter_frame(&mut connection)?;
+    let lookup = meter::Lookup::decode(&request).map_err(|_| io::ErrorKind::InvalidData)?;
     if let Some(response) = reply(&lookup)? {
         meter::read_charge(response.as_bytes(), lookup.attempt())
             .map_err(|_| io::ErrorKind::InvalidData)?;
         connection.write_all(response.as_bytes())?;
     }
     Ok(())
+}
+
+/// Serve one final-charge submission from the provisioned independent
+/// producer. The caller must use a separate producer-only ingress socket.
+/// Acknowledgment follows a successful durable commit or exact retry.
+pub fn serve_meter_ingest(
+    stream: UnixStream,
+    producer_uid: u32,
+    timeout: Duration,
+    persist: impl FnOnce(&meter::FinalCharge) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut connection = authenticated_meter_connection(stream, producer_uid, timeout)?;
+    let request = read_meter_frame(&mut connection)?;
+    let charge = meter::FinalCharge::decode(&request).map_err(|_| io::ErrorKind::InvalidData)?;
+    let response = meter::final_charge(charge.attempt(), charge.usage())
+        .map_err(|_| io::ErrorKind::InvalidData)?;
+    connection.control.remaining()?;
+    persist(&charge)?;
+    connection.write_all(response.as_bytes())
+}
+
+/// Submit a producer-verified final charge over an already connected
+/// installation-owned socket. Check the meter UID before sending and
+/// require an exact acknowledgment. An error can leave a committed charge.
+pub fn submit_meter_charge(
+    stream: UnixStream,
+    meter_uid: u32,
+    timeout: Duration,
+    attempt: TransportAttempt<'_>,
+    usage: Usage,
+) -> io::Result<()> {
+    let mut connection = authenticated_meter_connection(stream, meter_uid, timeout)?;
+    let request = meter::final_charge(attempt, usage).map_err(|_| io::ErrorKind::InvalidInput)?;
+    connection.write_all(request.as_bytes())?;
+    connection.write_all(b"\n")?;
+    connection.stream.shutdown(Shutdown::Write)?;
+    let mut response = Vec::new();
+    connection
+        .take((MAX_METER_BYTES + 1) as u64)
+        .read_to_end(&mut response)?;
+    if response != request.as_bytes() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
+}
+
+fn authenticated_meter_connection(
+    stream: UnixStream,
+    peer_uid: u32,
+    timeout: Duration,
+) -> io::Result<Connection<'static>> {
+    let control = Control {
+        deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
+        cancellation: None,
+        timed_out: None,
+    };
+    if socket_peercred(&stream)?.uid.as_raw() != peer_uid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    stream.set_nonblocking(true)?;
+    Ok(Connection { stream, control })
+}
+
+fn read_meter_frame(connection: &mut Connection<'_>) -> io::Result<Vec<u8>> {
+    let mut request = Vec::new();
+    connection
+        .take((MAX_METER_BYTES + 2) as u64)
+        .read_to_end(&mut request)?;
+    // The request is a single LF-terminated frame followed by write EOF.
+    // Refuse any trailing bytes or incomplete prefix before querying storage.
+    if request.pop() != Some(b'\n') || request.contains(&b'\n') {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(request)
 }
 
 fn integer(value: u64) -> io::Result<Value> {

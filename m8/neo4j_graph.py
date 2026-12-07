@@ -1,0 +1,276 @@
+"""Read and replace payload-free Recall topology through Neo4j Query API v2."""
+
+from base64 import b64encode
+from collections import defaultdict, deque
+from dataclasses import asdict
+from hashlib import sha256
+from http.client import HTTPConnection, HTTPException
+import json
+
+from projection_fixture import Projection, ViewBinding
+from projection_snapshot import ProjectionNode, ProjectionSnapshot
+from recall_fixture import Edge, GraphContractError, GraphUnavailable, Provenance, Scope, Walk, validate_walk
+
+MAX_WIRE_BYTES = 16 * 1024 * 1024
+
+_SCOPE_CONSTRAINT = """
+CREATE CONSTRAINT writ_recall_scope IF NOT EXISTS
+FOR (slot:WritRecallScope) REQUIRE (slot.tenant, slot.project) IS UNIQUE
+"""
+
+_PUBLISH = """
+MERGE (slot:WritRecallScope {tenant: $tenant, project: $project})
+ON CREATE SET slot.serial = 0, slot.revision = -1
+SET slot.serial = slot.serial + 1
+WITH slot, coalesce(slot.digest = $digest, false) AS same
+WHERE same
+   OR (slot.revision = -1 AND $previous IS NULL)
+   OR (slot.store_id = $store_id AND slot.revision = $previous
+       AND slot.revision <= $revision
+       AND slot.observed_at <= $observed_at
+       AND (slot.revision < $revision OR slot.observed_at < $observed_at))
+CALL (slot, same) {
+    WITH slot, same WHERE NOT same
+    OPTIONAL MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(old:WritRecallNode)
+    WITH slot, collect(old) AS old_nodes
+    FOREACH (old IN old_nodes | DETACH DELETE old)
+    SET slot.store_id = $store_id, slot.revision = $revision,
+        slot.observed_at = $observed_at, slot.digest = $digest
+    WITH slot
+    CALL (slot) {
+        UNWIND $nodes AS item
+        CREATE (slot)-[:WRIT_RECALL_CONTAINS]->(node:WritRecallNode)
+        SET node = item
+    }
+    CALL (slot) {
+        UNWIND $edges AS item
+        MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode {memory_id: item.origin})
+        MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(target:WritRecallNode {memory_id: item.target})
+        CREATE (source)-[relation:WRIT_RECALL_EDGE]->(target)
+        SET relation = item
+    }
+}
+RETURN slot.digest
+"""
+
+_READ = """
+MATCH (slot:WritRecallScope {tenant: $tenant, project: $project})
+WHERE slot.observed_at <= $at
+WITH slot, slot.store_id AS store_id, slot.revision AS revision,
+     slot.observed_at AS observed_at, slot.digest AS digest
+CALL (slot) {
+    MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(node:WritRecallNode)
+    WITH node LIMIT $node_limit
+    RETURN collect(properties(node)) AS nodes
+}
+CALL (slot) {
+    MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode)
+          -[relation:WRIT_RECALL_EDGE]->(target:WritRecallNode)
+          <-[:WRIT_RECALL_CONTAINS]-(slot)
+    WITH source, target, relation LIMIT $edge_limit
+    RETURN collect(relation {.*, origin: source.memory_id, target: target.memory_id}) AS edges
+}
+RETURN store_id, revision, observed_at, digest, nodes, edges
+"""
+
+
+def _wire_json(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+class LocalNeo4jQueryApi:
+    """Query API client for an isolated loopback Neo4j instance."""
+
+    def __init__(self, port, user, password, *, timeout=5):
+        if type(port) is not int or not 1 <= port <= 65535 or ":" in user:
+            raise ValueError("invalid local Neo4j endpoint or account")
+        self._port = port
+        self._authorization = "Basic " + b64encode(f"{user}:{password}".encode()).decode("ascii")
+        self._timeout = timeout
+
+    def __call__(self, statement, parameters):
+        encoded = _wire_json({"statement": statement, "parameters": parameters})
+        if len(encoded) > MAX_WIRE_BYTES:
+            raise GraphUnavailable("Neo4j request exceeds the local limit")
+        connection = HTTPConnection("127.0.0.1", self._port, timeout=self._timeout)
+        try:
+            connection.request("POST", "/db/neo4j/query/v2", body=encoded, headers={
+                "Authorization": self._authorization, "Content-Type": "application/json",
+                "Accept": "application/json",
+            })
+            response = connection.getresponse()
+            if response.status != 202:
+                raise GraphUnavailable("Neo4j Query API refused the request")
+            raw = response.read(MAX_WIRE_BYTES + 1)
+            if len(raw) > MAX_WIRE_BYTES:
+                raise GraphUnavailable("Neo4j response exceeds the local limit")
+            result = json.loads(raw)
+            if type(result) is not dict or result.get("errors"):
+                raise GraphUnavailable("Neo4j query failed")
+            rows = result["data"]["values"]
+            if type(rows) is not list or any(type(row) is not list for row in rows):
+                raise GraphUnavailable("Neo4j Query API returned invalid rows")
+            return rows
+        except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
+            raise GraphUnavailable("Neo4j Query API unavailable") from error
+        finally:
+            connection.close()
+
+
+def _scope(scope):
+    return {"tenant": scope.tenant, "project": scope.project}
+
+
+def _edge_row(edge):
+    return {
+        "origin": edge.origin, "origin_revision": edge.origin_revision,
+        "target": edge.target, "target_revision": edge.target_revision,
+        "relation": edge.relation, **asdict(edge.evidence),
+    }
+
+
+def _decode_edge(scope, row):
+    return Edge(
+        scope, row["origin"], row["origin_revision"], row["target"], row["target_revision"],
+        row["relation"], Provenance(row["source_id"], row["evidence_sha256"], row["observed_at"]),
+    )
+
+
+def _snapshot_rows(snapshot, node_limit, edge_limit):
+    if type(snapshot) is not ProjectionSnapshot or type(snapshot.binding) is not ViewBinding:
+        raise GraphContractError("expected an exact Neo4j projection snapshot")
+    if (type(snapshot.observed_at) is not int or not 0 <= snapshot.observed_at < 2**63
+            or snapshot.binding.revision >= 2**63
+            or type(snapshot.nodes) is not tuple or type(snapshot.edges) is not tuple
+            or len(snapshot.nodes) > node_limit or len(snapshot.edges) > edge_limit):
+        raise GraphContractError("Neo4j projection snapshot exceeds its contract bounds")
+    nodes = {}
+    for node in snapshot.nodes:
+        if (type(node) is not ProjectionNode or node.memory_id in nodes
+                or max(node.revision, node.visible_until) >= 2**63
+                or node.visible_until <= snapshot.observed_at):
+            raise GraphContractError("invalid or duplicate projected node")
+        nodes[node.memory_id] = node
+
+    edges = set()
+    for edge in snapshot.edges:
+        if type(edge) is not Edge or edge.scope != snapshot.binding.scope or edge in edges:
+            raise GraphContractError("invalid or duplicate projected edge")
+        source, target = nodes.get(edge.origin), nodes.get(edge.target)
+        if (source is None or target is None or edge.origin_revision != source.revision
+                or edge.target_revision != target.revision
+                or max(snapshot.observed_at, source.visible_from, target.visible_from,
+                       edge.evidence.observed_at) >= min(source.visible_until, target.visible_until)):
+            raise GraphContractError("projected edge lacks current revision-bound endpoints")
+        edges.add(edge)
+
+    return {
+        **_scope(snapshot.binding.scope), "store_id": snapshot.binding.store_id,
+        "revision": snapshot.binding.revision, "observed_at": snapshot.observed_at,
+        "nodes": [asdict(node) for node in sorted(nodes.values(), key=lambda node: node.memory_id)],
+        "edges": [_edge_row(edge) for edge in sorted(edges)],
+    }
+
+
+def _snapshot_digest(rows):
+    return sha256(b"writ-neo4j-recall-projection/1\0" + _wire_json(rows)).hexdigest()
+
+
+class Neo4jGraphPort:
+    """Neo4j topology with authority-owned content validation."""
+
+    def __init__(self, query, authority, *, node_limit=10_000, edge_limit=40_000):
+        if (type(node_limit) is not int or type(edge_limit) is not int
+                or not 1 <= node_limit <= 100_000 or not 1 <= edge_limit <= 100_000):
+            raise ValueError("invalid Neo4j projection limits")
+        self._query = query
+        self._authority = authority
+        self._node_limit = node_limit
+        self._edge_limit = edge_limit
+
+    def initialize_schema(self):
+        """Run once using the caller's migration authority."""
+        self._query(_SCOPE_CONSTRAINT, {})
+
+    def publish(self, snapshot, *, previous=None):
+        rows = _snapshot_rows(snapshot, self._node_limit, self._edge_limit)
+        if previous is not None:
+            if (type(previous) is not ViewBinding or previous.scope != snapshot.binding.scope
+                    or previous.store_id != snapshot.binding.store_id or previous.revision >= 2**63):
+                raise GraphContractError("Neo4j publication has a different prior scope or store")
+        digest = _snapshot_digest(rows)
+        updated = self._query(_PUBLISH, {
+            **rows, "digest": digest, "previous": previous.revision if previous is not None else None,
+        })
+        if updated != [[digest]]:
+            raise GraphUnavailable("Neo4j projection publication conflicts with the current watermark")
+        return snapshot.binding
+
+    def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
+        validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)
+        rows = self._query(_READ, {
+            **_scope(scope), "at": min(at, 2**63 - 1), "node_limit": self._node_limit + 1,
+            "edge_limit": self._edge_limit + 1,
+        })
+        if not rows:
+            raise GraphUnavailable("Neo4j scoped projection unavailable at the read time")
+        try:
+            (store_id, revision, observed_at, digest, raw_nodes, raw_edges), = rows
+            binding = ViewBinding(scope, store_id, revision)
+            if type(observed_at) is not int or observed_at > at:
+                raise ValueError("projection is newer than the read")
+            snapshot = ProjectionSnapshot(
+                binding, observed_at, tuple(ProjectionNode(**node) for node in raw_nodes),
+                tuple(_decode_edge(scope, edge) for edge in raw_edges),
+            )
+            rows = _snapshot_rows(snapshot, self._node_limit, self._edge_limit)
+        except (KeyError, TypeError, ValueError) as error:
+            raise GraphContractError("invalid Neo4j projection response") from error
+        if _snapshot_digest(rows) != digest:
+            raise GraphUnavailable("Neo4j projection checkpoint changed during the read")
+
+        view = self._authority.read_view(scope, at)
+        if view.binding != binding or view.at != at:
+            raise GraphUnavailable("Neo4j projection does not match the current authority")
+        return Projection(binding, _walk(snapshot, view, origin, at, max_depth, max_nodes, max_edges))
+
+
+def _walk(snapshot, view, origin, at, max_depth, max_nodes, max_edges):
+    visible = {node.memory_id: node for node in snapshot.nodes if node.visible_from <= at < node.visible_until}
+    origins = defaultdict(list)
+    for edge in sorted(snapshot.edges):
+        if edge.origin in visible and edge.target in visible and edge.evidence.observed_at <= at:
+            origins[edge.origin].append(edge)
+    first = view.get(origin)
+    if origin not in visible:
+        if first is not None:
+            raise GraphContractError("Neo4j omitted the authoritative origin")
+        return Walk((), (), False)
+    if first is None or first.consent.revision != visible[origin].revision:
+        raise GraphContractError("Neo4j origin differs from the current authority")
+
+    found, edges = {origin: first}, []
+    frontier = deque([(origin, 0)])
+    truncated = False
+    inspected = 0
+    while frontier:
+        source, depth = frontier.popleft()
+        if depth == max_depth:
+            continue
+        for edge in origins[source]:
+            if inspected == max_edges:
+                return Walk(tuple(found.values()), tuple(edges), True)
+            inspected += 1
+            if edge.target not in found and len(found) == max_nodes:
+                truncated = True
+                continue
+            if view.has_edge(edge) is not True:
+                raise GraphContractError("Neo4j edge differs from the current authority")
+            if edge.target not in found:
+                memory = view.get(edge.target)
+                if memory is None or memory.consent.revision != edge.target_revision:
+                    raise GraphContractError("Neo4j endpoint differs from the current authority")
+                found[edge.target] = memory
+                frontier.append((edge.target, depth + 1))
+            edges.append(edge)
+    return Walk(tuple(found.values()), tuple(edges), truncated)

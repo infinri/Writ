@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import ctypes
 import errno
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import stat
@@ -126,6 +127,36 @@ def _publish_noreplace(source, destination):
         raise OSError(code, os.strerror(code), source, None, destination)
 
 
+def _stage_member(path, source, length):
+    with path.open("xb") as stream:
+        tarfile.copyfileobj(source, stream, length)
+        stream.flush()
+        os.fchmod(stream.fileno(), 0o644)
+        os.fsync(stream.fileno())
+
+
+def _stage_release(root, digest, populate, *, entries=None):
+    root = Path(root).resolve(strict=True)
+    _private_directory(root.lstat())
+    destination = root / digest
+    try:
+        _verify_staged(destination, digest, entries)
+    except FileNotFoundError:
+        with TemporaryDirectory(prefix=".writ-release-", dir=root) as temporary:
+            stage = Path(temporary) / "release"
+            stage.mkdir(mode=0o700)
+            populate(stage)
+            _directory_sync(stage)
+            try:
+                _publish_noreplace(stage, destination)
+            except OSError as error:
+                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+                    raise
+            _verify_staged(destination, digest, entries)
+    _directory_sync(root)
+    return destination
+
+
 def stage_release(root, raw, *, expected_package_sha256, bindings, artifacts, lockfile, export):
     """Publish the reviewed package under its digest, or verify an exact retry."""
     if type(raw) is not bytes or sha256(raw) != _pin(expected_package_sha256):
@@ -136,39 +167,70 @@ def stage_release(root, raw, *, expected_package_sha256, bindings, artifacts, lo
     if raw != _archive(entries):
         raise ValueError("package differs from the bound release inputs")
 
-    root = Path(root).resolve(strict=True)
-    _private_directory(root.lstat())
-    destination = root / expected_package_sha256
-    try:
-        _verify_staged(destination, expected_package_sha256, entries)
-    except FileNotFoundError:
-        with TemporaryDirectory(prefix=".writ-release-", dir=root) as temporary:
-            stage = Path(temporary) / "release"
-            stage.mkdir(mode=0o700)
-            for name, data in entries:
-                with (stage / name).open("xb") as stream:
-                    stream.write(data)
-                    stream.flush()
-                    os.fchmod(stream.fileno(), 0o644)
-                    os.fsync(stream.fileno())
-            _directory_sync(stage)
-            try:
-                _publish_noreplace(stage, destination)
-            except OSError as error:
-                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
-                    raise
-            _verify_staged(destination, expected_package_sha256, entries)
-    _directory_sync(root)
-    return destination
+    def populate(stage):
+        for name, data in entries:
+            _stage_member(stage / name, BytesIO(data), len(data))
+
+    return _stage_release(root, expected_package_sha256, populate, entries=entries)
+
+
+def _stage_archive_members(stage, archive, archive_size):
+    """Consume only the five canonical regular-file headers in their fixed order."""
+    for name in PACKAGE_NAMES:
+        header = archive.read(tarfile.BLOCKSIZE)
+        try:
+            item = tarfile.TarInfo.frombuf(header, "ascii", "strict")
+        except (tarfile.HeaderError, UnicodeError) as error:
+            raise ValueError(f"invalid reviewed package header: {name}") from error
+        if not 0 < item.size <= archive_size - archive.tell():
+            raise ValueError(f"invalid reviewed package member size: {name}")
+        expected = _archive_entry(name, item.size).tobuf(format=tarfile.USTAR_FORMAT)
+        if header != expected:
+            raise ValueError(f"noncanonical reviewed package header: {name}")
+        _stage_member(stage / name, archive, item.size)
+        padding = -item.size % tarfile.BLOCKSIZE
+        if archive.read(padding) != bytes(padding):
+            raise ValueError(f"invalid reviewed package padding: {name}")
+
+
+def stage_reviewed_archive(root, package, *, expected_package_sha256):
+    """Stage an archive authenticated by its independently reviewed digest."""
+    digest = _pin(expected_package_sha256)
+    descriptor = os.open(package, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as archive:
+        before = os.fstat(descriptor)
+        if (not stat.S_ISREG(before.st_mode) or before.st_size == 0
+                or before.st_size % tarfile.RECORDSIZE):
+            raise ValueError("expected a regular canonical release archive")
+        if hashlib.file_digest(archive, "sha256").hexdigest() != digest or not _unchanged(
+            before, os.fstat(descriptor)
+        ):
+            raise ValueError("package differs from the reviewed digest")
+
+        def populate(stage):
+            archive.seek(0)
+            _stage_archive_members(stage, archive, before.st_size)
+            if not _unchanged(before, os.fstat(descriptor)):
+                raise ValueError("package changed while staging")
+            _verify_staged(stage, digest)
+
+        return _stage_release(root, digest, populate)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify a staged release against a reviewed archive digest.")
+    parser = argparse.ArgumentParser(description="Stage or verify a release against a reviewed archive digest.")
     parser.add_argument("--stage-root", required=True, type=Path)
     parser.add_argument("--package-sha256", required=True)
+    parser.add_argument("--stage-archive", type=Path, metavar="REVIEWED_ARCHIVE")
     args = parser.parse_args()
     try:
-        print(verify_staged_release(args.stage_root, expected_package_sha256=args.package_sha256))
+        if args.stage_archive is None:
+            destination = verify_staged_release(args.stage_root, expected_package_sha256=args.package_sha256)
+        else:
+            destination = stage_reviewed_archive(
+                args.stage_root, args.stage_archive, expected_package_sha256=args.package_sha256,
+            )
+        print(destination)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

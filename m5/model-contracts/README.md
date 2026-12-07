@@ -136,6 +136,23 @@ authenticated measurement source. Bind that source's charge to the exact
 request, provider and attempt through a reviewed correlation mechanism.
 The provider's SSE usage packet alone cannot produce a ledger charge.
 
+The meter's separate producer ingress accepts one final charge per
+connection. Use `Store::serve_ingest` with an accepted connection from the
+installation's producer-only listener and its dedicated producer UID.
+The sender calls `meter::submit_meter_charge` with its connected stream
+and the expected meter UID. Both sides authenticate the kernel-reported
+peer UID before receiving or sending accounting data. Keep the producer
+listener and UID separate from inference and the read-only meter socket.
+
+The sender provides one LF-terminated version 1 final-charge record and
+closes its write half. The record contains the exact request ID, provider ID,
+attempt sequence, input count and output count. A successful receipt echoes
+the canonical record after the SQLite commit or exact replay. If a producer
+loses the receipt, it can retry the same exact charge after the meter
+restarts. Conflicting readings are refused and preserve the first
+committed charge. The producer owns provider-source authentication and the
+reviewed upstream attempt correlation.
+
 ## Durable requesting-side reservations
 
 The separate SQLite boundary also exposes `ReservationStore`. Attach an

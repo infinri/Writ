@@ -72,6 +72,7 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -f m10/postgres/writer_admission.sql
           psql -X -v ON_ERROR_STOP=1 -f m10/postgres/test_writer_admission.sql
           python3 -B m10/postgres/test_concurrency.py
+          python3 -B m10/postgres/test_fence_receipt.py
   m2-kernel:
     name: Production Rust workspace (writ-kernel, writ-broker, writ-ledger-sqlite)
     runs-on: ubuntu-latest

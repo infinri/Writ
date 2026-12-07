@@ -65,3 +65,51 @@ Those operations dominate at larger sizes even though traversal is bounded.
 Evaluate reviewed Neo4j driver and deployment candidates behind GraphPort
 on these traversal semantics and larger graphs with churn, recording their
 own client and server costs, consistency, tenant isolation and retention.
+
+## Neo4j GraphPort
+
+`Neo4jGraphPort` stores the exported Recall topology as scoped Neo4j nodes
+and relationships. It checks that replacements match the current scope,
+store generation and revision. It commits the new graph and watermark
+together, and an exact replay preserves the materialized graph. Neo4j holds
+node revision and visibility intervals and edge provenance. The authority
+store retains the memory text and supplies it only after a fresh view
+matches the projection binding. The service's existing authority read
+rechecks the result before release.
+
+The conventional transport uses Neo4j Community 5.26.32's authenticated
+[Query API v2](https://neo4j.com/docs/query-api/current/) over loopback.
+It uses Python's standard-library HTTP client and the existing Python
+GraphPort contract. Rust driver development and governed transport remain
+open. The adapter reads the full capped scoped topology for checkpoint
+verification and performs the bounded advisory walk locally. It uses two
+fresh authority reads when called through `projected_advisory_walk`.
+
+Against a disposable authenticated Neo4j instance, run both the tests
+and the comparable 1024-node chain workload. Supply the loopback HTTP
+port and a file holding the disposable instance password.
+
+```sh
+WRIT_M8_NEO4J_PORT="$port" WRIT_M8_NEO4J_PASSWORD_FILE="$password_file" \
+  python3 -B -m unittest discover -s m8
+python3 -B m8/benchmark_graph.py neo4j --nodes 1024 --samples 100 \
+  --neo4j-port "$port" --neo4j-password-file "$password_file"
+```
+
+One 100-query adapter run returned the exact expected order throughout
+with result digest
+`bc1af7e721d55336f1f4da1a3994b69b33bc6f64462e1ba0f8a69797c02f9c21`.
+Setup took 1,984.24 ms. Median and p95 query latency were 178.66 ms and
+242.98 ms. Client peak RSS was 40,564 KiB, and the SQLite authority
+occupied 892,928 bytes. These measurements include scoped graph
+serialization and the independent authority checks. The graph server's
+process and storage footprint are measured separately. A raw four-hop
+Cypher query performs different work.
+
+The real-server test exercises schema setup, scoped graph import, exact
+replay, rejection before the projection's observation time, revocation,
+and stale writer refusal. A retained 32-node scope returned the exact bound
+walk after a disposable server restart, and replay preserved all 32 node
+identities. Lifecycle integration still requires approved
+identities and transport, coordinated restore with a fresh store generation,
+and physical erasure qualification.

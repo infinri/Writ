@@ -20,6 +20,16 @@ Callers should run one write operation per scope in a transaction. Report
 lock timeouts, deadlocks and serialization errors as transaction failures.
 An empty result reports a binding conflict.
 
+When a caller needs to identify its exact fence advance after an uncertain
+commit, use `advance_fence_with_receipt` and supply a stable operation UUID.
+The scope, source and staged digests, predecessor, and successor are recorded
+in the same transaction as the epoch update. An exact replay returns the
+original receipt even after another advance. Reusing the UUID for a different
+predecessor in the same scope returns no result. Use `read_fence_receipt` with
+the original parameters in a fresh transaction after a lost reply. A current
+epoch on its own cannot attribute the advance to that operation. Preserve the
+caller operation UUID until the receipt can be reconciled.
+
 The functions use invoker permissions and the migration schema and functions
 revoke PUBLIC access. The protected service still owns role grants, source
 and staged inventory verification, authoritative caller binding, and
@@ -33,6 +43,7 @@ Run the conventional database checks against a fresh disposable deployment.
 psql -X -v ON_ERROR_STOP=1 -f m10/postgres/writer_admission.sql
 psql -X -v ON_ERROR_STOP=1 -f m10/postgres/test_writer_admission.sql
 LC_ALL=C python3 -B m10/postgres/test_concurrency.py
+LC_ALL=C python3 -B m10/postgres/test_fence_receipt.py
 ```
 
 ## Disposable PostgreSQL measurement

@@ -1,5 +1,10 @@
 use std::{
-    os::unix::net::UnixListener,
+    io::{self, Write},
+    net::Shutdown,
+    os::unix::{
+        fs::MetadataExt,
+        net::{UnixListener, UnixStream},
+    },
     path::PathBuf,
     sync::atomic::{AtomicUsize, Ordering},
     thread,
@@ -11,7 +16,7 @@ use writ_model_contract::Capability;
 
 use super::reservation_store::{Reservation, ReservationStore};
 use writ_managed_model::{
-    meter::read_charge,
+    meter::{final_charge, read_charge, submit_meter_charge},
     stream::{TransportAttempt, Usage},
     Config,
 };
@@ -241,6 +246,87 @@ fn restarted_store_answers_the_existing_authenticated_client() {
         CHARGE
     );
     server.join().unwrap();
+}
+
+#[test]
+fn authenticated_producer_ingest_replays_a_lost_acknowledgment_after_restart() {
+    let fixture = Fixture::new();
+    let uid = std::fs::metadata(&fixture.0).unwrap().uid();
+    let timeout = Duration::from_secs(2);
+    let mut store = fixture.store();
+    let (mut producer, meter) = UnixStream::pair().unwrap();
+    writeln!(producer, "{}", final_charge(ATTEMPT, CHARGE).unwrap()).unwrap();
+    producer.shutdown(Shutdown::Both).unwrap();
+    assert_eq!(
+        store.serve_ingest(meter, uid, timeout).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    drop(store);
+
+    let mut restarted = fixture.store();
+    let (producer, meter) = UnixStream::pair().unwrap();
+    let same = thread::spawn(move || submit_meter_charge(producer, uid, timeout, ATTEMPT, CHARGE));
+    restarted.serve_ingest(meter, uid, timeout).unwrap();
+    same.join().unwrap().unwrap();
+
+    let (producer, meter) = UnixStream::pair().unwrap();
+    let conflicting = thread::spawn(move || {
+        submit_meter_charge(producer, uid, timeout, ATTEMPT, Usage::default())
+    });
+    assert_eq!(
+        restarted
+            .serve_ingest(meter, uid, timeout)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        conflicting.join().unwrap().unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    let reply = restarted.reply(REQUEST).unwrap().unwrap();
+    assert_eq!(read_charge(reply.as_bytes(), ATTEMPT), Ok(CHARGE));
+}
+
+#[test]
+fn meter_ingest_requires_its_own_authenticated_peer_and_exact_frame() {
+    let fixture = Fixture::new();
+    let uid = std::fs::metadata(&fixture.0).unwrap().uid();
+    let timeout = Duration::from_secs(2);
+    let mut store = fixture.store();
+    let charge = final_charge(ATTEMPT, CHARGE).unwrap();
+    for (peer_uid, request, expected) in [
+        (
+            uid.wrapping_add(1),
+            format!("{charge}\n"),
+            io::ErrorKind::PermissionDenied,
+        ),
+        (uid, format!("{charge}\n{{}}\n"), io::ErrorKind::InvalidData),
+        (uid, charge.clone(), io::ErrorKind::InvalidData),
+    ] {
+        let (mut producer, meter) = UnixStream::pair().unwrap();
+        producer.write_all(request.as_bytes()).unwrap();
+        producer.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(
+            store
+                .serve_ingest(meter, peer_uid, timeout)
+                .unwrap_err()
+                .kind(),
+            expected
+        );
+    }
+    let (producer, meter) = UnixStream::pair().unwrap();
+    let receipt =
+        thread::spawn(move || submit_meter_charge(producer, uid, timeout, ATTEMPT, CHARGE));
+    assert_eq!(
+        store.serve(meter, uid, timeout).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        receipt.join().unwrap().unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(store.reply(REQUEST).unwrap(), None);
 }
 
 #[test]

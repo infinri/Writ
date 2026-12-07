@@ -156,6 +156,19 @@ python3 -B m12/migration-fixtures/release_review.py \
 
 `stage-package` prints the verified destination after publication or exact replay.
 
+After release review, a local staging operator can use the original archive
+and its independently retained digest without receiving the private inputs
+used to produce it. The verifier hashes the archive before materializing the
+five fixed regular files in a private temporary directory, then checks the
+canonical staged bytes before atomic publication. An interrupted staging
+operation can be retried with the same archive and digest.
+
+```sh
+python3 -B m12/migration-fixtures/installed_release.py \
+  --stage-root "$PRIVATE_STAGE_ROOT" --package-sha256 "$REVIEWED_PACKAGE_SHA256" \
+  --stage-archive release.tar
+```
+
 An installer or recovery operator can verify the staged directory using the
 independently retained archive digest alone. The verifier checks the exact file
 inventory and metadata and streams the deterministic USTAR representation into

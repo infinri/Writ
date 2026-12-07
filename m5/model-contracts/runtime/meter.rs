@@ -8,7 +8,7 @@ use crate::{
 };
 
 #[cfg(target_os = "linux")]
-pub use crate::local::serve_meter_lookup;
+pub use crate::local::{serve_meter_ingest, serve_meter_lookup, submit_meter_charge};
 
 pub(crate) const MAX_METER_BYTES: usize = 4096;
 
@@ -32,15 +32,19 @@ impl Lookup {
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
         let document = document(bytes)?;
         let value = document.as_obj().ok_or(ProtocolError::Schema)?;
-        let lookup = Self {
-            request_id: text(value, "request_id")?.into(),
-            provider_id: text(value, "provider_id")?.into(),
-            sequence: count(value, "attempt")?,
-        };
+        let lookup = Self::from_fields(value)?;
         if *value != lookup_message(lookup.attempt())? {
             return Err(ProtocolError::Schema);
         }
         Ok(lookup)
+    }
+
+    fn from_fields(value: &Map) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            request_id: text(value, "request_id")?.into(),
+            provider_id: text(value, "provider_id")?.into(),
+            sequence: count(value, "attempt")?,
+        })
     }
 
     pub fn attempt(&self) -> TransportAttempt<'_> {
@@ -49,6 +53,34 @@ impl Lookup {
             provider_id: &self.provider_id,
             sequence: self.sequence,
         }
+    }
+}
+
+/// An exact-attempt reading supplied by the independent usage producer.
+///
+/// Decoding validates the wire representation. The receiving transport must
+/// authenticate the producer before making a reading eligible for storage.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FinalCharge {
+    lookup: Lookup,
+    usage: Usage,
+}
+
+impl FinalCharge {
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let document = document(bytes)?;
+        let value = document.as_obj().ok_or(ProtocolError::Schema)?;
+        let lookup = Lookup::from_fields(value)?;
+        let usage = usage_from_fields(value, lookup.attempt())?;
+        Ok(Self { lookup, usage })
+    }
+
+    pub fn attempt(&self) -> TransportAttempt<'_> {
+        self.lookup.attempt()
+    }
+
+    pub fn usage(&self) -> Usage {
+        self.usage
     }
 }
 
@@ -76,6 +108,10 @@ pub(crate) fn lookup_message(attempt: TransportAttempt<'_>) -> Result<Map, Proto
 pub fn read_charge(bytes: &[u8], attempt: TransportAttempt<'_>) -> Result<Usage, ProtocolError> {
     let document = document(bytes)?;
     let value = document.as_obj().ok_or(ProtocolError::Schema)?;
+    usage_from_fields(value, attempt)
+}
+
+fn usage_from_fields(value: &Map, attempt: TransportAttempt<'_>) -> Result<Usage, ProtocolError> {
     let usage = Usage {
         input_tokens: count(value, "input_tokens")?,
         output_tokens: count(value, "output_tokens")?,
@@ -217,5 +253,53 @@ mod listener_tests {
             assert_eq!(result.map_err(|error| error.kind()), expected.map(|_| ()));
             assert_eq!(response, expected.unwrap_or_default());
         }
+    }
+
+    #[test]
+    fn producer_checks_the_meter_identity_and_exact_acknowledgment() {
+        let uid = rustix::process::geteuid().as_raw();
+        let timeout = Duration::from_secs(1);
+        let (producer, mut meter) = UnixStream::pair().unwrap();
+        assert_eq!(
+            submit_meter_charge(
+                producer,
+                uid.wrapping_add(1),
+                timeout,
+                attempt(),
+                Usage::default()
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let mut bytes = Vec::new();
+        meter.read_to_end(&mut bytes).unwrap();
+        assert!(bytes.is_empty());
+
+        let (producer, mut meter) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut request = Vec::new();
+            meter.read_to_end(&mut request).unwrap();
+            let submitted = FinalCharge::decode(request.strip_suffix(b"\n").unwrap()).unwrap();
+            assert_eq!(submitted.attempt(), attempt());
+            let different = TransportAttempt {
+                sequence: 2,
+                ..attempt()
+            };
+            meter
+                .write_all(
+                    final_charge(different, submitted.usage())
+                        .unwrap()
+                        .as_bytes(),
+                )
+                .unwrap();
+        });
+        assert_eq!(
+            submit_meter_charge(producer, uid, timeout, attempt(), Usage::default())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        peer.join().unwrap();
     }
 }

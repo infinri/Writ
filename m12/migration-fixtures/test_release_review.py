@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import installed_release
 
-from installed_release import stage_release, verify_staged_release
+from installed_release import stage_release, stage_reviewed_archive, verify_staged_release
 from release_evidence import CATEGORIES, sha256
 from release_review import package, produce, verify, verify_package
 
@@ -150,6 +150,71 @@ class ReleaseReviewTests(unittest.TestCase):
             build.chmod(0o755)
             with self.assertRaisesRegex(ValueError, "invalid metadata: code-artifact"):
                 verify_staged_release(root, expected_package_sha256=expected)
+
+    def test_reviewed_archive_cli_stages_without_private_inputs_and_replays(self):
+        release = package(self.binding(), **self.inputs)
+        expected = sha256(release)
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "staged"
+            root.mkdir(mode=0o700)
+            archive = root.parent / "release.tar"
+            archive.write_bytes(release)
+            verifier = Path(__file__).with_name("installed_release.py")
+            command = [sys.executable, "-B", str(verifier), "--stage-root", str(root),
+                       "--package-sha256", expected, "--stage-archive", str(archive)]
+            destination = root.resolve() / expected
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                outcomes = workers.map(lambda _: subprocess.check_output(command, text=True), range(2))
+                self.assertEqual([item.strip() for item in outcomes], [str(destination)] * 2)
+            self.assertEqual(list(root.iterdir()), [destination])
+            self.assertEqual((destination / "code-artifact").read_bytes(), self.artifacts["code_artifact"])
+            self.assertEqual(verify_staged_release(root, expected_package_sha256=expected), destination)
+
+    def test_reviewed_archive_refuses_mismatch_and_noncanonical_bytes_before_publication(self):
+        release = package(self.binding(), **self.inputs)
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / "staged"
+            root.mkdir(mode=0o700)
+            archive = root.parent / "release.tar"
+            archive.write_bytes(release)
+            with self.assertRaisesRegex(ValueError, "differs from the reviewed digest"):
+                stage_reviewed_archive(root, archive, expected_package_sha256="0" * 64)
+
+            first = tarfile.TarInfo.frombuf(release[:tarfile.BLOCKSIZE], "ascii", "strict")
+            first.mode = 0o755
+            repacked = first.tobuf(format=tarfile.USTAR_FORMAT) + release[tarfile.BLOCKSIZE:]
+            appended = release + bytes(tarfile.RECORDSIZE)
+            for invalid, diagnostic in ((repacked, "noncanonical"), (appended, "bytes differ")):
+                with self.subTest(diagnostic=diagnostic):
+                    archive.write_bytes(invalid)
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        stage_reviewed_archive(root, archive, expected_package_sha256=sha256(invalid))
+                    self.assertEqual(list(root.iterdir()), [])
+
+    def test_reviewed_archive_retry_recovers_uncertain_publication(self):
+        release = package(self.binding(), **self.inputs)
+        expected = sha256(release)
+        with TemporaryDirectory() as directory:
+            root = (Path(directory) / "staged").resolve()
+            root.mkdir(mode=0o700)
+            archive = root.parent / "release.tar"
+            archive.write_bytes(release)
+            sync = installed_release._directory_sync
+
+            def lose_publication_reply(path):
+                if path == root:
+                    raise OSError("injected staging-root sync failure")
+                sync(path)
+
+            with patch.object(installed_release, "_directory_sync", side_effect=lose_publication_reply):
+                with self.assertRaisesRegex(OSError, "injected staging-root sync failure"):
+                    stage_reviewed_archive(root, archive, expected_package_sha256=expected)
+
+            destination = root / expected
+            before = destination.stat()
+            self.assertEqual(stage_reviewed_archive(root, archive, expected_package_sha256=expected), destination)
+            self.assertEqual(destination.stat().st_ino, before.st_ino)
+            self.assertEqual(list(root.iterdir()), [destination])
 
     def test_concurrent_stage_retries_verify_exact_files_and_refuse_tampering(self):
         release = package(self.binding(), **self.inputs)
