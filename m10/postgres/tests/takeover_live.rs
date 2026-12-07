@@ -259,7 +259,7 @@ fn discovers_only_the_exact_bound_execution_receipt() -> io::Result<()> {
     ] {
         assert_eq!(
             runtime
-                .discover_execution(key, &fingerprint.repeat(64))
+                .discover_execution(key, &format!("sha256:{}", fingerprint.repeat(64)))
                 .map_err(io_error)?,
             expected
         );
@@ -268,7 +268,8 @@ fn discovers_only_the_exact_bound_execution_receipt() -> io::Result<()> {
         .advance(1, FIRST)
         .map_err(io_error)?
         .is_some());
-    let Err(fenced) = runtime.discover_execution("observed", &"d".repeat(64)) else {
+    let Err(fenced) = runtime.discover_execution("observed", &format!("sha256:{}", "d".repeat(64)))
+    else {
         return Err(Error::other(
             "successor did not fence execution receipt discovery",
         ));

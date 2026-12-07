@@ -213,8 +213,9 @@ An enrolled tenant cannot commit a bare fence advance or replace its admission
 binding. Exact replays return the original
 counts, and a fresh connection can discover them with the current epoch after
 uncertain delivery. `PostgresLedger::discover_execution` retrieves a receipt by its
-original idempotency key and fingerprint within the caller's exact project and
-fence. A missing match leaves the effect outcome unestablished.
+original idempotency key and canonical `sha256:<64 lowercase hex>` broker
+fingerprint within the caller's exact project and fence. Migration inventory
+digests retain the separate bare-hex representation. A missing match leaves the effect outcome unestablished.
 
 The disposable PostgreSQL 17.12 run passed eight existing Rust functional
 cases, six enterprise Rust functional cases, both restart checks, SQL

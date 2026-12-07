@@ -97,11 +97,11 @@ INSERT INTO writ_ledger.tenant_quota (tenant, quota_limit, outstanding)
 VALUES ('enterprise', 8, 0), ('miscount', 8, 1), ('invalid-permit', 8, 0);
 UPDATE writ_ledger.permit_allocator SET next_permit = 15001;
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
-VALUES ('enterprise', 'active', 'reserved', repeat('a', 64), 'reserved', NULL),
-       ('enterprise', 'active', 'dispatched', repeat('b', 64), 'dispatched', 10),
-       ('enterprise', 'other', 'legacy-unknown', repeat('c', 64), 'unknown_reconcile', NULL),
-       ('enterprise', 'other', 'observed', repeat('d', 64), 'observed_success', 12),
-       ('invalid-permit', 'active', 'observed', repeat('f', 64), 'observed_success', 15001);
+VALUES ('enterprise', 'active', 'reserved', 'sha256:' || repeat('a', 64), 'reserved', NULL),
+       ('enterprise', 'active', 'dispatched', 'sha256:' || repeat('b', 64), 'dispatched', 10),
+       ('enterprise', 'other', 'legacy-unknown', 'sha256:' || repeat('c', 64), 'unknown_reconcile', NULL),
+       ('enterprise', 'other', 'observed', 'sha256:' || repeat('d', 64), 'observed_success', 12),
+       ('invalid-permit', 'active', 'observed', 'sha256:' || repeat('f', 64), 'observed_success', 15001);
 INSERT INTO writ_ledger.scope_role VALUES ('enterprise', 'other', 'fixture_worker');
 GRANT EXECUTE ON FUNCTION writ_ledger.read_execution_receipt(text,text,text,text,bigint,text,text)
     TO fixture_worker;
@@ -177,7 +177,7 @@ SELECT 'benchmark', 'project-' || p, repeat('a', 64), repeat('b', 64), 1, 1
 FROM generate_series(0, 7) AS p;
 INSERT INTO writ_ledger.tenant_quota VALUES ('benchmark', 6000, 0);
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
-SELECT 'benchmark', 'project-' || (n % 8), 'receipt-' || n, repeat('c', 64),
+SELECT 'benchmark', 'project-' || (n % 8), 'receipt-' || n, 'sha256:' || repeat('c', 64),
     (ARRAY['reserved', 'dispatched', 'observed_success', 'observed_failure'])[1 + (n % 4)],
     CASE WHEN n % 4 <> 0 THEN 10000 + n END
 FROM generate_series(1, 5000) AS n;

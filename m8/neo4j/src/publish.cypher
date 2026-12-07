@@ -14,7 +14,7 @@ CALL (slot, same) {
     CALL (slot) {
         MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode)
               -[edge:WRIT_RECALL_EDGE]->(target:WritRecallNode)
-        WHERE slot IN [(target)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
+        WHERE EXISTS { (slot)-[:WRIT_RECALL_CONTAINS]->(target) }
         WITH DISTINCT edge
         DELETE edge
     }
@@ -29,18 +29,16 @@ CALL (slot, same) {
         slot.observed_at = $observed_at, slot.digest = $digest
     WITH slot
     CALL (slot) {
-        UNWIND $nodes AS item
+        UNWIND range(0, size($nodes) - 1) AS ordinal
         CREATE (slot)-[:WRIT_RECALL_CONTAINS]->(node:WritRecallNode)
-        SET node = item
+        SET node = $nodes[ordinal]
+        WITH ordinal, node ORDER BY ordinal
+        RETURN collect(node) AS members
     }
-    CALL (slot) {
-        UNWIND $edges AS item
-        MATCH (source:WritRecallNode {memory_id: item.origin})
-        USING INDEX source:WritRecallNode(memory_id)
-        WHERE slot IN [(source)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
-        MATCH (target:WritRecallNode {memory_id: item.target})
-        USING INDEX target:WritRecallNode(memory_id)
-        WHERE slot IN [(target)<-[:WRIT_RECALL_CONTAINS]-(owner:WritRecallScope) | owner]
+    CALL (members) {
+        UNWIND range(0, size($edges) - 1) AS ordinal
+        WITH members[$endpoints[ordinal][0]] AS source,
+             members[$endpoints[ordinal][1]] AS target, $edges[ordinal] AS item
         CREATE (source)-[relation:WRIT_RECALL_EDGE]->(target)
         SET relation = item
     }

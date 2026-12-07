@@ -1,4 +1,4 @@
-//! Authenticated tests and serial timings on the disposable Neo4j instance.
+//! Authenticated tests and timings on the disposable Neo4j instance.
 #![allow(clippy::expect_used)]
 
 use std::cell::Cell;
@@ -278,6 +278,24 @@ fn persistent_graph_replay_revocation_and_restore() {
             .verify_restore_candidate(&revised_checkpoint)
             .await
             .expect("original tenant");
+        let mut empty = fixture(0);
+        empty.binding = revised_checkpoint.binding.clone();
+        empty.binding.revision += 1;
+        let empty_checkpoint = graph
+            .publish(empty.clone(), Some(&revised_checkpoint))
+            .await
+            .expect("empty scoped replacement");
+        assert_eq!(
+            graph
+                .publish(empty, None)
+                .await
+                .expect("empty exact replay"),
+            empty_checkpoint
+        );
+        graph
+            .verify_restore_candidate(&alternate_checkpoint)
+            .await
+            .expect("empty replacement left second tenant untouched");
     });
 }
 
@@ -344,6 +362,35 @@ fn bounded_and_concurrent_publication() {
     });
 }
 
+async fn measure_lookup(
+    graph: &Neo4jGraphPort,
+    session: &Session,
+    authority: &Authority,
+    snapshot: &Snapshot,
+    checkpoint: &Checkpoint,
+    index: usize,
+) -> Duration {
+    let read = ReadRequest {
+        scope: &snapshot.binding.scope,
+        origin: &snapshot.nodes[index].memory_id,
+        budget: BUDGET,
+    };
+    let start = Instant::now();
+    let walk = graph
+        .read(session, authority, "session", &read)
+        .await
+        .expect("chain walk");
+    let elapsed = start.elapsed();
+    assert_eq!(walk.memories.len(), 5);
+    for (memory, expected) in walk.memories.iter().zip(&snapshot.nodes[index..]) {
+        assert_eq!(&memory.head, expected);
+    }
+    assert_eq!(&walk.edges, &snapshot.edges[index..index + 4]);
+    assert_eq!(&walk.checkpoint, checkpoint);
+    assert!(!walk.truncated);
+    elapsed
+}
+
 #[test]
 #[ignore = "requires the authenticated disposable Neo4j instance"]
 fn measure_chain() {
@@ -366,16 +413,7 @@ fn measure_chain() {
         let mut durations = Vec::with_capacity(samples);
         for i in 0..samples + 10 {
             let index = (i * 17) % (size - 4);
-            let read = ReadRequest { scope: &snapshot.binding.scope, origin: &snapshot.nodes[index].memory_id, budget: BUDGET };
-            let start = Instant::now();
-            let walk = graph.read(&session, &authority, "session", &read).await.expect("walk");
-            let elapsed = start.elapsed();
-            assert_eq!(walk.memories.len(), 5);
-            for (memory, expected) in walk.memories.iter().zip(&snapshot.nodes[index..]) {
-                assert_eq!(&memory.head, expected);
-            }
-            assert_eq!(walk.edges.len(), 4);
-            assert_eq!(walk.checkpoint, checkpoint);
+            let elapsed = measure_lookup(&graph, &session, &authority, &snapshot, &checkpoint, index).await;
             if i >= 10 {
                 durations.push(elapsed);
             }
@@ -394,6 +432,81 @@ fn measure_chain() {
             rebuild.as_secs_f64() * 1000.0, p50.as_secs_f64() * 1000.0, p95.as_secs_f64() * 1000.0,
             samples as f64 / total.as_secs_f64());
     });
+}
+
+#[test]
+#[ignore = "requires the authenticated disposable Neo4j instance"]
+fn measure_concurrent_chain() {
+    use std::rc::Rc;
+
+    runtime().block_on(tokio::task::LocalSet::new().run_until(async {
+        let setting = |name| {
+            std::env::var(name)
+                .expect("measurement setting")
+                .parse::<usize>()
+                .expect("count")
+        };
+        let size = setting("WRIT_M8_MEASURE_NODES");
+        let samples = setting("WRIT_M8_MEASURE_SAMPLES");
+        let workers = setting("WRIT_M8_MEASURE_WORKERS");
+        assert!((8..=10_000).contains(&size));
+        assert!(samples > 0);
+        assert!((2..=32).contains(&workers));
+
+        let graph = Rc::new(port());
+        graph.initialize_schema().await.expect("schema");
+        let snapshot = Rc::new(fixture(size));
+        let checkpoint = graph
+            .publish((*snapshot).clone(), None)
+            .await
+            .expect("setup");
+        let authority = Rc::new(Authority::from(snapshot.as_ref()));
+        let session = Session {
+            at: AT,
+            confirm: Cell::new(true),
+        };
+        for index in 0..10 {
+            let index = (index * 17) % (size - 4);
+            measure_lookup(&graph, &session, &authority, &snapshot, &checkpoint, index).await;
+        }
+
+        let started = Instant::now();
+        let mut tasks = tokio::task::JoinSet::new();
+        for worker in 0..workers {
+            let graph = Rc::clone(&graph);
+            let snapshot = Rc::clone(&snapshot);
+            let authority = Rc::clone(&authority);
+            let checkpoint = checkpoint.clone();
+            tasks.spawn_local(async move {
+                let session = Session {
+                    at: AT,
+                    confirm: Cell::new(true),
+                };
+                let mut durations = Vec::with_capacity(samples);
+                for i in 0..samples {
+                    let index = ((i * workers + worker) * 17) % (size - 4);
+                    durations.push(
+                        measure_lookup(&graph, &session, &authority, &snapshot, &checkpoint, index)
+                            .await,
+                    );
+                }
+                durations
+            });
+        }
+        let mut durations = Vec::with_capacity(samples * workers);
+        while let Some(result) = tasks.join_next().await {
+            durations.extend(result.expect("lookup worker"));
+        }
+        let elapsed = started.elapsed();
+        durations.sort_unstable();
+        let p95 = durations[(durations.len() * 95).div_ceil(100) - 1];
+        println!(
+            "nodes={size} workers={workers} samples={} p95_ms={:.3} lookups_per_sec={:.3}",
+            durations.len(),
+            p95.as_secs_f64() * 1000.0,
+            durations.len() as f64 / elapsed.as_secs_f64()
+        );
+    }));
 }
 
 #[test]

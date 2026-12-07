@@ -163,8 +163,9 @@ bounds request and response bodies to 16 MiB. The cleartext constructor
 requires a literal loopback address for disposable tests. Run the idempotent
 schema setup with the migration account before using a runtime account.
 The setup checks the exact composite scope constraint and memory lookup
-index definitions. An indexed endpoint lookup still requires explicit
-membership in the publishing scope.
+index definitions. Publication binds edges to the ordered node references
+created under the publishing scope in the same transaction. It does not
+have to seek by memory ID across other scopes with the same IDs.
 
 Publication checks the exact prior checkpoint and replaces one scope in a
 single Neo4j transaction. Non-detaching deletion prevents another scope's
@@ -183,12 +184,11 @@ provenance references. The traversal checks one authorized overflow
 candidate before marking truncation. Revocation, deletion or generation
 changes at the authority can therefore withhold a stale graph immediately.
 The adapter reads and checks the complete capped topology before walking.
-It parses directly into typed records and uses the index for write
-lookup. Each edge check follows the candidate endpoint’s incoming scope
-membership to avoid expanding from the scope on every edge. The bounded
-adjacency experiment remains in the Python reference.
-A Rust comparison with a durable authority and larger, concurrent
-enterprise workloads is still open.
+It decodes compact positional records, rejects unexpected topology
+properties, and recomputes the exact checkpoint digest. It then seeks each
+visited origin's sorted outgoing edge range and the visible target nodes
+directly. The bounded network adjacency experiment remains in the Python
+reference. Workload qualification with a durable authority remains open.
 
 Run with pinned Rust 1.99.1 and the verified offline registry source.
 
@@ -202,10 +202,14 @@ export WRIT_M8_NEO4J_PORT="$port" WRIT_M8_NEO4J_PASSWORD_FILE="$password_file"
 cargo test --offline --locked --manifest-path "$manifest" --lib \
   graph::tests::foreign_relationship_rolls_back_scoped_replacement -- --exact --ignored
 cargo test --offline --locked --manifest-path "$manifest" --test disposable -- \
-  --ignored --skip measure_chain --skip server_restart_phase --skip tls_requires_correct_server_name
+  --ignored --skip measure_chain --skip measure_concurrent_chain \
+  --skip server_restart_phase --skip tls_requires_correct_server_name
 WRIT_M8_MEASURE_NODES=1024 WRIT_M8_MEASURE_SAMPLES=100 \
   cargo test --offline --locked --manifest-path "$manifest" \
   --test disposable measure_chain -- --exact --ignored --nocapture
+WRIT_M8_MEASURE_NODES=4096 WRIT_M8_MEASURE_SAMPLES=10 WRIT_M8_MEASURE_WORKERS=4 \
+  cargo test --offline --locked --manifest-path "$manifest" \
+  --test disposable measure_concurrent_chain -- --exact --ignored --nocapture
 ```
 
 For the restart test, give all phases the same fresh
@@ -276,3 +280,42 @@ and a bounded read. The outage phase withheld the projection, and the
 restarted instance returned the retained five nodes and four edges. The
 HTTPS check completed publication and readback using the disposable CA,
 and the same certificate was rejected when addressed by its unlisted IP.
+
+### Scoped endpoint and compact topology measurements
+
+A separate authenticated Neo4j 5.26.32 instance used the same OpenJDK and
+pinned Rust builds, a 512 MiB maximum heap, and a 64 MiB page cache.
+Transaction log preallocation was disabled for this disposable instance.
+The earlier adapter and the optimized source each ran 20 samples per size
+after ten warmups. Both runs verified the complete topology and used the
+synthetic authority view. Rebuild replaced the whole scoped projection at
+a succeeding revision. The two passes ran sequentially with different
+warmup histories and background sandbox load.
+
+| Adapter | Nodes | Import ms | Exact replay ms | Rebuild ms | Query p95 ms | Serial queries/s | Client peak KiB | Sampled server peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Indexed endpoint baseline | 1,024 | 6,287.9 | 433.8 | 2,558.0 | 156.0 | 9.58 | 15,696 | 486,112 |
+| Scoped node references | 1,024 | 1,090.7 | 180.6 | 809.7 | 58.5 | 20.74 | 15,732 | 579,920 |
+| Indexed endpoint baseline | 4,096 | 3,151.4 | 1,032.0 | 3,578.9 | 356.9 | 3.53 | 16,204 | 733,296 |
+| Scoped node references | 4,096 | 860.6 | 401.7 | 1,494.8 | 184.5 | 6.49 | 16,404 | 666,392 |
+| Indexed endpoint baseline | 10,000 | 5,642.9 | 1,146.6 | 9,094.3 | 1,160.5 | 1.23 | 29,444 | 923,984 |
+| Scoped node references | 10,000 | 2,247.7 | 1,134.3 | 2,553.2 | 431.8 | 2.74 | 29,844 | 898,244 |
+
+The earlier retained 10,000-node result above had a 5,460.4 ms rebuild and
+382.4 ms query p95. The new path completed the rebuild in 2,553.2 ms in this
+run. The measurements do not establish a query latency or RSS improvement
+relative to that retained result. The bounded walk avoids a whole-snapshot
+adjacency map and checkpoint hashing streams canonical JSON into SHA-256
+without allocating another complete serialized snapshot. The full topology
+still crosses the wire on each query. A 256 MiB heap accepted import,
+exact replay and reads at 10,000 nodes, but the adapter reported the rebuild
+as unavailable. A separate readback after commit also failed in an
+experiment. The adapter retains the same-statement readback.
+
+Four simultaneous clients sharing the transport completed 40 verified
+lookups on a 4,096-node graph at 8.26 lookups/s, with 660.2 ms p95.
+Compared with the serial measurement above, throughput increased and
+per-request latency also increased. The loopback restart, outage,
+checkpoint readback, tenant isolation, revocation, competing revision
+fence, foreign relationship rollback, retained property validation and
+HTTPS server-name checks passed with the optimized adapter.

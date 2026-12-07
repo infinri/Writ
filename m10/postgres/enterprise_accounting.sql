@@ -26,7 +26,7 @@ CREATE TABLE writ_ledger.execution_receipt (
     tenant text COLLATE "C" NOT NULL REFERENCES writ_ledger.tenant_quota (tenant),
     project text COLLATE "C" NOT NULL,
     idempotency_key text COLLATE "C" NOT NULL CHECK (idempotency_key <> ''),
-    fingerprint text COLLATE "C" NOT NULL CHECK (fingerprint ~ '^[0-9a-f]{64}$'),
+    fingerprint text COLLATE "C" NOT NULL CHECK (fingerprint ~ '^sha256:[0-9a-f]{64}$'),
     grant_label text COLLATE "C",
     status text COLLATE "C" NOT NULL CHECK (status IN (
         'reserved', 'dispatched', 'unknown_reconcile', 'observed_success', 'observed_failure'

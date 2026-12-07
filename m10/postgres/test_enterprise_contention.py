@@ -8,7 +8,7 @@ from test_concurrency import PSQL, expect, query
 TENANT = "writ-quota-contention-test"
 RECEIPT = """
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status)
-VALUES ('writ-quota-contention-test', '{project}', '{project}', repeat('a', 64), 'reserved');
+VALUES ('writ-quota-contention-test', '{project}', '{project}', 'sha256:' || repeat('a', 64), 'reserved');
 """
 
 

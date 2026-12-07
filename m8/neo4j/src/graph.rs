@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write;
+use std::io::{self, BufWriter};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -160,12 +161,57 @@ impl<'a> From<&'a Snapshot> for SnapshotJson<'a> {
 struct Publication<'a> {
     #[serde(flatten)]
     snapshot: SnapshotJson<'a>,
+    endpoints: Vec<(usize, usize)>,
     digest: &'a str,
     previous: Option<&'a str>,
     previous_revision: Option<i64>,
     previous_observed_at: Option<i64>,
     node_limit: usize,
     edge_limit: usize,
+}
+
+// Neo4j returns positional rows so property names are not sent for each item.
+#[derive(Clone, Deserialize)]
+struct RetainedNode(String, i64, i64, i64);
+
+impl From<RetainedNode> for Node {
+    fn from(RetainedNode(memory_id, revision, visible_from, visible_until): RetainedNode) -> Self {
+        Self {
+            memory_id,
+            revision,
+            visible_from,
+            visible_until,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+struct RetainedEdge(String, i64, String, i64, Relation, String, String, i64);
+
+impl From<RetainedEdge> for Edge {
+    fn from(
+        RetainedEdge(
+            origin,
+            origin_revision,
+            target,
+            target_revision,
+            relation,
+            source_id,
+            evidence_sha256,
+            observed_at,
+        ): RetainedEdge,
+    ) -> Self {
+        Self {
+            origin,
+            origin_revision,
+            target,
+            target_revision,
+            relation,
+            source_id,
+            evidence_sha256,
+            observed_at,
+        }
+    }
 }
 
 type RetainedRow = (
@@ -175,8 +221,8 @@ type RetainedRow = (
     i64,
     i64,
     String,
-    Vec<Node>,
-    Vec<Edge>,
+    Vec<RetainedNode>,
+    Vec<RetainedEdge>,
 );
 
 /// Scoped digest retained independently by a restore or replay coordinator.
@@ -385,6 +431,19 @@ impl Neo4jGraphPort {
                 return Err(GraphError::Contract);
             }
         }
+        // Normalization sorted and validated both endpoints before these
+        // ordinals are used to link the newly created scoped nodes.
+        let endpoint = |id: &str| {
+            snapshot
+                .nodes
+                .binary_search_by(|node| node.memory_id.as_str().cmp(id))
+                .map_err(|_| GraphError::Contract)
+        };
+        let endpoints = snapshot
+            .edges
+            .iter()
+            .map(|edge| Ok((endpoint(&edge.origin)?, endpoint(&edge.target)?)))
+            .collect::<Result<_, GraphError>>()?;
         let rows = self
             .query
             .statement(
@@ -394,6 +453,7 @@ impl Neo4jGraphPort {
                 ),
                 Publication {
                     snapshot: SnapshotJson::from(&snapshot),
+                    endpoints,
                     digest: &check.digest,
                     previous: previous.map(|prior| prior.digest.as_str()),
                     previous_revision: previous.map(|prior| prior.binding.revision),
@@ -594,11 +654,25 @@ fn normalize(snapshot: &mut Snapshot, limits: Limits) -> Result<(), GraphError> 
 }
 
 fn checkpoint(snapshot: &Snapshot) -> Result<Checkpoint, GraphError> {
-    let encoded =
-        serde_json::to_vec(&SnapshotJson::from(snapshot)).map_err(|_| GraphError::Contract)?;
+    struct DigestWriter(Sha256);
+
+    impl io::Write for DigestWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
     let mut sha = Sha256::new();
     sha.update(b"writ-neo4j-recall-projection/1\0");
-    sha.update(encoded);
+    let mut writer = BufWriter::new(DigestWriter(sha));
+    serde_json::to_writer(&mut writer, &SnapshotJson::from(snapshot))
+        .map_err(|_| GraphError::Contract)?;
+    let sha = writer.into_inner().map_err(|_| GraphError::Contract)?.0;
     let mut digest = String::with_capacity(64);
     for byte in sha.finalize() {
         write!(digest, "{byte:02x}").map_err(|_| GraphError::Contract)?;
@@ -636,8 +710,8 @@ fn retained(
             revision,
         },
         observed_at,
-        nodes,
-        edges,
+        nodes: nodes.into_iter().map(Node::from).collect(),
+        edges: edges.into_iter().map(Edge::from).collect(),
     };
     normalize(&mut snapshot, limits)?;
     let check = checkpoint(&snapshot)?;
@@ -655,12 +729,16 @@ fn walk<V: AuthorityView>(
     at: i64,
     budget: Budget,
 ) -> Result<Walk<V::Payload>, GraphError> {
-    let visible: HashMap<_, _> = snapshot
-        .nodes
-        .iter()
-        .filter(|node| node.visible(at))
-        .map(|node| (node.memory_id.as_str(), node))
-        .collect();
+    // Retained topology is already sorted by identifier and edge origin.
+    // Seek only the nodes and outgoing edge ranges reached by this walk.
+    let visible_node = |id: &str| {
+        snapshot
+            .nodes
+            .binary_search_by(|node| node.memory_id.as_str().cmp(id))
+            .ok()
+            .map(|index| &snapshot.nodes[index])
+            .filter(|node| node.visible(at))
+    };
     let mut result = Walk {
         checkpoint,
         memories: Vec::new(),
@@ -670,7 +748,7 @@ fn walk<V: AuthorityView>(
     let first = view.visible_memory(origin)?;
     let Some(first) = checked_memory(
         first,
-        visible.get(origin).copied(),
+        visible_node(origin),
         &result.checkpoint.binding.scope,
     )?
     else {
@@ -678,15 +756,6 @@ fn walk<V: AuthorityView>(
     };
     result.memories.push(first);
 
-    let mut outgoing: HashMap<&str, Vec<&Edge>> = HashMap::new();
-    for edge in &snapshot.edges {
-        if edge.observed_at <= at
-            && visible.contains_key(edge.origin.as_str())
-            && visible.contains_key(edge.target.as_str())
-        {
-            outgoing.entry(edge.origin.as_str()).or_default().push(edge);
-        }
-    }
     let mut seen = HashSet::from([origin]);
     let mut queue = VecDeque::from([(origin, 0)]);
     let mut inspected = 0;
@@ -694,7 +763,19 @@ fn walk<V: AuthorityView>(
         if depth == budget.depth {
             continue;
         }
-        for edge in outgoing.get(source).into_iter().flatten().copied() {
+        let start = snapshot
+            .edges
+            .partition_point(|edge| edge.origin.as_str() < source);
+        for edge in &snapshot.edges[start..] {
+            if edge.origin != source {
+                break;
+            }
+            let Some(target) = visible_node(&edge.target) else {
+                continue;
+            };
+            if edge.observed_at > at {
+                continue;
+            }
             if !view.contains_visible_edge(edge)? {
                 return Err(GraphError::Contract);
             }
@@ -710,7 +791,7 @@ fn walk<V: AuthorityView>(
                 }
                 let memory = checked_memory(
                     view.visible_memory(&edge.target)?,
-                    visible.get(edge.target.as_str()).copied(),
+                    Some(target),
                     &result.checkpoint.binding.scope,
                 )?
                 .ok_or(GraphError::Contract)?;
@@ -825,7 +906,18 @@ mod tests {
             snapshot.binding.revision,
             snapshot.observed_at,
             check.digest,
-            snapshot.nodes,
+            snapshot
+                .nodes
+                .into_iter()
+                .map(|node| {
+                    RetainedNode(
+                        node.memory_id,
+                        node.revision,
+                        node.visible_from,
+                        node.visible_until,
+                    )
+                })
+                .collect::<Vec<_>>(),
             Vec::new(),
         );
         let wrong_scope = Scope {
@@ -887,6 +979,18 @@ mod tests {
             ).await.expect("remove foreign containment");
             let latest = graph.publish(replacement, Some(&check)).await.expect("replacement after repair");
             graph.verify_restore_candidate(&latest).await.expect("new checkpoint");
+            graph.query.statement::<Vec<Value>>(
+                "MATCH (slot:WritRecallScope {tenant:'t',project:$project})-[:WRIT_RECALL_CONTAINS]->(node:WritRecallNode {memory_id:'a'})
+                 SET node.unexpected = true",
+                &params,
+            ).await.expect("inject unexpected retained property");
+            assert_eq!(graph.verify_restore_candidate(&latest).await, Err(GraphError::Contract));
+            graph.query.statement::<Vec<Value>>(
+                "MATCH (slot:WritRecallScope {tenant:'t',project:$project})-[:WRIT_RECALL_CONTAINS]->(node:WritRecallNode {memory_id:'a'})
+                 REMOVE node.unexpected",
+                &params,
+            ).await.expect("restore retained property set");
+            graph.verify_restore_candidate(&latest).await.expect("exact retained checkpoint");
         });
     }
 }

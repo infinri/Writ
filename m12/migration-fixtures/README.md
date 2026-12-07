@@ -122,6 +122,19 @@ provenance are separate release inputs.
 
 ## Staged archive file inventory
 
+The native Linux install rehearsal copies a locked `writ-serviced` build
+into a private directory, compares the executable digest, initializes the
+real stores as the configured non-root identity, and checks fresh
+bootstrap status through the independent readback verifier. It uses
+`sudo -n setpriv` to drop all supplementary groups before running the
+installed executable. The optional public hosted ARM64 job runs it with
+the exact commit, pinned Rust and pinned SQLite. For a local Linux build,
+run `python3 -B rehearse_service_install.py <binary> --architecture x86_64`
+from this directory. The Intel macOS hosted staging suite exercises the
+native Python staging workflow. Native Rust service installation on macOS
+requires platform support for the Linux-specific host and activation
+contracts.
+
 After staging a reviewed archive, generate its CycloneDX 1.6 file inventory
 with the independently retained package SHA-256 and a fixed UTC timestamp.
 The command reconstructs the canonical archive hash from the staged file
