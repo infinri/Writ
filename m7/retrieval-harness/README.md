@@ -687,3 +687,72 @@ and its ordered results on 77. Fresh optimized Rust 1.99.1 runs also
 reproduced all 288 historical ordered results and statuses for each of the
 active lexical index and admitted-title arm. BM25 remains an offline
 experiment pending representative and independently judged retrieval gains.
+
+## Native V1 replay
+
+`v1_native.run` accepts a caller-owned read-only connection to a disposable
+frozen V1 graph, the authenticated original runtime inputs, and the exact
+workload consumed by the evaluator. It invokes V1's five-stage rule pipeline
+with the daemon's abstention threshold, methodology trigger index, and
+document pipeline with native chunk placement. Each query starts with an
+empty exclusion history. It maps placed chunks back to source document IDs
+in order and applies the shared result count and projected-byte budget.
+For this Markdown corpus, V1's document ID and source path must agree.
+V1 fits each full fenced chunk before returning its placed ID. The adapter
+consumes those IDs directly, so repeated heading text cannot change the
+document attribution.
+A native ID outside its lane prevents scoring. This measures the native
+retrieval channels. Session orchestration and hook delivery are separate.
+
+The historical Debian bookworm x86-64 CPython 3.11 runtime and its original
+MiniLM export were built into image
+`sha256:c7ab87d34c916d56441f7fc1b4bf2c8d034ea5ad1d4b40c36dabff8892d9ae43`.
+The native encoder uses the ONNX CPU provider and pads and truncates to
+128 tokens. The export script named `sentence-transformers/all-MiniLM-L6-v2`
+without an upstream revision. The original image identity and authenticated
+SHA-256 digests of `/home/tester/.cache/writ/models/onnx/model.onnx` and
+`tokenizer.json` identify the exact pair. Obtain the interpreter identity
+and runtime closure through the same approved transfer. The adapter checks
+every pinned distribution in the retained freeze and the installed V1 Python
+source blobs against commit `ebdafe5450b201339f81e717ed104e6bcfd3fe3e`.
+[Historical runtime and build evidence](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/README.md)
+
+For a replay, prepare an isolated, immutable native graph from the frozen
+corpus and the V1 document ingestion of its Markdown files. Retain the graph
+import provenance and V1 fingerprint before the trial. Use fresh V1 cache
+directories to prevent reuse of vectors from another encoder. The authenticated
+JSON replay binding contains these fields:
+
+* `source` and `image` are the full commit and image digest above.
+* `python` is the exact original interpreter's `sys.version`. `files` maps
+  `model.onnx` and `tokenizer.json` to their independently retained
+  `sha256:<hex>` digests.
+* `graph` is V1's `pipeline_fingerprint(inputs)` with the `triggers`
+  fingerprint used in its generation builder. `document_project` identifies
+  the native document ingestion project. `authority_preference_threshold`
+  is the native configuration value.
+
+The frozen queries supply query text alone. The methodology arm chooses V1's
+`work` workflow mode uniformly, with no action, prior displayed IDs or
+prior token consumption. Its engine name identifies this scenario. Other
+workflow modes or prior session state can yield different native results.
+The primary and expansion held-out cohorts have no methodology cases.
+
+In the bound runtime, include this harness and the V2 `m0` directory on
+`sys.path`. With the prepared V1 connection open on the current event loop:
+
+```python
+from evaluate import read_golden
+from v1_native import run
+
+golden = read_golden(golden_path.read_bytes())
+result = await run(input_path.read_bytes(), golden, repo=repo, db=connection,
+                   model_dir=model_dir, binding_raw=binding_path.read_bytes(),
+                   binding_digest=reviewed_binding_digest)
+```
+
+For held-out runs, first apply the evaluator's `read_held_out` to the golden
+record and pinned held-out bytes. Serialize the returned dictionary to JSON
+and pass it to `evaluate.py score --reference`. No native retrieval result
+has been recorded from this adapter. End-to-end runtime compatibility and
+scoring require the original model pair, runtime closure and native graph.
