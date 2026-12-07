@@ -87,6 +87,45 @@ jobs:
           { echo "SQLITE3_INCLUDE_DIR=$d/include"; echo "SQLITE3_LIB_DIR=$d/lib"; echo "SQLITE3_STATIC=1"; echo "PKG_CONFIG_LIBDIR=$d/lib/pkgconfig"; } >> "$GITHUB_ENV"
       - name: Toolchain is the pinned one
         run: cargo --version && rustc --version | grep -q '^rustc 1.99.1 '
+      - name: Check isolated Neo4j and PostgreSQL Rust adapters
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-database-adapters
+        run: |
+          # These isolated drivers use the runner's OpenSSL pkg-config data.
+          unset PKG_CONFIG_LIBDIR
+          for manifest in m8/neo4j/Cargo.toml m10/postgres/Cargo.toml; do
+            cargo fmt --manifest-path "$manifest" --all -- --check
+            cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
+            cargo test --manifest-path "$manifest" --locked
+          done
+      - name: Exercise Rust PostgreSQL recovery over disposable TLS
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-database-adapters
+          WRIT_M10_TEST_BENCHMARK: '0'
+        run: |
+          unset PKG_CONFIG_LIBDIR
+          m10/postgres/tests/run-disposable.sh
+      - name: Check locked database adapter packages against OSV
+        env:
+          PYTHONPATH: kernel/tools
+        run: |
+          python3 -B - <<'PY'
+          import pathlib
+          import tomllib
+          from check_deps import osv
+
+          finding = False
+          for manifest in ("m8/neo4j/Cargo.lock", "m10/postgres/Cargo.lock"):
+              with pathlib.Path(manifest).open("rb") as stream:
+                  packages = tomllib.load(stream)["package"]
+              registry = [package for package in packages if "source" in package]
+              results = osv(registry)
+              print(f"{manifest}: {len(registry)} locked registry packages")
+              for (name, version), ids in sorted(results.items()):
+                  print(f"::error file={manifest}::{name} {version}: {', '.join(ids)}")
+                  finding = True
+          raise SystemExit(int(finding))
+          PY
       - name: Reference VM launcher observation regressions (offline, including separate UID)
         run: sudo python3 -B m5/reference-vm/test_trial_launch_client.py -v
       - name: Proposed model adapter fixtures

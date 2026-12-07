@@ -84,8 +84,7 @@ rechecks the result before release.
 The conventional transport uses Neo4j Community 5.26.32's authenticated
 [Query API v2](https://neo4j.com/docs/query-api/current/) over loopback.
 It uses Python's standard-library HTTP client and the existing Python
-GraphPort contract. Rust driver development and governed transport remain
-open. The adapter reads the full capped scoped topology for checkpoint
+GraphPort contract. The adapter reads the full capped scoped topology for checkpoint
 verification and performs the bounded advisory walk locally. It uses two
 fresh authority reads when called through `projected_advisory_walk`.
 
@@ -146,3 +145,116 @@ SQLite authority. The additional loopback requests coincided with higher
 latency on this chain workload, so the full-snapshot port remains the
 default. Rust transport integration and performance qualification remain
 open.
+
+
+## Rust Neo4j adapter
+
+The isolated `m8/neo4j` crate uses Neo4j Community 5.26.32 Query API v2 with
+Hyper 1.12.0, hyper-util 0.1.21, Tokio 1.54.1 and hyper-rustls 0.27.10 with
+rustls 0.23.48 and ring. This uses the verified acquisition bundle and the
+same Query API and canonical projection digest as the Python reference.
+The Bolt candidate would require a separate Chrono-sensitive dependency
+closure. This adapter has its own lock while the workspace dependency
+fingerprint and shipping integration are reviewed.
+
+The client targets one fixed database endpoint, uses an operator-provisioned
+root store for TLS, reuses HTTP/1.1 connections, rejects redirects, and
+bounds request and response bodies to 16 MiB. The cleartext constructor
+requires a literal loopback address for disposable tests. Run the idempotent
+schema setup with the migration account before using a runtime account.
+The setup checks the exact composite scope constraint and memory lookup
+index definitions. An indexed endpoint lookup still requires explicit
+membership in the publishing scope.
+
+Publication checks the exact prior checkpoint and replaces one scope in a
+single Neo4j transaction. Non-detaching deletion prevents another scope's
+membership or incident relationships from being removed when the store is
+inconsistent. The client checks the returned topology against its digest
+and input. The Query API can commit before client verification completes.
+Resolve a lost or invalid response by replaying the exact input or checking
+an independently retained checkpoint. Backup inspection of a staged
+instance checks its latest topology against that checkpoint.
+
+A successful advisory read follows scope admission, the bounded Neo4j
+read, a fresh transaction-pinned authority view, and final confirmation
+of the same admission. The authority verifies content, consent and exact
+revision-bound edge provenance. Neo4j contains topology, visibility and
+provenance references. The traversal checks one authorized overflow
+candidate before marking truncation. Revocation, deletion or generation
+changes at the authority can therefore withhold a stale graph immediately.
+The adapter reads and checks the complete capped topology before walking.
+It parses directly into typed records and uses the index for write
+lookup. The bounded adjacency experiment remains in the Python reference.
+A Rust comparison with a durable authority and larger, concurrent
+enterprise workloads is still open.
+
+Run with pinned Rust 1.99.1 and the verified offline registry source.
+
+```sh
+manifest=m8/neo4j/Cargo.toml
+cargo fmt --manifest-path "$manifest" -- --check
+cargo clippy --offline --locked --manifest-path "$manifest" --all-targets -- -D warnings
+cargo test --offline --locked --manifest-path "$manifest"
+
+export WRIT_M8_NEO4J_PORT="$port" WRIT_M8_NEO4J_PASSWORD_FILE="$password_file"
+cargo test --offline --locked --manifest-path "$manifest" --lib \
+  graph::tests::foreign_relationship_rolls_back_scoped_replacement -- --exact --ignored
+cargo test --offline --locked --manifest-path "$manifest" --test disposable -- \
+  --ignored --skip measure_chain --skip server_restart_phase --skip tls_requires_correct_server_name
+WRIT_M8_MEASURE_NODES=1024 WRIT_M8_MEASURE_SAMPLES=100 \
+  cargo test --offline --locked --manifest-path "$manifest" \
+  --test disposable measure_chain -- --exact --ignored --nocapture
+```
+
+For the restart test, give all phases the same fresh
+`WRIT_M8_RESTART_SCOPE` and private `WRIT_M8_RESTART_CHECKPOINT` file path.
+Run `--test disposable server_restart_phase -- --exact --ignored` with
+`WRIT_M8_RESTART_PHASE=publish`, stop Neo4j, repeat with `stopped`, then
+restart Neo4j and repeat with `reopened`. For the HTTPS test, enable the
+disposable server's loopback HTTPS connector with a certificate whose DNS
+SAN is `localhost` and whose issuer is a disposable CA. Supply
+`WRIT_M8_NEO4J_HTTPS_PORT` and the CA's DER file as `WRIT_M8_NEO4J_ROOT_DER`.
+Run `--test disposable tls_requires_correct_server_name -- --exact --ignored`
+to check publication and readback plus certificate name rejection using the
+same endpoint via its IP.
+
+The Rust authority and authorization ports remain to be wired to the
+authenticated service and durable authority transaction. The measured
+authority was an in-process synthetic Rust test fixture. Governed
+database identities and credentials, restore activation with a new
+generation, and independent erasure and restored-state qualification
+remain subject to their protected requirements.
+
+### Disposable Neo4j measurements
+
+The real Neo4j 5.26.32 server used the verified Debian OpenJDK
+21.0.13+9-1 build. The benchmark measured one directed chain, ten warmup
+queries, a four-hop walk per sample, exact result checks and one fresh
+synthetic Rust authority view per query. The Rust harness used the
+1.99.1 test profile. Each rebuild published a succeeding scoped revision
+and verified retained topology. The fixture scopes were added to the
+retained disposable database during the session.
+
+| Working tree | Nodes | Samples | Import ms | Exact replay ms | Rebuild ms | Query p50 ms | Query p95 ms | Serial queries/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial unindexed Rust path | 1,024 | 100 | 3,594.978 | 1,692.125 | 3,101.283 | 54.301 | 75.808 | 17.391 |
+| Indexed typed path with scoped deletion guard | 1,024 | 100 | 4,136.783 | 2,451.484 | 3,062.538 | 46.436 | 67.975 | 19.950 |
+| Indexed typed path before scoped deletion guard | 4,096 | 30 | 26,820.369 | 14,632.365 | 19,869.771 | 145.843 | 169.916 | 6.792 |
+
+The initial 4,096-node unindexed attempt exceeded the 30-second import
+deadline. The working tree retains the indexed full snapshot path based on
+the initial scale result and its complete topology digest and authority
+checks. Publication had substantial cold-query overhead. The measurements
+are single local runs under shared sandbox load.
+
+The guarded 1,024-node run peaked at 17,264 KiB client RSS and 580,136 KiB
+sampled server RSS. At that point the shared database files totaled
+11,264,029 bytes and the transaction logs totaled 538,968,064 bytes,
+including preallocated logs and previously retained fixture scopes. The
+first indexed 4,096-node run peaked at 17,196 KiB client RSS and 647,160
+KiB sampled server RSS. The authenticated restart check took 8,838 ms
+from issuing the Neo4j start command to completing checkpoint verification
+and a bounded read. The outage phase withheld the projection, and the
+restarted instance returned the retained five nodes and four edges. The
+HTTPS check completed publication and readback using the disposable CA,
+and the same certificate was rejected when addressed by its unlisted IP.

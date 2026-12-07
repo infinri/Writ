@@ -1,0 +1,33 @@
+[package]
+name = "writ-neo4j"
+version = "0.1.0"
+description = "Writ V2 scoped Neo4j Recall graph projection"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[dependencies]
+base64 = "=0.23.1"
+bytes = "=1.12.1"
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "ring", "tls12"] }
+rustls = { version = "=0.23.48", default-features = false, features = ["std", "ring", "tls12"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.11.1"
+tokio = { version = "=1.54.1", default-features = false, features = ["net", "rt", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace]
