@@ -61,6 +61,15 @@ index. The index borrows the snapshot catalog, exposes the generation
 revision, and uses the scan's score, digest tie-break, and query limits. It
 trades build time and memory for lower cost on repeated queries.
 
+For a local query handler, call `DurableCatalog::with_scoped_reader` with the
+existing directory, the caller's `ReadPin` and `ReadLimits`. The pin binds
+the checkpoint revision and digest as well as the authorized tenant, project
+and active generation. The handler receives a read-only `ScopedReader` and
+can issue multiple advisory queries against one index. The caller fixes
+the posting cap, result count and payload-byte budget before accepting query
+text. Reopening checks all pins again, while an already-open session
+continues reading its original snapshot across a writer's refresh.
+
 The checksum detects storage corruption. Caller authentication,
 authoritative freshness, Evidence 2.0 serialization, physical retention
 and restore fencing still require their applicable integration. Ranker

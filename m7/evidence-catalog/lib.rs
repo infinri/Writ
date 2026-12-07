@@ -11,7 +11,7 @@ mod durable;
 mod generations;
 mod index;
 #[cfg(unix)]
-pub use durable::{DurableCatalog, DurableError, Snapshot};
+pub use durable::{DurableCatalog, DurableError, ReadLimits, ReadPin, ScopedReader, Snapshot};
 pub use generations::GenerationError;
 pub use index::ActiveLexicalIndex;
 

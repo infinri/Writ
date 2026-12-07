@@ -1,6 +1,9 @@
 //! Local checkpoint store. The caller supplies a private, trusted directory.
 
-use super::{Catalog, CatalogError, Digest, GenerationError, Observation, Scope};
+use super::{
+    ActiveLexicalIndex, AdvisoryMatch, Catalog, CatalogError, Digest, GenerationError, Observation,
+    Scope,
+};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -62,6 +65,37 @@ impl Snapshot {
     }
 }
 
+/// Independently retained checkpoint and scoped generation for a read session.
+#[derive(Clone, Copy)]
+pub struct ReadPin<'a> {
+    pub checkpoint_revision: u64,
+    pub checkpoint_digest: &'a Digest,
+    pub scope: Scope<'a>,
+    pub generation: u64,
+}
+
+/// Resource ceilings set by the trusted caller before it accepts query text.
+#[derive(Clone, Copy)]
+pub struct ReadLimits {
+    pub max_postings: usize,
+    pub max_matches: usize,
+    pub context_bytes: usize,
+}
+
+/// Only advisory retrieval is exposed to the query handler. Its index, scope
+/// and payload budgets stay fixed throughout the pinned read session.
+pub struct ScopedReader<'a> {
+    index: ActiveLexicalIndex<'a>,
+    limits: ReadLimits,
+}
+
+impl<'a> ScopedReader<'a> {
+    pub fn retrieve(&self, query: &str) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
+        self.index
+            .retrieve(query, self.limits.max_matches, self.limits.context_bytes)
+    }
+}
+
 pub struct DurableCatalog {
     directory: PathBuf,
 }
@@ -113,6 +147,33 @@ impl DurableCatalog {
             });
         }
         Ok(snapshot)
+    }
+
+    /// Serve local reads from an existing directory without opening a writer
+    /// or creating a lock file. The caller supplies the authorized scope and
+    /// retained identities. A reload is a new call with a fresh pin.
+    pub fn with_scoped_reader<T>(
+        directory: &Path,
+        pin: ReadPin<'_>,
+        limits: ReadLimits,
+        read: impl FnOnce(ScopedReader<'_>) -> T,
+    ) -> Result<T, DurableError> {
+        let store = Self::at(directory)?;
+        let snapshot = store.snapshot_at(pin.checkpoint_revision, pin.checkpoint_digest)?;
+        let active = snapshot
+            .catalog
+            .active_revision(pin.scope)
+            .map_err(DurableError::Generation)?;
+        if active != Some(pin.generation) {
+            return Err(DurableError::Generation(
+                GenerationError::StaleActiveRevision,
+            ));
+        }
+        let index = snapshot
+            .catalog
+            .index_active(pin.scope, limits.max_postings)
+            .map_err(DurableError::Generation)?;
+        Ok(read(ScopedReader { index, limits }))
     }
 
     /// Confirm the exact checkpoint from a previously uncertain commit.

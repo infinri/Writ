@@ -457,3 +457,158 @@ fn checksum_valid_checkpoint_with_wrong_payload_digest_is_rejected() {
         Err(DurableError::InvalidCheckpoint)
     ));
 }
+
+#[test]
+fn scoped_reader_fences_reload_and_keeps_caller_limits_for_every_query() {
+    let directory = TestDirectory::create();
+    let store = DurableCatalog::create(&directory.0, 128).unwrap();
+    let records = ["term alone", "term", "term longer than budget"];
+    let digests = records.map(|text| Digest::of_bytes(text.as_bytes()));
+    let (_, generation) = store
+        .record_and_refresh(
+            0,
+            SCOPE,
+            None,
+            records
+                .iter()
+                .map(|text| (text.as_bytes().to_vec(), observation("source")))
+                .collect(),
+            &digests.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let foreign = Digest::of_bytes(b"term foreign");
+    let (checkpoint, _) = store
+        .record_and_refresh(
+            1,
+            OTHER_SCOPE,
+            None,
+            vec![(b"term foreign".to_vec(), observation("other"))],
+            &[foreign.as_str()],
+        )
+        .unwrap();
+    let snapshot = store.snapshot().unwrap();
+    let pin = ReadPin {
+        scope: SCOPE,
+        generation,
+        checkpoint_revision: checkpoint,
+        checkpoint_digest: snapshot.checkpoint_digest(),
+    };
+    let limits = ReadLimits {
+        max_postings: 16,
+        max_matches: 2,
+        context_bytes: 14,
+    };
+    let ids = |reader: &ScopedReader<'_>| {
+        reader
+            .retrieve("term")
+            .unwrap()
+            .into_iter()
+            .map(|hit| hit.evidence.digest().clone())
+            .collect::<Vec<_>>()
+    };
+    let read =
+        |pin, limits| DurableCatalog::with_scoped_reader(&directory.0, pin, limits, |r| ids(&r));
+    let mut expected = vec![digests[0].clone(), digests[1].clone()];
+    expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    fs::remove_file(directory.0.join(LOCK)).unwrap();
+    assert_eq!(read(pin, limits).unwrap(), expected);
+    assert!(!directory.0.join(LOCK).exists());
+    assert_eq!(
+        read(
+            pin,
+            ReadLimits {
+                max_matches: 1,
+                ..limits
+            }
+        )
+        .unwrap(),
+        expected[..1]
+    );
+    assert!(read(
+        pin,
+        ReadLimits {
+            max_matches: 0,
+            ..limits
+        }
+    )
+    .unwrap()
+    .is_empty());
+    assert!(read(
+        pin,
+        ReadLimits {
+            context_bytes: 3,
+            ..limits
+        }
+    )
+    .unwrap()
+    .is_empty());
+    assert_eq!(
+        read(
+            pin,
+            ReadLimits {
+                context_bytes: 4,
+                ..limits
+            }
+        )
+        .unwrap(),
+        [digests[1].clone()]
+    );
+    assert!(matches!(
+        read(
+            pin,
+            ReadLimits {
+                max_postings: 0,
+                ..limits
+            }
+        ),
+        Err(DurableError::Generation(GenerationError::Catalog(
+            CatalogError::SizeLimit
+        )))
+    ));
+    DurableCatalog::with_scoped_reader(&directory.0, pin, limits, |reader| {
+        assert!(reader.retrieve("unknown").unwrap().is_empty());
+        assert_eq!(
+            reader.retrieve(&"é".repeat(129)),
+            Err(CatalogError::InvalidQuery)
+        );
+        store
+            .refresh_generation(checkpoint, SCOPE, Some(generation), &[digests[1].as_str()])
+            .unwrap();
+        assert_eq!(ids(&reader), expected);
+    })
+    .unwrap();
+    assert!(matches!(
+        read(pin, limits),
+        Err(DurableError::StaleRevision { .. })
+    ));
+    let current = store.snapshot().unwrap();
+    let renewed = ReadPin {
+        checkpoint_revision: current.revision(),
+        checkpoint_digest: current.checkpoint_digest(),
+        generation: generation + 1,
+        ..pin
+    };
+    assert_eq!(read(renewed, limits).unwrap(), [digests[1].clone()]);
+    assert!(matches!(
+        read(
+            ReadPin {
+                generation,
+                ..renewed
+            },
+            limits
+        ),
+        Err(DurableError::Generation(
+            GenerationError::StaleActiveRevision
+        ))
+    ));
+    assert!(matches!(
+        read(
+            ReadPin {
+                checkpoint_digest: pin.checkpoint_digest,
+                ..renewed
+            },
+            limits
+        ),
+        Err(DurableError::CheckpointMismatch { .. })
+    ));
+}
