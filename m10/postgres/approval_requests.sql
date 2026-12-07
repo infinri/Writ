@@ -1,5 +1,41 @@
 -- Install after ledger_foundation.sql. This operation can only create pending requests.
 BEGIN;
+-- Expand event storage while preserving the clock/refusal writer's old
+-- privilege boundary. CREATE OR REPLACE retains its existing role grants.
+ALTER TABLE writ_ledger.audit_event
+    DROP CONSTRAINT audit_event_event_class_check,
+    ADD CONSTRAINT audit_event_event_class_check CHECK (event_class IN ('refusal','clock','approval'));
+
+CREATE OR REPLACE FUNCTION writ_ledger.append_audit(
+    p_tenant text, p_project text, p_source text, p_staged text, p_epoch bigint,
+    p_event_class text, p_code text, p_effective text, p_wall text, p_floor text,
+    p_operator_id text
+)
+RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    current_epoch bigint;
+BEGIN
+    current_epoch := writ_ledger.current_epoch(p_tenant, p_project, p_source, p_staged, true);
+    IF current_epoch = p_epoch THEN
+        IF p_event_class NOT IN ('refusal', 'clock') THEN
+            RAISE EXCEPTION 'unsupported direct audit event class' USING ERRCODE = '23514';
+        END IF;
+        INSERT INTO writ_ledger.audit_event
+            (tenant, project, epoch, event_class, code, effective, wall, floor, operator_id)
+        VALUES
+            (p_tenant, p_project, p_epoch, p_event_class, p_code, p_effective, p_wall, p_floor,
+             p_operator_id);
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'audit event did not persist';
+        END IF;
+    END IF;
+    RETURN current_epoch;
+END;
+$$;
+
 CREATE TABLE writ_ledger.approval_request (
     request_id text COLLATE "C" PRIMARY KEY CHECK (request_id <> ''),
     tenant text COLLATE "C" NOT NULL,

@@ -54,7 +54,36 @@ CONFIG
 pg pg_ctl -D "$fixture/data" -l "$fixture/server.log" -w start
 owner_sql -Atc 'SELECT version()'
 owner_sql -f "$project/writer_admission.sql" -f "$project/ledger_foundation.sql" \
-    -f "$project/enterprise_accounting.sql" -f "$project/approval_requests.sql"
+    -f "$project/enterprise_accounting.sql"
+owner_sql <<'SQL'
+CREATE ROLE fixture_previous_worker NOLOGIN;
+GRANT EXECUTE ON FUNCTION writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text),
+    writ_ledger.read_accounted_fence(text,text,text,text,bigint,bigint,uuid) TO fixture_previous_worker;
+INSERT INTO writ_migration.writer_admission VALUES ('pre-upgrade','project',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.tenant_quota VALUES ('pre-upgrade',2,0);
+INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status)
+VALUES ('pre-upgrade','project','original','sha256:' || repeat('f',64),'reserved');
+INSERT INTO writ_ledger.audit_event (tenant,project,epoch,event_class,code)
+VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
+SQL
+owner_sql -f "$project/enterprise_lifecycle.sql" -f "$project/approval_requests.sql"
+test "$(owner_sql -Atc "
+    SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
+    JOIN writ_ledger.audit_event a USING (tenant,project)
+    WHERE r.tenant = 'pre-upgrade' AND r.idempotency_key = 'original' AND r.status = 'reserved'
+      AND r.permit IS NULL AND q.outstanding = 1 AND a.code = 'ORIGINAL_REFUSAL'")" = 1
+test "$(owner_sql -Atc "
+    SELECT has_function_privilege('fixture_previous_worker',
+        'writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text)', 'EXECUTE')
+       AND has_function_privilege('fixture_previous_worker',
+        'writ_ledger.read_accounted_fence(text,text,text,text,bigint,bigint,uuid)', 'EXECUTE')
+       AND NOT has_function_privilege('fixture_previous_worker',
+        'writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)', 'EXECUTE')
+       AND NOT has_function_privilege('fixture_previous_worker',
+        'writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[])', 'EXECUTE')
+       AND NOT has_function_privilege('fixture_previous_worker',
+        'writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)', 'EXECUTE')
+       AND NOT has_table_privilege('fixture_previous_worker','writ_ledger.approval_request','INSERT')")" = t
 owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_accounting.sql"
 (
     export PATH="$pgbin:$PATH" LC_ALL=C

@@ -343,7 +343,7 @@ privileges and connecting the protected effect observer remain gated.
 
 ## Pending approval request transaction
 
-Apply `approval_requests.sql` after the ledger foundation. The Rust
+Apply `approval_requests.sql` following the staging installation order below. The Rust
 `record_approval_request` entry binds the validated approval request to
 the connection's tenant, project, exact admission and ownership epoch.
 It stores the broker's canonical display context, its fingerprint and
@@ -371,3 +371,21 @@ furthest possible progress and unknown-outcome flag together. The live Rust
 case exercised an uncertain effect, failed insertion of its audit detail,
 and a stale writer. SQL readback after restart confirmed that exactly one
 complete, scope-bound audit record survived.
+
+## Upgrade a verified staging copy
+
+Fresh stages install `writer_admission.sql`, `ledger_foundation.sql`,
+`enterprise_accounting.sql`, `enterprise_lifecycle.sql` and
+`approval_requests.sql` in that order. The first three files match checkpoint
+`36eaca1`. On a verified, isolated copy of that checkpoint's database,
+apply just the last two, each once, as the staging schema owner. Each file
+runs in a transaction. After a failure, inspect the schema to identify which
+file committed before retrying. Earlier intermediate development schemas
+require separate inventory verification.
+
+The PostgreSQL 17.12 fixture seeded prior receipts, quota, audit and explicit
+function privileges before applying the two migrations. Data and prior grants
+survived. Existing workers received no new mutation privileges. The migrations
+retain historical ownership records. The target inventory must be recomputed
+and independently verified against the changed schema; activating a writer for
+that target requires the governed migration binding and recovery procedure.
