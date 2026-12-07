@@ -233,9 +233,11 @@ Run `--test disposable tls_requires_correct_server_name -- --exact --ignored`
 to check publication and readback plus certificate name rejection using the
 same endpoint via its IP.
 
-The Rust authority and authorization ports remain to be wired to the
-authenticated service and durable authority transaction. The measured
-authority was an in-process synthetic Rust test fixture. Governed
+The optional Rust SQLite authority reads the existing local Recall store.
+The service still has to supply authenticated admission and trusted time
+and bind the runtime to the correct authority file and store generation.
+The original chain measurements below used an in-process synthetic Rust
+authority. Governed
 database identities and credentials, restore activation with a new
 generation, and independent erasure and restored-state qualification
 remain subject to their protected requirements.
@@ -363,3 +365,65 @@ to a code change or establish enterprise capacity.
 The release-profile restart exercise published a fresh scope and checkpoint,
 withheld reads while the server was stopped, and reopened the retained
 checkpoint and verified walk after restarting the same disposable database.
+
+### Rust durable Recall authority
+
+The isolated adapter's `sqlite-authority` feature opens the version-one
+SQLiteRecall database read-only for a caller-pinned scope and store
+generation. The caller supplies a byte limit for the persisted state. A
+single transaction supplies the revision and exact serialized state. The
+reader verifies the scope-bound state digest, each retained UTF-8 payload
+digest, consent, contiguous revision lineage, revocations, retention
+watermark, tombstones, cleanup receipt bindings and exact edge evidence.
+Each GraphPort read opens a fresh authority view. Previously returned
+views keep their own transaction's observation.
+
+`projection_snapshot` exports payload-free heads and provenance at the
+view's observation time, with separate node and edge limits. The export
+can include a future consent interval. Memory reads require visibility at
+the admitted time. `restore_checkpoint` binds the state and the ordered
+mutation receipt digest within one transaction. `restore_projection_snapshot`
+requires both independently supplied commitments, including changes to
+operation receipts at an otherwise unchanged revision. The coordinator
+can pass this export to the Neo4j candidate check.
+
+The feature uses the reviewed workspace rusqlite 0.41.1 pin with default
+features disabled and the D-023 SQLite 3.54.1 static library. Its seven
+additional lock entries match the workspace checksums. The December 7 OSV
+query checked all 77 isolated registry packages and returned zero findings.
+Default Neo4j builds retain their existing direct dependencies. Shipping
+review still applies to any build selecting the SQLite authority.
+
+With the pinned SQLite include/library environment set as for the main
+workspace, run the cross-language lifecycle and recovery regressions with
+`cargo test --manifest-path m8/neo4j/Cargo.toml --locked --all-features`.
+The Python authority writes the durable state. The Rust reader verifies
+reopen, supersession, scheduled revocation, deletion, retention, scoped
+digests, journal-only commits and rejection of malformed cleanup, content
+and edge records with valid outer digests. The live
+`neo4j_read_uses_a_fresh_sqlite_authority_after_restart` case uses both
+databases for publication, readback and paired restore inspection.
+
+These read paths process one bounded local scope image, so SQLite work
+grows with the size of that scope. Enterprise indexed authority reads,
+governed writer and session integration, protected restore activation and
+independent restore and erasure qualification remain open.
+
+A separate unoptimized Rust test-profile workload exercised the actual
+SQLite authority on every Neo4j read. Each worker warmed three reads and
+measured ten verified four-hop reads, using its own runtime and connection.
+The SQLite files were produced by the existing authority writer.
+
+| Nodes | Workers | Reads | SQLite bytes | Reads/s | Query p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 1 | 10 | 872,448 | 8.996 | 122.828 |
+| 1,024 | 4 | 40 | 872,448 | 17.289 | 311.279 |
+| 4,096 | 1 | 10 | 3,457,024 | 2.985 | 364.213 |
+| 4,096 | 4 | 40 | 3,457,024 | 5.239 | 928.896 |
+
+The full scoped state and content verification is included in these times.
+The earlier optimized chain measurements used an in-process authority;
+they do not isolate the SQLite cost. Reproduce this workload with the
+existing disposable Neo4j port and password-file settings, node count,
+sample count and worker count, using the feature-enabled test
+`measure_durable_authority_chain` in the `sqlite_authority` test target.

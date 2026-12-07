@@ -20,7 +20,7 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         [&self.tenant, &self.project].into_iter().all(|value| {
             let mut bytes = value.bytes();
             value.len() <= 64
@@ -62,7 +62,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn visible(&self, at: i64) -> bool {
+    pub(crate) fn visible(&self, at: i64) -> bool {
         self.visible_from <= at && at < self.visible_until
     }
 }
@@ -104,7 +104,7 @@ pub struct Edge {
 }
 
 impl Edge {
-    fn traversal_order(&self) -> (&str, i64, &str, i64, Relation, &str, &str, i64) {
+    pub(crate) fn traversal_order(&self) -> (&str, i64, &str, i64, Relation, &str, &str, i64) {
         (
             &self.origin,
             self.origin_revision,
@@ -593,7 +593,7 @@ pub struct ReadRequest<'a> {
     pub budget: Budget,
 }
 
-fn identifier(value: &str) -> bool {
+pub(crate) fn identifier(value: &str) -> bool {
     let mut bytes = value.bytes();
     value.len() <= 96
         && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
@@ -602,7 +602,7 @@ fn identifier(value: &str) -> bool {
         })
 }
 
-fn digest_valid(value: &str) -> bool {
+pub(crate) fn digest_valid(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

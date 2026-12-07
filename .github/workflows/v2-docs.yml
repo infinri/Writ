@@ -95,9 +95,10 @@ jobs:
           unset PKG_CONFIG_LIBDIR
           for manifest in m8/neo4j/Cargo.toml m10/postgres/Cargo.toml; do
             cargo fmt --manifest-path "$manifest" --all -- --check
-            cargo clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
+            cargo clippy --manifest-path "$manifest" --locked --all-features --all-targets -- -D warnings
             cargo test --manifest-path "$manifest" --locked
           done
+          cargo test --manifest-path m8/neo4j/Cargo.toml --locked --features sqlite-authority
       - name: Exercise Rust PostgreSQL recovery over disposable TLS
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/writ-database-adapters

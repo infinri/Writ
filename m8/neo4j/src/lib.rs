@@ -1,10 +1,14 @@
 //! Payload-free Neo4j topology and authority-checked advisory reads.
 
 mod graph;
+#[cfg(feature = "sqlite-authority")]
+mod sqlite_authority;
 mod transport;
 
 pub use graph::*;
 pub use rustls::RootCertStore;
+#[cfg(feature = "sqlite-authority")]
+pub use sqlite_authority::{SqliteAuthority, SqliteAuthorityView, SqliteRestoreCheckpoint};
 pub use transport::QueryApi;
 
 /// Failure to validate or complete a graph operation.
