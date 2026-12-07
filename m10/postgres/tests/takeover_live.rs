@@ -178,47 +178,56 @@ fn accounted_receipt_survives_server_restart() -> io::Result<()> {
 #[ignore = "measures durable accounted ownership cycles on disposable PostgreSQL"]
 fn live_accounted_takeover_measurement() -> io::Result<()> {
     const CYCLES: usize = 100;
-    for clients in [1, 8] {
-        let barrier = Arc::new(Barrier::new(clients));
+    for (clients, projects) in [(1, 1), (8, 1), (8, 8)] {
+        let barrier = Arc::new(Barrier::new(clients + 1));
         let mut handles = Vec::new();
         let stores = (0..clients)
-            .map(|_| open("benchmark", "project-0"))
+            .map(|worker| open("benchmark", &format!("project-{}", worker % projects)))
             .collect::<io::Result<Vec<_>>>()?;
         for (worker, mut store) in stores.into_iter().enumerate() {
-            let barrier = Arc::clone(&barrier);
-            handles.push(thread::spawn(move || -> io::Result<Vec<Duration>> {
-                // IDs only separate the two benchmark rounds. Each measured
-                // success advances one actual fence using a distinct UUID.
-                let mut samples = Vec::new();
-                barrier.wait();
-                for _ in 0..CYCLES {
-                    let started = Instant::now();
-                    loop {
-                        let epoch = store
-                            .discover(None, 1, FIRST)
-                            .map_err(io_error)?
-                            .ok_or_else(|| Error::other("missing enterprise scope"))?
-                            .admission
-                            .epoch;
-                        let operation = format!("f2026010-{worker:04x}-0000-0000-{epoch:012x}");
-                        if let Some(outcome) = store.advance(epoch, &operation).map_err(io_error)? {
-                            assert_eq!(outcome.outstanding, 2500);
-                            assert_eq!(outcome.next_permit, 15001);
-                            samples.push(started.elapsed());
-                            break;
-                        }
-                        if started.elapsed() > Duration::from_secs(10) {
-                            return Err(Error::other("takeover retry budget exhausted"));
+            let ready = Arc::clone(&barrier);
+            handles.push(thread::spawn(
+                move || -> io::Result<(Vec<Duration>, usize)> {
+                    let mut conflicts = 0;
+                    let mut samples = Vec::with_capacity(CYCLES);
+                    ready.wait();
+                    for _ in 0..CYCLES {
+                        let started = Instant::now();
+                        loop {
+                            let epoch = store
+                                .discover(None, 1, FIRST)
+                                .map_err(io_error)?
+                                .ok_or_else(|| Error::other("missing enterprise scope"))?
+                                .admission
+                                .epoch;
+                            let operation = format!("f2026010-{worker:04x}-0000-0000-{epoch:012x}");
+                            if let Some(outcome) =
+                                store.advance(epoch, &operation).map_err(io_error)?
+                            {
+                                assert_eq!(outcome.outstanding, 2500);
+                                assert_eq!(outcome.next_permit, 15001);
+                                samples.push(started.elapsed());
+                                break;
+                            }
+                            conflicts += 1;
+                            if started.elapsed() > Duration::from_secs(10) {
+                                return Err(Error::other("takeover retry budget exhausted"));
+                            }
                         }
                     }
-                }
-                Ok(samples)
-            }));
+                    Ok((samples, conflicts))
+                },
+            ));
         }
         let started = Instant::now();
-        let mut samples = Vec::new();
+        barrier.wait();
+        let mut conflicts = 0;
+        let mut samples = Vec::with_capacity(clients * CYCLES);
         for handle in handles {
-            samples.extend(handle.join().map_err(|_| Error::other("worker panic"))??);
+            let (worker_samples, worker_conflicts) =
+                handle.join().map_err(|_| Error::other("worker panic"))??;
+            samples.extend(worker_samples);
+            conflicts += worker_conflicts;
         }
         let wall = started.elapsed();
         samples.sort_unstable();
@@ -226,7 +235,7 @@ fn live_accounted_takeover_measurement() -> io::Result<()> {
         assert_eq!(transactions, clients * CYCLES);
         let p95 = samples[(transactions * 95).div_ceil(100) - 1];
         eprintln!(
-            "accounted takeovers: clients={clients}, committed={transactions}, {:.1} cycles/s, p95={:.3} ms",
+            "accounted takeovers: clients={clients}, projects={projects}, committed={transactions}, conflicts={conflicts}, {:.1} cycles/s, p95={:.3} ms",
             transactions as f64 / wall.as_secs_f64(),
             p95.as_secs_f64() * 1000.0,
         );

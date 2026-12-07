@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use postgres::{Client, Config, Row};
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
+use writ_broker::execute::Observation;
 use writ_broker::grants::ReceiptStatus;
 use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxFailure, TxStage};
 
@@ -95,6 +96,38 @@ impl PostgresLedger {
                 }
                 None => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
             }
+        })
+    }
+
+    /// Records a broker-issued effect observation, its original permit and the quota
+    /// release in one fenced transaction. A repeat or a different request conflicts.
+    pub fn observe_effect(&self, observation: &Observation<'_>) -> Result<(), TxFailure> {
+        const CATEGORY: &str = "transaction observe";
+        let receipt = observation.receipt();
+        if receipt.tenant_id() != self.binding.tenant() {
+            return Err(TxFailure::new(
+                TxStage::Body,
+                unavailable(CATEGORY, StoreError::STATE_CONFLICT),
+            ));
+        }
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let row = tx.query_one(
+                "SELECT epoch, observed FROM writ_ledger.observe_execution($1,$2,$3,$4,$5,$6,$7,$8)",
+                &[tenant, project, source, staged, epoch, &receipt.idempotency_key(),
+                  &receipt.fingerprint(), &observation.status().as_str()],
+            ).map_err(|error| driver_error(CATEGORY, &error))?;
+            let field_error = |error| driver_error(CATEGORY, &error);
+            self.verify_epoch(row.try_get("epoch").map_err(field_error)?)?;
+            if !row.try_get::<_, bool>("observed").map_err(field_error)? {
+                return Err(unavailable(CATEGORY, StoreError::STATE_CONFLICT));
+            }
+            Ok(Finish::Commit(()))
         })
     }
 

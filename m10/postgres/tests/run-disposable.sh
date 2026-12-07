@@ -189,7 +189,8 @@ SELECT 'benchmark', 'project-' || (n % 8), 'receipt-' || n, 'sha256:' || repeat(
     (ARRAY['reserved', 'dispatched', 'observed_success', 'observed_failure'])[1 + (n % 4)],
     CASE WHEN n % 4 <> 0 THEN 10000 + n END
 FROM generate_series(1, 5000) AS n;
-INSERT INTO writ_ledger.takeover_role VALUES ('benchmark', 'project-0', 'fixture_takeover');
+INSERT INTO writ_ledger.takeover_role
+SELECT tenant, project, 'fixture_takeover' FROM writ_migration.writer_admission WHERE tenant = 'benchmark';
 ANALYZE writ_ledger.execution_receipt;
 SQL
     cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \

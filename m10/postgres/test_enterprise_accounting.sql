@@ -86,6 +86,66 @@ BEGIN
     END IF;
 END;
 $$;
+
+UPDATE writ_migration.writer_admission SET admitted_epoch = epoch WHERE tenant = 'quota-test';
+INSERT INTO writ_ledger.scope_role VALUES ('quota-test', 'first', session_user::regrole);
+INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
+VALUES ('quota-test', 'first', 'pending', 'sha256:' || repeat('f', 64), 'dispatched', 5);
+
+DO $$
+DECLARE
+    fingerprint text := 'sha256:' || repeat('f', 64);
+    result record;
+BEGIN
+    FOR result IN
+        SELECT attempt.*, observed.epoch, observed.observed
+        FROM (VALUES
+            ('second', 1, fingerprint, 'observed_success', NULL::bigint),
+            ('first', 2, fingerprint, 'observed_success', 1),
+            ('first', 1, 'sha256:' || repeat('a', 64), 'observed_success', 1),
+            ('first', 1, fingerprint, 'reserved', 1)
+        ) AS attempt(project, requested_epoch, digest, status, expected_epoch)
+        CROSS JOIN LATERAL writ_ledger.observe_execution(
+            'quota-test', project, repeat('a', 64), repeat('b', 64),
+            requested_epoch, 'pending', digest, status) AS observed
+    LOOP
+        IF result.observed IS DISTINCT FROM false OR result.epoch IS DISTINCT FROM result.expected_epoch THEN
+            RAISE EXCEPTION 'observation ignored a required binding';
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT FROM writ_ledger.observation_event WHERE tenant = 'quota-test') THEN
+        RAISE EXCEPTION 'refused observation appended an event';
+    END IF;
+
+    -- Force failure after receipt and tenant-charge mutation.
+    INSERT INTO writ_ledger.observation_event VALUES ('quota-test', 'pending', 1, 'observed_failure', 5);
+    BEGIN
+        PERFORM writ_ledger.observe_execution('quota-test', 'first', repeat('a', 64), repeat('b', 64),
+                                             1, 'pending', fingerprint, 'observed_success');
+        RAISE EXCEPTION 'expected duplicate observation event to abort';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
+    IF NOT EXISTS (SELECT FROM writ_ledger.execution_receipt WHERE tenant = 'quota-test'
+                   AND idempotency_key = 'pending' AND status = 'dispatched' AND permit = 5)
+       OR (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 1 THEN
+        RAISE EXCEPTION 'failed event did not roll back receipt and charge';
+    END IF;
+    DELETE FROM writ_ledger.observation_event WHERE tenant = 'quota-test';
+    SELECT * INTO STRICT result FROM writ_ledger.observe_execution(
+        'quota-test', 'first', repeat('a', 64), repeat('b', 64), 1, 'pending', fingerprint, 'observed_success');
+    IF result.observed IS DISTINCT FROM true OR result.epoch IS DISTINCT FROM 1
+       OR NOT EXISTS (SELECT FROM writ_ledger.observation_event WHERE tenant = 'quota-test'
+                      AND idempotency_key = 'pending' AND status = 'observed_success' AND permit = 5 AND epoch = 1)
+       OR (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 0 THEN
+        RAISE EXCEPTION 'successful observation did not persist its bound event and charge release';
+    END IF;
+    SELECT * INTO STRICT result FROM writ_ledger.observe_execution(
+        'quota-test', 'first', repeat('a', 64), repeat('b', 64), 1, 'pending', fingerprint, 'observed_failure');
+    IF result.observed IS DISTINCT FROM false THEN
+        RAISE EXCEPTION 'second observation overwrote existing outcome';
+    END IF;
+END;
+$$;
 ROLLBACK;
 
 DO $$

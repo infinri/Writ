@@ -291,3 +291,35 @@ broker's checks and commit grant use, quota charge, receipt and its event
 together. Accounted takeover must reconcile the same persisted receipts and
 charges before advancing the epoch. Effect authority and observed outcomes
 continue to require the governed adapter integration.
+
+## Fenced observation and takeover contention
+
+The Rust observation entry point accepts the broker's sealed `Observation`.
+The PostgreSQL transaction checks the observer login's admitted scope, inventory
+digests, owner epoch, tenant, project, idempotency key, request fingerprint and
+dispatched status. It records the original immutable permit and observed outcome
+in an event and releases the charge in the same commit. If event insertion
+fails, the receipt remains dispatched and its charge remains outstanding.
+Provisioning EXECUTE on this routine belongs to protected observer integration.
+The ordinary migration and takeover logins need no observer privilege.
+Live SQL coverage includes a wrong project, stale epoch, wrong fingerprint,
+invalid status, duplicate event rollback, terminal replay and quota readback.
+The broker-to-observer production path still requires the governed effect adapter.
+
+The takeover adapter prepares its two statements once per connection. Exact
+discovery joins the scope, role, quota and receipt records in one snapshot.
+The measured PostgreSQL 17.12 run retained synchronous commit, per-takeover
+charge and global permit checks, UUID replay and the 5,000-receipt fixture.
+A fresh baseline on the prior source measured 365.8 cycles/s at 4.033 ms p95
+with one client, and 126.9 cycles/s at 304.436 ms p95 with eight on one project.
+
+| Clients | Projects | Committed | Rejected attempts retried | Cycles/s | Cycle p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 100 | 0 | 553.6 | 2.610 ms |
+| 8 | 1 | 800 | 3,910 | 161.6 | 212.278 ms |
+| 8 | 8 | 800 | 0 | 308.7 | 42.060 ms |
+
+Separate projects share one tenant quota in the third run. The same-project
+run performs fresh discovery after each lost predecessor race. Cycle latency
+includes those retries. Timing excludes connection setup and includes synchronous
+commit. These are synthetic takeover workloads on the shared development sandbox.

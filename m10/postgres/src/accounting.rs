@@ -1,4 +1,4 @@
-use postgres::{Client, Config, Row};
+use postgres::{Client, Config, Row, Statement};
 use writ_broker::store::{StoreError, TxFailure};
 
 use crate::{
@@ -32,6 +32,8 @@ pub struct TakeoverDiscovery {
 pub struct TakeoverStore {
     client: Client,
     binding: MigrationBinding,
+    advance_statement: Statement,
+    discover_statement: Statement,
 }
 
 impl TakeoverStore {
@@ -41,9 +43,22 @@ impl TakeoverStore {
         ca_pem: &[u8],
         binding: MigrationBinding,
     ) -> Result<Self, StoreError> {
+        let mut client = connect(config, ca_pem)?;
+        let advance_statement = client
+            .prepare(
+                "SELECT * FROM writ_ledger.advance_accounted_fence($1,$2,$3,$4,$5,$6::text::uuid)",
+            )
+            .map_err(|error| driver_error("open", &error))?;
+        let discover_statement = client
+            .prepare(
+                "SELECT * FROM writ_ledger.read_accounted_fence($1,$2,$3,$4,$5,$6,$7::text::uuid)",
+            )
+            .map_err(|error| driver_error("open", &error))?;
         Ok(Self {
-            client: connect(config, ca_pem)?,
+            client,
             binding,
+            advance_statement,
+            discover_statement,
         })
     }
 
@@ -60,7 +75,7 @@ impl TakeoverStore {
         write_transaction(&mut self.client, CATEGORY, |tx| {
             let row = tx
                 .query_opt(
-                    "SELECT * FROM writ_ledger.advance_accounted_fence($1,$2,$3,$4,$5,$6::text::uuid)",
+                    &self.advance_statement,
                     &[tenant, project, source, staged, epoch, &operation_id],
                 )
                 .map_err(|error| driver_error(CATEGORY, &error))?;
@@ -86,7 +101,7 @@ impl TakeoverStore {
         let [tenant, project, source, staged, epoch] = self.binding.params(&current_epoch);
         read_transaction(&mut self.client, CATEGORY, |tx| {
             tx.query_opt(
-                "SELECT * FROM writ_ledger.read_accounted_fence($1,$2,$3,$4,$5,$6,$7::text::uuid)",
+                &self.discover_statement,
                 &[
                     tenant,
                     project,

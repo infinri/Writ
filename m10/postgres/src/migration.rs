@@ -44,6 +44,10 @@ impl MigrationBinding {
         })
     }
 
+    pub(crate) fn tenant(&self) -> &str {
+        &self.tenant
+    }
+
     pub(crate) fn params<'a>(&'a self, epoch: &'a Option<i64>) -> [&'a (dyn ToSql + Sync); 5] {
         [
             &self.tenant,

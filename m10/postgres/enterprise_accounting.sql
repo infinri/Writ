@@ -310,14 +310,66 @@ SET search_path = pg_catalog
 AS $$
     SELECT admission.epoch, admission.admitted_epoch, receipt.predecessor_epoch,
            receipt.successor_epoch, account.outstanding, account.quota_limit, account.next_permit
-    FROM writ_migration.read_admission(p_tenant, p_project, p_source, p_staged, p_epoch) AS admission
-    LEFT JOIN writ_migration.read_fence_receipt(
-        p_tenant, p_project, p_source, p_staged, p_predecessor, p_operation_id
-    ) AS receipt ON true
+    FROM writ_migration.writer_admission AS admission
+    JOIN writ_ledger.takeover_role AS authority USING (tenant, project)
+    JOIN writ_ledger.tenant_quota AS quota USING (tenant)
+    LEFT JOIN writ_migration.fence_receipt AS receipt
+      ON receipt.tenant = admission.tenant AND receipt.project = admission.project
+      AND receipt.operation_id = p_operation_id AND receipt.predecessor_epoch = p_predecessor
+      AND receipt.source_digest = admission.source_digest AND receipt.staged_digest = admission.staged_digest
     LEFT JOIN writ_ledger.takeover_account AS account
-        ON account.tenant = receipt.tenant AND account.project = receipt.project
-        AND account.operation_id = receipt.operation_id
-    WHERE writ_ledger.can_take_over(p_tenant, p_project);
+      ON account.tenant = receipt.tenant AND account.project = receipt.project
+      AND account.operation_id = receipt.operation_id
+    WHERE admission.tenant = p_tenant AND admission.project = p_project
+      AND admission.source_digest = p_source AND admission.staged_digest = p_staged
+      AND (p_epoch IS NULL OR admission.epoch = p_epoch)
+      AND authority.login_role::oid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user);
+$$;
+
+-- Observation is one fenced transition of a previously dispatched receipt.
+-- Only the governed broker observer may receive EXECUTE on this routine.
+CREATE TABLE writ_ledger.observation_event (
+    tenant text COLLATE "C" NOT NULL,
+    idempotency_key text COLLATE "C" NOT NULL,
+    epoch bigint NOT NULL CHECK (epoch > 0),
+    status text COLLATE "C" NOT NULL CHECK (status IN ('observed_success', 'observed_failure')),
+    permit bigint NOT NULL CHECK (permit > 0),
+    PRIMARY KEY (tenant, idempotency_key),
+    FOREIGN KEY (tenant, idempotency_key) REFERENCES writ_ledger.execution_receipt (tenant, idempotency_key)
+);
+
+CREATE FUNCTION writ_ledger.observe_execution(
+    p_tenant text, p_project text, p_source text, p_staged text, p_epoch bigint,
+    p_key text, p_fingerprint text, p_status text
+)
+RETURNS TABLE (epoch bigint, observed boolean)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    dispatched_permit bigint;
+BEGIN
+    epoch := writ_ledger.current_epoch(p_tenant, p_project, p_source, p_staged, true);
+    observed := false;
+    IF epoch = p_epoch AND p_status IN ('observed_success', 'observed_failure') THEN
+        -- Serialize tenant accounting before taking the receipt lock.
+        PERFORM 1 FROM writ_ledger.tenant_quota WHERE tenant = p_tenant FOR UPDATE;
+        UPDATE writ_ledger.execution_receipt AS receipt SET status = p_status
+        WHERE receipt.tenant = p_tenant AND receipt.project = p_project
+          AND receipt.idempotency_key = p_key AND receipt.fingerprint = p_fingerprint
+          AND receipt.status = 'dispatched'
+        RETURNING receipt.permit INTO dispatched_permit;
+        IF FOUND THEN
+            INSERT INTO writ_ledger.observation_event (tenant, idempotency_key, epoch, status, permit)
+            VALUES (p_tenant, p_key, p_epoch, p_status, dispatched_permit);
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'observation event did not persist';
+            END IF;
+            observed := true;
+        END IF;
+    END IF;
+    RETURN NEXT;
+END;
 $$;
 
 -- Recovery requires the exact original request and admitted project. A
