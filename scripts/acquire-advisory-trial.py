@@ -12,13 +12,39 @@ import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
-from urllib.request import urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 
 TOOLS = Path(__file__).resolve().parents[1] / "m5/containment-ci/development"
 registry = runpy.run_path(str(TOOLS / "resume-registry-handoff.py"))
 digest = registry["digest"]
 combined_crates = registry["combined_crates"]
 record_path = registry["record_path"]
+
+
+class OfficialRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        source = urlsplit(req.full_url)
+        target = urlsplit(newurl)
+        if target.scheme != "https" or target.netloc != source.netloc:
+            raise ValueError("registry redirect changed the authenticated origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+urlopen = build_opener(OfficialRedirect()).open
+
+
+def verify_pins(lock, retained, pins):
+    packages = combined_crates([lock])
+    for name, version in pins.items():
+        raw = (retained / "index" / record_path(name)).read_bytes()
+        entries = [json.loads(line) for line in raw.splitlines()]
+        reviewed = [r for r in entries if r["name"] == name and r["vers"] == version]
+        if len(reviewed) != 1 or reviewed[0]["yanked"]:
+            raise ValueError(f"missing reviewed registry pin: {name} {version}")
+        selected = [(v, checksum) for n, v, checksum in packages if n == name]
+        if selected != [(version, reviewed[0]["cksum"])]:
+            raise ValueError(f"unexpected resolved pin or checksum for {name}: {lock.name}")
 
 
 def acquire(locks, retained, output):
@@ -113,6 +139,65 @@ def acquire_axe(output):
     (directory / "registry.json").write_bytes(raw)
 
 
+def build_trial(repo, commit, retained, output):
+    (output / "crates").mkdir()
+    with TemporaryDirectory(prefix="writ-advisory-") as tmp:
+        work = Path(tmp)
+        archive = work / "source.tar"
+        subprocess.run(["git", "archive", commit, "-o", str(archive)], cwd=repo, check=True)
+        source = work / "source"
+        with tarfile.open(archive) as refs:
+            refs.extractall(source, filter="data")
+        (output / "source-id").write_text(commit + "\n")
+        shutil.copyfile(source / "Cargo.lock", output / "baseline.lock")
+
+        # Keep the runner's reviewed cache, TLS/proxy configuration and offline policy.
+        online = dict(os.environ, CARGO_REGISTRIES_CRATES_IO_PROTOCOL="sparse",
+                      CARGO_REGISTRIES_CRATES_IO_INDEX="sparse+https://index.crates.io/")
+
+        def update(package, version):
+            subprocess.run(["cargo", "update", "-p", package, "--precise", version],
+                           cwd=source, env=online, check=True)
+
+        update("crypto-glue", "0.2.3")
+        update("rsa", "0.10.0")
+        rsa_lock = output / "rsa.lock"
+        shutil.copyfile(source / "Cargo.lock", rsa_lock)
+        pins = {"crypto-glue": "0.2.3", "rsa": "0.10.0"}
+        verify_pins(rsa_lock, retained, pins | {"rmcp": "3.9.0"})
+        shim = source / "m5/mcp-shim/Cargo.toml"
+        original = shim.read_text()
+        pin = 'rmcp = { version = "=3.9.0"'
+        if original.count(pin) != 1:
+            raise ValueError("unexpected shim manifest")
+        shim.write_text(original.replace(pin, pin.replace("3.9.0", "3.12.1")))
+        update("rmcp", "3.12.1")
+        shutil.copyfile(shim, output / "shim.toml")
+        combined_lock = output / "combined.lock"
+        shutil.copyfile(source / "Cargo.lock", combined_lock)
+        verify_pins(combined_lock, retained, pins | {"rmcp": "3.12.1"})
+        acquire([output / "baseline.lock", rsa_lock, combined_lock], retained, output)
+        record_graphs(work, source, output, retained, original)
+    acquire_axe(output)
+    files = sorted(p for p in output.rglob("*") if p.is_file())
+    sums = output / "SHA256SUMS"
+    sums.write_text("".join(f"{digest(p)}  ./{p.relative_to(output)}\n" for p in files))
+    return digest(sums)
+
+
+def publish_trial(destination, build):
+    if os.path.lexists(destination):
+        raise FileExistsError(f"output already exists: {destination}")
+    with TemporaryDirectory(prefix=".writ-trial-", dir=destination.parent) as scratch:
+        staged = Path(scratch) / "bundle"
+        staged.mkdir(mode=0o700)
+        checksum = build(staged)
+        if os.path.lexists(destination):
+            raise FileExistsError(f"output already exists: {destination}")
+        staged.rename(destination)
+    return checksum
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("retained", type=Path, help="previously authenticated registry handoff")
@@ -129,46 +214,8 @@ def main():
         parser.error("retained registry manifest disagrees with the reviewed digest")
     subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=retained, check=True)
     output = args.output.absolute()
-    output.mkdir(mode=0o700)
-    (output / "crates").mkdir()
-    with TemporaryDirectory(prefix="writ-advisory-") as tmp:
-        work = Path(tmp)
-        archive = work / "source.tar"
-        subprocess.run(["git", "archive", commit, "-o", str(archive)], cwd=repo, check=True)
-        source = work / "source"
-        with tarfile.open(archive) as refs:
-            refs.extractall(source, filter="data")
-        (output / "source-id").write_text(commit + "\n")
-        shutil.copyfile(source / "Cargo.lock", output / "baseline.lock")
-
-        def update(package, version):
-            subprocess.run(["cargo", "update", "-p", package, "--precise", version], cwd=source, check=True)
-
-        update("crypto-glue", "0.2.3")
-        update("rsa", "0.10.0")
-        rsa_lock = output / "rsa.lock"
-        shutil.copyfile(source / "Cargo.lock", rsa_lock)
-        shim = source / "m5/mcp-shim/Cargo.toml"
-        original = shim.read_text()
-        pin = 'rmcp = { version = "=3.9.0"'
-        if original.count(pin) != 1:
-            raise ValueError("unexpected shim manifest")
-        shim.write_text(original.replace(pin, pin.replace("3.9.0", "3.12.1")))
-        update("rmcp", "3.12.1")
-        shutil.copyfile(shim, output / "shim.toml")
-        combined_lock = output / "combined.lock"
-        shutil.copyfile(source / "Cargo.lock", combined_lock)
-        actual = {(n, v) for n, v, _ in combined_crates([combined_lock])}
-        for name, version in (("crypto-glue", "0.2.3"), ("rsa", "0.10.0"), ("rmcp", "3.12.1")):
-            if {v for n, v in actual if n == name} != {version}:
-                raise ValueError(f"unexpected final resolution for {name}")
-        acquire([rsa_lock, combined_lock], retained, output)
-        record_graphs(work, source, output, retained, original)
-    acquire_axe(output)
-    files = sorted(p for p in output.rglob("*") if p.is_file())
-    sums = output / "SHA256SUMS"
-    sums.write_text("".join(f"{digest(p)}  ./{p.relative_to(output)}\n" for p in files))
-    print(f"{digest(sums)}  SHA256SUMS")
+    checksum = publish_trial(output, lambda stage: build_trial(repo, commit, retained, stage))
+    print(f"{checksum}  SHA256SUMS")
 
 
 if __name__ == "__main__":
