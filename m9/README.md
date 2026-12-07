@@ -236,3 +236,18 @@ records the exact installed package, browser, passed rules, incomplete rules
 and violation targets for six install, audit and restore states. A detected
 violation exits nonzero. Incomplete rules need manual evaluation. The audit
 runner is development tooling and adds no asset to the installed UI.
+
+The installed hybrid package includes a private offline restore staging
+command. Supply the archive and independently retained backup binding,
+a private operator-owned staging directory, and the intended destination.
+
+```sh
+python3 -B stage_restore.py backup.zip backup-binding.json private/staged.sqlite \
+  --tenant tenant --project project --target recovery --schema-epoch 1
+```
+
+The command verifies the bounded archive, binds the destination, and
+publishes the three verified backup members to a new staging database.
+A repeated command reads back the exact stage. The redacted report leaves
+store consistency and audit continuity pending for the restore review.
+The command has no management listener or activation operation.

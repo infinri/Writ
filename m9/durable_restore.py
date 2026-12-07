@@ -33,12 +33,13 @@ class AuditReview:
 def _staging_transaction(path, *, write=False):
     path = Path(path).absolute()
     try:
-        mode = path.lstat().st_mode
+        metadata = path.lstat()
     except FileNotFoundError:
         yield None
         return
-    if not stat.S_ISREG(mode):
-        raise StagingConflict("restore staging must be a regular file")
+    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o077
+            or metadata.st_uid != os.geteuid()):
+        raise StagingConflict("restore staging must be a private regular file owned by the operator")
 
     access = "rw" if write else "ro"
     try:

@@ -53,6 +53,25 @@ class BackupCheckTests(unittest.TestCase):
             with ZipFile(BytesIO(package)) as sources:
                 sources.extractall(installed)
 
+            stage = root / "staged.sqlite"
+            command = [sys.executable, "-B", str(installed / "stage_restore.py"),
+                       str(archive), str(binding), str(stage), "--tenant", identity.tenant,
+                       "--project", identity.project, "--target", "offline",
+                       "--schema-epoch", str(identity.schema_epoch)]
+            for _ in range(2):
+                staged = subprocess.run(command, check=True, capture_output=True, timeout=5)
+                view = json.loads(staged.stdout)
+                self.assertEqual(view["status"], "Backup staged")
+                self.assertEqual(view["checks"]["Audit continuity"], "Pending")
+                self.assertNotIn(b"private-", staged.stdout)
+            wrong = command.copy()
+            wrong[wrong.index("--project") + 1] = "other"
+            refused = subprocess.run(wrong, capture_output=True, timeout=5)
+            self.assertEqual(refused.returncode, 1)
+            self.assertEqual(refused.stdout, b"")
+            stage.chmod(0o644)
+            self.assertEqual(subprocess.run(command, capture_output=True, timeout=5).returncode, 1)
+
             backup = BackupCheck.load(archive, binding)
             handler = partial(Handler, mode="hybrid", backup_check=backup)
             with HTTPServer(("127.0.0.1", 0), handler) as server:

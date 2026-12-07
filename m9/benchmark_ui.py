@@ -27,7 +27,7 @@ WAIT_SECONDS = 15
 RSS_SAMPLE_SECONDS = 0.02
 SHARED_SOURCES = ("backup_fixture.py", "check_config.py", "install_fixture.py", "operations_fixture.py",
                   "restore_preview.py", "restore_workflow.py", "ui_comparison.py")
-HYBRID_SOURCES = ("check_backup.py", "durable_backup.py")
+HYBRID_SOURCES = ("check_backup.py", "durable_backup.py", "durable_restore.py", "stage_restore.py")
 
 
 def request(port, method, path, payload=None):
