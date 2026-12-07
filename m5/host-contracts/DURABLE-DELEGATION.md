@@ -14,7 +14,10 @@ history. Replay validates the source high-water mark and every generation
 before writing. The destination imports the whole history and high-water mark
 in one transaction. Exact-prefix readback recognizes retries even when the
 destination has advanced. An existing incomplete or conflicting history
-requires explicit reconciliation.
+requires explicit reconciliation. For recovery from an authenticated SQLite
+backup, `recover_scope` checks the pinned source revision and reads the full
+scoped history in one read transaction. It releases the source before writing
+the destination and applies the same validated import and retry rules.
 
 Run the store boundary under the approved offline Cargo and pinned SQLite
 environment. Use a fresh target directory to keep the selected rusqlite

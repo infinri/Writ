@@ -154,6 +154,8 @@ def validate_broker_observation(raw, binding):
     original = detail["original_permit"]
     successor = detail["successor_permit"]
     if (type(original) is not str or not re.fullmatch(r"permit-[1-9][0-9]{0,18}", original)
+            # The observed SQLite dispatch counter and its successor are signed i64.
+            or int(original[7:]) >= 2**63 - 1
             or successor != f"permit-{int(original[7:]) + 1}"
             or detail["successor_attestation"] != f"att-{successor}"):
         raise ValueError("broker observation does not bind the successor")

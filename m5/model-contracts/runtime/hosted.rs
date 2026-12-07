@@ -381,7 +381,9 @@ fn read_response_headers(response: &mut impl BufRead) -> Result<(), Failure> {
         let status = line
             .strip_prefix(b"HTTP/1.1 ")
             .or_else(|| line.strip_prefix(b"HTTP/1.0 "))
-            .and_then(|status| status.get(..3))
+            .and_then(|status| status.split_at_checked(3))
+            .filter(|(_, reason)| reason.is_empty() || reason.starts_with(b" "))
+            .map(|(code, _)| code)
             .filter(|status| status.iter().all(u8::is_ascii_digit))
             .ok_or(Failure::Malformed)?;
         let informational = status[0] == b'1' && status != b"101";

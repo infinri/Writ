@@ -1069,3 +1069,20 @@ fn authenticates_the_bound_hostname_and_expires_while_blocked() {
     assert!(control.expired.get());
     assert!(blocked.0.wait().unwrap().success());
 }
+
+#[test]
+fn requires_the_exact_http_status_before_consuming_provider_events() {
+    let headers = "Content-Type: text/event-stream\r\n\r\n";
+    for status in ["2000 OK", "200OK", "1000 Continue"] {
+        let input = format!("HTTP/1.1 {status}\r\n{headers}");
+        assert_eq!(
+            read_response_headers(&mut input.as_bytes()),
+            Err(Failure::Malformed)
+        );
+    }
+    let input =
+        format!("HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200\r\n{headers}data: [DONE]\r\n\r\n");
+    let mut remaining = input.as_bytes();
+    read_response_headers(&mut remaining).unwrap();
+    assert_eq!(remaining, b"data: [DONE]\r\n\r\n");
+}

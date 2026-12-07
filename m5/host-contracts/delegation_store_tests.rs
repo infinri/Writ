@@ -305,3 +305,102 @@ fn import_validates_transitions_and_rolls_back_a_mid_batch_failure() {
         Import::Applied
     );
 }
+
+#[test]
+fn recover_scope_replays_a_pinned_backup_and_preserves_later_destination_events() {
+    let mut source = Connection::open_in_memory().unwrap();
+    let mut destination = Connection::open_in_memory().unwrap();
+    initialize(&mut source).unwrap();
+    initialize(&mut destination).unwrap();
+    let parent = binding("root", 3);
+    let child = binding("child", 1);
+    append(&mut source, SCOPE, 0, open(parent, None)).unwrap();
+    append(&mut source, SCOPE, 1, open(child, Some(parent.session))).unwrap();
+    source.execute_batch("PRAGMA query_only=ON").unwrap();
+
+    assert!(matches!(
+        recover_scope(&mut source, &mut destination, SCOPE, 1),
+        Err(StoreError::RevisionConflict { current: 2 })
+    ));
+    for table in ["delegation_events", "delegation_scopes"] {
+        destination
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER ignore_write BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(IGNORE); END;"
+            ))
+            .unwrap();
+        assert!(matches!(
+            recover_scope(&mut source, &mut destination, SCOPE, 2),
+            Err(StoreError::InvalidRow)
+        ));
+        assert_eq!(inspect(&mut destination, SCOPE, |rev, _| rev).unwrap(), 0);
+        destination
+            .execute_batch("DROP TRIGGER ignore_write")
+            .unwrap();
+    }
+
+    assert_eq!(
+        recover_scope(&mut source, &mut destination, SCOPE, 2).unwrap(),
+        Import::Applied
+    );
+    assert!(inspect(&mut destination, SCOPE, |rev, snapshot| rev == 2
+        && matches!(
+            derive_delegation(child, snapshot),
+            Delegation::Available(_)
+        ))
+    .unwrap());
+    append(
+        &mut destination,
+        SCOPE,
+        2,
+        Transition::Close(parent.session),
+    )
+    .unwrap();
+    assert_eq!(
+        recover_scope(&mut source, &mut destination, SCOPE, 2).unwrap(),
+        Import::AlreadyPresent
+    );
+    assert!(inspect(&mut destination, SCOPE, |rev, snapshot| rev == 3
+        && matches!(derive_delegation(child, snapshot), Delegation::Unavailable))
+    .unwrap());
+
+    source
+        .execute_batch("PRAGMA query_only=OFF; DELETE FROM delegation_events WHERE revision=1")
+        .unwrap();
+    assert!(matches!(
+        recover_scope(&mut source, &mut destination, SCOPE, 2),
+        Err(StoreError::Replay(ReplayError::Revision))
+    ));
+}
+
+#[test]
+fn append_and_recovery_roll_back_side_effects_that_substitute_an_earlier_binding() {
+    let mut source = Connection::open_in_memory().unwrap();
+    let mut destination = Connection::open_in_memory().unwrap();
+    initialize(&mut source).unwrap();
+    initialize(&mut destination).unwrap();
+    let parent = binding("root", 1);
+    let child = binding("child", 1);
+    let substitute = "CREATE TEMP TRIGGER substitute AFTER INSERT ON delegation_events
+           WHEN NEW.revision = 2 BEGIN
+               UPDATE delegation_events SET principal='other'
+               WHERE tenant=NEW.tenant AND project=NEW.project AND revision=1;
+           END;";
+    append(&mut source, SCOPE, 0, open(parent, None)).unwrap();
+    source.execute_batch(substitute).unwrap();
+    assert!(matches!(
+        append(&mut source, SCOPE, 1, open(child, Some(parent.session))),
+        Err(StoreError::InvalidRow)
+    ));
+    assert!(inspect(&mut source, SCOPE, |rev, snapshot| rev == 1
+        && snapshot.lookup("root").unwrap().binding == parent)
+    .unwrap());
+    source.execute_batch("DROP TRIGGER substitute").unwrap();
+    append(&mut source, SCOPE, 1, open(child, Some(parent.session))).unwrap();
+    destination.execute_batch(substitute).unwrap();
+    assert!(matches!(
+        recover_scope(&mut source, &mut destination, SCOPE, 2),
+        Err(StoreError::InvalidRow)
+    ));
+    assert_eq!(inspect(&mut destination, SCOPE, |rev, _| rev).unwrap(), 0);
+}

@@ -454,6 +454,17 @@ class BackendTest(unittest.TestCase):
             with self.subTest(field=field):
                 with self.assertRaises(ValueError):
                     verify(encode(detail | {"observation": observation | {field: value}}), self.binding)
+        for original in (2**63 - 2, 2**63 - 1):
+            row = observation | {
+                "original_permit": f"permit-{original}",
+                "successor_permit": f"permit-{original + 1}",
+                "successor_attestation": f"att-permit-{original + 1}",
+            }
+            if original == 2**63 - 2:
+                verify(encode(detail | {"observation": row}), self.binding)
+            else:
+                with self.assertRaisesRegex(ValueError, "does not bind the successor"):
+                    verify(encode(detail | {"observation": row}), self.binding)
         with self.assertRaises(ValueError):
             verify(encode(detail | {"observation": {"run_id": self.run_id}}), self.binding)
 

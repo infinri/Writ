@@ -92,18 +92,20 @@ pub fn append(
         });
     }
     let revision = expected_revision + 1;
+    let next = Row {
+        revision,
+        scope,
+        transition,
+    };
     Snapshot::replay(
         scope,
         revision,
         MAX_REVISIONS,
-        log.rows(scope).chain([Row {
-            revision,
-            scope,
-            transition,
-        }]),
+        log.rows(scope).chain([next]),
     )?;
     insert_event(&tx, scope, revision, transition)?;
     set_revision(&tx, scope, revision)?;
+    verify_retained(&tx, scope, revision, log.rows(scope).chain([next]))?;
     tx.commit().map_err(StoreError::Commit)?;
     Ok(revision)
 }
@@ -141,8 +143,50 @@ pub fn import_history(
         insert_event(&tx, scope, row.revision, row.transition)?;
     }
     set_revision(&tx, scope, through)?;
+    verify_retained(&tx, scope, through, rows.iter().copied())?;
     tx.commit().map_err(StoreError::Commit)?;
     Ok(Import::Applied)
+}
+
+/// Compare the retained rows with the history already validated under the
+/// write lock. A successful SQLite statement can still fire a trigger that
+/// changes a previous row, the new event or the scope high-water mark.
+fn verify_retained<'a>(
+    db: &Connection,
+    scope: SessionScope<'a>,
+    through: u64,
+    mut expected: impl Iterator<Item = Row<'a>>,
+) -> Result<(), StoreError> {
+    let retained = load(db, scope)?;
+    if retained.through != through
+        || retained.rows(scope).any(|row| Some(row) != expected.next())
+        || expected.next().is_some()
+    {
+        return Err(StoreError::InvalidRow);
+    }
+    Ok(())
+}
+
+/// Recover a scope from a caller-authenticated SQLite backup. Read the journal
+/// and its revision under one snapshot, then release the source transaction
+/// before taking the destination write lock. The caller pins the revision to
+/// recover and independently establishes the backup's identity and freshness.
+pub fn recover_scope(
+    source: &mut Connection,
+    destination: &mut Connection,
+    scope: SessionScope<'_>,
+    expected_revision: u64,
+) -> Result<Import, StoreError> {
+    let tx = source.transaction()?;
+    let log = load(&tx, scope)?;
+    if log.through != expected_revision {
+        return Err(StoreError::RevisionConflict {
+            current: log.through,
+        });
+    }
+    tx.commit()?;
+    let rows: Vec<_> = log.rows(scope).collect();
+    import_history(destination, scope, expected_revision, &rows)
 }
 
 fn insert_event(
@@ -161,7 +205,7 @@ fn insert_event(
         ),
         Transition::Close(session) => (session, None, None, None),
     };
-    db.execute(
+    let changed = db.execute(
         "INSERT INTO delegation_events
          (tenant, project, revision, session, generation, principal, agent, parent, parent_generation)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -170,16 +214,22 @@ fn insert_event(
             principal, agent, parent.map(|value| value.id), parent.map(|value| value.generation),
         ],
     )?;
+    if changed != 1 {
+        return Err(StoreError::InvalidRow);
+    }
     Ok(())
 }
 
 fn set_revision(db: &Connection, scope: SessionScope<'_>, revision: u64) -> Result<(), StoreError> {
     let stored_revision = u32::try_from(revision).map_err(|_| StoreError::InvalidRow)?;
-    db.execute(
+    let changed = db.execute(
         "INSERT INTO delegation_scopes (tenant, project, through) VALUES (?1, ?2, ?3)
          ON CONFLICT (tenant, project) DO UPDATE SET through = excluded.through",
         params![scope.tenant, scope.project, stored_revision],
     )?;
+    if changed != 1 {
+        return Err(StoreError::InvalidRow);
+    }
     Ok(())
 }
 
