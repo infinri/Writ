@@ -62,6 +62,7 @@ owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_a
     python3 -B "$project/test_concurrency.py"
     python3 -B "$project/test_fence_receipt.py"
     python3 -B "$project/test_enterprise_contention.py"
+    python3 -B "$project/test_sqlite_copy.py"
 )
 migrator_password=$(openssl rand -hex 20)
 worker_password=$(openssl rand -hex 20)

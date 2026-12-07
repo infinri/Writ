@@ -1,12 +1,14 @@
 """Read-only source census for a production Writ SQLite ledger migration."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, nullcontext
 import hashlib
 import json
 from pathlib import Path
 import re
 import sqlite3
+
+import postgres_copy
 
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "persistence" / "sqlite" / "src"
 SCHEMA_FILES = ("schema.sql", "schema_v4.sql", "schema_v5.sql", "schema_v6.sql")
@@ -46,10 +48,11 @@ def scalar(connection, query, params=()):
     return None if result is None else result[0]
 
 
-def digest_rows(connection, tables, schema_digest):
+def digest_rows(connection, tables, schema_digest, postgres, copy_sink):
     digest = hashlib.sha256()
     digest.update(json_bytes([CONTRACT, schema_digest]) + b"\n")
     table_counts = {}
+    projections = {}
     for table in tables:
         quoted_table = identifier(table)
         columns = connection.execute(f"PRAGMA table_info({quoted_table})").fetchall()
@@ -60,16 +63,45 @@ def digest_rows(connection, tables, schema_digest):
         ordering = ", ".join(identifier(name) + " COLLATE BINARY" for name in order_columns)
         digest.update(json_bytes([table, [column[1] for column in columns]]) + b"\n")
         count = 0
-        for row in connection.execute(f"SELECT * FROM {quoted_table} ORDER BY {ordering}"):
-            encoded = [{"bytes_hex": field.hex()} if type(field) is bytes else field for field in row]
-            digest.update(json_bytes(encoded) + b"\n")
-            count += 1
+        kinds = postgres_copy.column_types(table, columns) if postgres else []
+        names = [column[1] for column in columns]
+        copy_hash = hashlib.sha256()
+        copy_size = 0
+        with (copy_sink(table, names, kinds) if copy_sink else nullcontext()) as sink:
+            def write(chunk):
+                nonlocal copy_size
+                copy_hash.update(chunk)
+                copy_size += len(chunk)
+                if sink is not None:
+                    if sink.write(chunk) != len(chunk):
+                        raise OSError("incomplete PostgreSQL COPY write")
+
+            if postgres:
+                write(postgres_copy.HEADER)
+            for row in connection.execute(f"SELECT * FROM {quoted_table} ORDER BY {ordering}"):
+                encoded = [{"bytes_hex": field.hex()} if type(field) is bytes else field for field in row]
+                digest.update(json_bytes(encoded) + b"\n")
+                if postgres:
+                    postgres_copy.write_row(kinds, row, write)
+                count += 1
+            if postgres:
+                write(postgres_copy.TRAILER)
+                projections[table] = {
+                    "columns": list(zip(names, kinds)), "rows": count,
+                    "bytes": copy_size, "sha256": copy_hash.hexdigest(),
+                }
         table_counts[table] = count
-    return digest.hexdigest(), table_counts
+    return digest.hexdigest(), table_counts, projections
 
 
-def inspect_source(path):
-    """Inspect one snapshot, returning a row commitment and aggregate source facts."""
+def inspect_source(path, *, postgres=False, copy_sink=None):
+    """Inspect one snapshot and optionally convert every table to PostgreSQL binary COPY.
+
+    An optional sink receives uncommitted table streams and must discard them if
+    inspection fails. The CLI only emits commitments, never row contents.
+    """
+    if copy_sink is not None and not postgres:
+        raise ValueError("COPY sink requires PostgreSQL conversion")
     expected = expected_schema()
     schema_digest = hashlib.sha256(json_bytes(expected)).hexdigest()
     tables = sorted([name for kind, name, _, _ in expected if kind == "table"] + ["sqlite_sequence"])
@@ -106,8 +138,8 @@ def inspect_source(path):
             SELECT count(*) FROM receipts LEFT JOIN receipt_permits USING (tenant_id, idempotency_key)
             WHERE receipts.status <> 'reserved' AND receipt_permits.permit_number IS NULL
         """)
-        content_digest, table_counts = digest_rows(connection, tables, schema_digest)
-        return {
+        content_digest, table_counts, projections = digest_rows(connection, tables, schema_digest, postgres, copy_sink)
+        result = {
             "contract": CONTRACT,
             "source_revision": REVISION,
             "schema_sha256": schema_digest,
@@ -120,15 +152,20 @@ def inspect_source(path):
             "last_issued_permit": last_permit,
             "first_unallocated_permit": last_permit + 1 if last_permit < MAX_POSTGRES_BIGINT else None,
         }
+        if postgres:
+            result["postgres_copy"] = {"format": "postgres-binary-copy/1", "encoding": "UTF8", "tables": projections}
+        return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="path to the Writ SQLite ledger")
+    parser.add_argument("--postgres-copy", action="store_true",
+                        help="convert all source tables to PostgreSQL binary COPY and report per-table commitments")
     options = parser.parse_args()
     try:
-        print(json_bytes(inspect_source(options.source)).decode("ascii"))
-    except PreflightError as error:
+        print(json_bytes(inspect_source(options.source, postgres=options.postgres_copy)).decode("ascii"))
+    except (PreflightError, postgres_copy.ConversionError) as error:
         parser.exit(1, f"SQLite migration preflight refused: {error}\n")
     except (OSError, UnicodeError, sqlite3.Error):
         parser.exit(1, "SQLite migration preflight could not read or verify the source ledger\n")

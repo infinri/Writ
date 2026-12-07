@@ -130,3 +130,31 @@ Conventional verification covered real SQLite files using the production
 schema, including existing Rust-run ledger artifacts with an unresolved
 receipt and with approval and revocation history. Repeating the census
 produced identical results and left the database file bytes unchanged.
+
+## Prepare source tables for PostgreSQL binary COPY
+
+```sh
+python3 -B m10/storage-fixtures/sqlite_preflight.py --postgres-copy /path/to/ledger.sqlite
+```
+
+The optional conversion reads the same verified snapshot and visits all 42
+tables, including `sqlite_sequence`. It preserves column order, exact source
+row order, signed 64-bit integers, UTF-8 text, binary values and SQL NULL in
+PostgreSQL's binary COPY format. PostgreSQL text cannot contain a NUL byte,
+so encountering one fails the conversion. Each table's result contains its
+ordered field names and target types, row count, byte count and SHA-256.
+The CLI streams bytes into the hash and emits only commitments. The Python
+API can feed a caller-owned staging sink; the consumer must discard prior
+streams on any error and verify all results before permitting use.
+
+The PostgreSQL 17.12 disposable suite imported and exported all 42 tables of
+a conventional SQLite fixture using session-local staging tables. Every
+export matched the converted table commitment. Independent SQL reads checked
+UTF-8, the minimum signed bigint, binary bytes and SQL NULL. Read-only
+conversion also completed on three retained Rust-created source ledgers,
+with 30, 18 and 26 records respectively.
+
+The COPY column types describe source staging. Target ledger transformation
+still requires verified project assignment for unscoped receipts and audit,
+collision-free external permit bindings, governed approval and revocation
+mapping, and independent target inventory readback before activation.
