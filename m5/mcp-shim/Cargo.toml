@@ -15,7 +15,7 @@ writ-kernel = { path = "../../kernel" }
 writ-rpc = { path = "../../rpc" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-serde_json = { version = "=1.0.154", default-features = false, features = ["std"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

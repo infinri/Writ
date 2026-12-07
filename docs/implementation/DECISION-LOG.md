@@ -739,3 +739,33 @@ Replace D-049 `review_sha256.lock` from
 advisory visibility, the development-only Chrono scope and expiry at the
 start of 2026-12-18 UTC, and release refusal. D-047 and D-048 remain in force.
 The isolated M6 Dalek finding RUSTSEC-2026-0620 remains enforced.
+
+### D-049 serde_json and pin-project-lite fingerprint disposition (owner, 2026-12-07)
+
+The owner approved the five replacement fingerprints below, conditional
+on the candidate containing only the reviewed dependency changes. The
+authenticated handoff contained 351 canonical registry archives. Its
+archive SHA-256 is
+`87360e473fd296e10d4cdebca1184d5a6fc19ce2b970222d09d6551ee71cd6f5`
+and its inner manifest SHA-256 is
+`27c234cc800a05ba45015ea71eebe8175339c67c32b6618dc5b8084d883378e1`.
+
+The root lock replaces serde_json 1.0.154 with 1.0.157 to remediate
+RUSTSEC-2026-0649 and RUSTSEC-2026-0650 and replaces the yanked
+pin-project-lite 0.2.17 with 0.2.19. Every other root package entry matches
+the prior lock. All four shim graphs differ only in the two version
+strings, with identical dependency edges and features. The two exact
+serde_json manifest pins and the affected allow-list version and checksum
+entries follow the reviewed lock.
+
+| Review input | Approved SHA-256 |
+| --- | --- |
+| `lock` | `261db51e9a0ee927ed47bee783fe4bfcd33feb95b5507a986bf964140be89368` |
+| `standalone_all` | `2f316cc218218f801b80c58f600ca927fab6254a018999bfc635619772ba919a` |
+| `standalone_linux` | `26f3a5e4eb5d62434fcc162109c1be6d5e9109b2af80afe412ba2a9d267ef115` |
+| `combined_all` | `111183f526813a0c50df151541d83b438f27e6c7c15db12edde8002e07d63f06` |
+| `combined_test_all` | `b057e2dc2be2efb97763a984f0996c94d082f8b13157df58bbfe7538020a6dd9` |
+
+The built-shim exception remains development-only, with expiry at the
+start of 2026-12-18 UTC. Keep advisory visibility, release refusal and
+every existing scope and fingerprint enforcement check.
