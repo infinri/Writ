@@ -312,3 +312,35 @@ in a clean loader environment. The ARM64 CI log preserves the inventory
 under the triggering commit. Static inputs such as bundled Rust code and
 SQLite require separate build provenance. The kernel-supplied vDSO has no
 distributable file.
+
+## Native Rust service build inventory
+
+On a clean native Linux checkout with pinned Rust and SQLite configured,
+run the collector in place of the release build. Cargo's target directory
+may be outside the checkout. Keep the evidence directory outside the
+checkout and retain its three files together.
+
+```sh
+python3 -B m12/migration-fixtures/service_cargo_bom.py \
+  --target aarch64-unknown-linux-gnu --source-commit "$GITHUB_SHA" \
+  --evidence-dir "$RUNNER_TEMP/service-cargo" > "$RUNNER_TEMP/service.cdx.json"
+```
+
+The actual executable is at
+`$CARGO_TARGET_DIR/aarch64-unknown-linux-gnu/release/writ-serviced`.
+Use it for the installed-service rehearsal and compare its SHA-256 with
+the CycloneDX metadata component. The collector also supports native
+`x86_64-unknown-linux-gnu` and a development profile.
+
+The inventory binds the executable digest, source commit, lockfile, compiler,
+native target, requested profile, normal/build resolver feature tree, actual
+Cargo unit features, build-message digest and final linker-map digest. Build
+scripts, procedural macros and host compilation units have explicit roles.
+A target unit may contribute no identifiable retained section. The map
+identifies archives with a nonzero contribution to the final text or
+read-only data section; the inventory separately identifies mapped Rust
+sysroot archives. These roles apply to individual units, so one package
+can appear in multiple roles. Link-time inlining, other sections, native
+static inputs and dynamically loaded files need additional evidence.
+Use the installed ELF inventory for resolved load-time files. Both reports
+are inputs to the final release inventory.

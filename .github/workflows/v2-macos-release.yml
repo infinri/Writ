@@ -94,7 +94,7 @@ jobs:
           test "$(uname -m)" = aarch64
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
-      - name: Build, install and verify durable bootstrap status
+      - name: Build and inventory the pinned native service
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/writ-arm64
@@ -104,6 +104,43 @@ jobs:
           export SQLITE3_LIB_DIR="$sqlite/lib"
           export SQLITE3_STATIC=1
           export PKG_CONFIG_LIBDIR="$sqlite/lib/pkgconfig"
-          cargo +1.99.1 build --locked --release -p writ-service --bin writ-serviced
+          export RUSTUP_TOOLCHAIN=1.99.1
+          target=aarch64-unknown-linux-gnu
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          python3 -B m12/migration-fixtures/service_cargo_bom.py \
+            --target "$target" --source-commit "$GITHUB_SHA" --evidence-dir "$evidence" > /dev/null 2> "$RUNNER_TEMP/writ-native-build.log" || {
+              tail -20 "$RUNNER_TEMP/writ-native-build.log"
+              printf '::error title=Native service inventory::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-build.log")"
+              exit 1
+            }
+      - name: Install the inventoried service and verify durable bootstrap status
+        shell: bash
+        run: |
+          binary="$RUNNER_TEMP/writ-arm64/aarch64-unknown-linux-gnu/release/writ-serviced"
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          python3 - "$evidence/service.cdx.json" "$binary" <<'PYTHON'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          manifest, binary = map(Path, sys.argv[1:])
+          with binary.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          if json.loads(manifest.read_bytes())["metadata"]["component"]["hashes"] != [{"alg": "SHA-256", "content": digest}]:
+              raise ValueError("service inventory differs from the installation input")
+          PYTHON
           python3 -B m12/migration-fixtures/rehearse_service_install.py \
-            "$CARGO_TARGET_DIR/release/writ-serviced" --architecture aarch64 --source-commit "$GITHUB_SHA"
+            "$binary" --architecture aarch64 --source-commit "$GITHUB_SHA" \
+            > "$evidence/installation.log" 2> "$RUNNER_TEMP/writ-native-install.log" || {
+              cat "$RUNNER_TEMP/writ-native-install.log"
+              printf '::error title=Native installation::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-install.log")"
+              exit 1
+            }
+          cat "$evidence/installation.log"
+      - name: Retain the unsigned build inventory and link evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: m12-linux-arm64-build-evidence
+          path: ${{ runner.temp }}/writ-cargo-evidence/
+          if-no-files-found: error

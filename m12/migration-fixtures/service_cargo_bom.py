@@ -1,0 +1,185 @@
+"""Capture Cargo build units and linker evidence for one native Linux service executable."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+import tomllib
+
+from service_runtime_bom import component
+
+
+TRIPLES = {"x86_64-unknown-linux-gnu": 62, "aarch64-unknown-linux-gnu": 183}
+
+
+def prop(name, value):
+    return {"name": "writ:" + name, "value": value}
+
+
+def output(cmd, repo):
+    return subprocess.check_output(cmd, cwd=repo, text=True, encoding="utf-8")
+
+
+def mapped_archives(lines):
+    """Only nonzero contributions to the final .text or .rodata output section."""
+    retained = set()
+    first = next(lines, "").strip()
+    lld = first.split() == ["VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"]
+    in_map = lld
+    selected = False
+    for line in lines:
+        if not in_map:
+            in_map = line.strip() == "Linker script and memory map"
+            continue
+        if lld:
+            section = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+ (\.\S+)\s*", line)
+            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.rlib)\([^)]+\):\(.+\)\s*", line)
+        else:
+            section = re.match(r"^(\.\S+)(?:\s|$)", line)
+            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.rlib)\([^)]+\)\s*", line)
+        if section:
+            selected = section.group(1) in {".text", ".rodata"}
+        elif selected and row and int(row.group(1), 16):
+            retained.add(Path(row.group(2)).resolve())
+    if not in_map or not retained:
+        raise ValueError("expected a GNU ld or LLVM lld map with retained archive contributions")
+    return retained
+
+
+def package_identity(artifact, repo, lock):
+    source, version = artifact["package_id"].rsplit("#", 1)
+    version = version.rsplit("@", 1)[-1]
+    manifest = Path(artifact["manifest_path"])
+    with manifest.open("rb") as stream:
+        name = tomllib.load(stream)["package"]["name"]
+    entry_source = None if source.startswith("path+") else source
+    entry = lock[name, version, entry_source]
+    if entry_source is None:
+        origin = "workspace/" + manifest.parent.relative_to(repo).as_posix()
+        pins = [prop("cargo:workspace-path", origin)]
+    else:
+        origin = source
+        pins = [prop("cargo:source", source), prop("cargo:crate-sha256", entry["checksum"])]
+    return name, version, f"{origin}#{name}@{version}", pins
+
+
+def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commit, compiler, sysroot_lib):
+    if not messages or messages[-1] != {"reason": "build-finished", "success": True}:
+        raise ValueError("missing successful Cargo build completion")
+    artifacts = [m for m in messages if m.get("reason") == "compiler-artifact"]
+    bins = [m for m in artifacts if m.get("executable") and m["target"]["kind"] == ["bin"]
+            and m["target"]["name"] == "writ-serviced" and Path(m["manifest_path"]) == repo / "service/Cargo.toml"]
+    if len(bins) != 1 or bins[0]["fresh"]:
+        raise ValueError("expected a fresh final service link")
+    binary = Path(bins[0]["executable"]).resolve()
+    if binary.parent.parent.name != triple or binary.name != "writ-serviced":
+        raise ValueError("native executable differs from the explicit Cargo target")
+    with binary.open("rb") as f:
+        header = f.read(20)
+    if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != TRIPLES[triple]:
+        raise ValueError("ELF architecture mismatch")
+    lock = {(p["name"], p["version"], p.get("source")): p for p in tomllib.loads(lock_bytes.decode())["package"]}
+    with link_map.open() as stream:
+        retained = mapped_archives(iter(stream))
+    packages = {}
+    matched = set()
+    for a in artifacts:
+        name, version, key, pins = package_identity(a, repo, lock)
+        if key not in packages:
+            packages[key] = ({"type": "library", "bom-ref": key, "name": name, "version": version}, pins, set())
+        _, _, units = packages[key]
+        kind = a["target"]["kind"]
+        files = {Path(f).resolve() for f in a["filenames"]}
+        if kind == ["custom-build"] or kind == ["proc-macro"]:
+            role = "build-script" if kind == ["custom-build"] else "proc-macro"
+        elif files & retained:
+            matched.update(files & retained)
+            role = "retained-archive-text-or-rodata"
+        elif all(f.is_relative_to(binary.parent) for f in files):
+            role = "target-build-unit"
+        elif all(f.is_relative_to(binary.parent.parent.parent) for f in files):
+            role = "host-build-unit"
+        else:
+            raise ValueError("unexpected Cargo artifact location")
+        units.add(json.dumps({"target": a["target"]["name"], "kind": kind, "role": role,
+                              "features": sorted(a["features"])}, sort_keys=True, separators=(",", ":")))
+    if not matched:
+        raise ValueError("link map has no matching Cargo archive")
+    components = []
+    for key in sorted(packages):
+        record, pins, units = packages[key]
+        record["properties"] = pins + [prop("cargo:unit", unit) for unit in sorted(units)]
+        components.append(record)
+    unmatched = []
+    for path in sorted(retained - matched):
+        if path.parent == sysroot_lib:
+            record = component("rust-sysroot/" + path.name, path)
+            record["properties"] = [prop("cargo:coverage", "sysroot archive with mapped text or rodata")]
+            components.append(record)
+        else:
+            unmatched.append(prop("cargo:unattributed-mapped-archive", path.name))
+    with link_map.open("rb") as f:
+        map_hash = hashlib.file_digest(f, "sha256").hexdigest()
+    root = component("writ-serviced", binary)
+    return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
+            "metadata": {"component": root, "properties": [
+                prop("source:commit", commit), prop("cargo:target", triple), prop("cargo:profile", profile),
+                prop("cargo:rustc", compiler.strip()), prop("cargo:lock-sha256", hashlib.sha256(lock_bytes).hexdigest()),
+                prop("cargo:link-map-sha256", map_hash), prop("cargo:resolved-feature-tree", tree.rstrip()),
+                prop("cargo:coverage", "Cargo build units and mapped Rust archive text/rodata"),
+            ] + unmatched}, "components": components}
+
+
+def verify_source(repo, commit):
+    if output(["git", "rev-parse", "HEAD"], repo).strip() != commit or output(
+        ["git", "status", "--porcelain", "--untracked-files=normal"], repo
+    ):
+        raise ValueError("requires an exact clean source checkout")
+
+
+def build(repo, triple, profile, commit, evidence_dir):
+    repo = repo.resolve()
+    compiler = output(["rustc", "-vV"], repo)
+    if (triple not in TRIPLES or f"host: {triple}" not in compiler.splitlines()
+            or "release: 1.99.1" not in compiler.splitlines()):
+        raise ValueError("requires the pinned native Linux compiler")
+    verify_source(repo, commit)
+    evidence_dir = evidence_dir.resolve()
+    if evidence_dir.exists():
+        raise ValueError("evidence directory already exists")
+    lock_bytes = (repo / "Cargo.lock").read_bytes()
+    args = ["--locked", "--target", triple, "-p", "writ-service"]
+    tree = output(["cargo", "tree", *args, "-e", "normal,build,features", "--charset", "ascii",
+                   "--format", "{p} [{f}]"], repo).replace(str(repo) + "/", "./")
+    with TemporaryDirectory(prefix="writ-native-link-", dir=evidence_dir.parent) as tmp:
+        link_map = Path(tmp) / "link.map"
+        raw = output(["cargo", "rustc", *args, "--profile", profile, "--bin", "writ-serviced",
+                      "--message-format=json", "--", "-C", f"link-arg=-Wl,-Map={link_map}"], repo)
+        messages = [json.loads(line) for line in raw.splitlines()]
+        if (repo / "Cargo.lock").read_bytes() != lock_bytes:
+            raise ValueError("Cargo.lock changed during inventory")
+        sysroot_lib = Path(output(["rustc", "--print", "target-libdir", "--target", triple], repo).strip()).resolve()
+        result = inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commit, compiler, sysroot_lib)
+        raw_bytes = raw.encode("utf-8")
+        result["metadata"]["properties"].append(prop("cargo:messages-sha256", hashlib.sha256(raw_bytes).hexdigest()))
+        verify_source(repo, commit)
+        (link_map.parent / "cargo-build.jsonl").write_bytes(raw_bytes)
+        (link_map.parent / "service.cdx.json").write_text(
+            json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
+        link_map.parent.rename(evidence_dir)
+        return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--target", required=True, choices=TRIPLES)
+    parser.add_argument("--profile", choices=["dev", "release"], default="release")
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(build(args.repo, args.target, args.profile, args.source_commit, args.evidence_dir),
+                     sort_keys=True, separators=(",", ":")))
