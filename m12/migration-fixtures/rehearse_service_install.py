@@ -19,7 +19,7 @@ def sha256(path):
         return file_digest(artifact, "sha256").hexdigest()
 
 
-def rehearse(binary, architecture):
+def rehearse(binary, architecture, *, source_commit=None):
     if platform.system() != "Linux" or platform.machine() != architecture:
         raise ValueError("the requested native Linux architecture is unavailable")
     uid, gid = os.getuid(), os.getgid()
@@ -70,6 +70,11 @@ def rehearse(binary, architecture):
         )
         if json.loads(report.stdout)["sequence"] is not None:
             raise ValueError("a fresh installation unexpectedly contains a committed bootstrap")
+        if source_commit is not None:
+            from service_runtime_bom import runtime_inventory
+
+            bom = runtime_inventory(installed, architecture, source_commit, digest)
+            print(json.dumps(bom, sort_keys=True, separators=(",", ":")))
         print(json.dumps({"architecture": architecture, "service_sha256": digest,
                           "installed_bytes": installed.stat().st_size, "bootstrap_status": "verified"}))
 
@@ -78,5 +83,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--architecture", required=True, choices=ELF_MACHINE)
+    parser.add_argument("--source-commit", help="Record the installed ELF file inventory against this Git commit")
     args = parser.parse_args()
-    rehearse(args.binary, args.architecture)
+    rehearse(args.binary, args.architecture, source_commit=args.source_commit)

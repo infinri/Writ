@@ -106,4 +106,4 @@ jobs:
           export PKG_CONFIG_LIBDIR="$sqlite/lib/pkgconfig"
           cargo +1.99.1 build --locked --release -p writ-service --bin writ-serviced
           python3 -B m12/migration-fixtures/rehearse_service_install.py \
-            "$CARGO_TARGET_DIR/release/writ-serviced" --architecture aarch64
+            "$CARGO_TARGET_DIR/release/writ-serviced" --architecture aarch64 --source-commit "$GITHUB_SHA"

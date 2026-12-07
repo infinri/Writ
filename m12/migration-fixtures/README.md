@@ -303,3 +303,12 @@ the installed program against the reviewed deny fixture and an invalid input.
 The output bundle digest must match the existing seal. Native macOS service
 installation still requires the service identity, socket and activation
 contracts on that platform.
+
+On native glibc Linux, the installed service rehearsal accepts
+`--source-commit` to emit a deterministic CycloneDX 1.6 inventory after
+bootstrap readback. It verifies the platform ELF interpreter and records
+the installed executable and each on-disk file selected by that interpreter
+in a clean loader environment. The ARM64 CI log preserves the inventory
+under the triggering commit. Static inputs such as bundled Rust code and
+SQLite require separate build provenance. The kernel-supplied vDSO has no
+distributable file.
