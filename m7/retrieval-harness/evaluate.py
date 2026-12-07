@@ -53,16 +53,30 @@ def read_golden(raw):
     return data
 
 
-def read_held_out(golden, raw):
+def read_held_out(golden, raw, *, expected_digest=None):
     workload_digest = digest(raw)
-    if workload_digest not in (HELD_OUT_DIGEST, HELD_OUT_EXPANSION_DIGEST):
+    permitted = ((HELD_OUT_DIGEST, HELD_OUT_EXPANSION_DIGEST)
+                 if expected_digest is None else (expected_digest,))
+    if workload_digest not in permitted:
         raise ValueError("workload does not match the pinned held-out labels")
     data = read_json(raw)
-    if data["contract"] != "writ-retrieval-held-out/1":
+    if (type(data) is not dict or set(data) != {"contract", "cases"}
+            or data["contract"] != "writ-retrieval-held-out/1"):
         raise ValueError("unexpected held-out label contract")
+    if type(data["cases"]) is not list or not data["cases"]:
+        raise ValueError("expected a nonempty held-out cohort")
     golden_ids = {case["case_id"] for case in golden["cases"]}
     golden_queries = {case["query"].strip().casefold() for case in golden["cases"]}
     for case in data["cases"]:
+        if (type(case) is not dict or set(case) != {"case_id", "set", "query", "expect", "expected_ids"}
+                or any(type(case[key]) is not str or not case[key].strip()
+                       for key in ("case_id", "set", "query"))
+                or case["expect"] not in ("rank", "document", "abstain")):
+            raise ValueError("invalid held-out case")
+        targets = case["expected_ids"]
+        if (type(targets) is not list or any(type(target) is not str or not target for target in targets)
+                or len(set(targets)) != len(targets) or bool(targets) == (case["expect"] == "abstain")):
+            raise ValueError("invalid held-out relevance labels")
         query = case["query"].strip().casefold()
         if case["case_id"] in golden_ids or query in golden_queries:
             raise ValueError("held-out queries must have new identifiers and wording")
@@ -330,6 +344,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--golden", required=True, type=Path)
     parser.add_argument("--held-out", type=Path)
+    parser.add_argument("--held-out-digest", metavar="sha256:DIGEST")
     sub = parser.add_subparsers(dest="operation", required=True)
     prepare_parser = sub.add_parser("prepare")
     prepare_parser.add_argument("--repo", required=True, type=Path)
@@ -340,10 +355,12 @@ def main():
     score_parser.add_argument("--candidate-repeat", type=Path, action="append", default=[])
     score_parser.add_argument("--reference-repeat", type=Path, action="append", default=[])
     args = parser.parse_args()
+    if args.held_out_digest and not args.held_out:
+        parser.error("--held-out-digest requires --held-out")
     try:
         golden = read_golden(args.golden.read_bytes())
         if args.held_out:
-            golden = read_held_out(golden, args.held_out.read_bytes())
+            golden = read_held_out(golden, args.held_out.read_bytes(), expected_digest=args.held_out_digest)
         if args.operation == "prepare":
             result = prepare(args.repo, golden)
             validate_input(result, golden)

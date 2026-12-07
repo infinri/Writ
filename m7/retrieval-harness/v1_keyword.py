@@ -85,10 +85,13 @@ def main():
     for name in ("repo", "golden", "input"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--held-out", type=Path)
+    parser.add_argument("--held-out-digest", metavar="sha256:DIGEST")
     args = parser.parse_args()
+    if args.held_out_digest and not args.held_out:
+        parser.error("--held-out-digest requires --held-out")
     golden = read_golden(args.golden.read_bytes())
     if args.held_out:
-        golden = read_held_out(golden, args.held_out.read_bytes())
+        golden = read_held_out(golden, args.held_out.read_bytes(), expected_digest=args.held_out_digest)
     try:
         keyword_index = load_keyword_index(args.repo)
     except ModuleNotFoundError as error:

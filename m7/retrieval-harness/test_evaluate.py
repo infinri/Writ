@@ -4,7 +4,7 @@ from unittest import TestCase
 
 from evaluate import (
     BASELINE, GOLDEN_DIGEST, INPUT_CONTRACT, PROJECTION, RUN_CONTRACT,
-    digest, queries_for, score,
+    digest, queries_for, read_held_out, score,
 )
 
 
@@ -64,6 +64,26 @@ class EvaluationTest(TestCase):
             "case_id": "q1", "set": "rules/a", "candidate_rank": None, "reference_rank": None,
             "candidate_status": "query_limit", "reference_status": "completed",
         }])
+
+    def test_independently_pinned_cohort_requires_new_queries_and_valid_labels(self):
+        case = {"case_id": "external", "set": "held-out/ambiguous", "query": "A different question",
+                "expect": "rank", "expected_ids": ["two"]}
+        def encode(row):
+            return json.dumps({"contract": "writ-retrieval-held-out/1", "cases": [row]}).encode()
+
+        raw = encode(case)
+        with self.assertRaisesRegex(ValueError, "pinned held-out labels"):
+            read_held_out(self.golden, raw)
+        verified = read_held_out(self.golden, raw, expected_digest=digest(raw))
+        self.assertEqual((verified["cases"], verified["held_out_digest"]), ([case], digest(raw)))
+        for fields, error in (({"query": " ONE "}, "new identifiers and wording"),
+                              ({"expected_ids": []}, "invalid held-out relevance labels"),
+                              ({"expect": "abstain"}, "invalid held-out relevance labels")):
+            modified = encode(case | fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, error):
+                read_held_out(self.golden, modified, expected_digest=digest(modified))
+        with self.assertRaisesRegex(ValueError, "pinned held-out labels"):
+            read_held_out(self.golden, raw + b" ", expected_digest=digest(raw))
 
     def test_rejects_incomplete_different_scope_or_different_input_runs(self):
         for defect, expected in (

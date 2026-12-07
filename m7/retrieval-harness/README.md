@@ -103,6 +103,14 @@ does not select a retrieval technology.
 
 ## Held-out check and cutoff ablation
 
+An independently authored cohort can use the same held-out contract.
+Retain its SHA-256 with the evaluator before candidate replay. Pass
+`--held-out <path> --held-out-digest sha256:<hex>` to `prepare`, `score`,
+and the V1 keyword adapter. The evaluator checks the exact label bytes,
+new query identifiers and wording, label consistency and the presence of
+each relevant target in the appropriate projection. Omitting the digest
+selects the existing repository-pinned cohorts.
+
 The 12-query held-out set uses newly authored query wording, the same pinned
 V1 corpus and labels chosen before replay. It exercises ambiguous rules,
 symptoms, documents and unrelated queries with overlapping vocabulary.
