@@ -372,6 +372,111 @@ BEGIN
 END;
 $$;
 
+-- One snapshot for recovery. Returning the current authorized epoch even for
+-- an empty scan allows the caller to distinguish a fenced connection.
+CREATE INDEX execution_pending_scope ON writ_ledger.execution_receipt (tenant, project, idempotency_key)
+    WHERE status IN ('dispatched', 'unknown_reconcile');
+
+CREATE FUNCTION writ_ledger.read_pending_execution(
+    p_tenant text, p_project text, p_source text, p_staged text, p_epoch bigint
+)
+RETURNS TABLE (epoch bigint, idempotency_key text, fingerprint text, status text, permit bigint)
+LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+    SELECT admission.epoch, receipt.idempotency_key, receipt.fingerprint, receipt.status, receipt.permit
+    FROM writ_migration.writer_admission AS admission
+    JOIN writ_ledger.scope_role AS authority USING (tenant, project)
+    LEFT JOIN writ_ledger.execution_receipt AS receipt
+        ON admission.epoch = p_epoch AND receipt.tenant = admission.tenant AND receipt.project = admission.project
+        AND receipt.status IN ('dispatched', 'unknown_reconcile')
+    WHERE admission.tenant = p_tenant AND admission.project = p_project
+      AND admission.source_digest = p_source AND admission.staged_digest = p_staged
+      AND admission.admitted_epoch IS NOT NULL
+      AND authority.login_role::oid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = session_user);
+$$;
+
+CREATE TABLE writ_ledger.reconciliation_event (
+    sequence bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tenant text COLLATE "C" NOT NULL,
+    idempotency_key text COLLATE "C" NOT NULL,
+    epoch bigint NOT NULL CHECK (epoch > 0),
+    status text COLLATE "C" NOT NULL CHECK (status IN ('observed_success','observed_failure','unknown_reconcile')),
+    permit bigint CHECK (permit > 0),
+    evidence text NOT NULL CHECK (evidence IN ('adapter_record','none')),
+    CHECK ((status = 'unknown_reconcile') = (evidence = 'none')),
+    CHECK (evidence <> 'adapter_record' OR permit IS NOT NULL),
+    UNIQUE (tenant, idempotency_key, status),
+    FOREIGN KEY (tenant, idempotency_key) REFERENCES writ_ledger.execution_receipt (tenant, idempotency_key)
+);
+
+-- The broker holds exclusive effect coordination across scan, external
+-- observation and this commit. These arrays contain its evidenced outcomes.
+CREATE FUNCTION writ_ledger.reconcile_execution(
+    p_tenant text, p_project text, p_source text, p_staged text, p_epoch bigint,
+    p_keys text[], p_fingerprints text[], p_permits bigint[], p_outcomes text[]
+)
+RETURNS TABLE (epoch bigint, successes bigint, failures bigint, unknowns bigint)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+    requested integer := cardinality(p_keys);
+    changed bigint;
+BEGIN
+    epoch := writ_ledger.current_epoch(p_tenant, p_project, p_source, p_staged, true);
+    IF epoch IS NULL OR epoch IS DISTINCT FROM p_epoch THEN
+        RETURN NEXT;
+        RETURN;
+    END IF;
+    IF requested IS NULL OR cardinality(p_fingerprints) IS DISTINCT FROM requested
+       OR cardinality(p_permits) IS DISTINCT FROM requested OR cardinality(p_outcomes) IS DISTINCT FROM requested THEN
+        RAISE EXCEPTION 'inconsistent reconciliation batch' USING ERRCODE = '22023';
+    END IF;
+    PERFORM 1 FROM writ_ledger.tenant_quota WHERE tenant = p_tenant FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'execution quota is missing';
+    END IF;
+    WITH resolved AS (
+        UPDATE writ_ledger.execution_receipt AS receipt SET status = proof.outcome
+        FROM unnest(p_keys, p_fingerprints, p_permits, p_outcomes) AS proof(key, fingerprint, permit, outcome)
+        WHERE receipt.tenant = p_tenant AND receipt.project = p_project AND receipt.idempotency_key = proof.key
+          AND receipt.fingerprint = proof.fingerprint AND receipt.permit = proof.permit
+          AND receipt.status IN ('dispatched', 'unknown_reconcile')
+          AND proof.outcome IN ('observed_success', 'observed_failure')
+        RETURNING receipt.tenant, receipt.idempotency_key, receipt.status, receipt.permit
+    ), recorded AS (
+        INSERT INTO writ_ledger.reconciliation_event (tenant, idempotency_key, epoch, status, permit, evidence)
+        SELECT tenant, idempotency_key, p_epoch, status, permit, 'adapter_record' FROM resolved
+        RETURNING status
+    )
+    SELECT count(*) FILTER (WHERE status = 'observed_success'),
+           count(*) FILTER (WHERE status = 'observed_failure')
+      INTO successes, failures FROM recorded;
+    IF successes + failures <> requested THEN
+        -- Also catches repeated receipt keys, missing permits and stale proofs.
+        RAISE EXCEPTION 'reconciliation evidence conflicts with receipt' USING ERRCODE = 'W0001';
+    END IF;
+    WITH unresolved AS (
+        UPDATE writ_ledger.execution_receipt AS receipt SET status = 'unknown_reconcile'
+        WHERE receipt.tenant = p_tenant AND receipt.project = p_project AND receipt.status = 'dispatched'
+        RETURNING receipt.tenant, receipt.idempotency_key, receipt.status, receipt.permit
+    ), recorded AS (
+        INSERT INTO writ_ledger.reconciliation_event (tenant, idempotency_key, epoch, status, permit, evidence)
+        SELECT tenant, idempotency_key, p_epoch, status, permit, 'none' FROM unresolved
+        RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM unresolved), count(*) INTO changed, unknowns FROM recorded;
+    IF changed <> unknowns OR EXISTS (
+        SELECT FROM writ_ledger.execution_receipt
+        WHERE tenant = p_tenant AND project = p_project AND status = 'dispatched'
+    ) THEN
+        RAISE EXCEPTION 'unresolved reconciliation event did not persist';
+    END IF;
+    RETURN NEXT;
+END;
+$$;
+
 -- Recovery requires the exact original request and admitted project. A
 -- tenant-wide key bound to another project must not disclose any receipt.
 CREATE FUNCTION writ_ledger.read_execution_receipt(

@@ -1,9 +1,11 @@
 use std::sync::Mutex;
 
+use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, Config, Row};
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
-use writ_broker::execute::Observation;
+use writ_broker::execute::{Observation, PendingReceipt, Reconciled, Resolution};
 use writ_broker::grants::ReceiptStatus;
+use writ_broker::policy::ExclusiveHold;
 use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxFailure, TxStage};
 
 use crate::{
@@ -96,6 +98,136 @@ impl PostgresLedger {
                 }
                 None => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
             }
+        })
+    }
+
+    /// Scans one admitted project's unresolved receipts and original permits
+    /// for the broker while it holds its exclusive reconciliation gate.
+    pub fn pending_receipts(
+        &self,
+        _gate: &ExclusiveHold<'_>,
+    ) -> Result<Vec<PendingReceipt>, TxFailure> {
+        const CATEGORY: &str = "transaction reconcile_scan";
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let params = self.binding.params(&epoch);
+        read_transaction(&mut client, CATEGORY, |tx| {
+            let mut rows = tx.query_raw(
+                "SELECT * FROM writ_ledger.read_pending_execution($1,$2,$3,$4,$5) ORDER BY idempotency_key",
+                params,
+            ).map_err(|error| driver_error(CATEGORY, &error))?;
+            let field_error = |error| driver_error(CATEGORY, &error);
+            let mut pending = Vec::new();
+            let mut authorized = false;
+            while let Some(row) = rows.next().map_err(field_error)? {
+                self.verify_epoch(row.try_get("epoch").map_err(field_error)?)?;
+                authorized = true;
+                if let Some(key) = row.try_get("idempotency_key").map_err(field_error)? {
+                    let status = row.try_get::<_, &str>("status").map_err(field_error)?;
+                    let status = ReceiptStatus::parse(status)
+                        .filter(|status| {
+                            matches!(
+                                status,
+                                ReceiptStatus::Dispatched | ReceiptStatus::UnknownReconcile
+                            )
+                        })
+                        .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+                    let permit_number = row
+                        .try_get::<_, Option<i64>>("permit")
+                        .map_err(field_error)?
+                        .map(u64::try_from)
+                        .transpose()
+                        .map_err(|_| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+                    pending.push(PendingReceipt {
+                        tenant_id: self.binding.tenant().into(),
+                        idempotency_key: key,
+                        fingerprint: row.try_get("fingerprint").map_err(field_error)?,
+                        status,
+                        permit_number,
+                    });
+                }
+            }
+            if !authorized {
+                return Err(unavailable("ownership", "POSTGRES_SCOPE_UNAVAILABLE"));
+            }
+            Ok(pending)
+        })
+    }
+
+    /// Commits the exclusive broker reconciliation batch. Only the broker can
+    /// construct the resolutions from its evidence. An unresolved effect remains charged.
+    pub fn reconcile(
+        &self,
+        _gate: &ExclusiveHold<'_>,
+        resolutions: &[Resolution],
+    ) -> Result<Reconciled, TxFailure> {
+        const CATEGORY: &str = "transaction reconcile";
+        let conflict = || unavailable(CATEGORY, StoreError::STATE_CONFLICT);
+        let mut keys = Vec::new();
+        let mut fingerprints = Vec::new();
+        let mut permits = Vec::new();
+        let mut outcomes = Vec::new();
+        for resolution in resolutions {
+            let receipt = resolution.receipt();
+            if receipt.tenant_id != self.binding.tenant() {
+                return Err(TxFailure::new(TxStage::Body, conflict()));
+            }
+            if let Some(status) = resolution.observed() {
+                let permit = receipt
+                    .permit_number
+                    .and_then(|n| i64::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| TxFailure::new(TxStage::Body, conflict()))?;
+                keys.push(receipt.idempotency_key.as_str());
+                fingerprints.push(receipt.fingerprint.as_str());
+                permits.push(permit);
+                outcomes.push(status.as_str());
+            }
+        }
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let result = tx
+                .query_one(
+                    "SELECT * FROM writ_ledger.reconcile_execution($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                    &[
+                        tenant,
+                        project,
+                        source,
+                        staged,
+                        epoch,
+                        &keys,
+                        &fingerprints,
+                        &permits,
+                        &outcomes,
+                    ],
+                )
+                .map_err(|error| {
+                    if error.code().is_some_and(|code| code.code() == "W0001") {
+                        conflict()
+                    } else {
+                        driver_error(CATEGORY, &error)
+                    }
+                })?;
+            let field_error = |error| driver_error(CATEGORY, &error);
+            self.verify_epoch(result.try_get("epoch").map_err(field_error)?)?;
+            let count = |field: &str| {
+                let value = result.try_get::<_, i64>(field).map_err(field_error)?;
+                u64::try_from(value).map_err(|_| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
+            };
+            Ok(Finish::Commit(Reconciled {
+                observed_success: count("successes")?,
+                observed_failure: count("failures")?,
+                unknown: count("unknowns")?,
+                ..Reconciled::default()
+            }))
         })
     }
 

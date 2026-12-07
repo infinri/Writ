@@ -323,3 +323,20 @@ Separate projects share one tenant quota in the third run. The same-project
 run performs fresh discovery after each lost predecessor race. Cycle latency
 includes those retries. Timing excludes connection setup and includes synchronous
 commit. These are synthetic takeover workloads on the shared development sandbox.
+
+The Rust reconciliation scan requires the broker's exclusive hold. Its
+read-only PostgreSQL snapshot returns only dispatched and unresolved receipts
+in the admitted project, including historical receipts without a permit.
+The write transaction accepts broker-created resolutions and matches each
+evidenced outcome to the original tenant, project, request fingerprint,
+dispatch permit and pending receipt. A single mismatch aborts the batch.
+Remaining dispatched receipts in the project become unknown and retain their
+quota charges. Each transition records its evidence class and original permit.
+Repeating an empty batch preserves outstanding uncertainty.
+
+The PostgreSQL 17.12 SQL cases exercise stale ownership, private projects,
+legacy missing permits, duplicate and mismatched proofs, whole-batch rollback,
+terminal outcomes and charge release. Executing the broker's scan and write
+around an independent effect observation still requires exclusive coordination
+across all workers for the entire interval. Provisioning reconciliation
+privileges and connecting the protected effect observer remain gated.

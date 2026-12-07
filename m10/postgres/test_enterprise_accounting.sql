@@ -146,6 +146,86 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- Two independent scopes of the same tenant. One bound worker can only
+-- scan and reconcile its admitted project, regardless of tenant-wide quota.
+UPDATE writ_ledger.tenant_quota SET quota_limit = 8 WHERE tenant = 'quota-test';
+INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
+SELECT 'quota-test', project, key, 'sha256:' || repeat('a', 64), status, permit
+FROM (VALUES ('first','resolve','dispatched',21), ('first','recover','unknown_reconcile',22),
+             ('first','uncertain','dispatched',23), ('first','legacy','unknown_reconcile',NULL),
+             ('second','private','dispatched',24)) AS seeds(project,key,status,permit);
+
+DO $$
+DECLARE
+    source text := repeat('a',64);
+    staged text := repeat('b',64);
+    fingerprint text := 'sha256:' || repeat('a',64);
+    scanned text[];
+    result record;
+BEGIN
+    SELECT array_agg(idempotency_key ORDER BY idempotency_key) INTO scanned
+    FROM writ_ledger.read_pending_execution('quota-test','first',source,staged,1);
+    IF scanned IS DISTINCT FROM ARRAY['legacy','recover','resolve','uncertain'] THEN
+        RAISE EXCEPTION 'reconciliation scan returned incorrect scope or status';
+    END IF;
+    IF EXISTS (SELECT FROM writ_ledger.read_pending_execution('quota-test','second',source,staged,1))
+       OR EXISTS (SELECT FROM writ_ledger.read_pending_execution('quota-test','first',staged,source,1))
+       OR EXISTS (SELECT FROM writ_ledger.read_pending_execution('quota-test','first',source,staged,2)
+                  WHERE epoch <> 1 OR idempotency_key IS NOT NULL OR status IS NOT NULL OR permit IS NOT NULL) THEN
+        RAISE EXCEPTION 'reconciliation scan crossed authorization or fence';
+    END IF;
+
+    -- All invalid batches contain one correct proof and one incorrect proof.
+    -- A rejected proof must roll back the whole statement and quota release.
+    FOR result IN SELECT * FROM (VALUES ('private',24,fingerprint), ('recover',99,fingerprint),
+                                  ('recover',22,'different'), ('legacy',22,fingerprint),
+                                  ('resolve',21,fingerprint)) AS rejected(key,permit,digest)
+    LOOP
+        BEGIN
+            PERFORM writ_ledger.reconcile_execution('quota-test','first',source,staged,1,
+                ARRAY['resolve',result.key],ARRAY[fingerprint,result.digest],ARRAY[21,result.permit]::bigint[],
+                ARRAY['observed_success','observed_failure']);
+            RAISE EXCEPTION 'mismatched or repeated reconciliation proof allowed';
+        EXCEPTION WHEN SQLSTATE 'W0001' THEN NULL;
+        END;
+        IF (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 5
+           OR EXISTS (SELECT FROM writ_ledger.reconciliation_event WHERE tenant = 'quota-test') THEN
+            RAISE EXCEPTION 'partial batch survived failed evidence binding';
+        END IF;
+    END LOOP;
+    SELECT * INTO STRICT result FROM writ_ledger.reconcile_execution('quota-test','first',source,staged,2,
+        ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::bigint[], ARRAY[]::text[]);
+    IF result.epoch IS DISTINCT FROM 1 OR result.unknowns IS NOT NULL THEN
+        RAISE EXCEPTION 'stale fence reconciled';
+    END IF;
+    SELECT * INTO STRICT result FROM writ_ledger.reconcile_execution('quota-test','second',source,staged,1,
+        ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::bigint[], ARRAY[]::text[]);
+    IF result.epoch IS NOT NULL OR result.unknowns IS NOT NULL THEN
+        RAISE EXCEPTION 'unauthorized project reconciled';
+    END IF;
+    SELECT * INTO STRICT result FROM writ_ledger.reconcile_execution('quota-test','first',source,staged,1,
+        ARRAY['resolve','recover'], ARRAY[fingerprint,fingerprint], ARRAY[21,22]::bigint[],
+        ARRAY['observed_success','observed_failure']);
+    IF ROW(result.epoch,result.successes,result.failures,result.unknowns) IS DISTINCT FROM ROW(1::bigint,1::bigint,1::bigint,1::bigint)
+       OR (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 3
+       OR NOT EXISTS (SELECT FROM writ_ledger.execution_receipt WHERE tenant = 'quota-test'
+                      AND idempotency_key = 'private' AND status = 'dispatched')
+       OR NOT EXISTS (SELECT FROM writ_ledger.execution_receipt WHERE tenant = 'quota-test'
+                      AND idempotency_key = 'legacy' AND status = 'unknown_reconcile' AND permit IS NULL)
+       OR NOT EXISTS (SELECT FROM writ_ledger.reconciliation_event WHERE tenant = 'quota-test'
+                      AND idempotency_key = 'uncertain' AND status = 'unknown_reconcile' AND permit = 23 AND evidence = 'none')
+       OR (SELECT count(*) FROM writ_ledger.reconciliation_event WHERE tenant = 'quota-test'
+           AND evidence = 'adapter_record' AND permit IN (21,22)) <> 2 THEN
+        RAISE EXCEPTION 'scope, evidence, quota or outcomes changed incorrectly';
+    END IF;
+    SELECT * INTO STRICT result FROM writ_ledger.reconcile_execution('quota-test','first',source,staged,1,
+        ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::bigint[], ARRAY[]::text[]);
+    IF result.unknowns IS DISTINCT FROM 0 OR result.successes IS DISTINCT FROM 0 OR result.failures IS DISTINCT FROM 0 THEN
+        RAISE EXCEPTION 'repeat uncertainty scan reapplied a result';
+    END IF;
+END;
+$$;
 ROLLBACK;
 
 DO $$
