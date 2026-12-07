@@ -40,11 +40,12 @@ remain subject to deployment retention controls.
 
 A successful write syncs the staging file and directory. If directory
 sync fails after replacement, the outcome is uncertain. The error carries
-the attempted checkpoint revision and content digest. Reopen and compare both
-with a fresh verified snapshot to identify the exact visible checkpoint.
-A later revision requires operation-specific reconciliation. A matching
-readback identifies the state currently visible on disk. A successful
-directory sync or post-restart readback is still needed for durability evidence.
+the attempted checkpoint revision and content digest. Pass both values to
+`confirm_commit`. It verifies the exact checkpoint and retries the directory
+sync while holding the writer lock. It leaves the revision unchanged and
+returns a pinned snapshot after successful sync. A repeated sync failure
+retains the same uncertain identity. A different revision or mismatched
+digest requires operation-specific reconciliation.
 A later cooperating writer can discard a staging file left by
 an interrupted writer. Keep the directory and lock file under the same
 trusted owner for the life of the store. This adapter rewrites a bounded

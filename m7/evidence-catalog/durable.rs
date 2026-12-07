@@ -19,6 +19,9 @@ pub enum DurableError {
     StaleRevision {
         current: u64,
     },
+    CheckpointMismatch {
+        revision: u64,
+    },
     RevisionExhausted,
     InvalidCheckpoint,
     CheckpointLimit,
@@ -87,6 +90,33 @@ impl DurableCatalog {
         let mut bytes = Vec::new();
         file.take(codec::MAX_BYTES + 1).read_to_end(&mut bytes)?;
         codec::decode(&bytes)
+    }
+
+    /// Confirm the exact checkpoint from a previously uncertain commit.
+    ///
+    /// The writer lock covers verification and directory sync. If a later
+    /// writer already replaced the checkpoint, reconcile the original
+    /// operation through its scoped evidence and generation records.
+    pub fn confirm_commit(
+        &self,
+        expected_revision: u64,
+        expected_digest: &Digest,
+    ) -> Result<Snapshot, DurableError> {
+        let _lock = self.lock()?;
+        let snapshot = self.snapshot()?;
+        if snapshot.revision != expected_revision {
+            return Err(DurableError::StaleRevision {
+                current: snapshot.revision,
+            });
+        }
+        if &snapshot.checkpoint_digest != expected_digest {
+            return Err(DurableError::CheckpointMismatch {
+                revision: snapshot.revision,
+            });
+        }
+        let directory = File::open(&self.directory)?;
+        Self::sync_checkpoint_directory(&directory, snapshot.revision, expected_digest)?;
+        Ok(snapshot)
     }
 
     pub fn record(
@@ -281,11 +311,19 @@ impl DurableCatalog {
         file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(staging, self.directory.join(CHECKPOINT))?;
+        Self::sync_checkpoint_directory(&directory, revision, &checkpoint_digest)
+    }
+
+    fn sync_checkpoint_directory(
+        directory: &File,
+        revision: u64,
+        checkpoint_digest: &Digest,
+    ) -> Result<(), DurableError> {
         directory
             .sync_all()
             .map_err(|source| DurableError::CommitUncertain {
                 revision,
-                checkpoint_digest,
+                checkpoint_digest: checkpoint_digest.clone(),
                 source,
             })
     }

@@ -62,6 +62,27 @@ fn checkpoint_identity_distinguishes_states_at_the_same_revision() {
         before.checkpoint_digest(),
         other_snapshot.checkpoint_digest()
     );
+
+    let reopened = DurableCatalog::open(&directory.0).unwrap();
+    let confirmed = reopened
+        .confirm_commit(before.revision(), &attempted)
+        .unwrap();
+    assert_eq!(confirmed.checkpoint_digest(), &attempted);
+    assert!(matches!(
+        other.confirm_commit(before.revision(), &attempted),
+        Err(DurableError::CheckpointMismatch { revision: 1 })
+    ));
+    assert!(matches!(
+        reopened.confirm_commit(2, &attempted),
+        Err(DurableError::StaleRevision { current: 1 })
+    ));
+    store
+        .record(1, SCOPE, b"replacement".to_vec(), observation("source"))
+        .unwrap();
+    assert!(matches!(
+        reopened.confirm_commit(before.revision(), &attempted),
+        Err(DurableError::StaleRevision { current: 2 })
+    ));
 }
 
 #[test]

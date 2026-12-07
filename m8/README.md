@@ -71,7 +71,11 @@ own client and server costs, consistency, tenant isolation and retention.
 `Neo4jGraphPort` stores the exported Recall topology as scoped Neo4j nodes
 and relationships. It checks that replacements match the current scope,
 store generation and revision. It commits the new graph and watermark
-together, and an exact replay preserves the materialized graph. Neo4j holds
+together. Publication and exact replay read back the retained topology in
+the same scope-locked statement. The adapter normalizes that readback and
+acknowledges it only when its digest agrees with the checkpoint and the
+submitted snapshot. An exact replay preserves the materialized graph and
+returns unavailable when its retained topology disagrees. Neo4j holds
 node revision and visibility intervals and edge provenance. The authority
 store retains the memory text and supplies it only after a fresh view
 matches the projection binding. The service's existing authority read

@@ -104,6 +104,30 @@ provider owns writer coordination and must raise if it loses the lease
 before capture completes. The offline test verifies committed data still
 in each WAL, a substituted generation and a lost coordinator lease.
 
+`durable_backup.capture_durable_backup` publishes that coordinated capture as
+a deterministic uncompressed archive. The archive contains the canonical
+manifest, the two complete SQLite images and the audit cut. It uses the
+configured payload cap, private permissions and exclusive publication.
+The payload cap includes the audit cut and both logical SQLite images.
+Capture checks the logical page count on the pinned source before allocating
+the in-memory copy.
+Exact retries confirm the existing archive and preserve its inode. The
+caller owns the private destination directory and its ancestors.
+
+For acknowledgement recovery, use `capture_backup`, retain its manifest
+digest and identity independently, then pass both to
+`durable_backup.publish_backup`. Publication syncs the archive and its
+destination directory. If the outcome is uncertain, `recover_backup`
+reopens the exact archive under the retained binding. It verifies the
+effective owner, private mode and all member bytes, then syncs the file
+and directory before returning the backup and restore plan. The result
+can feed the existing restore preview. Encryption, authenticated
+provenance, live coordinator binding and restore authorization remain
+deployment requirements.
+If capture and publication happen in one call and sync fails after
+verification, `BackupPublicationUncertain.plan` carries the exact identity
+and manifest digest for readback.
+
 `review_staged_restore` rechecks the staged destination and exact backup
 bytes, runs the physical SQLite checks, and records the plan binding and
 independent audit evidence digest in the staging file. Concurrent retries

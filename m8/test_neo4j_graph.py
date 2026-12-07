@@ -80,6 +80,18 @@ class Neo4jGraphPortTests(unittest.TestCase):
         with self.assertRaises(GraphContractError):
             graph.publish(replace(self.snapshot, edges=(replace(self.edges[0], origin_revision=2),)))
 
+    def test_publish_receipt_requires_normalized_topology_matching_the_checkpoint(self):
+        def answer(_statement, parameters):
+            self.assertEqual(parameters["digest"], self.response[0][3])
+            self.assertEqual((parameters["node_limit"], parameters["edge_limit"]), (5, 5))
+            return self.response
+
+        graph = Neo4jGraphPort(answer, self.authority, node_limit=4, edge_limit=4)
+        self.assertEqual(graph.publish(self.snapshot), self.binding)
+        self.response[0][5].pop()
+        with self.assertRaisesRegex(GraphUnavailable, "retained topology differs"):
+            graph.publish(self.snapshot)
+
     @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
                          "requires an isolated authenticated loopback Neo4j instance")
     def test_real_query_api_scope_replay_revocation_and_fencing(self):
@@ -113,3 +125,25 @@ class Neo4jGraphPortTests(unittest.TestCase):
         with self.assertRaises(GraphUnavailable):
             graph.publish(replace(self.snapshot, observed_at=9), previous=successor)
         self.assertEqual(self.walk(graph).result, Walk((self.memories[0],), (), False))
+
+    @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
+                         "requires an isolated authenticated loopback Neo4j instance")
+    def test_real_query_api_exact_retry_refuses_missing_retained_topology(self):
+        password = Path(os.environ["WRIT_M8_NEO4J_PASSWORD_FILE"]).read_text().strip()
+        query = LocalNeo4jQueryApi(int(os.environ["WRIT_M8_NEO4J_PORT"]), "neo4j", password)
+        graph = Neo4jGraphPort(query, self.authority, node_limit=4, edge_limit=4)
+        graph.initialize_schema()
+        self.assertEqual(graph.publish(self.snapshot), self.binding)
+        self.assertEqual(self.walk(graph).result.edges, tuple(self.edges[:2]))
+
+        removed = query(
+            "MATCH (slot:WritRecallScope {tenant:$tenant, project:$project})"
+            "-[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode {memory_id:$origin})"
+            "-[relation:WRIT_RECALL_EDGE]->(target:WritRecallNode)"
+            "<-[:WRIT_RECALL_CONTAINS]-(slot) DELETE relation RETURN count(relation)",
+            {"tenant": self.scope.tenant, "project": self.scope.project, "origin": self.names[0]},
+        )
+        self.assertEqual(removed, [[1]])
+        with self.assertRaisesRegex(GraphUnavailable, "retained topology differs"):
+            graph.publish(self.snapshot)
+        self.assertFalse(self.walk(graph).available)

@@ -50,12 +50,9 @@ CALL (slot, same) {
         SET relation = item
     }
 }
-RETURN slot.digest
 """
 
-_READ = """
-MATCH (slot:WritRecallScope {tenant: $tenant, project: $project})
-WHERE slot.observed_at <= $at
+_RETAINED = """
 WITH slot, slot.store_id AS store_id, slot.revision AS revision,
      slot.observed_at AS observed_at, slot.digest AS digest
 CALL (slot) {
@@ -72,6 +69,12 @@ CALL (slot) {
 }
 RETURN store_id, revision, observed_at, digest, nodes, edges
 """
+
+_PUBLISH += _RETAINED
+_READ = """
+MATCH (slot:WritRecallScope {tenant: $tenant, project: $project})
+WHERE slot.observed_at <= $at
+""" + _RETAINED
 
 
 def _wire_json(value):
@@ -176,6 +179,24 @@ def _snapshot_digest(rows):
     return sha256(b"writ-neo4j-recall-projection/1\0" + _wire_json(rows)).hexdigest()
 
 
+def _retained_snapshot(scope, rows, node_limit, edge_limit):
+    try:
+        (store_id, revision, observed_at, digest, raw_nodes, raw_edges), = rows
+        if type(raw_nodes) is not list or type(raw_edges) is not list:
+            raise ValueError("expected Neo4j projection row collections")
+        binding = ViewBinding(scope, store_id, revision)
+        snapshot = ProjectionSnapshot(
+            binding, observed_at, tuple(ProjectionNode(**node) for node in raw_nodes),
+            tuple(_decode_edge(scope, edge) for edge in raw_edges),
+        )
+        normalized = _snapshot_rows(snapshot, node_limit, edge_limit)
+    except (KeyError, TypeError, ValueError) as error:
+        raise GraphContractError("invalid Neo4j projection response") from error
+    if _snapshot_digest(normalized) != digest:
+        raise GraphUnavailable("Neo4j retained topology differs from its checkpoint")
+    return snapshot, digest
+
+
 class Neo4jGraphPort:
     """Neo4j topology with authority-owned content validation."""
 
@@ -192,6 +213,9 @@ class Neo4jGraphPort:
         """Run once using the caller's migration authority."""
         self._query(_SCOPE_CONSTRAINT, {})
 
+    def _readback_limits(self):
+        return {"node_limit": self._node_limit + 1, "edge_limit": self._edge_limit + 1}
+
     def publish(self, snapshot, *, previous=None):
         rows = _snapshot_rows(snapshot, self._node_limit, self._edge_limit)
         if previous is not None:
@@ -201,33 +225,28 @@ class Neo4jGraphPort:
         digest = _snapshot_digest(rows)
         updated = self._query(_PUBLISH, {
             **rows, "digest": digest, "previous": previous.revision if previous is not None else None,
+            **self._readback_limits(),
         })
-        if updated != [[digest]]:
+        if not updated:
             raise GraphUnavailable("Neo4j projection publication conflicts with the current watermark")
-        return snapshot.binding
+        retained, retained_digest = _retained_snapshot(
+            snapshot.binding.scope, updated, self._node_limit, self._edge_limit,
+        )
+        if retained_digest != digest:
+            raise GraphUnavailable("Neo4j retained projection differs from the published snapshot")
+        return retained.binding
 
     def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
         validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)
         rows = self._query(_READ, {
-            **_scope(scope), "at": min(at, 2**63 - 1), "node_limit": self._node_limit + 1,
-            "edge_limit": self._edge_limit + 1,
+            **_scope(scope), "at": min(at, 2**63 - 1), **self._readback_limits(),
         })
         if not rows:
             raise GraphUnavailable("Neo4j scoped projection unavailable at the read time")
-        try:
-            (store_id, revision, observed_at, digest, raw_nodes, raw_edges), = rows
-            binding = ViewBinding(scope, store_id, revision)
-            if type(observed_at) is not int or observed_at > at:
-                raise ValueError("projection is newer than the read")
-            snapshot = ProjectionSnapshot(
-                binding, observed_at, tuple(ProjectionNode(**node) for node in raw_nodes),
-                tuple(_decode_edge(scope, edge) for edge in raw_edges),
-            )
-            rows = _snapshot_rows(snapshot, self._node_limit, self._edge_limit)
-        except (KeyError, TypeError, ValueError) as error:
-            raise GraphContractError("invalid Neo4j projection response") from error
-        if _snapshot_digest(rows) != digest:
-            raise GraphUnavailable("Neo4j projection checkpoint changed during the read")
+        snapshot, _ = _retained_snapshot(scope, rows, self._node_limit, self._edge_limit)
+        if snapshot.observed_at > at:
+            raise GraphContractError("projection is newer than the read")
+        binding = snapshot.binding
 
         view = self._authority.read_view(scope, at)
         if view.binding != binding or view.at != at:

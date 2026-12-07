@@ -54,9 +54,10 @@ within the existing GraphPort design.
 The Python Query API adapter used the same advisory walk and fresh SQLite
 authority check as the SQLite reference. It reproduced the ordered result
 digest of both references across all 100 lookups. Initial publication
-and authority setup took 1.984 seconds. Query p50 was 178.66 ms, p95 was
-242.98 ms, and serial throughput was 5.35 lookups/s. The Python client
-peaked at 40,564 KiB RSS, the server sampled at approximately 546,000 KiB
+and authority setup took 4.113 seconds with retained-topology readback.
+Query p50 was 178.80 ms, p95 was 238.43 ms, and serial throughput was
+5.21 lookups/s. The Python client peaked at 41,144 KiB RSS and the server
+sampled at 527,072 KiB
 RSS after the run, and the authority file occupied 892,928 bytes. The
 server data directory remained approximately 517 MiB. The adapter fetches
 bounded scoped topology and validates its digest and authority, which
@@ -70,6 +71,7 @@ python3 -B m8/benchmark_graph.py neo4j --nodes 1024 --samples 100 \
 
 Fresh authenticated tests exercised exact publication replay, stale
 revisions, scope isolation, retention of graph node identities, and
-withholding after authority revocation. After a fast server restart,
+withholding after authority revocation. Removing a retained edge while
+preserving its digest metadata causes exact publication retry to fail. After a fast server restart,
 a fresh client and reopened SQLite authority retrieved the retained
 five-node, four-edge observation under the same exact binding.

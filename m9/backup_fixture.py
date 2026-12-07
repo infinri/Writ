@@ -81,20 +81,34 @@ class SnapshotSources:
     audit: bytes
 
 
-def _capture_sqlite(path):
+def _capture_sqlite(path, max_bytes=None):
     source_uri = Path(path).absolute().as_uri() + "?mode=ro"
 
-    def check_progress(status, _remaining, _total):
-        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-            raise ValueError("coordinated SQLite snapshot is busy")
+    with closing(sqlite3.connect(source_uri, uri=True, timeout=0)) as source:
+        page_size = 0
+        if max_bytes is not None:
+            source.execute("BEGIN")
+            # Keep the image pinned while checking logical pages, including WAL.
+            pages = source.execute("PRAGMA page_count").fetchone()[0]
+            page_size = source.execute("PRAGMA page_size").fetchone()[0]
+            if pages * page_size > max_bytes:
+                raise ValueError("coordinated SQLite snapshot exceeds the backup payload limit")
 
-    with (closing(sqlite3.connect(source_uri, uri=True, timeout=0)) as source,
-          closing(sqlite3.connect(":memory:")) as copy):
-        source.backup(copy, progress=check_progress)
-        return copy.serialize()
+        def check_progress(status, _remaining, total):
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise ValueError("coordinated SQLite snapshot is busy")
+            if max_bytes is not None and total * page_size > max_bytes:
+                raise ValueError("coordinated SQLite snapshot exceeds the backup payload limit")
+
+        with closing(sqlite3.connect(":memory:")) as copy:
+            source.backup(copy, pages=256, progress=check_progress)
+            data = copy.serialize()
+        if max_bytes is not None and len(data) > max_bytes:
+            raise ValueError("coordinated SQLite snapshot exceeds the backup payload limit")
+        return data
 
 
-def capture_backup(identity, coordinated_sources):
+def capture_backup(identity, coordinated_sources, *, max_payload_bytes=None):
     """Capture complete images while the caller holds a shared consistency boundary.
 
     The coordinator must keep both stores and the audit cut at the supplied
@@ -102,15 +116,22 @@ def capture_backup(identity, coordinated_sources):
     """
     if type(identity) is not BackupIdentity:
         raise ValueError("expected exact backup identity")
+    if max_payload_bytes is not None and (type(max_payload_bytes) is not int or max_payload_bytes <= 0):
+        raise ValueError("expected a positive backup payload limit")
     with coordinated_sources as sources:
         if (type(sources) is not SnapshotSources or sources.identity != identity
                 or type(sources.audit) is not bytes):
             raise ValueError("snapshot sources differ from the requested backup")
-        files = {
-            "ledger.sqlite": _capture_sqlite(sources.ledger),
-            "snapshots.sqlite": _capture_sqlite(sources.snapshots),
-            "audit.jsonl": sources.audit,
-        }
+        remaining = max_payload_bytes
+        if remaining is not None:
+            remaining -= len(sources.audit)
+            if remaining < 0:
+                raise ValueError("coordinated audit exceeds the backup payload limit")
+        files = {"audit.jsonl": sources.audit}
+        for name, path in (("ledger.sqlite", sources.ledger), ("snapshots.sqlite", sources.snapshots)):
+            files[name] = _capture_sqlite(path, remaining)
+            if remaining is not None:
+                remaining -= len(files[name])
     return inventory(identity, files), files
 
 
