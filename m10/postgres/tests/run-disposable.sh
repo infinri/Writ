@@ -54,7 +54,7 @@ CONFIG
 pg pg_ctl -D "$fixture/data" -l "$fixture/server.log" -w start
 owner_sql -Atc 'SELECT version()'
 owner_sql -f "$project/writer_admission.sql" -f "$project/ledger_foundation.sql" \
-    -f "$project/enterprise_accounting.sql"
+    -f "$project/enterprise_accounting.sql" -f "$project/approval_requests.sql"
 owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_accounting.sql"
 (
     export PATH="$pgbin:$PATH" LC_ALL=C
@@ -88,6 +88,19 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
 INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch)
 SELECT 'integration', project, repeat('a', 64), repeat('b', 64), 1
 FROM (VALUES ('admission'), ('replay'), ('worker'), ('other'), ('race'), ('rollback'), ('commit-failure'), ('no-admission')) AS seeds(project);
+INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch, admitted_epoch)
+VALUES ('integration','approval',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES ('integration','approval','fixture_worker');
+GRANT EXECUTE ON FUNCTION writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)
+TO fixture_worker;
+INSERT INTO writ_ledger.approval_request VALUES
+    ('denied','integration','approval','original','original','before','later','denied'),
+    ('other-scope','integration','other','private','private','before','later','denied');
+CREATE FUNCTION writ_ledger.fixture_suppress_request_event() RETURNS trigger LANGUAGE plpgsql AS \$fixture\$
+BEGIN RETURN NULL; END;
+\$fixture\$;
+CREATE TRIGGER fixture_broken_request_event BEFORE INSERT ON writ_ledger.approval_request_event
+FOR EACH ROW WHEN (NEW.request_id = 'broken-event') EXECUTE FUNCTION writ_ledger.fixture_suppress_request_event();
 INSERT INTO writ_ledger.scope_role VALUES ('integration', 'worker', 'fixture_worker');
 INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch, admitted_epoch)
 SELECT tenant, project, repeat('a', 64), repeat('b', 64), 1, admitted_epoch
@@ -151,6 +164,20 @@ EXCEPTION WHEN raise_exception THEN
     END IF;
 END;
 \$fixture\$;
+SQL
+
+owner_sql <<'SQL'
+BEGIN;
+INSERT INTO writ_ledger.scope_role VALUES ('integration','approval',session_user::regrole);
+DO $$
+BEGIN
+    PERFORM writ_ledger.append_audit('integration','approval',repeat('a',64),repeat('b',64),1,
+                                    'approval','request_created',NULL,NULL,NULL,NULL);
+    RAISE EXCEPTION 'direct audit manufactured an approval event';
+EXCEPTION WHEN check_violation THEN NULL;
+END;
+$$;
+ROLLBACK;
 SQL
 
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
@@ -217,3 +244,15 @@ test "$audit" = '1|refusal|TEST_FIRST_OWNER
 2|refusal|TEST_SUCCESSOR'
 
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE code = 'UNEXPECTED_COMMIT'")" = 0
+
+test "$(owner_sql -Atc "
+    SELECT count(*) FROM writ_ledger.approval_request r
+    JOIN writ_ledger.approval_request_event e USING (request_id)
+    JOIN writ_ledger.audit_event a ON a.sequence = e.audit_seq
+    WHERE r.request_id = 'pending' AND r.context::jsonb->>'canonical_resource_id' = 'original'
+      AND r.status = 'pending' AND a.epoch = 1 AND a.event_class = 'approval' AND a.code = 'request_created'
+      AND a.tenant = r.tenant AND a.project = r.project AND a.effective = r.created_at
+      AND e.request_fingerprint = 'request-fingerprint' AND e.policy_bundle_sha = 'policy'
+      AND e.provenance_version = 'writ-provenance-2'")" = 1
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval'")" = 2
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.approval_request WHERE request_id IN ('broken-event','wrong')")" = 0

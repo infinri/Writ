@@ -340,3 +340,27 @@ terminal outcomes and charge release. Executing the broker's scan and write
 around an independent effect observation still requires exclusive coordination
 across all workers for the entire interval. Provisioning reconciliation
 privileges and connecting the protected effect observer remain gated.
+
+## Pending approval request transaction
+
+Apply `approval_requests.sql` after the ledger foundation. The Rust
+`record_approval_request` entry binds the validated approval request to
+the connection's tenant, project, exact admission and ownership epoch.
+It stores the broker's canonical display context, its fingerprint and
+trusted timestamps. Creating a request records one `request_created`
+audit event with the request fingerprint, governing policy digest and
+provenance version in the same transaction. The general clock/refusal
+audit operation cannot emit this event class.
+
+Replay within the project returns the original status and keeps the
+display context, including after denial. A global request ID already
+owned by another project discloses no request status. Losing the fence
+or failing to write the audit rolls back creation. Two concurrent
+workers recording the same request see one creation and one replay.
+
+This transaction creates pending records only. PostgreSQL grant issuance
+requires the protected approval ceremony to persist and verify the exact
+challenge, subject, credential, role, verdict and use-time revocations.
+The SQLite D-042 direct insertion path refuses executable grants. General
+reservation and dispatch also require governed ingress key revocation and
+active workflow/acceptance facts in the same PostgreSQL transaction.

@@ -44,6 +44,10 @@ impl MigrationBinding {
         })
     }
 
+    pub(crate) fn project(&self) -> &str {
+        &self.project
+    }
+
     pub(crate) fn tenant(&self) -> &str {
         &self.tenant
     }

@@ -27,7 +27,7 @@ CREATE TABLE writ_ledger.audit_event (
     tenant text COLLATE "C" NOT NULL,
     project text COLLATE "C" NOT NULL,
     epoch bigint NOT NULL CHECK (epoch >= 1),
-    event_class text NOT NULL CHECK (event_class IN ('refusal', 'clock')),
+    event_class text NOT NULL CHECK (event_class IN ('refusal', 'clock', 'approval')),
     code text NOT NULL,
     effective text,
     wall text,
@@ -129,6 +129,9 @@ DECLARE
 BEGIN
     current_epoch := writ_ledger.current_epoch(p_tenant, p_project, p_source, p_staged, true);
     IF current_epoch = p_epoch THEN
+        IF p_event_class NOT IN ('refusal', 'clock') THEN
+            RAISE EXCEPTION 'unsupported direct audit event class' USING ERRCODE = '23514';
+        END IF;
         INSERT INTO writ_ledger.audit_event
             (tenant, project, epoch, event_class, code, effective, wall, floor, operator_id)
         VALUES

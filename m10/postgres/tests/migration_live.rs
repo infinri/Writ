@@ -7,8 +7,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use postgres::Config;
+use writ_broker::approval::{ApprovalRequest, ApprovalStatus, NewApprovalRequest};
+use writ_broker::approval_store::RequestRecorded;
 use writ_broker::clock::{ClockEvent, ClockEventKind};
+use writ_broker::human::SubjectId;
 use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxStage};
+use writ_broker::writ_kernel::json;
 use writ_ledger_postgres::{
     Admission, FenceReceipt, MigrationBinding, MigrationStore, PostgresLedger,
 };
@@ -452,5 +456,115 @@ fn empty_admission_result_rolls_back_the_transaction() -> io::Result<()> {
             admitted_epoch: None
         })
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()> {
+    let (migrator, ca) = inputs()?;
+    let worker_config = std::env::var("WRIT_M10_TEST_POSTGRES_WORKER_DSN")
+        .map_err(io_error)?
+        .parse::<Config>()
+        .map_err(io_error)?;
+    let worker = PostgresLedger::connect_tls(&worker_config, &ca, binding("approval")?, 1)
+        .map_err(io_error)?;
+    let request = |id: &str, project: &str, resource: &str| {
+        ApprovalRequest::new(NewApprovalRequest {
+            request_id: id.into(),
+            tenant_id: "integration".into(),
+            project_id: project.into(),
+            requester: SubjectId::new("fixture", "requester"),
+            agent: None,
+            action_kind: "fs.write".into(),
+            canonical_resource_id: resource.into(),
+            action_digest: "action".into(),
+            action: json::obj([("kind", json::s("fs.write"))]),
+            capabilities: vec![],
+            policy_bundle_sha: "policy".into(),
+            request_fingerprint: "request-fingerprint".into(),
+            created_at: Timestamp::parse_strict("2026-12-07T00:00:00Z")
+                .ok_or_else(|| io::Error::other("invalid fixture time"))?,
+            expires_at: Timestamp::parse_strict("2026-12-08T00:00:00Z")
+                .ok_or_else(|| io::Error::other("invalid fixture time"))?,
+            required_approvers: 1,
+        })
+        .map_err(|_| io::Error::other("invalid conventional approval request"))
+    };
+    let original = request("pending", "approval", "original")?;
+    assert_eq!(
+        worker
+            .record_approval_request(&original)
+            .map_err(io_error)?,
+        RequestRecorded::Created
+    );
+    assert_eq!(
+        worker
+            .record_approval_request(&request("pending", "approval", "changed")?)
+            .map_err(io_error)?,
+        RequestRecorded::Exists(ApprovalStatus::Pending)
+    );
+    assert_eq!(
+        worker
+            .record_approval_request(&request("denied", "approval", "changed")?)
+            .map_err(io_error)?,
+        RequestRecorded::Exists(ApprovalStatus::Denied)
+    );
+    for conflict in [
+        request("other-scope", "approval", "private")?,
+        request("wrong", "wrong-project", "private")?,
+    ] {
+        let failure = worker
+            .record_approval_request(&conflict)
+            .err()
+            .ok_or_else(|| io::Error::other("cross-project approval allowed"))?;
+        assert_eq!(failure.error.code(), StoreError::STATE_CONFLICT);
+    }
+    let failure = worker
+        .record_approval_request(&request("broken-event", "approval", "original")?)
+        .err()
+        .ok_or_else(|| io::Error::other("suppressed event committed"))?;
+    assert_eq!(failure.stage, TxStage::Body);
+    let contenders = (0..2)
+        .map(|_| {
+            PostgresLedger::connect_tls(&worker_config, &ca, binding("approval")?, 1)
+                .map_err(io_error)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let race = request("approval-race", "approval", "original")?;
+    let barrier = Barrier::new(contenders.len());
+    let outcomes = thread::scope(|scope| {
+        let handles = contenders
+            .into_iter()
+            .map(|ledger| {
+                let (barrier, race) = (&barrier, &race);
+                scope.spawn(move || {
+                    barrier.wait();
+                    ledger.record_approval_request(race).map_err(io_error)
+                })
+            })
+            .collect::<Vec<_>>();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .map_err(|_| io::Error::other("worker failed"))?
+            })
+            .collect::<io::Result<Vec<_>>>()
+    })?;
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.contains(&RequestRecorded::Created));
+    assert!(outcomes.contains(&RequestRecorded::Exists(ApprovalStatus::Pending)));
+    let mut migration = store(&migrator, &ca, "approval")?;
+    assert!(migration
+        .advance_fence(1, FIRST)
+        .map_err(io_error)?
+        .is_some());
+    let failure = worker
+        .record_approval_request(&original)
+        .err()
+        .ok_or_else(|| io::Error::other("stale approval operation allowed"))?;
+    assert_eq!(failure.error, StoreError::Fenced { mine: 1, stored: 2 });
     Ok(())
 }

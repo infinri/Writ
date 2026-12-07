@@ -2,6 +2,8 @@ use std::sync::Mutex;
 
 use postgres::fallible_iterator::FallibleIterator;
 use postgres::{Client, Config, Row};
+use writ_broker::approval::{ApprovalRequest, ApprovalStatus};
+use writ_broker::approval_store::RequestRecorded;
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
 use writ_broker::execute::{Observation, PendingReceipt, Reconciled, Resolution};
 use writ_broker::grants::ReceiptStatus;
@@ -97,6 +99,52 @@ impl PostgresLedger {
                     }))
                 }
                 None => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+            }
+        })
+    }
+
+    /// Stores a pending approval request and its creation audit together. An
+    /// existing scoped request keeps its original context and terminal state.
+    pub fn record_approval_request(
+        &self,
+        request: &ApprovalRequest,
+    ) -> Result<RequestRecorded, TxFailure> {
+        const CATEGORY: &str = "transaction approval_request";
+        let fields = request.fields();
+        if fields.tenant_id != self.binding.tenant() || fields.project_id != self.binding.project()
+        {
+            return Err(TxFailure::new(
+                TxStage::Body,
+                unavailable(CATEGORY, StoreError::STATE_CONFLICT),
+            ));
+        }
+        let context =
+            writ_broker::writ_kernel::json::canonical(request.context()).map_err(|_| {
+                TxFailure::new(TxStage::Body, unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
+            })?;
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let row = tx.query_one(
+                "SELECT * FROM writ_ledger.record_approval_request($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+                &[tenant, project, source, staged, epoch, &fields.request_id, &context, &request.fingerprint().as_str(),
+                  &fields.created_at.to_string(), &fields.expires_at.to_string(), &fields.request_fingerprint,
+                  &fields.policy_bundle_sha],
+            ).map_err(|error| driver_error(CATEGORY, &error))?;
+            let field_error = |error| driver_error(CATEGORY, &error);
+            self.verify_epoch(row.try_get("epoch").map_err(field_error)?)?;
+            let status: Option<&str> = row.try_get("status").map_err(field_error)?;
+            let status = status.ok_or_else(|| unavailable(CATEGORY, StoreError::STATE_CONFLICT))?;
+            let status = ApprovalStatus::parse(status)
+                .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+            if row.try_get::<_, bool>("created").map_err(field_error)? {
+                Ok(Finish::Commit(RequestRecorded::Created))
+            } else {
+                Ok(Finish::Rollback(RequestRecorded::Exists(status)))
             }
         })
     }
