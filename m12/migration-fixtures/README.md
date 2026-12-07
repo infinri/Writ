@@ -139,6 +139,25 @@ This inventory covers the files in the staged review archive. The shipped
 SBOM also requires the actual installer, compiled Rust target closure,
 native runtime inputs, and associated license and provenance evidence.
 
+### Unsigned SBOM attestation preparation
+
+Use the retained CycloneDX document and the same independently retained
+archive digest to prepare an in-toto Statement v1. Preparation reproduces
+the inventory from the stage and rejects mismatched bytes. The statement's
+subject identifies the archive by its distribution filename and SHA-256,
+and its CycloneDX predicate records exact staged-member coverage.
+
+```sh
+python3 -B m12/migration-fixtures/staged_attestation.py \
+  --stage-root "$STAGE_ROOT" --package-sha256 "$PACKAGE_SHA256" \
+  --archive-name "writ-release.tar" --created "$RELEASE_TIMESTAMP" \
+  --bom staged.cdx.json > staged.intoto.json
+```
+
+Pass `--verify staged.intoto.json` with the same inputs to check the
+retained statement. The protected release workflow still supplies build
+provenance, signing identity, and the complete shipped SBOM.
+
 ## Reproducible release and migration review packet
 
 The offline producer assembles the release inventory, Cargo input BOM and

@@ -14,6 +14,7 @@ import installed_release
 from installed_release import stage_release, stage_reviewed_archive, verify_staged_release
 from release_evidence import CATEGORIES, sha256
 from release_review import package, produce, verify, verify_package
+from staged_attestation import staged_attestation
 from staged_bom import staged_bom
 
 
@@ -60,6 +61,46 @@ class ReleaseReviewTests(unittest.TestCase):
             (stage / "code-artifact").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "differ from the reviewed package"):
                 staged_bom(root, **args)
+
+    def test_in_toto_statement_binds_the_exact_staged_inventory_and_archive(self):
+        release = package(self.binding(), **self.inputs)
+        digest = sha256(release)
+        created = "2026-12-07T00:00:00Z"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = stage_release(root, release, expected_package_sha256=digest,
+                                  bindings=self.binding(), **self.inputs)
+            bom = staged_bom(root, expected_package_sha256=digest, created=created)
+            fixed = dict(expected_package_sha256=digest, created=created)
+            derived = staged_attestation(root, bom, archive_name="writ-release.tar", **fixed)
+            self.assertEqual(json.loads(derived), {
+                "_type": "https://in-toto.io/Statement/v1",
+                "subject": [{"name": "writ-release.tar", "digest": {"sha256": digest}}],
+                "predicateType": "https://cyclonedx.org/bom",
+                "predicate": json.loads(bom),
+            })
+            with self.assertRaisesRegex(ValueError, "filename"):
+                staged_attestation(root, bom, archive_name="../release.tar", **fixed)
+            with self.assertRaisesRegex(ValueError, "CycloneDX document differs"):
+                staged_attestation(root, bom + b" ", archive_name="writ-release.tar", **fixed)
+
+            bom_file = root / "staged.cdx.json"
+            statement = root / "staged.intoto.json"
+            bom_file.write_bytes(bom)
+            argv = [sys.executable, "-B", str(Path(__file__).with_name("staged_attestation.py")),
+                    "--stage-root", str(root), "--package-sha256", digest, "--created", created,
+                    "--archive-name", "writ-release.tar", "--bom", str(bom_file)]
+            statement.write_bytes(subprocess.check_output(argv))
+            self.assertEqual(statement.read_bytes(), derived)
+            subprocess.run([*argv, "--verify", str(statement)], check=True)
+            refusal = subprocess.run([*argv, "--archive-name", "wrong.tar", "--verify", str(statement)],
+                                     capture_output=True, check=False)
+            self.assertEqual(refusal.returncode, 1)
+            self.assertIn(b"in-toto Statement differs", refusal.stderr)
+
+            (stage / "code-artifact").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "differ from the reviewed package"):
+                staged_attestation(root, bom, archive_name="writ-release.tar", **fixed)
 
     def test_packet_binds_one_release_candidate_and_scoped_legacy_plan(self):
         packet = produce(self.binding(), **self.inputs)
