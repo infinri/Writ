@@ -20,6 +20,16 @@ def component(name, path):
             "hashes": [{"alg": "SHA-256", "content": checksum}]}
 
 
+def trace_diagnostic(line):
+    # Retain delimiters and whitespace for diagnosis. The job publishes the
+    # last exception line as an Actions annotation, so encode controls and %.
+    bounded = line[:256]
+    bounded = re.sub(r"0x[0-9a-fA-F]+", "0xADDR", bounded)
+    bounded = re.sub(r"/(?:home|tmp)/[^\s()]+", "<local-path>", bounded)
+    rendered = ascii(bounded).replace("%", r"\x25")
+    return rendered + ("..." if len(line) > 256 else "")
+
+
 def runtime_inventory(installed, architecture, commit, expected_sha256):
     if not re.fullmatch("[a-f0-9]{40}", commit):
         raise ValueError("expected an exact source commit")
@@ -30,15 +40,17 @@ def runtime_inventory(installed, architecture, commit, expected_sha256):
         raise ValueError("unexpected native service interpreter")
     lines = subprocess.check_output([loader, "--list", installed], text=True, env=env).splitlines()
     files = {}
-    for line in lines:
+    for number, line in enumerate(lines, start=1):
         entry = re.fullmatch(r"\s*(?:(\S+) => )?(\S+) \(0x[0-9a-f]+\)", line)
         if entry is None:
-            raise ValueError("unresolved service runtime dependency")
+            raise ValueError(f"unresolved {architecture} service runtime dependency, "
+                             f"loader line {number}: {trace_diagnostic(line)}")
         soname, path = entry.groups()
         if soname is None and path == "linux-vdso.so.1":
             continue
         if not Path(path).is_absolute() or path in files:
-            raise ValueError("unexpected dynamic loader inventory")
+            raise ValueError(f"unexpected {architecture} dynamic loader inventory, "
+                             f"loader line {number}: {trace_diagnostic(line)}")
         files[path] = component(path, Path(path))
     if loader not in files:
         raise ValueError("dynamic loader missing from its file inventory")

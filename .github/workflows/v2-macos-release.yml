@@ -95,6 +95,7 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
       - name: Build and inventory the pinned native service
+        id: inventory
         shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/writ-arm64
@@ -139,6 +140,7 @@ jobs:
             }
           cat "$evidence/installation.log"
       - name: Retain the unsigned build inventory and link evidence
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: m12-linux-arm64-build-evidence

@@ -19,6 +19,8 @@ jobs:
           echo "$RUNNER_TEMP/writ-docs-python/bin" >> "$GITHUB_PATH"
       - name: Check docs, HTML, schemas, packs and task fixtures
         run: python3 scripts/check-v2-docs.py
+      - name: Verify authenticated dependency acquisition and retry behavior
+        run: python3 -B -m unittest discover -s scripts -p test_acquire_advisory_trial.py
       - name: Proposed acceptance and host adapter contracts
         run: python3 -m unittest discover -s docs/contracts/proposed
       - name: M6 signed policy, publication and scoped waiver schemas
