@@ -4,7 +4,10 @@ use postgres::{Client, Config, Row};
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
 use writ_broker::store::{LedgerStore, StoreError, Timestamp};
 
-use crate::{connect, driver_error, transaction, unavailable, MigrationBinding};
+use crate::{
+    connect, driver_error, read_transaction, unavailable, write_transaction, Finish,
+    MigrationBinding,
+};
 
 /// Scope-bound broker clock and audit ledger using an admitted PostgreSQL writer.
 ///
@@ -81,7 +84,7 @@ impl PostgresLedger {
             .lock()
             .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
         let epoch = Some(self.epoch);
-        transaction(&mut client, CATEGORY, true, |tx| {
+        read_transaction(&mut client, CATEGORY, |tx| {
             let row = tx
                 .query_opt(
                     "SELECT epoch, floor_s, floor_ns FROM writ_ledger.read_floor($1,$2,$3,$4,$5)",
@@ -107,7 +110,7 @@ impl PostgresLedger {
             .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
-        transaction(&mut client, CATEGORY, false, |tx| {
+        write_transaction(&mut client, CATEGORY, |tx| {
             let row = tx
                 .query_opt(
                     "SELECT epoch, floor_s, floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
@@ -115,6 +118,7 @@ impl PostgresLedger {
                 )
                 .map_err(|error| driver_error(CATEGORY, &error))?;
             self.read_floor_row(CATEGORY, row)?
+                .map(Finish::Commit)
                 .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
         })
         .map_err(StoreError::from)
@@ -135,7 +139,7 @@ impl PostgresLedger {
             .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
-        transaction(&mut client, CATEGORY, false, |tx| {
+        write_transaction(&mut client, CATEGORY, |tx| {
             let stored = tx
                 .query_one(
                     "SELECT writ_ledger.append_audit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
@@ -146,7 +150,7 @@ impl PostgresLedger {
                 )
                 .and_then(|row| row.try_get(0))
                 .map_err(|error| driver_error(CATEGORY, &error))?;
-            self.verify_epoch(stored)
+            self.verify_epoch(stored).map(Finish::Commit)
         })
         .map_err(StoreError::from)
     }

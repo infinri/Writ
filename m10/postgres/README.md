@@ -97,15 +97,18 @@ Enterprise release dependency review and shipped native TLS inventory remain
 required.
 
 The adapter requires one explicit TCP host, database and login, TLS 1.2 or
-later, a deployment CA and SCRAM channel binding. It retains a dedicated
-connection and applies fixed connection options for synchronous commit,
+later, a deployment CA and SCRAM channel binding. It requires a writable
+session for recovery reads, refusing read-only endpoints. It retains a dedicated connection and applies fixed
+connection options for synchronous commit,
 search path, and lock, statement and idle transaction timeouts. Server
 configuration must enforce its side of TLS and SCRAM. Connection
 configuration, passwords, SQL text and server error details stay out of
 adapter diagnostics.
 
 `MigrationStore` executes admission and UUID-bound fence advances in explicit
-transactions. It reports any failed commit conservatively as outcome unknown.
+read-committed transactions. Read-only operations and conflicting writes
+end with rollback. Successful mutations issue commit, and a failed commit
+is reported conservatively as outcome unknown.
 After a lost reply, a caller can reconnect and read admission or discover
 the exact UUID and predecessor in one snapshot with the current epoch.
 Discovery requires the original inventory binding. Epoch advancement alone
@@ -149,7 +152,7 @@ WRIT_M10_TEST_PGBIN=/path/to/postgresql/17/bin m10/postgres/tests/run-disposable
 ### Rust driver results on the disposable instance
 
 Pinned Rust 1.99.1 debug build, PostgreSQL 17.12, synchronous commits,
-TLS with SCRAM channel binding, and 16 MiB shared buffers. The final
+TLS with SCRAM channel binding, and 16 MiB shared buffers. The initial
 local run passed six functional cases, the contention measurement, the
 post-restart durability case, and the retained SQL and Python tests.
 The Rust functional cases cover wrong CA and hostname, migration replay
@@ -169,3 +172,46 @@ postmaster used 24,280 KiB RSS excluding backend processes. The initialized
 database directory used 40,008 KiB. This shared-sandbox run measures
 admission replay through the Rust adapter. It leaves enterprise transaction
 mixes, backend peak memory, cold recovery campaigns and qualification open.
+
+
+The follow-up run passed eight Rust functional cases, including refusal of
+a read-only login and rollback after an admission function returns no row.
+The latter case verified by SQL that the would-be audit side effect did not
+persist. The retained SQL and Python checks, contention measurement and
+restart case also passed. The same workload reached 1,528 transactions/s
+with one client (0.652 ms mean, 0.891 ms p95) and 2,925 transactions/s with
+eight clients (2.582 ms mean, 5.934 ms p95). Client peak RSS was 16,100 KiB,
+restarted postmaster RSS excluding backends was 24,180 KiB, and the data
+directory used 40,024 KiB. Exact state readback after restart took 171.7 ms.
+Both runs shared the sandbox with other development workloads.
+
+## Dependencies of the Rust reservation transaction
+
+The broker's existing `GrantLedger::reserve` calls the broker's
+`ReserveRequest` checks on facts read from the authoritative database inside
+T-reserve. The Rust PostgreSQL migration and clock adapter provides transaction
+ownership and project admission. Completing T-reserve requires PostgreSQL
+readers and governed writers for these facts.
+
+- J-3 ingress revocations for the exact sealing key ID and its material
+  digest, checked even when an existing receipt resumes.
+- Scoped active acceptance policy and effect-kind prerequisites, current
+  workflow state, and the latest promotion binding. Apply the existing
+  broker prerequisite checks before a new reservation or a resume.
+- A grant's binding, expiry, consumption, provenance, legacy markers, and
+  the protected approval request, decision and consumed challenge that
+  created the grant. Revocation checks also cover the approver's active
+  credential, subject and applicable role assignment.
+- Tenant-wide idempotency identity and quota, within the project-bound
+  runtime authorization model. The caller's authorized project controls
+  access to receipt data. A conflicting key from another project must
+  leave its details private and leave consumption and quota unchanged.
+
+PostgreSQL must read those facts under the same transaction and coordination
+rules that serialize their authoritative writers and revocations. A separate
+SQLite connection or a caller-supplied snapshot cannot provide that
+ordering. Once the PostgreSQL authority is in place, reserve can apply the
+broker's checks and commit grant use, quota charge, receipt and its event
+together. Accounted takeover must reconcile the same persisted receipts and
+charges before advancing the epoch. Effect authority and observed outcomes
+continue to require the governed adapter integration.

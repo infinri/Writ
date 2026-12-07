@@ -2,7 +2,7 @@ use postgres::types::ToSql;
 use postgres::{Client, Config, Row};
 use writ_broker::store::{StoreError, TxFailure};
 
-use crate::{connect, driver_error, transaction, unavailable};
+use crate::{connect, driver_error, read_transaction, unavailable, write_transaction, Finish};
 
 /// One exact migration identity from an independently verified inventory.
 ///
@@ -108,37 +108,32 @@ impl MigrationStore {
     /// Reads admission state. A missing row denotes a binding or fence conflict.
     /// A present row with no admitted epoch records durable absence.
     pub fn read_admission(&mut self, epoch: Option<i64>) -> Result<Option<Admission>, TxFailure> {
-        self.admission(
-            "transaction read_admission",
-            "SELECT epoch, admitted_epoch FROM writ_migration.read_admission($1,$2,$3,$4,$5)",
-            true,
-            epoch,
-        )
+        const CATEGORY: &str = "transaction read_admission";
+        let params = self.binding.params(&epoch);
+        read_transaction(&mut self.client, CATEGORY, |tx| {
+            tx.query_opt(
+                "SELECT epoch, admitted_epoch FROM writ_migration.read_admission($1,$2,$3,$4,$5)",
+                &params,
+            )
+            .and_then(|row| row.as_ref().map(parse_admission).transpose())
+            .map_err(|error| driver_error(CATEGORY, &error))
+        })
     }
 
     /// Records first admission after the migration authority authorizes this
     /// exact inventory and epoch. Exact retries retain the first admission.
     pub fn record_admission(&mut self, epoch: i64) -> Result<Option<Admission>, TxFailure> {
-        self.admission(
-            "transaction record_admission",
-            "SELECT epoch, admitted_epoch FROM writ_migration.record_admission($1,$2,$3,$4,$5)",
-            false,
-            Some(epoch),
-        )
-    }
-
-    fn admission(
-        &mut self,
-        category: &str,
-        sql: &str,
-        read_only: bool,
-        epoch: Option<i64>,
-    ) -> Result<Option<Admission>, TxFailure> {
+        const CATEGORY: &str = "transaction record_admission";
+        let epoch = Some(epoch);
         let params = self.binding.params(&epoch);
-        transaction(&mut self.client, category, read_only, |tx| {
-            tx.query_opt(sql, &params)
-                .and_then(|row| row.as_ref().map(parse_admission).transpose())
-                .map_err(|error| driver_error(category, &error))
+        write_transaction(&mut self.client, CATEGORY, |tx| {
+            tx.query_opt(
+                "SELECT epoch, admitted_epoch FROM writ_migration.record_admission($1,$2,$3,$4,$5)",
+                &params,
+            )
+            .and_then(|row| row.as_ref().map(parse_admission).transpose())
+            .map(Finish::commit_if_present)
+            .map_err(|error| driver_error(CATEGORY, &error))
         })
     }
 
@@ -152,7 +147,7 @@ impl MigrationStore {
         const CATEGORY: &str = "transaction advance_fence";
         let predecessor = Some(predecessor);
         let [tenant, project, source, staged, epoch] = self.binding.params(&predecessor);
-        transaction(&mut self.client, CATEGORY, false, |tx| {
+        write_transaction(&mut self.client, CATEGORY, |tx| {
             tx.query_opt(
                 "SELECT predecessor_epoch, successor_epoch
                  FROM writ_migration.advance_fence_with_receipt($1,$2,$3,$4,$5,$6::text::uuid)",
@@ -167,6 +162,7 @@ impl MigrationStore {
                 })
                 .transpose()
             })
+            .map(Finish::commit_if_present)
             .map_err(|error| driver_error(CATEGORY, &error))
         })
     }
@@ -181,7 +177,7 @@ impl MigrationStore {
     ) -> Result<Option<FenceDiscovery>, TxFailure> {
         const CATEGORY: &str = "transaction discover_fence";
         let [tenant, project, source, staged, epoch] = self.binding.params(&current_epoch);
-        transaction(&mut self.client, CATEGORY, true, |tx| {
+        read_transaction(&mut self.client, CATEGORY, |tx| {
             tx.query_opt(
                 "SELECT admission.epoch, admission.admitted_epoch,
                         receipt.predecessor_epoch, receipt.successor_epoch

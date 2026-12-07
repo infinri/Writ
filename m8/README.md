@@ -242,7 +242,9 @@ retained disposable database during the session.
 | Indexed typed path before scoped deletion guard | 4,096 | 30 | 26,820.369 | 14,632.365 | 19,869.771 | 145.843 | 169.916 | 6.792 |
 
 The initial 4,096-node unindexed attempt exceeded the 30-second import
-deadline. The working tree retains the indexed full snapshot path based on
+deadline. A subsequent 4,096-node run with the scoped deletion guard
+completed import, replay and the lookup samples, then exceeded the
+30-second rebuild deadline. The working tree retains the indexed full snapshot path based on
 the initial scale result and its complete topology digest and authority
 checks. Publication had substantial cold-query overhead. The measurements
 are single local runs under shared sandbox load.

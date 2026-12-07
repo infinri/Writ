@@ -229,3 +229,38 @@ read-only check. Verify protected release approval through its existing gate.
 python3 -B m12/migration-fixtures/installed_release.py \
   --stage-root "$PRIVATE_STAGE_ROOT" --package-sha256 "$REVIEWED_PACKAGE_SHA256"
 ```
+
+## Linux installed component rehearsal
+
+On Linux x86-64, the retained Rust 1.99.1 `writ-serviced` executable
+with SHA-256
+`74a312c02994daf7e1c85dbf1327fc2412ec2e15e34096239203cdc733e1da6e`
+passed a disposable installation rehearsal. The 305 tracked lockfile,
+workspace, service, host contract, and rehearsal inputs checked against
+the retained build tree matched the current component sources byte for
+byte. The retained build was reused for this run.
+
+The rehearsal installed a copy of the service executable into a temporary
+directory and ran under the unprivileged account with supplementary groups
+cleared. It initialized SQLite and verified private loopback browser
+delivery, abandoned-ceremony recovery, enrollment using a Chromium virtual
+authenticator, and committed audit readback. The ten host packaging and
+process tests also passed. They compile and stage the Linux host command
+using the locked dependency outputs and connect to a synthetic Unix peer.
+[Installed service rehearsal](../../m5/authenticator-trials/README.md#conventional-installed-bootstrap-rehearsal)
+· [Host process tests](../../m5/host-contracts/test_command_main.py)
+
+The full reference systemd installation requires the designated VM and
+protected qualification. Production package activation, migration and
+rollback require the reviewed target and owner disposition.
+[Reference service installer](../../m5/reference-vm/service-install.sh)
+
+## Native macOS hosted staging
+
+The GitHub-hosted `macos-15-intel` job passed its exact-source verification
+and Python migration and staging suite at
+`7b4b9ad068d870ca5723b93503c27401f357eb88`. The workflow has no ARM64 job
+and does not build or install native Writ Rust binaries. The public job
+records the successful step. The public raw step-log URL returned HTTP 404.
+[Workflow](../../.github/workflows/v2-macos-release.yml)
+· [Hosted job](https://github.com/infinri/Writ/actions/runs/47918842095/job/146976020213)

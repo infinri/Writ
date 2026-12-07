@@ -425,3 +425,32 @@ fn failed_commit_requires_exact_discovery_on_a_fresh_connection() -> io::Result<
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn refuses_read_only_session_for_current_authority_reads() -> io::Result<()> {
+    let (config, ca) = inputs()?;
+    let read_only = std::env::var("WRIT_M10_TEST_POSTGRES_READONLY_DSN")
+        .map_err(io_error)?
+        .parse::<Config>()
+        .map_err(io_error)?;
+    assert!(store(&read_only, &ca, "admission").is_err());
+    store(&config, &ca, "admission")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn empty_admission_result_rolls_back_the_transaction() -> io::Result<()> {
+    let (config, ca) = inputs()?;
+    let mut migration = store(&config, &ca, "no-admission")?;
+    assert_eq!(migration.record_admission(1).map_err(io_error)?, None);
+    assert_eq!(
+        migration.read_admission(Some(1)).map_err(io_error)?,
+        Some(Admission {
+            epoch: 1,
+            admitted_epoch: None
+        })
+    );
+    Ok(())
+}

@@ -10,8 +10,8 @@ pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, M
 use std::time::Duration;
 
 use native_tls::{Certificate, Protocol, TlsConnector};
-use postgres::config::{ChannelBinding, Host, SslMode};
-use postgres::{Client, Config, Transaction};
+use postgres::config::{ChannelBinding, Host, SslMode, TargetSessionAttrs};
+use postgres::{Client, Config, IsolationLevel, Transaction};
 use postgres_native_tls::MakeTlsConnector;
 use writ_broker::store::{StoreError, TxFailure, TxStage};
 
@@ -49,6 +49,7 @@ fn connect(config: &Config, ca_pem: &[u8]) -> Result<Client, StoreError> {
     config
         .ssl_mode(SslMode::Require)
         .channel_binding(ChannelBinding::Require)
+        .target_session_attrs(TargetSessionAttrs::ReadWrite)
         .connect_timeout(Duration::from_secs(5))
         .options(
             "-c search_path=pg_catalog -c synchronous_commit=on -c statement_timeout=10000 \
@@ -59,28 +60,60 @@ fn connect(config: &Config, ca_pem: &[u8]) -> Result<Client, StoreError> {
         .map_err(|error| driver_error("open", &error))
 }
 
+enum Finish<T> {
+    Commit(T),
+    Rollback(T),
+}
+
+impl<T> Finish<Option<T>> {
+    fn commit_if_present(value: Option<T>) -> Self {
+        match value {
+            Some(_) => Self::Commit(value),
+            None => Self::Rollback(None),
+        }
+    }
+}
+
+fn read_transaction<T>(
+    client: &mut Client,
+    category: &str,
+    operation: impl FnOnce(&mut Transaction<'_>) -> Result<T, StoreError>,
+) -> Result<T, TxFailure> {
+    transaction(client, category, true, |tx| {
+        operation(tx).map(Finish::Rollback)
+    })
+}
+
+fn write_transaction<T>(
+    client: &mut Client,
+    category: &str,
+    operation: impl FnOnce(&mut Transaction<'_>) -> Result<Finish<T>, StoreError>,
+) -> Result<T, TxFailure> {
+    transaction(client, category, false, operation)
+}
+
 fn transaction<T>(
     client: &mut Client,
     category: &str,
     read_only: bool,
-    operation: impl FnOnce(&mut Transaction<'_>) -> Result<T, StoreError>,
+    operation: impl FnOnce(&mut Transaction<'_>) -> Result<Finish<T>, StoreError>,
 ) -> Result<T, TxFailure> {
     let mut tx = client
         .build_transaction()
+        .isolation_level(IsolationLevel::ReadCommitted)
         .read_only(read_only)
         .start()
         .map_err(|error| TxFailure::new(TxStage::Begin, driver_error(category, &error)))?;
-    match operation(&mut tx) {
-        Ok(value) => {
+    let uncommitted = match operation(&mut tx) {
+        Ok(Finish::Commit(value)) => {
             tx.commit()
                 .map_err(|error| TxFailure::commit_unknown(driver_error(category, &error)))?;
-            Ok(value)
+            return Ok(value);
         }
-        Err(error) => {
-            tx.rollback().map_err(|rollback_error| {
-                TxFailure::new(TxStage::Commit, driver_error(category, &rollback_error))
-            })?;
-            Err(TxFailure::new(TxStage::Body, error))
-        }
-    }
+        Ok(Finish::Rollback(value)) => Ok(value),
+        Err(error) => Err(TxFailure::new(TxStage::Body, error)),
+    };
+    tx.rollback()
+        .map_err(|error| TxFailure::new(TxStage::Commit, driver_error(category, &error)))?;
+    uncommitted
 }

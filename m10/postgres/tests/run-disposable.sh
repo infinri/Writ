@@ -36,8 +36,8 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
 
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
 local all fixture_owner peer map=writfixture
-hostssl postgres fixture_migrator,fixture_worker 127.0.0.1/32 scram-sha-256
-hostssl postgres fixture_migrator,fixture_worker ::1/128 scram-sha-256
+hostssl postgres fixture_migrator,fixture_worker,fixture_readonly 127.0.0.1/32 scram-sha-256
+hostssl postgres fixture_migrator,fixture_worker,fixture_readonly ::1/128 scram-sha-256
 HBA
 printf 'writfixture %s fixture_owner\n' "$(id -un)" > "$fixture/data/pg_ident.conf"
 cat >> "$fixture/data/postgresql.conf" <<CONFIG
@@ -63,11 +63,14 @@ owner_sql -f "$project/test_writer_admission.sql"
 )
 migrator_password=$(openssl rand -hex 20)
 worker_password=$(openssl rand -hex 20)
+readonly_password=$(openssl rand -hex 20)
 owner_sql <<SQL
 CREATE ROLE fixture_migrator LOGIN PASSWORD '$migrator_password';
 CREATE ROLE fixture_worker LOGIN PASSWORD '$worker_password';
+CREATE ROLE fixture_readonly LOGIN PASSWORD '$readonly_password';
+ALTER ROLE fixture_readonly SET default_transaction_read_only = on;
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
-GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker;
+GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker, fixture_readonly;
 GRANT USAGE ON SCHEMA writ_migration TO fixture_migrator;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA writ_migration TO fixture_migrator;
 GRANT SELECT, UPDATE ON writ_migration.writer_admission TO fixture_migrator;
@@ -79,7 +82,7 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
     TO fixture_worker;
 INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch)
 SELECT 'integration', project, repeat('a', 64), repeat('b', 64), 1
-FROM (VALUES ('admission'), ('replay'), ('worker'), ('other'), ('race'), ('rollback'), ('commit-failure')) AS seeds(project);
+FROM (VALUES ('admission'), ('replay'), ('worker'), ('other'), ('race'), ('rollback'), ('commit-failure'), ('no-admission')) AS seeds(project);
 INSERT INTO writ_ledger.scope_role VALUES ('integration', 'worker', 'fixture_worker');
 CREATE FUNCTION writ_migration.fixture_fail_receipt() RETURNS trigger LANGUAGE plpgsql AS \$fixture\$
 BEGIN
@@ -94,12 +97,25 @@ FOR EACH ROW EXECUTE FUNCTION writ_migration.fixture_fail_receipt('rollback');
 CREATE CONSTRAINT TRIGGER fixture_commit_rollback AFTER INSERT ON writ_migration.fence_receipt
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION writ_migration.fixture_fail_receipt('commit-failure');
+CREATE FUNCTION writ_migration.fixture_empty_admission() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS \$fixture\$
+BEGIN
+    INSERT INTO writ_ledger.audit_event (tenant, project, epoch, event_class, code)
+    VALUES (NEW.tenant, NEW.project, NEW.epoch, 'refusal', 'UNEXPECTED_COMMIT');
+    RETURN NULL;
+END;
+\$fixture\$;
+CREATE TRIGGER fixture_empty_admission BEFORE UPDATE ON writ_migration.writer_admission
+FOR EACH ROW WHEN (NEW.project = 'no-admission')
+EXECUTE FUNCTION writ_migration.fixture_empty_admission();
+REVOKE ALL ON FUNCTION writ_migration.fixture_empty_admission() FROM PUBLIC;
 SQL
 
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
 export WRIT_M10_TEST_POSTGRES_WORKER_DSN="host=localhost port=$port dbname=postgres user=fixture_worker password=$worker_password"
+export WRIT_M10_TEST_POSTGRES_READONLY_DSN="host=localhost port=$port dbname=postgres user=fixture_readonly password=$readonly_password"
 cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
     --ignored --nocapture --skip restarted_server_retains_the_fence_audit_and_exact_time_floor \
     --skip live_admission_replay_contention_measurement
@@ -123,3 +139,5 @@ audit=$(owner_sql -Atc "
 test "$audit" = '1|refusal|TEST_FIRST_OWNER
 1|clock|startup
 2|refusal|TEST_SUCCESSOR'
+
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE code = 'UNEXPECTED_COMMIT'")" = 0
