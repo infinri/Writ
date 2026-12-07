@@ -89,6 +89,12 @@ impl<'a> TokenBudget<'a> {
         self.journal.is_some()
     }
 
+    pub(crate) fn meter_namespace(&self) -> Option<&str> {
+        self.journal
+            .as_ref()
+            .and_then(|journal| journal.meter_namespace())
+    }
+
     pub fn remaining(&self) -> Usage {
         self.remaining
     }
@@ -150,12 +156,21 @@ impl<'a> TokenBudget<'a> {
 /// Request-side accounting. A successful reservation must be durable and
 /// exclusive to this dispatch. Final readings come from the independent meter.
 pub trait ReservationJournal {
+    /// Identity of the independent meter ledger bound when the request was claimed.
+    fn meter_namespace(&self) -> Option<&str> {
+        None
+    }
+
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()>;
 
     fn record_final(&mut self, attempt: TransportAttempt<'_>, measured: Usage) -> io::Result<()>;
 }
 
 impl<T: ReservationJournal + ?Sized> ReservationJournal for &mut T {
+    fn meter_namespace(&self) -> Option<&str> {
+        (**self).meter_namespace()
+    }
+
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
         (**self).reserve(attempt, limit)
     }

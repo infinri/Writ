@@ -32,12 +32,23 @@ class _ArchiveHash:
         return len(data)
 
 
+class _FileHash:
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def read(self, size):
+        data = self.stream.read(size)
+        self.digest.update(data)
+        return data
+
+
 def _unchanged(before, after):
     return ((before.st_size, before.st_mtime_ns, before.st_ctime_ns)
             == (after.st_size, after.st_mtime_ns, after.st_ctime_ns))
 
 
-def _verify_staged(directory, digest, entries=None):
+def _verify_staged(directory, digest, entries=None, *, file_digests=None):
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         before = os.fstat(descriptor)
@@ -64,7 +75,13 @@ def _verify_staged(directory, digest, entries=None):
                 hashed = _ArchiveHash()
                 with tarfile.open(fileobj=hashed, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
                     for name, (stream, metadata) in staged.items():
-                        archive.addfile(_archive_entry(name, metadata.st_size), stream)
+                        entry = _archive_entry(name, metadata.st_size)
+                        if file_digests is None:
+                            archive.addfile(entry, stream)
+                        else:
+                            member = _FileHash(stream)
+                            archive.addfile(entry, member)
+                            file_digests[name] = (member.digest.hexdigest(), metadata.st_size)
                 if hashed.digest.hexdigest() != digest:
                     raise ValueError("staged release bytes differ from the reviewed package")
             else:
@@ -90,6 +107,16 @@ def verify_staged_release(root, *, expected_package_sha256):
     directory = root / digest
     _verify_staged(directory, digest)
     return directory
+
+
+def staged_release_files(root, *, expected_package_sha256):
+    """Return file digests and sizes from the verified staging descriptors."""
+    digest = _pin(expected_package_sha256)
+    root = Path(root).resolve(strict=True)
+    _private_directory(root.lstat())
+    files = {}
+    _verify_staged(root / digest, digest, file_digests=files)
+    return files
 
 
 def _directory_sync(path):

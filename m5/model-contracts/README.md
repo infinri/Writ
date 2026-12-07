@@ -156,9 +156,14 @@ reviewed upstream attempt correlation.
 ## Durable requesting-side reservations
 
 The separate SQLite boundary also exposes `ReservationStore`. Attach an
-installation-owned on-disk database dedicated to the meter namespace and call
-`begin(request_id, allowance)` to claim the ID and obtain a journal-backed
-`TokenBudget`. Use that budget with the managed runtime. Each exact attempt
+installation-owned on-disk database and call
+`begin_for_meter(config, request_id, allowance)` with version 2 runtime settings.
+The `meter.namespace` setting identifies the exact durable meter ledger and
+must be unique to that ledger. The claim and the namespace commit in the same
+transaction. Both managed transports require the journal namespace to match
+version 2 settings before dispatch. Use the returned journal-backed budget
+with the managed runtime. Version 1 settings and `begin` remain available for
+existing callers. Each exact attempt
 and its limits commit before generation opens a transport. Exact final usage
 commits before the budget releases unused capacity or returns validated
 output. A failed reservation prevents dispatch. A failed charge write prevents
@@ -175,9 +180,13 @@ pending. Restart from sequence zero on a subsequent reconciliation pass to
 recheck unresolved attempts. A storage error may follow earlier committed
 charges, which remain available through `reservations`.
 An unclaimed request ID is a conflict. An empty page for a claimed request
-means there are no pending attempts after the supplied sequence. The
-installation must bind each requesting store to its original meter namespace
-and provision the trusted configuration for that namespace before recovery.
+means there are no pending attempts after the supplied sequence. Recovery
+checks the stored namespace against installation-owned settings before any
+meter connection. Existing requests without a namespace keep their original
+reservations and can be reconciled with separately verified exact readings
+through `reconcile`. They cannot acquire a namespace retroactively. Provision
+a new namespace for each independent ledger, and retain the binding only when
+moving the original ledger intact to another peer.
 Claiming the original request again fails, including
 when the prior process stopped before opening the transport. The caller owns
 the request ID and must preserve it for readback. The SQLite boundary uses the

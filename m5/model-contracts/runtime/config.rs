@@ -18,6 +18,7 @@ pub struct Config {
     providers: Vec<LocalProvider>,
     policies: Vec<Policy>,
     pub(crate) meter: LocalPeer,
+    meter_namespace: Option<String>,
 }
 
 pub struct LocalProvider {
@@ -43,14 +44,26 @@ impl Config {
     /// This method accepts no request-supplied provider options or credentials.
     pub fn load(source: impl Read) -> Result<Self, ConfigError> {
         let document = read_document(source)?;
+        let version = document
+            .as_obj()
+            .and_then(|config| config.get("version"))
+            .and_then(Value::as_int);
         let config = object(&document, &["version", "providers", "policies", "meter"])?;
-        if config.get("version").and_then(Value::as_int) != Some(1) {
-            return Err(ConfigError::Schema);
-        }
-        let meter = parse_peer(object(
-            config.get("meter").ok_or(ConfigError::Schema)?,
-            &["socket", "peer_uid"],
-        )?)?;
+        let meter_value = config.get("meter").ok_or(ConfigError::Schema)?;
+        let (meter, meter_namespace) = match version {
+            Some(1) => (
+                parse_peer(object(meter_value, &["socket", "peer_uid"])?)?,
+                None,
+            ),
+            Some(2) => {
+                let fields = object(meter_value, &["socket", "peer_uid", "namespace"])?;
+                (
+                    parse_peer(fields)?,
+                    Some(identifier(fields.get("namespace"))?),
+                )
+            }
+            _ => return Err(ConfigError::Schema),
+        };
         let providers = array(config, "providers")?
             .iter()
             .map(parse_provider)
@@ -84,7 +97,13 @@ impl Config {
             providers,
             policies,
             meter,
+            meter_namespace,
         })
+    }
+
+    /// Installation-assigned identity of the durable meter ledger.
+    pub fn meter_namespace(&self) -> Option<&str> {
+        self.meter_namespace.as_deref()
     }
 
     pub fn eligible(

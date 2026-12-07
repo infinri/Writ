@@ -98,6 +98,7 @@ impl Config {
         deadline(meter_timeout)?;
         if input.request.prompt.len() > MAX_PROMPT_BYTES
             || !valid_request_id(budget.request_id())
+            || budget.meter_namespace() != self.meter_namespace()
             || integer(input.limits.input_tokens).is_err()
             || integer(input.limits.output_tokens).is_err()
         {

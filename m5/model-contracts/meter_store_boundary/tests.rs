@@ -458,6 +458,27 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
     let fixture = Fixture::new();
     let path = fixture.0.join("requesting.sqlite");
     let mut requester = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+    let socket = fixture.0.join("recovery.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let uid = std::fs::metadata(&socket).unwrap().uid();
+    let config = Config::load(
+        format!(
+            r#"{{"version":2,"providers":[],"policies":[],
+                 "meter":{{"socket":"{}","peer_uid":{uid},"namespace":"original-ledger"}}}}"#,
+            socket.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let alternate = Config::load(
+        format!(
+            r#"{{"version":2,"providers":[],"policies":[],
+                 "meter":{{"socket":"{}","peer_uid":{uid},"namespace":"different-ledger"}}}}"#,
+            socket.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
     let provider_id = "second";
     let second = TransportAttempt {
         provider_id,
@@ -466,7 +487,8 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
     };
     {
         let mut budget = requester
-            .begin(
+            .begin_for_meter(
+                &config,
                 ATTEMPT.request_id,
                 Usage {
                     input_tokens: 40,
@@ -496,21 +518,25 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
     drop(requester);
     let mut requester = ReservationStore::attach(Connection::open(path).unwrap()).unwrap();
 
+    requester.begin("legacy-request", CHARGE).unwrap();
+    let timeout = Duration::from_secs(2);
+    assert!(matches!(
+        requester.recover_pending(&alternate, ATTEMPT.request_id, 0, 1, timeout),
+        Err(StoreError::MeterBinding)
+    ));
+    assert!(matches!(
+        requester.recover_pending(&config, "legacy-request", 0, 1, timeout),
+        Err(StoreError::MeterBinding)
+    ));
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    listener.set_nonblocking(false).unwrap();
+
     let mut meter = fixture.store();
     meter.record_final(second, CHARGE).unwrap();
-    let socket = fixture.0.join("recovery.sock");
-    let listener = UnixListener::bind(&socket).unwrap();
-    let uid = std::fs::metadata(&socket).unwrap().uid();
-    let config = Config::load(
-        format!(
-            r#"{{"version":1,"providers":[],"policies":[],
-                 "meter":{{"socket":"{}","peer_uid":{uid}}}}}"#,
-            socket.display()
-        )
-        .as_bytes(),
-    )
-    .unwrap();
-    let timeout = Duration::from_secs(2);
     let server = thread::spawn(move || {
         for _ in 0..2 {
             meter

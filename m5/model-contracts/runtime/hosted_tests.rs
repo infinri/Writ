@@ -206,9 +206,14 @@ struct Journal {
     reserved: Vec<(u64, Usage)>,
     measured: Vec<(u64, Usage)>,
     refuse: bool,
+    namespace: Option<&'static str>,
 }
 
 impl ReservationJournal for Journal {
+    fn meter_namespace(&self) -> Option<&str> {
+        self.namespace
+    }
+
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
         if self.refuse {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -269,6 +274,19 @@ fn meter(meter_path: &Path) -> Config {
     Config::load(
         format!(
             r#"{{"version":1,"providers":[],"policies":[],"meter":{{"socket":"{}","peer_uid":{}}}}}"#,
+            meter_path.display(),
+            rustix::process::geteuid().as_raw(),
+        )
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+fn bound_meter(meter_path: &Path) -> Config {
+    Config::load(
+        format!(
+            r#"{{"version":2,"providers":[],"policies":[],"meter":{{
+                "socket":"{}","peer_uid":{},"namespace":"fixture-ledger"}}}}"#,
             meter_path.display(),
             rustix::process::geteuid().as_raw(),
         )
@@ -409,7 +427,7 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let endpoints: Vec<_> = endpoints.iter().map(String::as_str).collect();
     let policies = approved(&["expensive", "outage", "healthy"], &endpoints);
     let path = dir.0.join("meter.sock");
-    let meter_config = meter(&path);
+    let meter_config = bound_meter(&path);
     let listener = UnixListener::bind(path).unwrap();
     let observations = thread::spawn(move || {
         meter_reply(&listener, 1, "outage", None);
@@ -421,7 +439,10 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
         policies: &policies,
         curl: installation.curl(),
     };
-    let mut journal = Journal::default();
+    let mut journal = Journal {
+        namespace: Some("fixture-ledger"),
+        ..Journal::default()
+    };
     let mut budget = TokenBudget::with_journal(
         "req",
         Usage {
@@ -500,6 +521,23 @@ fn no_connection_or_reservation_for_unapproved_or_over_budget_input() {
         ),
         Err(RunError::InvalidRequest),
     );
+    let wrong_meter = bound_meter(&dir.0.join("unused.sock"));
+    let mut unbound = Journal::default();
+    let mut budget = TokenBudget::with_journal("req", FIXTURE_USAGE, &mut unbound);
+    assert_eq!(
+        runtime.run(
+            &wrong_meter,
+            input(),
+            &mut budget,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| panic!("attempted charge"),
+        ),
+        Err(RunError::InvalidRequest),
+    );
+    drop(budget);
+    assert!(unbound.reserved.is_empty());
     for endpoints in [&[][..], &[url.as_str()][..]] {
         let policy = approved(&["test"], endpoints);
         let runtime = hosted(&providers, &policy);

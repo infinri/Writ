@@ -30,6 +30,7 @@ pub enum StoreError {
     WriteNotRetained,
     BatchTooLarge,
     InvalidRecoveryLimit,
+    MeterBinding,
 }
 
 impl From<ProtocolError> for StoreError {

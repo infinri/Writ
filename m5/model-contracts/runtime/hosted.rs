@@ -102,6 +102,7 @@ impl Hosted<'_> {
             .ok_or(RunError::InvalidRequest)?;
         if !self.curl.is_absolute()
             || !budget.has_reservation_journal()
+            || budget.meter_namespace() != meter.meter_namespace()
             || !crate::meter::valid_request_id(budget.request_id())
             || !valid_timeout(generation_timeout)
             || !valid_timeout(meter_timeout)

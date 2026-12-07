@@ -120,6 +120,25 @@ passed the official CycloneDX 1.6 schema. Other Writ runtime components,
 target license disposition, dynamically loaded modules and signed
 provenance are separate release inputs.
 
+## Staged archive file inventory
+
+After staging a reviewed archive, generate its CycloneDX 1.6 file inventory
+with the independently retained package SHA-256 and a fixed UTC timestamp.
+The command reconstructs the canonical archive hash from the staged file
+descriptors and hashes each member from the same bytes. The BOM records the
+archive digest, each member digest, and each member size. Pass the same
+inputs with `--verify staged.cdx.json` to check an existing inventory.
+
+```sh
+python3 -B m12/migration-fixtures/staged_bom.py \
+  --stage-root "$STAGE_ROOT" --package-sha256 "$PACKAGE_SHA256" \
+  --created "$RELEASE_TIMESTAMP" > staged.cdx.json
+```
+
+This inventory covers the files in the staged review archive. The shipped
+SBOM also requires the actual installer, compiled Rust target closure,
+native runtime inputs, and associated license and provenance evidence.
+
 ## Reproducible release and migration review packet
 
 The offline producer assembles the release inventory, Cargo input BOM and

@@ -14,6 +14,7 @@ import installed_release
 from installed_release import stage_release, stage_reviewed_archive, verify_staged_release
 from release_evidence import CATEGORIES, sha256
 from release_review import package, produce, verify, verify_package
+from staged_bom import staged_bom
 
 
 class ReleaseReviewTests(unittest.TestCase):
@@ -37,6 +38,28 @@ class ReleaseReviewTests(unittest.TestCase):
 
     def binding(self):
         return json.dumps(self.expected, sort_keys=True).encode()
+
+    def test_cyclonedx_inventory_binds_each_exact_staged_archive_member(self):
+        release = package(self.binding(), **self.inputs)
+        digest = sha256(release)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = stage_release(root, release, expected_package_sha256=digest,
+                                  bindings=self.binding(), **self.inputs)
+            args = dict(expected_package_sha256=digest, created="2026-12-07T00:00:00Z")
+            raw = staged_bom(root, **args)
+            self.assertEqual(staged_bom(root, **args), raw)
+            bom = json.loads(raw)
+            self.assertEqual(bom["metadata"]["component"]["hashes"][0]["content"], digest)
+            with tarfile.open(fileobj=BytesIO(release), mode="r:") as archive:
+                expected = {member.name: (sha256(archive.extractfile(member).read()), member.size)
+                            for member in archive}
+            self.assertEqual({item["name"]: (item["hashes"][0]["content"],
+                                             int(item["properties"][0]["value"]))
+                              for item in bom["components"]}, expected)
+            (stage / "code-artifact").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "differ from the reviewed package"):
+                staged_bom(root, **args)
 
     def test_packet_binds_one_release_candidate_and_scoped_legacy_plan(self):
         packet = produce(self.binding(), **self.inputs)

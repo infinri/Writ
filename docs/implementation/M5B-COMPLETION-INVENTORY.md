@@ -29,6 +29,12 @@ that exact commit. This is historical CI for the recovered baseline.
 
 ## Conventional verification
 
+- Version 2 runtime settings and the requesting SQLite store bind requests to
+  a durable meter namespace before dispatch. The runtime refuses mismatched
+  settings before reserving. Restart readback refuses a different namespace
+  or a legacy request without a retained binding before connecting. Existing
+  reservations remain accessible for exact reconciliation with independently
+  verified usage. [Meter namespace contract](../../m5/model-contracts/PRODUCTION-DECISIONS.md#durable-meter-namespace)
 - The managed model workspace passed 69 tests, pinned formatting, locked
   offline build and strict Clippy with Rust 1.99.1. Version 2 hosted settings
   use the checksum-verified packaged CA bundle and an explicit empty CA

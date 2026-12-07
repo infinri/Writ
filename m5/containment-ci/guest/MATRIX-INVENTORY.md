@@ -20,6 +20,11 @@ controls. Offline recovery review can authenticate a digest-bound observer
 receipt for an interrupted, already-evidenced attempt. This check adds no
 guest measurements. See the [SME handoff](../../../docs/implementation/M5A-SME-QUALIFICATION.md).
 
+The host-supervised stopped-report path now verifies the exact admitted
+deadline during staging, ledger transition and independent observer readback.
+The offline matrix comparison still agrees on all 48 row IDs and the
+44-case readiness gate. This evidence changes no row's live status.
+
 | Manifest row | Implementation status | Measurement or remaining requirement |
 | --- | --- | --- |
 | P-USERNS-POSITIVE | Implementation complete | Compare all seven namespace identities through an ordinary launcher job and require its clean termination. |

@@ -798,6 +798,7 @@ fn journal_refusal_precedes_transport_in_the_kernel_boundary() {
     };
     assert!(!TokenBudget::new("request", allowance).has_reservation_journal());
     let mut budget = TokenBudget::with_journal("request", allowance, RefusingJournal);
+    assert_eq!(budget.meter_namespace(), None);
     assert!(budget.has_reservation_journal());
     let result = Stream::new("request", Capability::Text, LIMITS).consume_metered_ndjson(
         &mut budget,

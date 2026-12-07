@@ -98,6 +98,8 @@ def record_stopped_fault_report(db, plan, plan_signature, owner_signers, *, pare
     approved = verify_fault_plan(plan, plan_sig, owner_signers, parent_binding=parent_binding)
     child = approved["child_binding"]
     _, deadline, prior = child_row(db, child, {"fault-running"})
+    if deadline != child["issued"] + ATTEMPT_SECONDS:
+        raise ValueError("fault child ledger deadline differs from its admission")
     if prior is not None or deadline <= now_seconds():
         raise ValueError("fault attempt already has evidence or expired")
     validate_fault_report_payload(
@@ -135,8 +137,9 @@ def record_stopped_fault_report(db, plan, plan_signature, owner_signers, *, pare
     digest = hashlib.sha256(collected_raw).hexdigest()
     updated = db.execute(
         """UPDATE attempts SET state='fault-evidenced', evidence_sha256=?
-           WHERE id=? AND binding=? AND state='fault-running' AND deadline>? AND evidence_sha256 IS NULL""",
-        (digest, child["run_id"], encode(child), now_seconds()),
+           WHERE id=? AND binding=? AND state='fault-running'
+           AND deadline=? AND deadline>? AND evidence_sha256 IS NULL""",
+        (digest, child["run_id"], encode(child), deadline, now_seconds()),
     )
     if updated.rowcount != 1:
         raise ValueError("fault attempt interrupted while recording stopped-disk evidence")
@@ -157,7 +160,7 @@ def fault_observation(db, child_id):
     if not isinstance(child_id, str) or not re.fullmatch(r"[0-9a-f]{64}", child_id):
         raise ValueError("invalid fault attempt ID")
     row = db.execute(
-        "SELECT binding, evidence_sha256 FROM attempts WHERE id=? AND state='fault-evidenced'",
+        "SELECT binding, evidence_sha256, deadline FROM attempts WHERE id=? AND state='fault-evidenced'",
         (child_id,),
     ).fetchone()
     if not row or not isinstance(row[1], str) or not re.fullmatch(r"[0-9a-f]{64}", row[1]):
@@ -166,6 +169,8 @@ def fault_observation(db, child_id):
     check_binding(binding)
     if binding["run_id"] != child_id or row[0] != encode(binding):
         raise ValueError("fault observer ledger binding differs from child attempt")
+    if row[2] != binding["issued"] + ATTEMPT_SECONDS:
+        raise ValueError("fault child ledger deadline differs from its admission")
     return binding, row[1]
 
 

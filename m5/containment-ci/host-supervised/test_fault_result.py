@@ -100,6 +100,17 @@ class FaultResultTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no exact evidenced"):
             fault_result.fault_observation(self.db, self.child["run_id"])
 
+    def test_staging_and_observer_refuse_a_changed_child_deadline(self):
+        self.db.execute("UPDATE attempts SET deadline=?", (self.deadline + 1,))
+        with self.assertRaisesRegex(ValueError, "differs from its admission"):
+            self.record()
+        self.assertEqual(list(self.evidence.iterdir()), [])
+        self.db.execute("UPDATE attempts SET deadline=?", (self.deadline,))
+        self.record()
+        self.db.execute("UPDATE attempts SET deadline=?", (self.deadline + 1,))
+        with self.assertRaisesRegex(ValueError, "differs from its admission"):
+            fault_result.fault_absence_payload(self.db, self.child)
+
     def test_failed_cleanup_authentication_cannot_make_package_visible(self):
         self.record()
         receipt = fault_result.fault_absence_payload(self.db, self.child)

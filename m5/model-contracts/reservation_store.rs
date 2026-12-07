@@ -61,6 +61,10 @@ impl ReservationStore {
                 request_id TEXT PRIMARY KEY,
                 allowance TEXT NOT NULL
              ) STRICT, WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS writ_request_meter_binding_v1 (
+                request_id TEXT PRIMARY KEY REFERENCES writ_request_budget_v1,
+                namespace TEXT NOT NULL
+             ) STRICT, WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS writ_request_reservation_v1 (
                 request_id TEXT NOT NULL REFERENCES writ_request_budget_v1,
                 attempt INTEGER NOT NULL CHECK (attempt BETWEEN 1 AND 9007199254740991),
@@ -80,6 +84,26 @@ impl ReservationStore {
         request_id: &'a str,
         allowance: Usage,
     ) -> Result<TokenBudget<'a>, StoreError> {
+        self.claim(request_id, allowance, None)
+    }
+
+    /// Durably bind a new request to the installation's configured meter.
+    pub fn begin_for_meter<'a>(
+        &'a mut self,
+        meter: &writ_managed_model::Config,
+        request_id: &'a str,
+        allowance: Usage,
+    ) -> Result<TokenBudget<'a>, StoreError> {
+        let namespace = meter.meter_namespace().ok_or(StoreError::MeterBinding)?;
+        self.claim(request_id, allowance, Some(namespace))
+    }
+
+    fn claim<'a>(
+        &'a mut self,
+        request_id: &'a str,
+        allowance: Usage,
+        namespace: Option<&str>,
+    ) -> Result<TokenBudget<'a>, StoreError> {
         let identity = TransportAttempt {
             request_id,
             provider_id: "budget",
@@ -97,21 +121,41 @@ impl ReservationStore {
         if written != 1 {
             return Err(StoreError::Conflict);
         }
-        let retained: Option<String> = transaction
+        if let Some(namespace) = namespace {
+            let written = transaction.execute(
+                "INSERT INTO writ_request_meter_binding_v1 (request_id, namespace)
+                 VALUES (?1, ?2)",
+                params![request_id, namespace],
+            )?;
+            if written != 1 {
+                return Err(StoreError::WriteNotRetained);
+            }
+        }
+        let retained = transaction
             .query_row(
-                "SELECT allowance FROM writ_request_budget_v1 WHERE request_id = ?1",
+                "SELECT budget.allowance, binding.namespace
+                 FROM writ_request_budget_v1 AS budget
+                 LEFT JOIN writ_request_meter_binding_v1 AS binding USING (request_id)
+                 WHERE budget.request_id = ?1",
                 [request_id],
-                |row| row.get(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )
             .optional()?;
-        if retained.as_deref() != Some(encoded.as_str()) {
+        if retained
+            .as_ref()
+            .map(|(allowance, namespace)| (allowance.as_str(), namespace.as_deref()))
+            != Some((encoded.as_str(), namespace))
+        {
             return Err(StoreError::WriteNotRetained);
         }
         transaction.commit()?;
         Ok(TokenBudget::with_journal(
             request_id,
             allowance,
-            ClaimedRequest { store: self },
+            ClaimedRequest {
+                store: self,
+                namespace: namespace.map(str::to_owned),
+            },
         ))
     }
 
@@ -181,7 +225,8 @@ impl ReservationStore {
     }
 
     /// Recover up to 128 pending reservations in attempt order. Use the same
-    /// meter namespace as the original request. The shared timeout bounds all
+    /// meter namespace as the original request. Requests without a stored
+    /// namespace require a separately verified reading. The shared timeout bounds all
     /// meter I/O in this call. An unclaimed request returns a conflict. No
     /// recovery outcome permits generation replay.
     #[cfg(target_os = "linux")]
@@ -203,13 +248,11 @@ impl ReservationStore {
             i64::try_from(after_sequence).map_err(|_| StoreError::InvalidRecoveryLimit)?;
         let deadline = Instant::now() + timeout;
         let pending = {
-            let claimed: bool = self.connection.query_row(
-                "SELECT EXISTS (SELECT 1 FROM writ_request_budget_v1 WHERE request_id = ?1)",
-                [request_id],
-                |row| row.get(0),
-            )?;
-            if !claimed {
-                return Err(StoreError::Conflict);
+            let namespace = request_meter(&self.connection, request_id)?
+                .ok_or(StoreError::Conflict)?
+                .ok_or(StoreError::MeterBinding)?;
+            if meter.meter_namespace() != Some(namespace.as_str()) {
+                return Err(StoreError::MeterBinding);
             }
             let mut query = self.connection.prepare(
                 "SELECT provider_id, attempt FROM writ_request_reservation_v1
@@ -292,9 +335,14 @@ impl ReservationStore {
 
 struct ClaimedRequest<'a> {
     store: &'a mut ReservationStore,
+    namespace: Option<String>,
 }
 
 impl ReservationJournal for ClaimedRequest<'_> {
+    fn meter_namespace(&self) -> Option<&str> {
+        self.namespace.as_deref()
+    }
+
     fn reserve(&mut self, attempt: TransportAttempt<'_>, limit: Usage) -> io::Result<()> {
         self.store
             .insert_reservation(attempt, limit)
@@ -306,6 +354,22 @@ impl ReservationJournal for ClaimedRequest<'_> {
             .reconcile(attempt, measured)
             .map_err(journal_error)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn request_meter(
+    connection: &Connection,
+    request_id: &str,
+) -> rusqlite::Result<Option<Option<String>>> {
+    connection
+        .query_row(
+            "SELECT binding.namespace FROM writ_request_budget_v1 AS budget
+             LEFT JOIN writ_request_meter_binding_v1 AS binding USING (request_id)
+             WHERE budget.request_id = ?1",
+            [request_id],
+            |row| row.get(0),
+        )
+        .optional()
 }
 
 fn find_charge(

@@ -50,6 +50,29 @@ Public OpenAI documentation and public tokenizer registry queries returned
 local-policy HTTP 403 during this review. No vendor capability or revision is
 qualified by those results.
 
+## Durable meter namespace
+
+A socket address and peer UID authenticate the configured local connection.
+They can be reused across deployments, and a valid charge for a reused
+request ID could belong to a different meter database. Version 2 runtime
+settings therefore carry an installation-assigned namespace for the durable
+meter ledger. The requesting store commits it with the request claim before
+any reservation. A replacement ledger needs a fresh namespace, and a move
+of the original ledger can reuse its namespace with a newly configured peer.
+
+A per-request binding supports configuration changes across requests. An
+additive SQLite table keeps the old reservation data and preserves its
+exact-attempt identities. Startup never stamps a new namespace on legacy
+pending requests. Their reservations stay charged until a separately
+verified exact reading is available. Both runtime transports match the
+configured namespace against the live request journal before dispatch.
+Restart reconciliation checks the persisted binding before opening a meter
+connection. Version 1 settings preserve the legacy live-call contract.
+
+The namespace comes from trusted installation settings. The independent
+usage producer still needs the selected provider's authenticated usage
+contract and exact upstream attempt correlation. [Requesting store and recovery](README.md#durable-requesting-side-reservations)
+
 ## Curl deployment profile
 
 Requirements are an installation-owned absolute executable and filesystem
