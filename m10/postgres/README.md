@@ -34,8 +34,9 @@ The functions use invoker permissions and the migration schema and functions
 revoke PUBLIC access. The protected service still owns role grants, source
 and staged inventory verification, authoritative caller binding, and
 cross-worker takeover. This migration is the database portion of the
-admission contract. The Rust adapter, broker quota and permit transactions,
-receipt reconciliation and governed tenant isolation remain open.
+admission contract. The Rust adapter below calls these functions.
+Broker quota and permit transactions, receipt reconciliation and governed
+tenant isolation qualification remain open.
 
 Run the conventional database checks against a fresh disposable deployment.
 
@@ -81,3 +82,90 @@ fence advances produced exactly one successor. A fast restart preserved
 the resulting epoch and the first admission. These measurements cover the
 SQL primitive and exclude the Rust driver, broker, client reconnect costs
 and full enterprise workloads.
+
+## Rust storage adapter
+
+`writ-ledger-postgres` uses `postgres` 0.19.15 with
+`postgres-native-tls` 0.5.3 and `native-tls` 0.2.18 on PostgreSQL
+17.12. The synchronous native Rust driver matches the broker's synchronous
+store interface. A libpq client would introduce an additional native database
+client ABI and runtime inventory. The selected TLS implementation uses
+platform TLS, including system OpenSSL on Linux. The lock derives from the
+authenticated PostgreSQL driver trial and adds the broker's existing
+dependencies. It is independent of the approved root dependency lock.
+Enterprise release dependency review and shipped native TLS inventory remain
+required.
+
+The adapter requires one explicit TCP host, database and login, TLS 1.2 or
+later, a deployment CA and SCRAM channel binding. It retains a dedicated
+connection and applies fixed connection options for synchronous commit,
+search path, and lock, statement and idle transaction timeouts. Server
+configuration must enforce its side of TLS and SCRAM. Connection
+configuration, passwords, SQL text and server error details stay out of
+adapter diagnostics.
+
+`MigrationStore` executes admission and UUID-bound fence advances in explicit
+transactions. It reports any failed commit conservatively as outcome unknown.
+After a lost reply, a caller can reconnect and read admission or discover
+the exact UUID and predecessor in one snapshot with the current epoch.
+Discovery requires the original inventory binding. Epoch advancement alone
+does not prove the operation committed.
+
+Install `ledger_foundation.sql` after the admission schema. Provision
+`writ_ledger.scope_role` through the deployment authority with the exact
+tenant, project and database login identity. The runtime role needs only
+schema usage and execution of the three public-facing ledger functions.
+The runtime role must have no membership in the owner or migration role and
+no direct ledger table privileges. On production deployments use a dedicated
+non-login SQL owner for the schemas and functions. The fixture uses its
+disposable cluster's owner. Restore qualification must independently verify
+role bindings before admitting restored writers.
+
+`PostgresLedger` implements the broker's trusted-time and audit
+`LedgerStore` interface, including access through a shared reference.
+A write locks its admitted scope before checking the durable epoch and
+runtime login binding. Clock floors retain nanosecond precision and only
+advance. Audit events allocate sequence numbers under the same scope lock.
+The runtime database role binding supplements governed service
+authorization. The remaining enterprise ledger work includes grant
+consumption, quota reservations, effect dispatch and observation, pending
+receipt reconciliation, accounted takeover, and SQLite migration conversion.
+The SQL migration fence does not fence an external effect that was already
+in flight.
+
+Run the pinned isolated Rust checks and the conventional database fixture
+with the verified PostgreSQL and TLS runtime on the path. The fixture creates
+a disposable private cluster and CA, binds only to loopback, and deletes its
+generated credentials and cluster at exit. An alternate local port can be set
+with `WRIT_M10_TEST_PORT`. Set `WRIT_M10_TEST_BENCHMARK=0` to run the
+functional and restart cases without timing the contention workload.
+
+```sh
+cargo fmt --manifest-path m10/postgres/Cargo.toml --check
+cargo clippy --locked --manifest-path m10/postgres/Cargo.toml --all-targets -- -D warnings
+WRIT_M10_TEST_PGBIN=/path/to/postgresql/17/bin m10/postgres/tests/run-disposable.sh
+```
+
+### Rust driver results on the disposable instance
+
+Pinned Rust 1.99.1 debug build, PostgreSQL 17.12, synchronous commits,
+TLS with SCRAM channel binding, and 16 MiB shared buffers. The final
+local run passed six functional cases, the contention measurement, the
+post-restart durability case, and the retained SQL and Python tests.
+The Rust functional cases cover wrong CA and hostname, migration replay
+and fresh discovery, competing fences, rollback after a receipt insert
+fails, exact discovery after a deferred commit failure, and role-bound
+clock and audit fencing. The restart case reconnected and read the exact
+receipt and nanosecond time floor in 132.6 ms. An independent SQL query
+verified the resulting audit entries and their order.
+
+| Clients replaying one admitted row | Transactions | Transactions/s | Mean | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 1,000 | 2,189 | 0.454 ms | 0.629 ms |
+| 8 | 8,000 | 3,604 | 2.145 ms | 3.485 ms |
+
+The client test process peaked at 16,240 KiB RSS. The restarted idle
+postmaster used 24,280 KiB RSS excluding backend processes. The initialized
+database directory used 40,008 KiB. This shared-sandbox run measures
+admission replay through the Rust adapter. It leaves enterprise transaction
+mixes, backend peak memory, cold recovery campaigns and qualification open.

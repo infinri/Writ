@@ -1,0 +1,27 @@
+[package]
+name = "writ-ledger-postgres"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[dependencies]
+native-tls = "=0.2.18"
+postgres = "=0.19.15"
+postgres-native-tls = "=0.5.3"
+writ-broker = { path = "../../broker" }

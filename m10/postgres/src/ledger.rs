@@ -1,0 +1,197 @@
+use std::sync::Mutex;
+
+use postgres::{Client, Config, Row};
+use writ_broker::clock::{timestamp_from_parts, ClockEvent};
+use writ_broker::store::{LedgerStore, StoreError, Timestamp};
+
+use crate::{connect, driver_error, transaction, unavailable, MigrationBinding};
+
+/// Scope-bound broker clock and audit ledger using an admitted PostgreSQL writer.
+///
+/// Migration and runtime roles are distinct. The database checks the runtime
+/// login, exact verified migration identity and owner epoch on each operation.
+pub struct PostgresLedger {
+    client: Mutex<Client>,
+    binding: MigrationBinding,
+    epoch: i64,
+}
+
+impl PostgresLedger {
+    /// Opens a TLS connection under the governed runtime login and verifies the
+    /// supplied scope and ownership epoch. The caller must retain the epoch
+    /// granted by the ownership operation.
+    pub fn connect_tls(
+        config: &Config,
+        ca_pem: &[u8],
+        binding: MigrationBinding,
+        epoch: u64,
+    ) -> Result<Self, StoreError> {
+        let epoch = i64::try_from(epoch)
+            .ok()
+            .filter(|epoch| *epoch > 0)
+            .ok_or_else(|| unavailable("open", "POSTGRES_FENCE_RANGE"))?;
+        let ledger = Self {
+            client: Mutex::new(connect(config, ca_pem)?),
+            binding,
+            epoch,
+        };
+        ledger.floor()?;
+        Ok(ledger)
+    }
+
+    fn verify_epoch(&self, stored: Option<i64>) -> Result<(), StoreError> {
+        let stored = stored
+            .and_then(|value| u64::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| unavailable("ownership", "POSTGRES_SCOPE_UNAVAILABLE"))?;
+        if stored != self.epoch as u64 {
+            return Err(StoreError::Fenced {
+                mine: self.epoch as u64,
+                stored,
+            });
+        }
+        Ok(())
+    }
+
+    fn read_floor_row(
+        &self,
+        category: &str,
+        row: Option<Row>,
+    ) -> Result<Option<Timestamp>, StoreError> {
+        let row = row.ok_or_else(|| unavailable("ownership", "POSTGRES_SCOPE_UNAVAILABLE"))?;
+        let field_error = |error| driver_error(category, &error);
+        self.verify_epoch(row.try_get("epoch").map_err(field_error)?)?;
+        let seconds: Option<i64> = row.try_get("floor_s").map_err(field_error)?;
+        let nanos: Option<i32> = row.try_get("floor_ns").map_err(field_error)?;
+        match (seconds, nanos) {
+            (None, None) => Ok(None),
+            (Some(seconds), Some(nanos)) => u32::try_from(nanos)
+                .ok()
+                .and_then(|nanos| timestamp_from_parts(seconds, nanos))
+                .map(Some)
+                .ok_or_else(|| unavailable(category, "POSTGRES_INTEGRITY")),
+            _ => Err(unavailable(category, "POSTGRES_INTEGRITY")),
+        }
+    }
+
+    fn floor(&self) -> Result<Option<Timestamp>, StoreError> {
+        const CATEGORY: &str = "read time_floor";
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let epoch = Some(self.epoch);
+        transaction(&mut client, CATEGORY, true, |tx| {
+            let row = tx
+                .query_opt(
+                    "SELECT epoch, floor_s, floor_ns FROM writ_ledger.read_floor($1,$2,$3,$4,$5)",
+                    &self.binding.params(&epoch),
+                )
+                .map_err(|error| driver_error(CATEGORY, &error))?;
+            self.read_floor_row(CATEGORY, row)
+        })
+        .map_err(StoreError::from)
+    }
+
+    fn raise_floor(&self, at: Timestamp) -> Result<Timestamp, StoreError> {
+        const CATEGORY: &str = "transaction time_floor";
+        let seconds = at.unix_seconds();
+        let nanos = at.subsec_nanos();
+        if timestamp_from_parts(seconds, nanos).is_none() {
+            return Err(unavailable(CATEGORY, "POSTGRES_TIME_RANGE"));
+        }
+        let nanos = nanos as i32;
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        transaction(&mut client, CATEGORY, false, |tx| {
+            let row = tx
+                .query_opt(
+                    "SELECT epoch, floor_s, floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
+                    &[tenant, project, source, staged, epoch, &seconds, &nanos],
+                )
+                .map_err(|error| driver_error(CATEGORY, &error))?;
+            self.read_floor_row(CATEGORY, row)?
+                .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
+        })
+        .map_err(StoreError::from)
+    }
+
+    fn audit(&self, code: &str, event: Option<&ClockEvent>) -> Result<(), StoreError> {
+        const CATEGORY: &str = "transaction audit";
+        let effective = event
+            .and_then(|event| event.effective)
+            .map(|at| at.to_string());
+        let wall = event.and_then(|event| event.wall).map(|at| at.to_string());
+        let floor = event.and_then(|event| event.floor).map(|at| at.to_string());
+        let operator = event.and_then(|event| event.operator.as_deref());
+        let class = if event.is_some() { "clock" } else { "refusal" };
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        transaction(&mut client, CATEGORY, false, |tx| {
+            let stored = tx
+                .query_one(
+                    "SELECT writ_ledger.append_audit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    &[
+                        tenant, project, source, staged, epoch, &class, &code, &effective, &wall,
+                        &floor, &operator,
+                    ],
+                )
+                .and_then(|row| row.try_get(0))
+                .map_err(|error| driver_error(CATEGORY, &error))?;
+            self.verify_epoch(stored)
+        })
+        .map_err(StoreError::from)
+    }
+}
+
+impl LedgerStore for PostgresLedger {
+    fn owner_epoch(&self) -> u64 {
+        self.epoch as u64
+    }
+
+    fn record_refusal(&mut self, code: &str) -> Result<(), StoreError> {
+        self.audit(code, None)
+    }
+
+    fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {
+        self.floor()
+    }
+
+    fn raise_time_floor(&mut self, at: Timestamp) -> Result<Timestamp, StoreError> {
+        self.raise_floor(at)
+    }
+
+    fn record_clock_event(&mut self, event: &ClockEvent) -> Result<(), StoreError> {
+        self.audit(event.kind.as_str(), Some(event))
+    }
+}
+
+impl LedgerStore for &PostgresLedger {
+    fn owner_epoch(&self) -> u64 {
+        self.epoch as u64
+    }
+
+    fn record_refusal(&mut self, code: &str) -> Result<(), StoreError> {
+        self.audit(code, None)
+    }
+
+    fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {
+        self.floor()
+    }
+
+    fn raise_time_floor(&mut self, at: Timestamp) -> Result<Timestamp, StoreError> {
+        self.raise_floor(at)
+    }
+
+    fn record_clock_event(&mut self, event: &ClockEvent) -> Result<(), StoreError> {
+        self.audit(event.kind.as_str(), Some(event))
+    }
+}
