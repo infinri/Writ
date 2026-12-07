@@ -64,6 +64,9 @@ class RecallReadView:
     def has_edge(self, edge):
         return edge.scope == self.binding.scope and self._graph.has_visible_edge(edge, self.at)
 
+    def visible_edge_prefix(self, memory_id, limit):
+        return self._graph.visible_edge_prefix(self.binding.scope, memory_id, self.at, limit)
+
 
 class RecallManagement:
     """In-memory workflow fixture for an already selected scope."""

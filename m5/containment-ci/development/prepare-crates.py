@@ -35,6 +35,16 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def combined_crates(lockfiles):
+    """Merge canonical archive identities before downloading or extracting."""
+    archives = {}
+    for lockfile in lockfiles:
+        for name, version, checksum in locked_crates(lockfile):
+            if archives.setdefault((name, version), checksum) != checksum:
+                raise SystemExit(f"conflicting Cargo.lock checksums: {name} {version}")
+    return [(name, version, checksum) for (name, version), checksum in archives.items()]
+
+
 def vendor(archive, root, package_dir, checksum):
     with tarfile.open(archive, "r:gz") as stream:
         members = stream.getmembers()
@@ -69,18 +79,21 @@ def main():
     parser.add_argument("mode", choices=("download", "vendor"))
     parser.add_argument("lockfile", type=pathlib.Path)
     parser.add_argument("archives", type=pathlib.Path)
+    parser.add_argument("--include-lock", type=pathlib.Path, action="append", default=[],
+                        help="include an additional reviewed lockfile in the same archive inventory")
     parser.add_argument("--vendor-dir", type=pathlib.Path)
     parser.add_argument("--base-lock", type=pathlib.Path,
                         help="download only registry inputs absent from a verified base lock")
     parser.add_argument("--supplement", type=pathlib.Path,
                         help="look here for archives missing from the primary directory")
     args = parser.parse_args()
-    packages = list(locked_crates(args.lockfile))
+    packages = combined_crates([args.lockfile, *args.include_lock])
     if args.mode == "download":
         if args.supplement is not None:
             parser.error("--supplement is only supported in vendor mode")
         if args.base_lock is not None:
-            baseline = set(locked_crates(args.base_lock))
+            combined_crates([args.base_lock, args.lockfile, *args.include_lock])
+            baseline = set(combined_crates([args.base_lock]))
             packages = [package for package in packages if package not in baseline]
         args.archives.mkdir()
     else:

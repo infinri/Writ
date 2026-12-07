@@ -376,6 +376,20 @@ class RecallFixture:
                 and edge in self._outgoing.get(origin.key, ())
                 and edge.target_revision == target.consent.revision)
 
+    def visible_edge_prefix(self, scope, memory_id, at, limit):
+        source = self.get(scope, memory_id, at)
+        if source is None:
+            return ()
+        result = []
+        for edge in self._outgoing.get(source.key, ()):
+            if len(result) == limit:
+                break
+            target = self.get(scope, edge.target, at)
+            if (target is not None and target.consent.revision == edge.target_revision
+                    and edge.evidence.observed_at <= at):
+                result.append(edge)
+        return tuple(result)
+
     def walk(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
         """Return currently visible heads and edges bounded by depth, nodes and inspected edges."""
         validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)

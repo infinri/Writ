@@ -23,6 +23,14 @@ prerequisites, and the M11 deferral. All 48 M5a rows await live qualification.
 M6 has exhausted the discrete disposable items in the current assessment.
 No technology decision or milestone acceptance was granted by this batch.
 
+### Live dependency remediation and registry inputs
+
+The live OSV scan reproduced both serde_json advisories against the
+current lock. Preserve the exact D-049 input review and use the
+consolidated root, GraphPort and PostgreSQL acquisition inventory.
+The Rust driver trials and root security update need canonical registry
+inputs. [Registry acquisition](REGISTRY-ACQUISITION.md)
+
 ### 2026-12-07 Neo4j and recovery checkpoint
 
 Verified the retained Neo4j Community 5.26.32 archive and extracted the

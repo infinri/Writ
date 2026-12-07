@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from benchmark_graph import workload
 from durable_recall import SQLiteRecall
-from neo4j_graph import LocalNeo4jQueryApi, Neo4jGraphPort, _snapshot_digest, _snapshot_rows
+from neo4j_graph import (
+    LocalNeo4jQueryApi, Neo4jBoundedGraphPort, Neo4jGraphPort, _edge_row, _snapshot_digest, _snapshot_rows,
+)
 from projection_fixture import ViewBinding, projected_advisory_walk
 from recall_fixture import GraphContractError, GraphUnavailable, Scope, Walk
 
@@ -92,6 +94,39 @@ class Neo4jGraphPortTests(unittest.TestCase):
         with self.assertRaisesRegex(GraphUnavailable, "retained topology differs"):
             graph.publish(self.snapshot)
 
+    def test_bounded_walk_requires_exact_ordered_prefix_and_checkpoint(self):
+        checkpoint = self.response[0][3]
+        header = [[self.scope.tenant, self.scope.project, self.binding.store_id, 1, 8, checkpoint, 1]]
+
+        for refusal in ([], [[[]]], [[[_edge_row(self.edges[1])]]]):
+            def incomplete(_statement, parameters):
+                if "limit" not in parameters:
+                    return header
+                self.assertEqual(parameters["digest"], checkpoint)
+                self.assertEqual(parameters["revision"], self.binding.revision)
+                self.assertEqual(parameters["origin"], self.names[0])
+                return refusal
+
+            graph = Neo4jBoundedGraphPort(incomplete, self.authority)
+            self.assertFalse(self.walk(graph).available)
+
+        probes = []
+
+        def budgeted(_statement, parameters):
+            if "limit" not in parameters:
+                return header
+            probes.append((parameters["origin"], parameters["limit"]))
+            edge = self.edges[self.names.index(parameters["origin"])]
+            return [[[_edge_row(edge)]]]
+
+        graph = Neo4jBoundedGraphPort(budgeted, self.authority)
+        result = projected_advisory_walk(
+            graph, self.authority, self.scope, self.names[0], 8,
+            max_depth=3, max_nodes=4, max_edges=1,
+        )
+        self.assertEqual(probes, [(self.names[0], 2), (self.names[1], 1)])
+        self.assertEqual(result.result, Walk(tuple(self.memories[:2]), (self.edges[0],), True))
+
     @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
                          "requires an isolated authenticated loopback Neo4j instance")
     def test_real_query_api_scope_replay_revocation_and_fencing(self):
@@ -115,16 +150,48 @@ class Neo4jGraphPortTests(unittest.TestCase):
 
         self.authority.revoke(1, self.memories[1].consent.consent_id, 8)
         self.assertFalse(self.walk(graph).available)
+        bounded = Neo4jBoundedGraphPort(query, self.authority, node_limit=4, edge_limit=4)
+        self.assertFalse(self.walk(bounded).available)
         successor = replace(self.binding, revision=2)
         latest = self.snapshot_at(successor)
         self.assertEqual(graph.publish(latest, previous=self.binding), successor)
-        self.assertEqual(self.walk(graph).result, Walk((self.memories[0],), (), False))
+        expected = Walk((self.memories[0],), (), False)
+        self.assertEqual(self.walk(graph).result, expected)
+        self.assertEqual(self.walk(bounded).result, expected)
 
         with self.assertRaises(GraphUnavailable):
             graph.publish(self.snapshot, previous=successor)
         with self.assertRaises(GraphUnavailable):
             graph.publish(replace(self.snapshot, observed_at=9), previous=successor)
-        self.assertEqual(self.walk(graph).result, Walk((self.memories[0],), (), False))
+        self.assertEqual(self.walk(graph).result, expected)
+
+    @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
+                         "requires an isolated authenticated loopback Neo4j instance")
+    def test_real_bounded_adjacencies_match_full_projection_on_branch_and_cycle(self):
+        password = Path(os.environ["WRIT_M8_NEO4J_PASSWORD_FILE"]).read_text().strip()
+        query = LocalNeo4jQueryApi(int(os.environ["WRIT_M8_NEO4J_PORT"]), "neo4j", password)
+        full = Neo4jGraphPort(query, self.authority, node_limit=4, edge_limit=8)
+        bounded = Neo4jBoundedGraphPort(query, self.authority, node_limit=4, edge_limit=8)
+        full.initialize_schema()
+        early = replace(self.edges[0], target=self.names[2])
+        late = replace(self.edges[0], target=self.names[3], evidence=replace(self.edges[0].evidence, observed_at=9))
+        back = replace(self.edges[0], origin=self.names[2], target=self.names[0])
+        self.authority.reconcile(1, edges=[late, early, back])
+        successor = replace(self.binding, revision=2)
+        snapshot = self.authority.projection_snapshot(successor, 8, max_nodes=4, max_edges=8)
+        self.assertEqual(full.publish(snapshot), successor)
+
+        for at in (8, 9):
+            for depth, nodes, edges in ((0, 1, 0), (2, 2, 1), (4, 4, 8), (1, 4, 0)):
+                def read(port):
+                    return projected_advisory_walk(
+                        port, self.authority, self.scope, self.names[0], at,
+                        max_depth=depth, max_nodes=nodes, max_edges=edges,
+                    )
+                with self.subTest(at=at, depth=depth, nodes=nodes, edges=edges):
+                    observed = read(bounded)
+                    self.assertTrue(observed.available)
+                    self.assertEqual(observed, read(full))
 
     @unittest.skipUnless(os.getenv("WRIT_M8_NEO4J_PASSWORD_FILE"),
                          "requires an isolated authenticated loopback Neo4j instance")
@@ -147,3 +214,5 @@ class Neo4jGraphPortTests(unittest.TestCase):
         with self.assertRaisesRegex(GraphUnavailable, "retained topology differs"):
             graph.publish(self.snapshot)
         self.assertFalse(self.walk(graph).available)
+        bounded = Neo4jBoundedGraphPort(query, self.authority, node_limit=4, edge_limit=4)
+        self.assertFalse(self.walk(bounded).available)

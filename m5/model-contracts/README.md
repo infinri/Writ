@@ -164,11 +164,21 @@ commits before the budget releases unused capacity or returns validated
 output. A failed reservation prevents dispatch. A failed charge write prevents
 reuse of the request budget.
 
-After restart, enumerate the original request's `reservations`. For each
-unsettled entry, use its exact request ID, provider ID and sequence with
-`Config::reconcile_charge`, then record the returned usage with
-`ReservationStore::reconcile`. If the authenticated meter has no final charge,
-retain the reservation. Claiming the original request again fails, including
+After restart, call `ReservationStore::recover_pending` with the original
+request ID, same meter configuration and a bounded page size and timeout.
+Begin after sequence zero and continue after the last examined sequence
+while the returned page indicates more attempts. The recovery call opens
+only meter connections and commits each verified reading through the
+existing exact-attempt reconciliation. It reports a peer that closes with
+no reading separately from an unverified response. Both leave the reservation
+pending. Restart from sequence zero on a subsequent reconciliation pass to
+recheck unresolved attempts. A storage error may follow earlier committed
+charges, which remain available through `reservations`.
+An unclaimed request ID is a conflict. An empty page for a claimed request
+means there are no pending attempts after the supplied sequence. The
+installation must bind each requesting store to its original meter namespace
+and provision the trusted configuration for that namespace before recovery.
+Claiming the original request again fails, including
 when the prior process stopped before opening the transport. The caller owns
 the request ID and must preserve it for readback. The SQLite boundary uses the
 existing reviewed SQLite dependency and is exercised by the exact-source

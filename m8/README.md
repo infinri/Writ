@@ -117,3 +117,32 @@ walk after a disposable server restart, and replay preserved all 32 node
 identities. Lifecycle integration still requires approved
 identities and transport, coordinated restore with a fresh store generation,
 and physical erasure qualification.
+
+### Bounded adjacency reads
+
+`Neo4jBoundedGraphPort` pins the exact scope, store generation, authority
+revision, observation time and projection digest for all graph queries
+in one walk. It asks Neo4j for ordered, visible adjacency prefixes with
+the remaining edge budget and one overflow candidate. The independent
+authority checks each prefix, including the overflow candidate, before
+the adapter uses it. This catches omitted in-budget edges and keeps the
+truncation signal tied to authoritative visibility. The existing service
+read checks the result against a fresh authority view before release.
+Publication and exact replay still verify the full retained snapshot.
+
+Run the preceding benchmark with `neo4j-bounded` for this read path. In
+one paired 1,024-node replay with 100 walks per arm, both returned the
+same ordered result digest recorded above.
+
+| Measure | Full snapshot | Bounded adjacency |
+| --- | ---: | ---: |
+| Query p50 | 158.21 ms | 192.42 ms |
+| Query p95 | 222.03 ms | 262.51 ms |
+| Peak client RSS | 40,988 KiB | 39,452 KiB |
+
+The bounded port limits graph response size. Neo4j may still scan and sort
+each requested node's outgoing edges. Both paths read the complete scoped
+SQLite authority. The additional loopback requests coincided with higher
+latency on this chain workload, so the full-snapshot port remains the
+default. Rust transport integration and performance qualification remain
+open.

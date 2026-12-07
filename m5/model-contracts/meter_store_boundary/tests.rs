@@ -14,7 +14,9 @@ use std::{
 use rusqlite::Connection;
 use writ_model_contract::Capability;
 
-use super::reservation_store::{Reservation, ReservationStore};
+use super::reservation_store::{
+    ChargeRecovery, RecoveryPage, RecoveryStatus, Reservation, ReservationStore,
+};
 use writ_managed_model::{
     meter::{final_charge, read_charge, submit_meter_charge},
     stream::{TransportAttempt, Usage},
@@ -447,6 +449,141 @@ fn requesting_store_reserves_before_transport_and_recovers_without_dispatch() {
         ),
         Err(MeteredFailure::Stream(Failure::Cancelled))
     );
+}
+
+#[test]
+fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() {
+    use writ_managed_model::stream::{Limits, MeteredFailure, Stream};
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("requesting.sqlite");
+    let mut requester = ReservationStore::attach(Connection::open(&path).unwrap()).unwrap();
+    let provider_id = "second";
+    let second = TransportAttempt {
+        provider_id,
+        sequence: 2,
+        ..ATTEMPT
+    };
+    {
+        let mut budget = requester
+            .begin(
+                ATTEMPT.request_id,
+                Usage {
+                    input_tokens: 40,
+                    output_tokens: 20,
+                },
+            )
+            .unwrap();
+        let limits = Limits {
+            bytes: 200,
+            events: 4,
+            input_tokens: CHARGE.input_tokens,
+            output_tokens: CHARGE.output_tokens,
+        };
+        for provider_id in [ATTEMPT.provider_id, provider_id] {
+            assert_eq!(
+                Stream::new(ATTEMPT.request_id, Capability::Text, limits).consume_metered_ndjson(
+                    &mut budget,
+                    provider_id,
+                    |_, _| Err::<io::Cursor<Vec<u8>>, _>(io::ErrorKind::BrokenPipe.into()),
+                    || false,
+                    |_| None,
+                ),
+                Err(MeteredFailure::MeasurementUnavailable)
+            );
+        }
+    }
+    drop(requester);
+    let mut requester = ReservationStore::attach(Connection::open(path).unwrap()).unwrap();
+
+    let mut meter = fixture.store();
+    meter.record_final(second, CHARGE).unwrap();
+    let socket = fixture.0.join("recovery.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let uid = std::fs::metadata(&socket).unwrap().uid();
+    let config = Config::load(
+        format!(
+            r#"{{"version":1,"providers":[],"policies":[],
+                 "meter":{{"socket":"{}","peer_uid":{uid}}}}}"#,
+            socket.display()
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let timeout = Duration::from_secs(2);
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            meter
+                .serve(listener.accept().unwrap().0, uid, timeout)
+                .unwrap();
+        }
+        meter.record_final(ATTEMPT, Usage::default()).unwrap();
+        meter
+            .serve(listener.accept().unwrap().0, uid, timeout)
+            .unwrap();
+    });
+
+    assert!(matches!(
+        requester.recover_pending(&config, ATTEMPT.request_id, 0, 0, timeout),
+        Err(StoreError::InvalidRecoveryLimit)
+    ));
+    let first = requester
+        .recover_pending(&config, ATTEMPT.request_id, 0, 1, timeout)
+        .unwrap();
+    assert_eq!(
+        first,
+        RecoveryPage {
+            attempts: vec![ChargeRecovery {
+                provider_id: ATTEMPT.provider_id.into(),
+                sequence: 1,
+                status: RecoveryStatus::NoReading,
+            }],
+            more: true,
+        }
+    );
+    let next = requester
+        .recover_pending(&config, ATTEMPT.request_id, 1, 1, timeout)
+        .unwrap();
+    assert_eq!(
+        next,
+        RecoveryPage {
+            attempts: vec![ChargeRecovery {
+                provider_id: provider_id.into(),
+                sequence: 2,
+                status: RecoveryStatus::Recorded(CHARGE),
+            }],
+            more: false,
+        }
+    );
+    let retry = requester
+        .recover_pending(&config, ATTEMPT.request_id, 0, 1, timeout)
+        .unwrap();
+    assert_eq!(
+        retry.attempts[0].status,
+        RecoveryStatus::Recorded(Usage::default())
+    );
+    assert!(!retry.more);
+    server.join().unwrap();
+    let recovered = requester.reservations(ATTEMPT.request_id).unwrap();
+    assert_eq!(recovered[0].measured, Some(Usage::default()));
+    assert_eq!(recovered[1].measured, Some(CHARGE));
+    assert_eq!(
+        requester
+            .recover_pending(&config, ATTEMPT.request_id, 0, 1, timeout)
+            .unwrap(),
+        RecoveryPage {
+            attempts: Vec::new(),
+            more: false,
+        }
+    );
+    assert!(matches!(
+        requester.recover_pending(&config, "unclaimed-request", 0, 1, timeout),
+        Err(StoreError::Conflict)
+    ));
+    assert!(matches!(
+        requester.begin(ATTEMPT.request_id, CHARGE),
+        Err(StoreError::Conflict)
+    ));
 }
 
 #[test]

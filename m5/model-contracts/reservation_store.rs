@@ -1,6 +1,8 @@
 //! Request-side accounting for an installation-owned meter namespace.
 
 use std::io;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use writ_managed_model::{
@@ -9,6 +11,9 @@ use writ_managed_model::{
 };
 
 use crate::meter_store::{sequence, StoreError};
+
+#[cfg(target_os = "linux")]
+use writ_managed_model::Config;
 
 pub struct ReservationStore {
     connection: Connection,
@@ -20,6 +25,31 @@ pub struct Reservation {
     pub sequence: u64,
     pub limit: Usage,
     pub measured: Option<Usage>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct ChargeRecovery {
+    pub provider_id: String,
+    pub sequence: u64,
+    pub status: RecoveryStatus,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum RecoveryStatus {
+    Recorded(Usage),
+    NoReading,
+    Unverified(io::ErrorKind),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoveryPage {
+    pub attempts: Vec<ChargeRecovery>,
+    /// Additional attempts after this page. Retry from the beginning to
+    /// revisit unverified or unavailable readings already examined.
+    pub more: bool,
 }
 
 impl ReservationStore {
@@ -148,6 +178,81 @@ impl ReservationStore {
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Recover up to 128 pending reservations in attempt order. Use the same
+    /// meter namespace as the original request. The shared timeout bounds all
+    /// meter I/O in this call. An unclaimed request returns a conflict. No
+    /// recovery outcome permits generation replay.
+    #[cfg(target_os = "linux")]
+    pub fn recover_pending(
+        &mut self,
+        meter: &Config,
+        request_id: &str,
+        after_sequence: u64,
+        max_attempts: u8,
+        timeout: Duration,
+    ) -> Result<RecoveryPage, StoreError> {
+        if !(1..=128).contains(&max_attempts)
+            || timeout.is_zero()
+            || timeout > Duration::from_secs(300)
+        {
+            return Err(StoreError::InvalidRecoveryLimit);
+        }
+        let after_sequence =
+            i64::try_from(after_sequence).map_err(|_| StoreError::InvalidRecoveryLimit)?;
+        let deadline = Instant::now() + timeout;
+        let pending = {
+            let claimed: bool = self.connection.query_row(
+                "SELECT EXISTS (SELECT 1 FROM writ_request_budget_v1 WHERE request_id = ?1)",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            if !claimed {
+                return Err(StoreError::Conflict);
+            }
+            let mut query = self.connection.prepare(
+                "SELECT provider_id, attempt FROM writ_request_reservation_v1
+                 WHERE request_id = ?1 AND attempt > ?2 AND charge IS NULL
+                 ORDER BY attempt LIMIT ?3",
+            )?;
+            let rows = query.query_map(
+                params![request_id, after_sequence, i64::from(max_attempts) + 1],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut attempts = Vec::new();
+        let pending_count = pending.len();
+        for (provider_id, sequence) in pending.into_iter().take(usize::from(max_attempts)) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let sequence = u64::try_from(sequence).map_err(|_| StoreError::Conflict)?;
+            let attempt = TransportAttempt {
+                request_id,
+                provider_id: &provider_id,
+                sequence,
+            };
+            let status = match meter.lookup_final_charge(attempt, remaining) {
+                Ok(Some(usage)) => {
+                    self.reconcile(attempt, usage)?;
+                    RecoveryStatus::Recorded(usage)
+                }
+                Ok(None) => RecoveryStatus::NoReading,
+                Err(error) => RecoveryStatus::Unverified(error.kind()),
+            };
+            attempts.push(ChargeRecovery {
+                provider_id,
+                sequence,
+                status,
+            });
+        }
+        Ok(RecoveryPage {
+            more: attempts.len() < pending_count,
+            attempts,
+        })
     }
 
     fn insert_reservation(

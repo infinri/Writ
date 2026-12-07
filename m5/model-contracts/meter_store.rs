@@ -29,6 +29,7 @@ pub enum StoreError {
     Conflict,
     WriteNotRetained,
     BatchTooLarge,
+    InvalidRecoveryLimit,
 }
 
 impl From<ProtocolError> for StoreError {

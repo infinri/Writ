@@ -89,6 +89,37 @@ resolution. A target-specific shipped SBOM also needs the actual feature
 graph, native and installation dependencies, license disposition and signed
 release provenance.
 
+## Managed curl runtime SBOM
+
+`runtime_bom.py` converts the independently pinned M5b Linux x86-64 glibc
+runtime profile into a reproducible CycloneDX 1.6 JSON inventory. It records
+the staged curl executable and CA bundle and the exact loader and libraries
+supplied by the distribution. The input lists the effective load-time
+closure without direct dependency edges, and the BOM preserves that scope.
+The standard-library encoder preserves the profile's SHA-256 digests. It
+needs no package lookup or dependency install. [CycloneDX 1.6 schema](https://github.com/CycloneDX/specification/blob/1.6/schema/bom-1.6.schema.json)
+
+Verify the runtime against the independently reviewed target profile
+before generating the BOM. Pass the same exact source commit, profile
+digest and UTC creation timestamp to reproduce or verify it.
+[M5b runtime inspection and verification](../../m5/model-contracts/README.md#hosted-installation-inputs)
+
+```sh
+python3 -B m12/migration-fixtures/runtime_bom.py \
+  --profile "$REVIEWED_RUNTIME_PROFILE" --profile-sha256 "$PROFILE_SHA256" \
+  --source-commit "$SOURCE_COMMIT" --created "$RELEASE_TIMESTAMP" > curl-runtime.cdx.json
+python3 -B m12/migration-fixtures/runtime_bom.py \
+  --profile "$REVIEWED_RUNTIME_PROFILE" --profile-sha256 "$PROFILE_SHA256" \
+  --source-commit "$SOURCE_COMMIT" --created "$RELEASE_TIMESTAMP" --verify curl-runtime.cdx.json
+```
+
+On the disposable Debian 13 sandbox, the staged curl and CA matched the
+previously recorded file digests and the controlled loader trace verified
+the generated profile. The resulting 35-file BOM was 13,670 bytes and
+passed the official CycloneDX 1.6 schema. Other Writ runtime components,
+target license disposition, dynamically loaded modules and signed
+provenance are separate release inputs.
+
 ## Reproducible release and migration review packet
 
 The offline producer assembles the release inventory, Cargo input BOM and

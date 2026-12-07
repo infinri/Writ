@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from durable_recall import SQLiteRecall
 from management_fixture import RecallManagement
-from neo4j_graph import LocalNeo4jQueryApi, Neo4jGraphPort
+from neo4j_graph import LocalNeo4jQueryApi, Neo4jBoundedGraphPort, Neo4jGraphPort
 from projection_fixture import ViewBinding, projected_advisory_walk
 from recall_fixture import Consent, Edge, Memory, Provenance, Scope
 
@@ -37,19 +37,21 @@ def workload(count, project="recall"):
 
 
 def measure(mode, count, samples, directory, *, query=None):
-    project = f"recall-{uuid4().hex}" if mode == "neo4j" else "recall"
+    neo4j = mode in ("neo4j", "neo4j-bounded")
+    project = f"recall-{uuid4().hex}" if neo4j else "recall"
     scope, names, memories, edges = workload(count, project)
     path = directory / "recall.sqlite"
     start = perf_counter_ns()
-    if mode in ("sqlite", "neo4j"):
+    if mode == "sqlite" or neo4j:
         store = SQLiteRecall.create(path, scope, "benchmark-store")
         store.reconcile(0, memories, edges, operation_id="seed")
     else:
         store = RecallManagement(scope, "benchmark-store")
         store.reconcile(memories, edges)
     graph = store
-    if mode == "neo4j":
-        graph = Neo4jGraphPort(query, store)
+    if neo4j:
+        port = Neo4jBoundedGraphPort if mode == "neo4j-bounded" else Neo4jGraphPort
+        graph = port(query, store)
         graph.initialize_schema()
         snapshot = store.projection_snapshot(
             ViewBinding(scope, "benchmark-store", 1), 8, max_nodes=count, max_edges=len(edges),
@@ -73,14 +75,14 @@ def measure(mode, count, samples, directory, *, query=None):
     return {
         "mode": mode,
         "python": sys.version.split()[0],
-        "sqlite": sqlite3.sqlite_version if mode in ("sqlite", "neo4j") else None,
+        "sqlite": sqlite3.sqlite_version if mode != "memory" else None,
         "memories": count,
         "edges": len(edges),
         "samples": samples,
         "setup_ns": setup_ns,
         "query_ns": durations,
         "query_p95_ns": sorted(durations)[ceil(0.95 * samples) - 1],
-        "file_bytes": path.stat().st_size if mode in ("sqlite", "neo4j") else None,
+        "file_bytes": path.stat().st_size if mode != "memory" else None,
         "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss if sys.platform == "linux" else None,
         "ordered_results_sha256": sha256(json.dumps(results, separators=(",", ":")).encode()).hexdigest(),
     }
@@ -88,7 +90,7 @@ def measure(mode, count, samples, directory, *, query=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("memory", "sqlite", "neo4j"))
+    parser.add_argument("mode", choices=("memory", "sqlite", "neo4j", "neo4j-bounded"))
     parser.add_argument("--nodes", type=int, choices=(32, 256, 1024), required=True)
     parser.add_argument("--samples", type=int, default=30)
     parser.add_argument("--neo4j-port", type=int)
@@ -97,7 +99,7 @@ def main():
     if not 1 <= args.samples <= 1000:
         parser.error("--samples must be between 1 and 1000")
     query = None
-    if args.mode == "neo4j":
+    if args.mode in ("neo4j", "neo4j-bounded"):
         if args.neo4j_port is None or args.neo4j_password_file is None:
             parser.error("neo4j mode requires --neo4j-port and --neo4j-password-file")
         query = LocalNeo4jQueryApi(args.neo4j_port, "neo4j", args.neo4j_password_file.read_text().strip())

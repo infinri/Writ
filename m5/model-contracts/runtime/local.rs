@@ -61,6 +61,18 @@ impl Config {
         attempt: TransportAttempt<'_>,
         timeout: Duration,
     ) -> io::Result<Usage> {
+        self.lookup_final_charge(attempt, timeout)?
+            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+    }
+
+    /// Read a final charge without opening a provider connection. A peer
+    /// that closes without sending a reading yields `None`; this does not
+    /// prove that an attempt was uncharged.
+    pub fn lookup_final_charge(
+        &self,
+        attempt: TransportAttempt<'_>,
+        timeout: Duration,
+    ) -> io::Result<Option<Usage>> {
         lookup_charge(&self.meter, timeout, attempt)
     }
 
@@ -194,7 +206,7 @@ fn lookup_charge(
     meter: &LocalPeer,
     timeout: Duration,
     attempt: TransportAttempt<'_>,
-) -> io::Result<Usage> {
+) -> io::Result<Option<Usage>> {
     let message = lookup_message(attempt).map_err(|_| io::ErrorKind::InvalidInput)?;
     let control = Control {
         deadline: deadline(timeout).map_err(|_| io::ErrorKind::InvalidInput)?,
@@ -207,7 +219,12 @@ fn lookup_charge(
     exchange(meter, control, message)?
         .take((MAX_METER_BYTES + 1) as u64)
         .read_to_end(&mut response)?;
-    meter::read_charge(&response, attempt).map_err(|_| io::ErrorKind::InvalidData.into())
+    if response.is_empty() {
+        return Ok(None);
+    }
+    meter::read_charge(&response, attempt)
+        .map(Some)
+        .map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 /// Serve one read-only exact-attempt lookup on an accepted installation
@@ -615,7 +632,7 @@ mod tests {
             });
             let observed = lookup_charge(&socket.peer(), Duration::from_secs(1), ATTEMPT);
             if accepted {
-                assert_eq!(observed.unwrap(), LIMIT);
+                assert_eq!(observed.unwrap(), Some(LIMIT));
             } else {
                 assert_eq!(observed.unwrap_err().kind(), io::ErrorKind::InvalidData);
             }

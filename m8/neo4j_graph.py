@@ -9,7 +9,7 @@ import json
 
 from projection_fixture import Projection, ViewBinding
 from projection_snapshot import ProjectionNode, ProjectionSnapshot
-from recall_fixture import Edge, GraphContractError, GraphUnavailable, Provenance, Scope, Walk, validate_walk
+from recall_fixture import Edge, GraphContractError, GraphUnavailable, Provenance, Scope, Walk, digest, validate_walk
 
 MAX_WIRE_BYTES = 16 * 1024 * 1024
 
@@ -75,6 +75,32 @@ _READ = """
 MATCH (slot:WritRecallScope {tenant: $tenant, project: $project})
 WHERE slot.observed_at <= $at
 """ + _RETAINED
+
+_ORIGIN = """
+MATCH (slot:WritRecallScope {tenant: $tenant, project: $project})
+WHERE slot.observed_at <= $at
+OPTIONAL MATCH (slot)-[:WRIT_RECALL_CONTAINS]->(node:WritRecallNode {memory_id: $origin})
+WHERE node.visible_from <= $at AND $at < node.visible_until
+RETURN slot.tenant, slot.project, slot.store_id, slot.revision,
+       slot.observed_at, slot.digest, node.revision
+"""
+
+_ADJACENCY = """
+MATCH (slot:WritRecallScope {tenant: $tenant, project: $project,
+       store_id: $store_id, revision: $revision, observed_at: $observed_at, digest: $digest})
+      -[:WRIT_RECALL_CONTAINS]->(source:WritRecallNode {memory_id: $origin, revision: $origin_revision})
+WHERE source.visible_from <= $at AND $at < source.visible_until
+CALL (slot, source) {
+    MATCH (source)-[edge:WRIT_RECALL_EDGE]->(target:WritRecallNode)<-[:WRIT_RECALL_CONTAINS]-(slot)
+    WHERE target.visible_from <= $at AND $at < target.visible_until AND edge.observed_at <= $at
+    WITH source, edge, target
+    ORDER BY target.memory_id, edge.target_revision, edge.relation, edge.source_id,
+             edge.evidence_sha256, edge.observed_at
+    LIMIT $limit
+    RETURN collect(edge {.*, origin: source.memory_id, target: target.memory_id}) AS edges
+}
+RETURN edges
+"""
 
 
 def _wire_json(value):
@@ -252,6 +278,89 @@ class Neo4jGraphPort:
         if view.binding != binding or view.at != at:
             raise GraphUnavailable("Neo4j projection does not match the current authority")
         return Projection(binding, _walk(snapshot, view, origin, at, max_depth, max_nodes, max_edges))
+
+
+class Neo4jBoundedGraphPort(Neo4jGraphPort):
+    """Bound graph replies by walking exact, independently verified adjacency prefixes."""
+
+    def read(self, scope, origin, at, *, max_depth, max_nodes, max_edges):
+        validate_walk(scope, origin, at, max_depth, max_nodes, max_edges)
+        if max_nodes > self._node_limit or max_edges > self._edge_limit:
+            raise GraphContractError("Neo4j walk exceeds the configured projection limits")
+        parameters = {**_scope(scope), "at": min(at, 2**63 - 1), "origin": origin}
+        rows = self._query(_ORIGIN, parameters)
+        if not rows:
+            raise GraphUnavailable("Neo4j scoped projection unavailable at the read time")
+        try:
+            (tenant, project, store_id, revision, observed_at, checkpoint, origin_revision), = rows
+            binding = ViewBinding(Scope(tenant, project), store_id, revision)
+            digest(checkpoint)
+            if (binding.scope != scope or type(observed_at) is not int or not 0 <= observed_at <= at
+                    or (origin_revision is not None and (type(origin_revision) is not int or origin_revision <= 0))):
+                raise ValueError("unexpected projection watermark or origin")
+        except (TypeError, ValueError) as error:
+            raise GraphContractError("invalid Neo4j scoped origin response") from error
+
+        view = self._authority.read_view(scope, at)
+        if view.binding != binding or view.at != at:
+            raise GraphUnavailable("Neo4j projection does not match the current authority")
+        first = view.get(origin)
+        if (first.consent.revision if first is not None else None) != origin_revision:
+            raise GraphUnavailable("Neo4j origin differs from the current authority")
+        if first is None:
+            return Projection(binding, Walk((), (), False))
+        parameters.update(store_id=store_id, revision=revision, observed_at=observed_at, digest=checkpoint)
+        return Projection(binding, self._bounded_walk(
+            parameters, view, first, max_depth=max_depth, max_nodes=max_nodes, max_edges=max_edges,
+        ))
+
+    def _bounded_walk(self, parameters, view, first, *, max_depth, max_nodes, max_edges):
+        found = {first.consent.memory_id: first}
+        frontier = deque([(first, 0)])
+        edges = []
+        remaining = max_edges
+        truncated = False
+        while frontier:
+            source, depth = frontier.popleft()
+            if depth == max_depth:
+                continue
+            origin = source.consent.memory_id
+            candidates = self._checked_adjacency(
+                {**parameters, "origin": origin, "origin_revision": source.consent.revision,
+                 "limit": remaining + 1},
+                view,
+            )
+            for edge in candidates[:remaining]:
+                if edge.target not in found:
+                    if len(found) == max_nodes:
+                        truncated = True
+                        continue
+                    target = view.get(edge.target)
+                    if target is None or target.consent.revision != edge.target_revision:
+                        raise GraphContractError("Neo4j endpoint differs from the current authority")
+                    found[edge.target] = target
+                    frontier.append((target, depth + 1))
+                edges.append(edge)
+            if len(candidates) > remaining:
+                truncated = True
+                break
+            remaining -= len(candidates)
+        return Walk(tuple(found.values()), tuple(edges), truncated)
+
+    def _checked_adjacency(self, parameters, view):
+        rows = self._query(_ADJACENCY, parameters)
+        if not rows:
+            raise GraphUnavailable("Neo4j projection changed during the walk")
+        try:
+            [raw_edges], = rows
+            if type(raw_edges) is not list or len(raw_edges) > parameters["limit"]:
+                raise ValueError("Neo4j adjacency exceeds the requested limit")
+            candidates = tuple(_decode_edge(view.binding.scope, row) for row in raw_edges)
+        except (KeyError, TypeError, ValueError) as error:
+            raise GraphContractError("invalid Neo4j adjacency response") from error
+        if candidates != view.visible_edge_prefix(parameters["origin"], parameters["limit"]):
+            raise GraphUnavailable("Neo4j adjacency differs from the current authority")
+        return candidates
 
 
 def _walk(snapshot, view, origin, at, max_depth, max_nodes, max_edges):
