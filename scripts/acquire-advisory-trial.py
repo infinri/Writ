@@ -1,6 +1,8 @@
 """Resolve the reviewed Rust candidates on an authorized acquisition runner."""
 
 import argparse
+import base64
+import hashlib
 import json
 from pathlib import Path
 import runpy
@@ -48,6 +50,29 @@ def acquire(locks, retained, output):
             raise ValueError(f"canonical archive disagrees with lock: {filename}")
         delta.append({"name": name, "version": version, "sha256": checksum})
     (output / "archive-delta.json").write_text(json.dumps(delta, indent=2) + "\n")
+
+
+def acquire_axe(output):
+    version = "4.11.0"
+    url = f"https://registry.npmjs.org/axe-core/{version}"
+    with urlopen(url, timeout=60) as response:
+        raw = response.read()
+    record = json.loads(raw)
+    filename = f"axe-core-{version}.tgz"
+    tarball = f"https://registry.npmjs.org/axe-core/-/{filename}"
+    if (record["name"] != "axe-core" or record["version"] != version
+            or record["dist"]["tarball"] != tarball):
+        raise ValueError("unexpected accessibility tool registry identity")
+    directory = output / "axe-core"
+    directory.mkdir()
+    path = directory / filename
+    with urlopen(tarball, timeout=60) as response, path.open("xb") as stream:
+        shutil.copyfileobj(response, stream)
+    with path.open("rb") as stream:
+        checksum = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode("ascii")
+    if record["dist"]["integrity"] != f"sha512-{checksum}":
+        raise ValueError("axe-core archive differs from canonical npm integrity")
+    (directory / "registry.json").write_bytes(raw)
 
 
 def main():
@@ -100,6 +125,7 @@ def main():
             if {v for n, v in actual if n == name} != {version}:
                 raise ValueError(f"unexpected final resolution for {name}")
         acquire([rsa_lock, combined_lock], retained, output)
+    acquire_axe(output)
     files = sorted(p for p in output.rglob("*") if p.is_file())
     sums = output / "SHA256SUMS"
     sums.write_text("".join(f"{digest(p)}  ./{p.relative_to(output)}\n" for p in files))

@@ -3,24 +3,6 @@ on:
   push:
     branches:
       - v2/architecture-rebuild
-    paths:
-      - 'm12/**'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
-      - 'rust-toolchain.toml'
-      - 'service/**'
-      - 'approval/**'
-      - 'broker/**'
-      - 'containment/**'
-      - 'hostsys/**'
-      - 'kernel/**'
-      - 'm6/compiler/**'
-      - 'keys/**'
-      - 'persistence/sqlite/**'
-      - 'rpc/**'
-      - 'm1/tools/install-sqlite.sh'
-      - 'm5/authenticator-trials/verify_readback.py'
-      - '.github/workflows/v2-macos-release.yml'
   pull_request:
     branches:
       - v2/architecture-rebuild

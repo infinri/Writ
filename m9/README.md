@@ -228,3 +228,11 @@ Keyboard navigation reached recheck, updated a verified status after removal
 of the archive, and returned focus to the heading. With script execution
 disabled, the same keyboard action used the native recheck URL. Axe and
 supported screen-reader trials remain outstanding.
+
+Run the installed hybrid pages against the authenticated npm axe-core 4.11.0
+archive with `python3 -B m9/check_accessibility.py axe-core-4.11.0.tgz
+--integrity <independently-retained-dist.integrity>` (one command). The audit
+records the exact installed package, browser, passed rules, incomplete rules
+and violation targets for six install, audit and restore states. A detected
+violation exits nonzero. Incomplete rules need manual evaluation. The audit
+runner is development tooling and adds no asset to the installed UI.

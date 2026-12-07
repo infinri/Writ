@@ -316,9 +316,10 @@ archives and creates a single delta for both locks. It writes the originating
 commit, generated locks, shim manifest, required new index records, and
 `archive-delta.json`. Only transfer a completed directory with its final
 `SHA256SUMS`, independently retained manifest digest and runner identity.
-Use the same authenticated transfer for the V1 model/tokenizer and target
-runtime wheels and axe-core distribution with their source pins, licenses
-and integrity records. Exact runtime and model artifact identities must
+The same command downloads axe-core 4.11.0 and verifies the tarball against
+its canonical npm SHA-512 integrity record. Include the V1 model/tokenizer
+and target runtime wheels with their source pins, licenses and integrity
+records in the same authenticated transfer. Exact runtime and model artifact identities must
 accompany those files. The V1 Python dependency ranges alone leave those
 identities undetermined. Upon receipt, reproduce the graphs and four shim
 fingerprints, test the WebAuthn ceremonies and transports, and run both
