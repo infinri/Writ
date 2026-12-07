@@ -36,8 +36,8 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
 
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
 local all fixture_owner peer map=writfixture
-hostssl postgres fixture_migrator,fixture_worker,fixture_readonly 127.0.0.1/32 scram-sha-256
-hostssl postgres fixture_migrator,fixture_worker,fixture_readonly ::1/128 scram-sha-256
+hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover 127.0.0.1/32 scram-sha-256
+hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover ::1/128 scram-sha-256
 HBA
 printf 'writfixture %s fixture_owner\n' "$(id -un)" > "$fixture/data/pg_ident.conf"
 cat >> "$fixture/data/postgresql.conf" <<CONFIG
@@ -53,24 +53,28 @@ CONFIG
 
 pg pg_ctl -D "$fixture/data" -l "$fixture/server.log" -w start
 owner_sql -Atc 'SELECT version()'
-owner_sql -f "$project/writer_admission.sql" -f "$project/ledger_foundation.sql"
-owner_sql -f "$project/test_writer_admission.sql"
+owner_sql -f "$project/writer_admission.sql" -f "$project/ledger_foundation.sql" \
+    -f "$project/enterprise_accounting.sql"
+owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_accounting.sql"
 (
     export PATH="$pgbin:$PATH" LC_ALL=C
     export PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
     python3 -B "$project/test_concurrency.py"
     python3 -B "$project/test_fence_receipt.py"
+    python3 -B "$project/test_enterprise_contention.py"
 )
 migrator_password=$(openssl rand -hex 20)
 worker_password=$(openssl rand -hex 20)
 readonly_password=$(openssl rand -hex 20)
+takeover_password=$(openssl rand -hex 20)
 owner_sql <<SQL
 CREATE ROLE fixture_migrator LOGIN PASSWORD '$migrator_password';
 CREATE ROLE fixture_worker LOGIN PASSWORD '$worker_password';
 CREATE ROLE fixture_readonly LOGIN PASSWORD '$readonly_password';
+CREATE ROLE fixture_takeover LOGIN PASSWORD '$takeover_password';
 ALTER ROLE fixture_readonly SET default_transaction_read_only = on;
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
-GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker, fixture_readonly;
+GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker, fixture_readonly, fixture_takeover;
 GRANT USAGE ON SCHEMA writ_migration TO fixture_migrator;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA writ_migration TO fixture_migrator;
 GRANT SELECT, UPDATE ON writ_migration.writer_admission TO fixture_migrator;
@@ -84,6 +88,30 @@ INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, sta
 SELECT 'integration', project, repeat('a', 64), repeat('b', 64), 1
 FROM (VALUES ('admission'), ('replay'), ('worker'), ('other'), ('race'), ('rollback'), ('commit-failure'), ('no-admission')) AS seeds(project);
 INSERT INTO writ_ledger.scope_role VALUES ('integration', 'worker', 'fixture_worker');
+INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch, admitted_epoch)
+SELECT tenant, project, repeat('a', 64), repeat('b', 64), 1, admitted_epoch
+FROM (VALUES ('enterprise', 'active', 1), ('enterprise', 'other', 1), ('enterprise', 'denied', 1), ('enterprise', 'race', 1),
+             ('enterprise', 'failure', 1), ('enterprise', 'legacy-guard', 1), ('enterprise', 'unadmitted', NULL),
+             ('miscount', 'active', 1), ('invalid-permit', 'active', 1)) AS seeds(tenant, project, admitted_epoch);
+INSERT INTO writ_ledger.tenant_quota (tenant, quota_limit, outstanding)
+VALUES ('enterprise', 8, 0), ('miscount', 8, 1), ('invalid-permit', 8, 0);
+UPDATE writ_ledger.permit_allocator SET next_permit = 15001;
+INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
+VALUES ('enterprise', 'active', 'reserved', repeat('a', 64), 'reserved', NULL),
+       ('enterprise', 'active', 'dispatched', repeat('b', 64), 'dispatched', 10),
+       ('enterprise', 'other', 'legacy-unknown', repeat('c', 64), 'unknown_reconcile', NULL),
+       ('enterprise', 'other', 'observed', repeat('d', 64), 'observed_success', 12),
+       ('invalid-permit', 'active', 'observed', repeat('f', 64), 'observed_success', 15001);
+INSERT INTO writ_ledger.scope_role VALUES ('enterprise', 'other', 'fixture_worker');
+GRANT EXECUTE ON FUNCTION writ_ledger.read_execution_receipt(text,text,text,text,bigint,text,text)
+    TO fixture_worker;
+INSERT INTO writ_ledger.takeover_role
+SELECT tenant, project, 'fixture_takeover' FROM writ_migration.writer_admission
+WHERE tenant IN ('miscount', 'invalid-permit') OR
+      (tenant = 'enterprise' AND project IN ('active', 'other', 'race', 'failure', 'legacy-guard', 'unadmitted'));
+GRANT USAGE ON SCHEMA writ_ledger TO fixture_takeover;
+GRANT EXECUTE ON FUNCTION writ_ledger.advance_accounted_fence(text,text,text,text,bigint,uuid),
+    writ_ledger.read_accounted_fence(text,text,text,text,bigint,bigint,uuid) TO fixture_takeover;
 CREATE FUNCTION writ_migration.fixture_fail_receipt() RETURNS trigger LANGUAGE plpgsql AS \$fixture\$
 BEGIN
     IF NEW.project = TG_ARGV[0] AND NEW.operation_id = '093fd24a-7c43-404d-884c-067a818e2bb4' THEN
@@ -97,6 +125,9 @@ FOR EACH ROW EXECUTE FUNCTION writ_migration.fixture_fail_receipt('rollback');
 CREATE CONSTRAINT TRIGGER fixture_commit_rollback AFTER INSERT ON writ_migration.fence_receipt
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION writ_migration.fixture_fail_receipt('commit-failure');
+CREATE CONSTRAINT TRIGGER fixture_account_rollback AFTER INSERT ON writ_migration.fence_receipt
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION writ_migration.fixture_fail_receipt('failure');
 CREATE FUNCTION writ_migration.fixture_empty_admission() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS \$fixture\$
 BEGIN
@@ -109,12 +140,24 @@ CREATE TRIGGER fixture_empty_admission BEFORE UPDATE ON writ_migration.writer_ad
 FOR EACH ROW WHEN (NEW.project = 'no-admission')
 EXECUTE FUNCTION writ_migration.fixture_empty_admission();
 REVOKE ALL ON FUNCTION writ_migration.fixture_empty_admission() FROM PUBLIC;
+DO \$fixture\$
+BEGIN
+    PERFORM writ_migration.advance_fence('enterprise', 'other', repeat('a', 64), repeat('b', 64), 1);
+    SET CONSTRAINTS writ_migration.require_accounted_takeover IMMEDIATE;
+    RAISE EXCEPTION 'unaccounted enterprise advance was allowed';
+EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM <> 'enterprise takeover requires an accounting receipt' THEN
+        RAISE;
+    END IF;
+END;
+\$fixture\$;
 SQL
 
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
 export WRIT_M10_TEST_POSTGRES_WORKER_DSN="host=localhost port=$port dbname=postgres user=fixture_worker password=$worker_password"
+export WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN="host=localhost port=$port dbname=postgres user=fixture_takeover password=$takeover_password"
 export WRIT_M10_TEST_POSTGRES_READONLY_DSN="host=localhost port=$port dbname=postgres user=fixture_readonly password=$readonly_password"
 cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
     --ignored --nocapture --skip restarted_server_retains_the_fence_audit_and_exact_time_floor \
@@ -122,6 +165,27 @@ cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live 
 if [ "${WRIT_M10_TEST_BENCHMARK:-1}" != 0 ]; then
     cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
         --ignored --nocapture live_admission_replay_contention_measurement
+fi
+
+cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \
+    --ignored --nocapture --skip accounted_receipt_survives_server_restart \
+    --skip live_accounted_takeover_measurement
+if [ "${WRIT_M10_TEST_BENCHMARK:-1}" != 0 ]; then
+    owner_sql <<'SQL'
+INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch, admitted_epoch)
+SELECT 'benchmark', 'project-' || p, repeat('a', 64), repeat('b', 64), 1, 1
+FROM generate_series(0, 7) AS p;
+INSERT INTO writ_ledger.tenant_quota VALUES ('benchmark', 6000, 0);
+INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
+SELECT 'benchmark', 'project-' || (n % 8), 'receipt-' || n, repeat('c', 64),
+    (ARRAY['reserved', 'dispatched', 'observed_success', 'observed_failure'])[1 + (n % 4)],
+    CASE WHEN n % 4 <> 0 THEN 10000 + n END
+FROM generate_series(1, 5000) AS n;
+INSERT INTO writ_ledger.takeover_role VALUES ('benchmark', 'project-0', 'fixture_takeover');
+ANALYZE writ_ledger.execution_receipt;
+SQL
+    cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \
+        --ignored --nocapture live_accounted_takeover_measurement
 fi
 
 pg pg_ctl -D "$fixture/data" -m fast -w restart -l "$fixture/server.log"
@@ -132,6 +196,8 @@ fi
 du -sk "$fixture/data"
 cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
     --ignored --nocapture restarted_server_retains_the_fence_audit_and_exact_time_floor
+cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \
+    --ignored --nocapture accounted_receipt_survives_server_restart
 audit=$(owner_sql -Atc "
     SELECT epoch, event_class, code
     FROM writ_ledger.audit_event WHERE tenant = 'integration' AND project = 'worker'

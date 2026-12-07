@@ -2,12 +2,22 @@ use std::sync::Mutex;
 
 use postgres::{Client, Config, Row};
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
-use writ_broker::store::{LedgerStore, StoreError, Timestamp};
+use writ_broker::grants::ReceiptStatus;
+use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxFailure, TxStage};
 
 use crate::{
     connect, driver_error, read_transaction, unavailable, write_transaction, Finish,
     MigrationBinding,
 };
+
+/// Durable execution status for an exact receipt identity under the current fence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionReceipt {
+    /// Current persisted receipt status.
+    pub status: ReceiptStatus,
+    /// Permit recorded at dispatch, if present. Historical receipts can lack one.
+    pub permit_number: Option<u64>,
+}
 
 /// Scope-bound broker clock and audit ledger using an admitted PostgreSQL writer.
 ///
@@ -40,6 +50,52 @@ impl PostgresLedger {
         };
         ledger.floor()?;
         Ok(ledger)
+    }
+
+    /// Discovers the status and original permit associated with an exact request.
+    /// A missing match returns no receipt and never authorizes retrying an effect.
+    pub fn discover_execution(
+        &self,
+        idempotency_key: &str,
+        fingerprint: &str,
+    ) -> Result<Option<ExecutionReceipt>, TxFailure> {
+        const CATEGORY: &str = "transaction discover_execution";
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        read_transaction(&mut client, CATEGORY, |tx| {
+            let row = tx.query_opt(
+                "SELECT epoch, status, permit FROM writ_ledger.read_execution_receipt($1,$2,$3,$4,$5,$6,$7)",
+                &[tenant, project, source, staged, epoch, &idempotency_key, &fingerprint],
+            )
+            .map_err(|error| driver_error(CATEGORY, &error))?
+            .ok_or_else(|| unavailable("ownership", "POSTGRES_SCOPE_UNAVAILABLE"))?;
+            let field_error = |error| driver_error(CATEGORY, &error);
+            self.verify_epoch(row.try_get("epoch").map_err(field_error)?)?;
+            let status: Option<&str> = row.try_get("status").map_err(field_error)?;
+            let permit: Option<i64> = row.try_get("permit").map_err(field_error)?;
+            match status {
+                None if permit.is_none() => Ok(None),
+                Some(status) => {
+                    let status = ReceiptStatus::parse(status)
+                        .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+                    let permit_number = permit
+                        .map(|permit| {
+                            u64::try_from(permit)
+                                .map_err(|_| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
+                        })
+                        .transpose()?;
+                    Ok(Some(ExecutionReceipt {
+                        status,
+                        permit_number,
+                    }))
+                }
+                None => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+            }
+        })
     }
 
     fn verify_epoch(&self, stored: Option<i64>) -> Result<(), StoreError> {

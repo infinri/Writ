@@ -1,9 +1,11 @@
 //! Enterprise PostgreSQL storage for Writ.
 
+mod accounting;
 mod ledger;
 mod migration;
 
-pub use ledger::PostgresLedger;
+pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
+pub use ledger::{ExecutionReceipt, PostgresLedger};
 
 pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, MigrationStore};
 

@@ -35,8 +35,8 @@ revoke PUBLIC access. The protected service still owns role grants, source
 and staged inventory verification, authoritative caller binding, and
 cross-worker takeover. This migration is the database portion of the
 admission contract. The Rust adapter below calls these functions.
-Broker quota and permit transactions, receipt reconciliation and governed
-tenant isolation qualification remain open.
+Broker grant, reserve and dispatch transactions, effect reconciliation and
+governed tenant isolation qualification remain open.
 
 Run the conventional database checks against a fresh disposable deployment.
 
@@ -131,8 +131,8 @@ runtime login binding. Clock floors retain nanosecond precision and only
 advance. Audit events allocate sequence numbers under the same scope lock.
 The runtime database role binding supplements governed service
 authorization. The remaining enterprise ledger work includes grant
-consumption, quota reservations, effect dispatch and observation, pending
-receipt reconciliation, accounted takeover, and SQLite migration conversion.
+consumption, broker reservation integration, effect dispatch and observation,
+pending receipt reconciliation, and SQLite migration conversion.
 The SQL migration fence does not fence an external effect that was already
 in flight.
 
@@ -184,6 +184,60 @@ eight clients (2.582 ms mean, 5.934 ms p95). Client peak RSS was 16,100 KiB,
 restarted postmaster RSS excluding backends was 24,180 KiB, and the data
 directory used 40,024 KiB. Exact state readback after restart took 171.7 ms.
 Both runs shared the sandbox with other development workloads.
+
+## Enterprise accounting and receipt recovery
+
+Apply `enterprise_accounting.sql` as the schema owner after the ledger foundation.
+Provision tenant quota and exact `takeover_role` bindings through the governed
+deployment authority. A takeover login needs USAGE on `writ_ledger` and EXECUTE
+on `advance_accounted_fence` and `read_accounted_fence`. It needs no raw table
+privileges, migration role membership or worker role membership. The runtime
+login may receive EXECUTE on `read_execution_receipt` under its existing scope
+binding. Authority rows and counters remain private to the schema owner.
+
+Tenant-wide identity and unique permits are database constraints. Receipt writes
+derive and update the quota charge in the same transaction. Reserved, dispatched
+and unknown receipts charge one unit. A terminal receipt releases its unit and
+retains its identity and any permit. Historical terminal and unknown receipts can
+retain an absent permit. Transactions that write execution receipts must lock the
+admission row and tenant quota before receipt DML, and acquire the permit
+allocator after those locks if needed.
+
+`TakeoverStore` advances an admitted scope and writes the UUID-bound ownership
+receipt and quota accounting together. It locks the tenant quota, counts active
+receipts across all its projects, and checks the maximum retained permit against
+the durable allocator while holding its shared lock. Inconsistency aborts the
+entire transaction. A database trigger checks the takeover login on every
+enterprise fence receipt, including writes through the older migration function.
+An enrolled tenant cannot commit a bare fence advance or replace its admission
+binding. Exact replays return the original
+counts, and a fresh connection can discover them with the current epoch after
+uncertain delivery. `PostgresLedger::discover_execution` retrieves a receipt by its
+original idempotency key and fingerprint within the caller's exact project and
+fence. A missing match leaves the effect outcome unestablished.
+
+The disposable PostgreSQL 17.12 run passed eight existing Rust functional
+cases, six enterprise Rust functional cases, both restart checks, SQL
+installation and quota rollback checks, and cross-project quota contention.
+The contention case held the first project's transaction open and verified
+that a second project waited for the tenant quota lock, then refused the
+second receipt when capacity was exhausted.
+
+The accounted takeover workload used 5,000 durable receipts across eight
+projects in one tenant, with 2,500 outstanding. Each measured cycle read
+the current fence, committed an accounted successor for the same project,
+and retried conflicts. The TLS fixture used pinned Rust 1.99.1 in debug
+mode, synchronous commits, 16 MiB shared buffers, and the shared sandbox.
+
+| Contending clients | Committed takeovers | Cycles/s | Cycle p95 |
+| --- | ---: | ---: | ---: |
+| 1 | 100 | 411.9 | 3.873 ms |
+| 8 | 800 | 99.1 | 322.074 ms |
+
+The restarted postmaster used 24,000 KiB RSS excluding backends. The data
+directory used 42,724 KiB with the benchmark inventory and receipts.
+The original migration/audit restart readback, including TLS reconnection,
+took 251.5 ms.
 
 ## Dependencies of the Rust reservation transaction
 

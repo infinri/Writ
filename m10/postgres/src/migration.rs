@@ -221,7 +221,7 @@ impl MigrationStore {
     }
 }
 
-fn parse_admission(row: &Row) -> Result<Admission, postgres::Error> {
+pub(crate) fn parse_admission(row: &Row) -> Result<Admission, postgres::Error> {
     Ok(Admission {
         epoch: row.try_get("epoch")?,
         admitted_epoch: row.try_get("admitted_epoch")?,
