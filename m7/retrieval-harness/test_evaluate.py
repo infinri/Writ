@@ -1,5 +1,6 @@
 from copy import deepcopy
 import json
+from pathlib import Path
 from unittest import TestCase
 
 from evaluate import (
@@ -76,7 +77,10 @@ class EvaluationTest(TestCase):
             read_held_out(self.golden, raw)
         verified = read_held_out(self.golden, raw, expected_digest=digest(raw))
         self.assertEqual((verified["cases"], verified["held_out_digest"]), ([case], digest(raw)))
+        known_case = json.loads(Path(__file__).with_name("held-out.json").read_bytes())["cases"][0]
+        repeated_query = "  ".join(known_case["query"].upper().split())
         for fields, error in (({"query": " ONE "}, "new identifiers and wording"),
+                              ({"query": repeated_query}, "new identifiers and wording"),
                               ({"expected_ids": []}, "invalid held-out relevance labels"),
                               ({"expect": "abstain"}, "invalid held-out relevance labels")):
             modified = encode(case | fields)

@@ -92,7 +92,6 @@ fn rejects_unauthorized_project_and_unadmitted_scope() -> io::Result<()> {
 fn mismatch_and_unknown_commit_leave_no_partial_takeover() -> io::Result<()> {
     for (tenant, project, stage) in [
         ("miscount", "active", TxStage::Body),
-        ("invalid-permit", "active", TxStage::Body),
         ("enterprise", "failure", TxStage::Commit),
     ] {
         let mut store = open(tenant, project)?;
@@ -107,6 +106,23 @@ fn mismatch_and_unknown_commit_leave_no_partial_takeover() -> io::Result<()> {
             .ok_or_else(|| Error::other("rolled-back fence was not retained"))?;
         assert_eq!(recovered.takeover, None);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an invalid global permit temporarily staged in another tenant"]
+fn refuses_invalid_global_permit() -> io::Result<()> {
+    let mut store = open("enterprise", "legacy-guard")?;
+    let Err(failure) = store.advance(1, FIRST) else {
+        return Err(Error::other("takeover accepted an invalid global permit"));
+    };
+    assert_eq!(failure.stage, TxStage::Body);
+    assert!(!failure.outcome_unknown);
+    let recovered = store
+        .discover(Some(1), 1, FIRST)
+        .map_err(io_error)?
+        .ok_or_else(|| Error::other("rolled-back fence was not retained"))?;
+    assert_eq!(recovered.takeover, None);
     Ok(())
 }
 

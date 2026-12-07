@@ -37,11 +37,10 @@ CREATE TABLE writ_ledger.execution_receipt (
     ) STORED,
     -- Historic observed or unknown receipts can predate durable permits.
     CHECK (status <> 'reserved' OR permit IS NULL),
+    CHECK (status <> 'dispatched' OR permit IS NOT NULL),
     PRIMARY KEY (tenant, idempotency_key),
     FOREIGN KEY (tenant, project) REFERENCES writ_migration.writer_admission (tenant, project)
 );
-CREATE INDEX execution_receipt_tenant_permit ON writ_ledger.execution_receipt (tenant, permit)
-    WHERE permit IS NOT NULL;
 CREATE INDEX execution_receipt_live ON writ_ledger.execution_receipt (tenant, project)
     WHERE outstanding_charge;
 
@@ -56,12 +55,29 @@ AS $$
 DECLARE
     receipt writ_ledger.execution_receipt;
 BEGIN
-    IF TG_OP = 'UPDATE'
-       AND (NEW.tenant, NEW.project, NEW.idempotency_key, NEW.fingerprint, NEW.grant_label)
+    IF TG_OP = 'UPDATE' THEN
+        IF (NEW.tenant, NEW.project, NEW.idempotency_key, NEW.fingerprint, NEW.grant_label)
            IS DISTINCT FROM
            (OLD.tenant, OLD.project, OLD.idempotency_key, OLD.fingerprint, OLD.grant_label)
-    THEN
-        RAISE EXCEPTION 'execution receipt identity is immutable';
+        THEN
+            RAISE EXCEPTION 'execution receipt identity is immutable' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.status IS DISTINCT FROM OLD.status AND NOT (
+            (OLD.status = 'reserved' AND NEW.status = 'dispatched')
+            OR (OLD.status = 'dispatched' AND NEW.status IN (
+                'unknown_reconcile', 'observed_success', 'observed_failure'
+            ))
+            OR (OLD.status = 'unknown_reconcile' AND NEW.status IN (
+                'observed_success', 'observed_failure'
+            ))
+        ) THEN
+            RAISE EXCEPTION 'invalid execution receipt transition' USING ERRCODE = '23514';
+        END IF;
+        IF NEW.permit IS DISTINCT FROM OLD.permit
+           AND NOT (OLD.status = 'reserved' AND NEW.status = 'dispatched')
+        THEN
+            RAISE EXCEPTION 'execution permit is immutable after dispatch' USING ERRCODE = '23514';
+        END IF;
     END IF;
     IF TG_OP = 'DELETE' THEN
         receipt := OLD;
@@ -162,10 +178,11 @@ BEGIN
 
     SELECT count(*) INTO counted FROM writ_ledger.execution_receipt
     WHERE tenant = NEW.tenant AND outstanding_charge;
-    SELECT max(permit) INTO largest_permit FROM writ_ledger.execution_receipt
-    WHERE tenant = NEW.tenant AND permit IS NOT NULL;
     SELECT next_permit INTO STRICT high_water
     FROM writ_ledger.permit_allocator WHERE singleton FOR SHARE;
+    -- Permits and their allocator share a global namespace.
+    SELECT max(permit) INTO largest_permit
+    FROM writ_ledger.execution_receipt WHERE permit IS NOT NULL;
 
     IF counted <> quota.outstanding OR largest_permit >= high_water THEN
         RAISE EXCEPTION 'enterprise takeover accounting does not reconcile';

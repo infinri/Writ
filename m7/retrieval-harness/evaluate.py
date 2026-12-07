@@ -65,8 +65,20 @@ def read_held_out(golden, raw, *, expected_digest=None):
         raise ValueError("unexpected held-out label contract")
     if type(data["cases"]) is not list or not data["cases"]:
         raise ValueError("expected a nonempty held-out cohort")
-    golden_ids = {case["case_id"] for case in golden["cases"]}
-    golden_queries = {case["query"].strip().casefold() for case in golden["cases"]}
+    known_cases = list(golden["cases"])
+    if workload_digest not in (HELD_OUT_DIGEST, HELD_OUT_EXPANSION_DIGEST):
+        for filename, pinned in (("held-out.json", HELD_OUT_DIGEST),
+                                 ("held-out-expansion.json", HELD_OUT_EXPANSION_DIGEST)):
+            reference = Path(__file__).with_name(filename).read_bytes()
+            if digest(reference) != pinned:
+                raise ValueError("repository held-out labels differ from their pin")
+            known_cases.extend(read_json(reference)["cases"])
+
+    def normalized_query(query):
+        return " ".join(query.casefold().split())
+
+    known_ids = {case["case_id"] for case in known_cases}
+    known_queries = {normalized_query(case["query"]) for case in known_cases}
     for case in data["cases"]:
         if (type(case) is not dict or set(case) != {"case_id", "set", "query", "expect", "expected_ids"}
                 or any(type(case[key]) is not str or not case[key].strip()
@@ -77,11 +89,11 @@ def read_held_out(golden, raw, *, expected_digest=None):
         if (type(targets) is not list or any(type(target) is not str or not target for target in targets)
                 or len(set(targets)) != len(targets) or bool(targets) == (case["expect"] == "abstain")):
             raise ValueError("invalid held-out relevance labels")
-        query = case["query"].strip().casefold()
-        if case["case_id"] in golden_ids or query in golden_queries:
+        query = normalized_query(case["query"])
+        if case["case_id"] in known_ids or query in known_queries:
             raise ValueError("held-out queries must have new identifiers and wording")
-        golden_ids.add(case["case_id"])
-        golden_queries.add(query)
+        known_ids.add(case["case_id"])
+        known_queries.add(query)
     return {**golden, "cases": data["cases"], "held_out_digest": workload_digest}
 
 

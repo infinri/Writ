@@ -100,14 +100,13 @@ INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fin
 VALUES ('enterprise', 'active', 'reserved', 'sha256:' || repeat('a', 64), 'reserved', NULL),
        ('enterprise', 'active', 'dispatched', 'sha256:' || repeat('b', 64), 'dispatched', 10),
        ('enterprise', 'other', 'legacy-unknown', 'sha256:' || repeat('c', 64), 'unknown_reconcile', NULL),
-       ('enterprise', 'other', 'observed', 'sha256:' || repeat('d', 64), 'observed_success', 12),
-       ('invalid-permit', 'active', 'observed', 'sha256:' || repeat('f', 64), 'observed_success', 15001);
+       ('enterprise', 'other', 'observed', 'sha256:' || repeat('d', 64), 'observed_success', 12);
 INSERT INTO writ_ledger.scope_role VALUES ('enterprise', 'other', 'fixture_worker');
 GRANT EXECUTE ON FUNCTION writ_ledger.read_execution_receipt(text,text,text,text,bigint,text,text)
     TO fixture_worker;
 INSERT INTO writ_ledger.takeover_role
 SELECT tenant, project, 'fixture_takeover' FROM writ_migration.writer_admission
-WHERE tenant IN ('miscount', 'invalid-permit') OR
+WHERE tenant = 'miscount' OR
       (tenant = 'enterprise' AND project IN ('active', 'other', 'race', 'failure', 'legacy-guard', 'unadmitted'));
 GRANT USAGE ON SCHEMA writ_ledger TO fixture_takeover;
 GRANT EXECUTE ON FUNCTION writ_ledger.advance_accounted_fence(text,text,text,text,bigint,uuid),
@@ -169,7 +168,16 @@ fi
 
 cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \
     --ignored --nocapture --skip accounted_receipt_survives_server_restart \
-    --skip live_accounted_takeover_measurement
+    --skip live_accounted_takeover_measurement --skip refuses_invalid_global_permit
+
+owner_sql <<'SQL'
+INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
+VALUES ('invalid-permit', 'active', 'observed', 'sha256:' || repeat('f', 64), 'observed_success', 15001);
+SQL
+cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \
+    --ignored --nocapture --exact refuses_invalid_global_permit
+owner_sql -c "DELETE FROM writ_ledger.execution_receipt WHERE tenant = 'invalid-permit';"
+
 if [ "${WRIT_M10_TEST_BENCHMARK:-1}" != 0 ]; then
     owner_sql <<'SQL'
 INSERT INTO writ_migration.writer_admission (tenant, project, source_digest, staged_digest, epoch, admitted_epoch)

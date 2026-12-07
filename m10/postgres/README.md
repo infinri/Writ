@@ -198,15 +198,19 @@ binding. Authority rows and counters remain private to the schema owner.
 Tenant-wide identity and unique permits are database constraints. Receipt writes
 derive and update the quota charge in the same transaction. Reserved, dispatched
 and unknown receipts charge one unit. A terminal receipt releases its unit and
-retains its identity and any permit. Historical terminal and unknown receipts can
-retain an absent permit. Transactions that write execution receipts must lock the
-admission row and tenant quota before receipt DML, and acquire the permit
-allocator after those locks if needed.
+retains its identity and any permit. Dispatch requires a permit and the
+transition out of reservation is the only operation that can assign one.
+Reconciliation and observation preserve the permit and terminal statuses
+cannot change. Staging can represent historical terminal and unknown
+receipts with no permit. The protected converter must verify those source
+records before staging them. Transactions that write execution receipts must
+lock the admission row and tenant quota before receipt DML, and acquire the
+permit allocator after those locks if needed.
 
 `TakeoverStore` advances an admitted scope and writes the UUID-bound ownership
 receipt and quota accounting together. It locks the tenant quota, counts active
-receipts across all its projects, and checks the maximum retained permit against
-the durable allocator while holding its shared lock. Inconsistency aborts the
+receipts across all its projects, and checks the maximum retained permit across
+all tenants against the durable allocator while holding its shared lock. Inconsistency aborts the
 entire transaction. A database trigger checks the takeover login on every
 enterprise fence receipt, including writes through the older migration function.
 An enrolled tenant cannot commit a bare fence advance or replace its admission
@@ -239,6 +243,23 @@ The restarted postmaster used 24,000 KiB RSS excluding backends. The data
 directory used 42,724 KiB with the benchmark inventory and receipts.
 The original migration/audit restart readback, including TLS reconnection,
 took 251.5 ms.
+
+The final run with the global permit check and receipt transitions passed
+15 live functional cases, two restart checks, both benchmark cases, and the
+SQL and Python database tests. The same 5,000-receipt takeover workload
+measured 422.5 cycles/s at 3.948 ms p95 with one client and 135.0 cycles/s
+at 291.177 ms p95 with eight. After restart, TLS reconnection and exact
+readback took 151.6 ms. The postmaster used 24,176 KiB RSS excluding
+backends, and the data directory used 42,648 KiB.
+
+The global-permit regression stages an out-of-range permit in another tenant,
+confirms that accounted takeover rolls back without leaving a fence receipt,
+and removes the corrupt fixture before the benchmark. The live SQL tests
+also passed dispatch permit, invalid transition, terminal immutability, and
+legacy receipt cases. A fresh PostgreSQL 17.12 run with those checks
+completed 422.5 accounted takeover cycles/s at 3.948 ms p95 with one client
+and 135.0 cycles/s at 291.177 ms p95 with eight clients. The work was the
+same 5,000-receipt synthetic workload described above.
 
 ## Dependencies of the Rust reservation transaction
 

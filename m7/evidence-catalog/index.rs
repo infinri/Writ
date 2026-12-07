@@ -102,7 +102,7 @@ impl<'a> ActiveLexicalIndex<'a> {
         let mut ranked = BinaryHeap::from(matches);
         let mut remaining = context_bytes;
         let mut results = Vec::with_capacity(max_matches.min(ranked.len()));
-        while results.len() < max_matches {
+        while remaining > 0 && results.len() < max_matches {
             let Some((matched_terms, Reverse(document))) = ranked.pop() else {
                 break;
             };

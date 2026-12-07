@@ -23,7 +23,30 @@ BEGIN
             RAISE EXCEPTION 'failed quota charge left a receipt behind';
         END IF;
     END;
-    UPDATE writ_ledger.execution_receipt SET status = 'unknown_reconcile', permit = 1
+    BEGIN
+        UPDATE writ_ledger.execution_receipt SET status = 'dispatched'
+        WHERE tenant = 'quota-test' AND idempotency_key = 'one';
+        RAISE EXCEPTION 'dispatch without a permit was allowed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    BEGIN
+        UPDATE writ_ledger.execution_receipt SET status = 'observed_success'
+        WHERE tenant = 'quota-test' AND idempotency_key = 'one';
+        RAISE EXCEPTION 'reservation was allowed to skip dispatch';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE writ_ledger.execution_receipt SET status = 'dispatched', permit = 1
+    WHERE tenant = 'quota-test' AND idempotency_key = 'one';
+    BEGIN
+        UPDATE writ_ledger.execution_receipt SET permit = 2
+        WHERE tenant = 'quota-test' AND idempotency_key = 'one';
+        RAISE EXCEPTION 'dispatch permit was changed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    UPDATE writ_ledger.execution_receipt SET status = 'unknown_reconcile'
     WHERE tenant = 'quota-test' AND idempotency_key = 'one';
     IF (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 1 THEN
         RAISE EXCEPTION 'unresolved receipt released its quota';
@@ -32,6 +55,34 @@ BEGIN
     WHERE tenant = 'quota-test' AND idempotency_key = 'one';
     IF (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 0 THEN
         RAISE EXCEPTION 'confirmed receipt did not release its quota';
+    END IF;
+    BEGIN
+        UPDATE writ_ledger.execution_receipt SET status = 'observed_failure'
+        WHERE tenant = 'quota-test' AND idempotency_key = 'one';
+        RAISE EXCEPTION 'terminal receipt was changed';
+    EXCEPTION WHEN check_violation THEN
+        NULL;
+    END;
+    IF NOT EXISTS (
+        SELECT FROM writ_ledger.execution_receipt
+        WHERE tenant = 'quota-test' AND idempotency_key = 'one'
+          AND status = 'observed_success' AND permit = 1
+    ) THEN
+        RAISE EXCEPTION 'observed receipt lost status or dispatch permit';
+    END IF;
+
+    -- Conversion may stage proven legacy outcomes without a recorded permit.
+    INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status)
+    VALUES ('quota-test', 'first', 'legacy-outcome', 'sha256:' || repeat('d', 64), 'observed_success'),
+           ('quota-test', 'second', 'legacy-unknown', 'sha256:' || repeat('e', 64), 'unknown_reconcile');
+    UPDATE writ_ledger.execution_receipt SET status = 'observed_failure'
+    WHERE tenant = 'quota-test' AND idempotency_key = 'legacy-unknown';
+    IF NOT EXISTS (
+        SELECT FROM writ_ledger.execution_receipt
+        WHERE tenant = 'quota-test' AND idempotency_key = 'legacy-unknown'
+          AND status = 'observed_failure' AND permit IS NULL
+    ) THEN
+        RAISE EXCEPTION 'legacy resolution did not preserve the absent permit';
     END IF;
 END;
 $$;
