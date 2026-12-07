@@ -325,3 +325,9 @@ identities undetermined. Upon receipt, reproduce the graphs and four shim
 fingerprints, test the WebAuthn ceremonies and transports, and run both
 OSV gates. The three approved WebAuthn 0.6.2 packages using serde_with
 are webauthn-attestation-ca, webauthn-rs-core and webauthn-rs-proto.
+
+The runner also vendors the verified archive union and reproduces the
+baseline, RSA-only and combined lock/feature fingerprints with network
+access disabled in Cargo. Each profile in `graphs/` contains the raw
+four graph inputs and their fingerprints plus the lock digest. Review the
+differences before changing enforced pins. No enforcement file is updated.

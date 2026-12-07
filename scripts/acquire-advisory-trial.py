@@ -4,10 +4,12 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
@@ -50,6 +52,42 @@ def acquire(locks, retained, output):
             raise ValueError(f"canonical archive disagrees with lock: {filename}")
         delta.append({"name": name, "version": version, "sha256": checksum})
     (output / "archive-delta.json").write_text(json.dumps(delta, indent=2) + "\n")
+
+
+def record_graphs(work, source, output, retained, original_shim):
+    """Resolve the exact baseline and both lock trials using only the verified archive union."""
+    vendor = work / "vendor"
+    subprocess.run([sys.executable, str(TOOLS / "prepare-crates.py"), "vendor",
+                    output / "baseline.lock", output / "crates", "--supplement", retained / "crates",
+                    "--include-lock", output / "rsa.lock", "--include-lock", output / "combined.lock",
+                    "--vendor-dir", vendor], check=True)
+    home = work / "offline-home"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        '[source.crates-io]\nreplace-with = "verified"\n[source.verified]\n'
+        f'directory = {json.dumps(str(vendor))}\n[net]\noffline = true\n'
+    )
+    env = dict(os.environ, CARGO_HOME=str(home), CARGO_NET_OFFLINE="true")
+    shim = source / "m5/mcp-shim/Cargo.toml"
+    # The gate canonicalizes workspace paths before hashing the feature graph.
+    capture = """
+import hashlib,json,runpy,sys
+from pathlib import Path
+gate = runpy.run_path("kernel/tools/check_deps.py")
+directory = Path(sys.argv[1])
+fingerprints = {}
+for name, data in gate["shim_review_inputs"]().items():
+    fingerprints[name] = hashlib.sha256(data).hexdigest()
+    if name != "lock":
+        (directory / (name + ".txt")).write_bytes(data)
+(directory / "fingerprints.json").write_text(json.dumps(fingerprints, sort_keys=True, indent=2) + chr(10))
+"""
+    for profile in ("baseline", "rsa", "combined"):
+        review = output / "graphs" / profile
+        review.mkdir(parents=True)
+        shutil.copyfile(output / f"{profile}.lock", source / "Cargo.lock")
+        shim.write_text((output / "shim.toml").read_text() if profile == "combined" else original_shim)
+        subprocess.run([sys.executable, "-B", "-c", capture, review], cwd=source, env=env, check=True)
 
 
 def acquire_axe(output):
@@ -125,6 +163,7 @@ def main():
             if {v for n, v in actual if n == name} != {version}:
                 raise ValueError(f"unexpected final resolution for {name}")
         acquire([rsa_lock, combined_lock], retained, output)
+        record_graphs(work, source, output, retained, original)
     acquire_axe(output)
     files = sorted(p for p in output.rglob("*") if p.is_file())
     sums = output / "SHA256SUMS"
