@@ -37,8 +37,13 @@ existing M11 deferral.
   reservation, dispatch and authoritative conversion remain open.
   [PostgreSQL](../../m10/postgres/README.md) ·
   [Source conversion](../../m10/storage-fixtures/README.md)
-- M8 compares the persisted relationship endpoints and exact retained
-  topology to the scoped authority export. The 512 MiB optimized runs used
+- The optional Rust M8 authority reader verifies the existing SQLite scope
+  image, state and mutation journal for coordinated restore. It reuses a
+  bounded index after verifying the current digest and reevaluates time and
+  consent for each read. Its isolated lock contains 77 registry packages
+  with zero findings on the December 7 OSV check. M8 compares the persisted
+  relationship endpoints and exact retained topology to the scoped authority
+  export. The 512 MiB optimized runs used
   disposable Neo4j and different warmup histories. See the conditions
   and results before comparing runs. Restore activation, erasure qualification
   and authenticated service integration remain open. [Graph](../../m8/README.md)
@@ -46,7 +51,8 @@ existing M11 deferral.
   Independent semantic and enforcement judgments remain 0/288. M7
   reproduced both active and comparison ranker results across 288 cases.
   BM25 improved some golden cohorts and regressed on expansion symptoms.
-  It remains opt-in. Original V1 model/runtime export and independently
+  It remains opt-in. The new local reader binds scope, checkpoint, generation
+  and result budgets before a query. Original V1 model/runtime export and independently
   judged queries are outstanding. [M7](../../m7/retrieval-harness/README.md)
 - M9 verifies the archive name after directory sync and ships an offline,
   destination-bound restore staging command. The axe runner requires
@@ -54,12 +60,16 @@ existing M11 deferral.
   governed management remain open. [Control Center](../../m9/README.md)
 - M12's installed native Intel macOS policy compiler and Linux ARM64
   service passed [on source 8a11737](https://github.com/infinri/Writ/actions/runs/47938852855).
-  Linux service installation now inventories resolved ELF files. Native
+  Linux service installation now inventories resolved ELF files. The native
+  build also binds Cargo units and static linker contributions to the executable.
+  [Native run at f223723](https://github.com/infinri/Writ/actions/runs/47941365355)
+  passed after the [ARM64 readback refusal at 1fdbec3](https://github.com/infinri/Writ/actions/runs/47941060643).
+  The earlier rejected loader record was unavailable in the public logs. Native
   macOS service contracts, full shipped dependency accounting, signed
   provenance and owner release approval remain open.
   [M12](../../m12/migration-fixtures/README.md)
 
-### Production engineering continuation from `77c2e9b`
+### Historical engineering checkpoint from `77c2e9b`
 
 Recover on `v2/architecture-rebuild` and verify the exact local and remote
 tips. All six jobs on `77c2e9b47425a3e7982ef224812e40eb13cceaa8` were

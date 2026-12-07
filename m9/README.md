@@ -220,8 +220,8 @@ durability. It reads the bounded archive and confirms durability without
 activating a restore. Store consistency, independent audit continuity,
 and authenticated operational integration are still required.
 
-The deterministic offline hybrid archive contains 11 files totaling 58,960
-uncompressed bytes and occupies 20,605 bytes for the `release-1` fixture.
+The earlier offline hybrid archive contained 11 files totaling 58,960
+uncompressed bytes and occupied 20,605 bytes for the `release-1` fixture.
 A fresh installed-archive rehearsal on Chromium 156.0.8078.79 verified the
 heading, status text and recheck link in the browser accessibility tree.
 Keyboard navigation reached recheck, updated a verified status after removal
@@ -251,3 +251,10 @@ publishes the three verified backup members to a new staging database.
 A repeated command reads back the exact stage. The redacted report leaves
 store consistency and audit continuity pending for the restore review.
 The command has no management listener or activation operation.
+
+The December 7 staging package reproduced byte-for-byte with 13 files,
+76,310 uncompressed bytes and a 25,378-byte archive for the same release
+label. On Chromium 156.0.8078.79, a single sandbox sample measured
+780.17 ms browser startup and initial render and 24.02 ms audit navigation.
+The sampled server and browser-tree RSS peaks were 28,762,112 and 949,776,384
+bytes. These shared-sandbox measurements cover the installed hybrid fixture.
