@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -9,7 +10,8 @@ import sqlite3
 import stat
 from tempfile import TemporaryDirectory
 
-from backup_fixture import MEMBERS
+from backup_fixture import MEMBERS, sha256
+from durable_backup import MAX_METADATA_BYTES
 from restore_workflow import (
     RestorePhase, VerificationReport, review_restore, stage_restore, verify_staged_backup,
     verify_staged_sqlite,
@@ -59,14 +61,26 @@ def _staging_transaction(path, *, write=False):
 
 
 def _read_staged_backup(sql, progress):
-    binding = sql.execute("SELECT id, binding, manifest FROM preview LIMIT 2").fetchall()
-    members = sql.execute("SELECT name, body FROM member LIMIT ?", (len(MEMBERS) + 1,)).fetchall()
-    files = dict(members)
-    if len(members) != len(MEMBERS) or len(files) != len(MEMBERS):
-        raise StagingConflict("restore staging does not contain exactly one of each member")
-    if len(binding) != 1 or binding[0][:2] != (1, progress.binding):
+    binding = sql.execute(
+        "SELECT id, binding = ?, CASE WHEN typeof(manifest) = 'blob' AND length(manifest) <= ? "
+        "THEN manifest END FROM preview LIMIT 2", (progress.binding, MAX_METADATA_BYTES),
+    ).fetchall()
+    if len(binding) != 1 or binding[0][:2] != (1, 1):
         raise StagingConflict("restore staging differs from the reviewed destination or backup")
     manifest = binding[0][2]
+    if manifest is None or sha256(manifest) != progress.backup.manifest_sha256:
+        raise StagingConflict("restore staging could not confirm the reviewed backup bytes")
+    # Only the independently pinned manifest can set the allocation budget.
+    expected = {item["name"]: item["size"] for item in json.loads(manifest)["members"]}
+    if set(expected) != set(MEMBERS) or sql.execute("SELECT count(*) FROM member").fetchone()[0] != len(MEMBERS):
+        raise StagingConflict("restore staging does not contain exactly one of each member")
+    files = {}
+    for name, size in expected.items():
+        row = sql.execute("SELECT body FROM member WHERE name = ? AND typeof(body) = 'blob' "
+                          "AND length(body) = ?", (name, size)).fetchone()
+        if row is None:
+            raise StagingConflict("restore staging could not confirm the reviewed backup bytes")
+        files[name] = row[0]
     try:
         verify_staged_backup(progress, manifest, files)
     except ValueError as error:

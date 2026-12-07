@@ -125,6 +125,19 @@ class DurableRestoreTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT body FROM member WHERE name = 'audit.jsonl'").fetchone(),
                              (b"changed",))
 
+    def test_rejected_oversized_member_is_never_read_into_python(self):
+        import durable_restore
+
+        self.stage()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE member SET body = zeroblob(8388608) WHERE name = 'ledger.sqlite'")
+        # A query that materializes the oversized row fails SQLite's length
+        # limit. A size check on the stored blob can reject it before reading.
+        with closing(sqlite3.connect(self.path)) as db:
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 65536)
+            with self.assertRaisesRegex(StagingConflict, "reviewed backup bytes"):
+                durable_restore._read_staged_backup(db, self.preview)
+
     def test_symlink_and_different_file_are_preserved_as_conflicts(self):
         target = self.path.with_suffix(".txt")
         target.write_bytes(b"existing content")
