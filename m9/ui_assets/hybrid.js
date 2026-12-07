@@ -6,7 +6,7 @@ const heading = document.querySelector("h1");
 let renderedState = location.search;
 let pendingNavigation = null;
 
-if (location.search) {
+if (location.search && !location.hash && document.activeElement === document.body) {
   heading.focus();
 }
 
@@ -27,6 +27,7 @@ details.addEventListener("click", async (event) => {
     return;
   }
   const navigation = new AbortController();
+  const initialFocus = document.activeElement;
   pendingNavigation = navigation;
   details.setAttribute("aria-busy", "true");
   try {
@@ -49,9 +50,16 @@ details.addEventListener("click", async (event) => {
       history.pushState({}, "", destination);
     }
     renderedState = location.search;
+    // Move focus when the initiating control is still active or when the
+    // active control would disappear. A user who moved elsewhere keeps focus.
+    const active = document.activeElement;
+    const focusResult = details.contains(active)
+      || (active === document.body && initialFocus === document.body);
     details.replaceChildren(...updatedDetails.children);
     status.textContent = updatedStatus.textContent;
-    heading.focus();
+    if (focusResult) {
+      heading.focus();
+    }
   } catch {
     if (!navigation.signal.aborted) {
       location.assign(destination);

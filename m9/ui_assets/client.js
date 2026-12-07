@@ -39,7 +39,7 @@ async function load() {
   } catch {
     render({status: "Management view unavailable", rows: [], next: null});
   }
-  if (location.search) {
+  if (location.search && !location.hash && document.activeElement === document.body) {
     heading.focus();
   }
 }

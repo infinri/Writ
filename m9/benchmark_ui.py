@@ -226,6 +226,24 @@ def hybrid_navigation_checks(browser, origin):
     assert_view(browser, "audit", "current")
     browser.script("""
         const nativeFetch = window.fetch.bind(window);
+        const link = document.querySelector('#result a');
+        window.fetch = (...args) => new Promise(resolve => {
+            window.finishAuditRequest = () => resolve(nativeFetch(...args));
+        });
+        link.focus();
+        link.click();
+        document.querySelector('nav a').focus();
+        window.finishAuditRequest();
+    """)
+    wait_for(lambda: browser.script("return location.search === '?state=next'"))
+    assert_view(browser, "audit", "next")
+    if not browser.script("return document.activeElement === document.querySelector('nav a')"):
+        raise RuntimeError("hybrid update moved focus after the active control changed")
+
+    browser.navigate(f"{origin}/audit")
+    assert_view(browser, "audit", "current")
+    browser.script("""
+        const nativeFetch = window.fetch.bind(window);
         // Simulate a response already queued to complete when Back is pressed.
         window.fetch = url => new Promise(resolve => {
             window.finishAuditRequest = () => nativeFetch(url).then(response => {
@@ -268,6 +286,11 @@ def hybrid_navigation_checks(browser, origin):
 
 
 def browser_checks(browser, origin, mode):
+    browser.navigate(f"{origin}/audit?state=next#main-content")
+    assert_view(browser, "audit", "next")
+    if not browser.script("return document.activeElement === document.querySelector('#main-content')"):
+        raise RuntimeError(f"{mode} focus moved away from the requested main-content fragment")
+
     browser.navigate(f"{origin}/audit")
     assert_view(browser, "audit", "current")
     browser.script("window.skipStatus = document.querySelector('#result [role=status]')")

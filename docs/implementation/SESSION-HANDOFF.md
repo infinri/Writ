@@ -4,6 +4,67 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+### Production engineering continuation from `77c2e9b`
+
+Recover on `v2/architecture-rebuild` and verify the exact local and remote
+tips. All six jobs on `77c2e9b47425a3e7982ef224812e40eb13cceaa8` were
+independently rechecked in [hosted run 47922185275](https://github.com/infinri/Writ/actions/runs/47922185275).
+The subsequent implementation preserves D-047, D-049, D-050, D-051,
+D-063 and the approved M11 deferral. Verify the exact current tip's
+required jobs before relying on it.
+
+- M10 passed live PostgreSQL 17.12 checks for tenant quotas, canonical
+  broker fingerprints, receipt lifecycle, the global permit high-water
+  check, protected takeover roles, and durable restart and exact discovery.
+  The SQLite source census verified real retained ledgers. Grant,
+  reserve/dispatch/observe transactions, governed effect reconciliation and
+  authority-bound end-to-end conversion remain open.
+  [Adapter and measurements](../../m10/postgres/README.md) ·
+  [SQLite source census](../../m10/storage-fixtures/README.md)
+- M8's isolated Rust GraphPort passed live Neo4j 5.26.32 correctness and
+  recovery checks with compact topology and scoped endpoint construction.
+  A 512 MiB heap completed the 10,000-node rebuild in 2.553 seconds.
+  The 256 MiB heap still refused that rebuild. Durable Rust authority
+  binding, authenticated service wiring and independent restore and erasure
+  qualification are open. [Graph evidence](../../m8/README.md)
+- M5b now validates reviewed count and request-byte references before
+  installing version 3 hosted routes. Production tokenizers and framing,
+  verified upstream usage and attempt correlation, authoritative writers
+  and delegation, installed provider peers and protected contracts remain
+  open. M5a cleanup can recover from an interrupted write of a signed
+  absence record. Its inventory remains 42 complete, four partial,
+  two diagnostic-only and zero missing, with 48 awaiting live qualification.
+  Retain the 44-case readiness gate, all 48 publication rows and the SME
+  handoff. [M5b runtime](../../m5/model-contracts/README.md) ·
+  [M5a inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md)
+- M6 reproduced the 288-rule worksheet inventory. Independent judgments
+  remain 0/288. M7 reproduced 288 ordered results while improving dense
+  query performance and accepting independently pinned new cohorts.
+  Independent relevance labels, full production V1 comparison, quality
+  parity and production serving remain open.
+  [M6 gate](M6-CLOSURE-CHECKLIST.md) · [M7 evidence](../../m7/retrieval-harness/README.md)
+- M9 streams archive verification for its redacted CLI and API and preserves
+  keyboard focus through hybrid updates. Conventional Chromium checks passed.
+  Governed management and restore activation, axe and supported screen-reader
+  validation remain open. M12 verifies staged archive inventory and prepares
+  unsigned provenance. Native Linux ARM64 build, install and stopped bootstrap
+  verification passed on `3cf66cd`, with the independent Intel macOS Python
+  staging lane. Native macOS Rust support, full shipped dependency coverage,
+  signed provenance, protected migration and release approval remain open.
+  [M9](../../m9/README.md) · [M12](../../m12/migration-fixtures/README.md) ·
+  [Native hosted run](https://github.com/infinri/Writ/actions/runs/47929383154)
+- Live OSV passed development and refused release on Chrono and RSA. The
+  two isolated adapter locks returned zero findings. The D-049 expiry
+  remains the start of December 18 UTC. The local full workspace run
+  encountered filesystem exhaustion while compiling dependencies. Preserve
+  that environmental result and obtain the workspace result from exact-source
+  hosted CI. [Consolidated acquisition](REGISTRY-ACQUISITION.md)
+
+### Earlier recovery snapshots
+
+The following records preserve the evidence and status as reported at
+their checkpoints.
+
 Recover on `v2/architecture-rebuild`. Verify the local and remote tips
 and their exact-source hosted CI, then read the
 [consolidated technology review](V2-TECHNOLOGY-REVIEW.md). The recovered
