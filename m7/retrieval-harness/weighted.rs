@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Mode {
     Coverage,
     NoCutoff,
+    Bm25,
     Frequency,
     CoverageFrequency,
     FrequencyInflection,
@@ -33,7 +34,7 @@ impl Mode {
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct Posting {
     index: usize,
-    count: u8,
+    count: usize,
 }
 
 struct OrderedPairIndex {
@@ -58,6 +59,7 @@ pub struct WeightedIndex<'a> {
     postings: BTreeMap<String, Vec<Posting>>,
     inflection_fallback: Option<BTreeMap<String, Vec<Posting>>>,
     ordered_pairs: Option<OrderedPairIndex>,
+    bm25_lengths: Option<Vec<f64>>,
     document_titles: Option<BTreeMap<String, Vec<usize>>>,
     mode: Mode,
 }
@@ -65,6 +67,23 @@ pub struct WeightedIndex<'a> {
 impl<'a> WeightedIndex<'a> {
     pub fn new(entries: Vec<&'a Evidence>, mode: Mode) -> Self {
         let postings = Self::build_postings(&entries, mode);
+        let bm25_lengths = matches!(mode, Mode::Bm25).then(|| {
+            let mut lengths = vec![0usize; entries.len()];
+            for term in postings.values() {
+                for posting in term {
+                    lengths[posting.index] += posting.count;
+                }
+            }
+            let total: usize = lengths.iter().sum();
+            lengths
+                .into_iter()
+                .map(|length| {
+                    // k1 * (1 - b + b * document_length / average_length),
+                    // with k1=1.2 and b=0.75 fixed for every cohort.
+                    1.2 * (0.25 + 0.75 * length as f64 * entries.len() as f64 / total.max(1) as f64)
+                })
+                .collect()
+        });
         let inflection_fallback = matches!(
             mode,
             Mode::FrequencyInflectionFallback
@@ -85,6 +104,7 @@ impl<'a> WeightedIndex<'a> {
             inflection_fallback,
             ordered_pairs,
             document_titles,
+            bm25_lengths,
             mode,
         }
     }
@@ -145,7 +165,10 @@ impl<'a> WeightedIndex<'a> {
                     if let Some(previous) =
                         term_postings.last_mut().filter(|item| item.index == index)
                     {
-                        previous.count = (previous.count + 1).min(4);
+                        previous.count += 1;
+                        if !matches!(mode, Mode::Bm25) {
+                            previous.count = previous.count.min(4);
+                        }
                     } else {
                         term_postings.push(Posting { index, count: 1 });
                     }
@@ -228,7 +251,7 @@ impl<'a> WeightedIndex<'a> {
         context_bytes: usize,
     ) -> Vec<AdvisoryMatch<'a>> {
         let mut total_weight = 0;
-        let mut matches = BTreeMap::<usize, (usize, usize, usize)>::new();
+        let mut matches = BTreeMap::<usize, (usize, usize, f64)>::new();
         let mut deferred_title_scores = BTreeMap::<usize, usize>::new();
         let use_frequency = matches!(
             mode,
@@ -251,17 +274,26 @@ impl<'a> WeightedIndex<'a> {
             // to the total weight used to measure query coverage.
             let weight = 1 + (1 + self.entries.len() / (1 + postings.len())).ilog2() as usize;
             total_weight += weight;
+            let bm25 = self.bm25_lengths.as_ref().map(|lengths| {
+                let idf = ((self.entries.len() as f64 + 1.0) / (postings.len() as f64 + 0.5)).ln();
+                (lengths, idf)
+            });
             for posting in postings {
                 let (coverage, count, score) = matches.entry(posting.index).or_default();
                 *coverage += weight;
                 *count += 1;
+                if let Some((lengths, idf)) = bm25 {
+                    let tf = posting.count as f64;
+                    *score += idf * 2.2 * tf / (tf + lengths[posting.index]);
+                    continue;
+                }
                 // Repetition gives a bounded ranking boost and no extra coverage.
                 let boost = if use_frequency {
-                    8 - 8 / usize::from(posting.count)
+                    8 - 8 / posting.count
                 } else {
                     0
                 };
-                *score += weight * (16 + boost);
+                *score += (weight * (16 + boost)) as f64;
             }
             if let Some(documents) = self
                 .document_titles
@@ -272,7 +304,7 @@ impl<'a> WeightedIndex<'a> {
                 for document in documents {
                     if let Some((_, _, score)) = matches.get_mut(document) {
                         match mode {
-                            Mode::FrequencyDocumentTitle => *score += weight * 16,
+                            Mode::FrequencyDocumentTitle => *score += (weight * 16) as f64,
                             _ => {
                                 *deferred_title_scores.entry(*document).or_default() += weight * 16
                             }
@@ -290,7 +322,7 @@ impl<'a> WeightedIndex<'a> {
             for documents in pairs.iter().filter_map(|pair| index.postings.get(pair)) {
                 for document in documents {
                     if let Some((_, _, score)) = matches.get_mut(document) {
-                        *score += 16;
+                        *score += 16.0;
                     }
                 }
             }
@@ -305,6 +337,7 @@ impl<'a> WeightedIndex<'a> {
                     Mode::NoCutoff => true,
                     Mode::Coverage | Mode::CoverageFrequency => coverage * 4 >= total_weight,
                     Mode::Frequency
+                    | Mode::Bm25
                     | Mode::FrequencyInflection
                     | Mode::FrequencyInflectionFallback
                     | Mode::FrequencyOrderedPairs
@@ -325,7 +358,7 @@ impl<'a> WeightedIndex<'a> {
             .collect();
         ranked.sort_by(|(score_a, _, a), (score_b, _, b)| {
             score_b
-                .cmp(score_a)
+                .total_cmp(score_a)
                 .then_with(|| a.evidence.digest().cmp(b.evidence.digest()))
         });
 
@@ -345,8 +378,8 @@ impl<'a> WeightedIndex<'a> {
             // A title match can change the order of results, with no cost to
             // the evidence already selected by the count and byte budgets.
             selected.sort_by(|(score_a, title_a, a), (score_b, title_b, b)| {
-                (score_b + title_b)
-                    .cmp(&(score_a + title_a))
+                (score_b + *title_b as f64)
+                    .total_cmp(&(score_a + *title_a as f64))
                     .then_with(|| a.evidence.digest().cmp(b.evidence.digest()))
             });
         }
@@ -357,7 +390,8 @@ impl<'a> WeightedIndex<'a> {
 fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
     let normalize_plurals = matches!(
         mode,
-        Mode::Frequency
+        Mode::Bm25
+            | Mode::Frequency
             | Mode::FrequencyInflection
             | Mode::FrequencyInflectionFallback
             | Mode::FrequencyOrderedPairs
@@ -472,6 +506,42 @@ mod tests {
         tenant: "test",
         project: "test",
     };
+
+    #[test]
+    fn bm25_uses_uncapped_term_frequency_and_scoped_document_lengths() {
+        let mut catalog = Catalog::new(1024);
+        let payloads = [
+            "repair repair repair repair repair info",
+            "repair repair repair repair info info",
+            "repair repair repair repair info info info info",
+        ];
+        let digests: Vec<_> = payloads
+            .iter()
+            .map(|text| {
+                catalog
+                    .record(
+                        SCOPE,
+                        text.as_bytes().to_vec(),
+                        Observation {
+                            source_ref: "fixture".to_owned(),
+                            observed_at_unix_secs: 0,
+                        },
+                    )
+                    .unwrap()
+            })
+            .collect();
+        let pins: Vec<_> = digests.iter().map(|digest| digest.as_str()).collect();
+        let index = WeightedIndex::new(catalog.resolve_all(SCOPE, &pins).unwrap(), Mode::Bm25);
+        let hits = index.retrieve("repair", 3, 1024).unwrap();
+        for (hit, expected) in hits.iter().zip(&digests) {
+            assert_eq!(hit.evidence.digest(), expected);
+        }
+        assert_eq!(hits.len(), 3);
+        assert_eq!(
+            index.postings["repair"].iter().map(|p| p.count).max(),
+            Some(5)
+        );
+    }
 
     #[test]
     fn fallback_postings_equal_a_direct_inflection_index() {

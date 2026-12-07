@@ -70,6 +70,7 @@ impl Candidate {
         match self {
             Self::Lexical => "v2-lexical-fixture",
             Self::IndexedLexical => "v2-active-index-lexical/1",
+            Self::Weighted(weighted::Mode::Bm25) => "v2-bm25/1",
             Self::Weighted(weighted::Mode::Coverage) => "v2-weighted-coverage/1",
             Self::Weighted(weighted::Mode::NoCutoff) => "v2-weighted-coverage-no-cutoff/1",
             Self::Weighted(weighted::Mode::Frequency) => "v2-weighted-frequency/1",
@@ -237,6 +238,7 @@ fn main() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let candidate = match arguments.as_slice() {
         [] => Candidate::Lexical,
+        [argument] if argument == "--bm25" => Candidate::Weighted(weighted::Mode::Bm25),
         [argument] if argument == "--indexed-lexical" => Candidate::IndexedLexical,
         [argument] if argument == "--weighted-coverage" => {
             Candidate::Weighted(weighted::Mode::Coverage)
@@ -267,7 +269,7 @@ fn main() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: retrieval-lexical [--indexed-lexical | --weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title | --weighted-frequency-admitted-document-title]".to_owned(),
+                "usage: retrieval-lexical [--bm25 | --indexed-lexical | --weighted-coverage | --weighted-no-cutoff | --weighted-frequency | --weighted-coverage-frequency | --weighted-frequency-inflection | --weighted-frequency-inflection-fallback | --weighted-frequency-ordered-pairs | --weighted-frequency-document-title | --weighted-frequency-admitted-document-title]".to_owned(),
             );
         }
     };

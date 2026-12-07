@@ -657,3 +657,33 @@ Against `77c2e9b`, the exact ordered IDs and statuses again matched on all
 0.236 ms after, median throughput of 339 and 6,121 queries/s, and median
 peak RSS of 81,440 and 81,444 KiB. The individual after p95 values ranged
 from 0.235 to 1.209 ms while database tests shared the sandbox.
+
+## Length-normalized BM25 trial
+
+Run the offline adapter with `--bm25` on the same prepared inputs as
+`--weighted-frequency-admitted-document-title`. The candidate computes
+BM25 separately in each project, using full post-stopword term counts,
+positive Robertson IDF, fixed k1 of 1.2 and b of 0.75. It uses the frequency
+arm's plural normalization, query coverage admission, digest tie-break and
+byte and count limits. The trial used the same parameters across all cohorts.
+
+| Frozen golden measure | Admitted-title arm | BM25 |
+| --- | ---: | ---: |
+| Ambiguous rule hit@5 | 20/47 | 22/47 |
+| Symptom rule hit@5 | 10/14 | 10/14 |
+| Keyword rule hit@5 | 123/132 | 125/132 |
+| Document hit@5 | 10/12 | 11/12 |
+| Negative abstention | 11/20 | 11/20 |
+
+Ambiguous-rule nDCG@10 improved from 0.382 to 0.418 on the golden cohort.
+Symptom nDCG@10 fell from 0.601 to 0.523. On the original held-out cohort,
+both arms hit 1/3 ambiguous cases, 1/3 symptoms and 2/2 documents, and
+abstained on 4/4 negatives. Expansion symptom hit@5 fell from 2/4 to 1/4.
+Expansion ambiguous hit@5 stayed at 2/4 while nDCG@10 fell from 0.500 to
+0.358. Both arms abstained on all three expansion negatives.
+
+The BM25 run matched the admitted-title arm's statuses on all 288 cases
+and its ordered results on 77. Fresh optimized Rust 1.99.1 runs also
+reproduced all 288 historical ordered results and statuses for each of the
+active lexical index and admitted-title arm. BM25 remains an offline
+experiment pending representative and independently judged retrieval gains.
