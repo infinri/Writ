@@ -663,6 +663,98 @@ fn keys_revoke_over_admin_sock_records_os_peer_provenance_and_refuses_the_key_at
 }
 
 #[test]
+fn named_key_rotation_uses_the_current_custodian_file_and_preserves_old_verification() {
+    use writ_broker::keys::{KeyPurpose, KeySource, KeyStatus};
+    let env = Env::new("rotate");
+    let config = env.config(OTHER_UID, me(), 4);
+    let run = env.start(config.clone());
+    let mut peer = connect(&env.admin());
+    let ledger = run.service().ledger().ledger_id().as_str();
+    // Add an independently provisioned file only after this broker has started.
+    let material = "97".repeat(32);
+    env.key("permit", "k2", &material);
+    let file = env.dir.join("keys/permit_k2.json");
+    let prior = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, prior.replace("2026-01-01", "2026-01-02")).unwrap();
+    let key_op = |op: &str| {
+        json::obj([
+            ("op", json::s(op)),
+            ("ledger_id", json::s(ledger)),
+            ("key_id", json::s("permit/k2")),
+        ])
+    };
+    let preview = call(&mut peer, &key_op("keys.preview"));
+    assert!(ok(&preview));
+    assert!(!preview.to_json_text().contains(&material));
+    let current = call(&mut peer, &key_op("keys.inspect"));
+    assert_eq!(current.get("status").unwrap().as_str(), Some("unknown"));
+    let reload = |digest: &str, window: i64| {
+        json::obj([
+            ("op", json::s("keys.reload")),
+            ("ledger_id", json::s(ledger)),
+            ("previous", json::s("permit/k1")),
+            ("key_id", json::s("permit/k2")),
+            ("fingerprint", json::s(digest)),
+            ("not_before", preview.get("not_before").unwrap().clone()),
+            ("expires", preview.get("expires").unwrap().clone()),
+            ("overlap_seconds", Value::Int(window)),
+        ])
+    };
+    let pin = preview.get("fingerprint").unwrap().as_str().unwrap();
+    assert!(!ok(&call(
+        &mut peer,
+        &reload(&format!("sha256:{}", "0".repeat(64)), 60)
+    )));
+    assert!(!ok(&call(&mut peer, &reload(pin, 1))));
+    assert!(ok(&call(&mut peer, &reload(pin, 60))));
+    assert!(ok(&call(&mut peer, &reload(pin, 60))));
+    let now = run.service().now().unwrap();
+    let source = run.service().keys();
+    assert_eq!(
+        source
+            .issuing_key(KeyPurpose::Permit, now, Duration::from_secs(30))
+            .unwrap()
+            .0
+            .as_str(),
+        "permit/k2"
+    );
+    let old = writ_broker::keys::KeyId::parse("permit/k1").unwrap();
+    assert!(matches!(
+        source.key(KeyPurpose::Permit, &old, now).unwrap(),
+        KeyStatus::Active(_)
+    ));
+    let revoke = json::obj([
+        ("op", json::s("keys.revoke")),
+        ("reason", json::s("rotation exercise")),
+        (
+            "scope",
+            json::obj([
+                ("kind", json::s("key_id")),
+                ("key_id", json::s("permit/k2")),
+                ("purpose", json::s("permit")),
+            ]),
+        ),
+    ]);
+    assert!(ok(&call(&mut peer, &revoke)));
+    assert!(!ok(&call(&mut peer, &reload(pin, 60))));
+    assert_eq!(
+        source
+            .issuing_key(KeyPurpose::Permit, now, Duration::from_secs(30))
+            .unwrap()
+            .0,
+        old
+    );
+    let inspection = key_op("keys.inspect");
+    drop(peer);
+    run.shutdown().unwrap();
+    let resumed = env.start(config);
+    let answer = call(&mut connect(&env.admin()), &inspection);
+    assert_eq!(answer.get("status").unwrap().as_str(), Some("revoked"));
+    assert!(!answer.to_json_text().contains(&material));
+    resumed.shutdown().unwrap();
+}
+
+#[test]
 fn one_owner_at_a_time() {
     let env = Env::new("owner");
     let config = env.config(me(), 0, 4);

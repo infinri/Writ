@@ -34,7 +34,7 @@
 //!   `host.event` and general-purpose effects remain in M5b.
 //! - `admin.sock` (uids `admin_uids`, default `[0]`): `readiness`; `keys.revoke`
 //!   (J-11.8: explicit scope, registered purpose and digest, OS-peer provenance, ordering
-//!   row, idempotent). `keys.reload`, `registry.*` refuse here (later tasks).
+//!   row, idempotent), and named J-3 `keys.preview` / `keys.reload` over existing operator files.
 //!
 //! **Sockets (J-8; M5a-11).** With `sockets.activation = "systemd"` every socket (`host`,
 //! `admin` and, when configured, `approval`) is received from systemd and taken over through
@@ -89,7 +89,7 @@ use writ_approval::listener::{
 use writ_approval::verifier::PasskeyVerifier;
 use writ_broker::clock::{observe, Boottime, HostClock, SystemWall};
 use writ_broker::human::ApprovalChannel;
-use writ_broker::keys::{KeyId, KeyPurpose, MaterialDigest};
+use writ_broker::keys::{key_at_use, KeyId, KeyPurpose, KeyStatus, KeyValidity, MaterialDigest};
 use writ_broker::store::StoreError;
 use writ_broker::writ_kernel::json::{self, Value};
 use writ_broker::writ_kernel::time::Timestamp;
@@ -364,6 +364,113 @@ impl Service {
             ("keys", Value::Arr(keys)),
             ("key_diagnostics", Value::Arr(diagnostics)),
         ])
+    }
+
+    fn key_operation(&self, request: &Value) -> Option<Value> {
+        let op = request.get("op")?.as_str()?;
+        let id = KeyId::parse(request.get("key_id")?.as_str()?)?;
+        let ledger_id = request.get("ledger_id")?.as_str()?;
+        if ledger_id != self.ledger.ledger_id().as_str() {
+            return None;
+        }
+        let base = ["key_id", "ledger_id"];
+        let now = self.now()?;
+        let mut config = KeyDirConfig::new(self.config.key_dir.clone(), self.config.service_uid);
+        config.margin_seconds = self.config.key_margin_seconds;
+        if op == "keys.inspect" {
+            op_members(request, &base)?;
+            let validity = self.keys.loaded().find(|(k, _)| **k == id).map(|(_, v)| *v);
+            let registered = self.ledger.registered_key_metadata(&id).ok()?;
+            let status =
+                match key_at_use(&self.keys, self.ledger.as_ref(), id.purpose(), &id, now).ok()? {
+                    KeyStatus::Unknown => match &registered {
+                        Some((_, true)) => "revoked",
+                        Some((_, false)) => "unloaded",
+                        None => "unknown",
+                    },
+                    KeyStatus::Revoked => "revoked",
+                    KeyStatus::Active(_) => "active",
+                    KeyStatus::NotYetValid => "not-yet-valid",
+                    KeyStatus::Expired => "expired",
+                };
+            return Some(json::obj([
+                ("ok", Value::Bool(true)),
+                ("key_id", json::s(id.as_str())),
+                ("purpose", json::s(id.purpose().as_str())),
+                ("status", json::s(status)),
+                (
+                    "not_before",
+                    validity.map_or(Value::Null, |v| json::s(&v.not_before().to_string())),
+                ),
+                (
+                    "expires",
+                    validity.map_or(Value::Null, |v| json::s(&v.not_after().to_string())),
+                ),
+                (
+                    "fingerprint",
+                    registered.as_ref().map_or(Value::Null, |(d, _)| json::s(d)),
+                ),
+                ("created", Value::Null),
+                ("last_used", Value::Null),
+            ]));
+        }
+        if op == "keys.preview" {
+            op_members(request, &base)?;
+            let (digest, valid) = FileKeySource::prepared_metadata(&config, &id).ok()?;
+            return Some(json::obj([
+                ("ok", Value::Bool(true)),
+                ("key_id", json::s(id.as_str())),
+                ("fingerprint", json::s(digest.as_str())),
+                ("not_before", json::s(&valid.not_before().to_string())),
+                ("expires", json::s(&valid.not_after().to_string())),
+            ]));
+        }
+        op_members(
+            request,
+            &[
+                "key_id",
+                "ledger_id",
+                "previous",
+                "fingerprint",
+                "not_before",
+                "expires",
+                "overlap_seconds",
+                "valid_until",
+            ],
+        )?;
+        let prior = KeyId::parse(request.get("previous")?.as_str()?)?;
+        let digest = MaterialDigest::parse(request.get("fingerprint")?.as_str()?)?;
+        let validity = KeyValidity::new(
+            Timestamp::parse_strict(request.get("not_before")?.as_str()?)?,
+            Timestamp::parse_strict(request.get("expires")?.as_str()?)?,
+        )?;
+        let overlap = u64::try_from(request.get("overlap_seconds")?.as_int()?).ok()?;
+        if let Some(deadline) = request.get("valid_until") {
+            if now.unix_seconds() >= deadline.as_int()? {
+                return None;
+            }
+        }
+        if id.purpose() == KeyPurpose::Permit && overlap < 30 {
+            return None;
+        }
+        let mut registry = self.ledger.as_ref();
+        self.keys
+            .reload_successor(
+                &config,
+                &mut registry,
+                &prior,
+                &id,
+                &digest,
+                validity,
+                now,
+                overlap,
+            )
+            .ok()?;
+        Some(json::obj([
+            ("ok", Value::Bool(true)),
+            ("key_id", json::s(id.as_str())),
+            ("fingerprint", json::s(digest.as_str())),
+        ]))
     }
 
     fn snapshots_immutable(&self) -> bool {
@@ -1219,8 +1326,19 @@ impl Conn<'_> {
             Some("readiness") if op_members(v, &[]).is_some() => {
                 Next::Continue(Some(self.service.readiness()))
             }
+            Some("keys.inspect" | "keys.preview" | "keys.reload") => Next::Continue(Some(
+                self.service
+                    .key_operation(v)
+                    .unwrap_or_else(|| refused("KEYS_UNAVAILABLE")),
+            )),
             Some("keys.revoke") => {
-                let Some(m) = op_members(v, &["scope", "reason"]) else {
+                let bound = v.get("ledger_id").is_some();
+                let allowed: &[&str] = if bound {
+                    &["scope", "reason", "ledger_id", "valid_until"]
+                } else {
+                    &["scope", "reason"]
+                };
+                let Some(m) = op_members(v, allowed) else {
                     return Next::Close(generic());
                 };
                 let (Some(scope), Some(reason)) = (
@@ -1232,6 +1350,15 @@ impl Conn<'_> {
                 let Some(at) = self.service.now() else {
                     return Next::Continue(Some(refused("TIME_UNAVAILABLE")));
                 };
+                if bound
+                    && (v.get("ledger_id").and_then(Value::as_str)
+                        != Some(self.service.ledger.ledger_id().as_str())
+                        || v.get("valid_until")
+                            .and_then(Value::as_int)
+                            .is_none_or(|expiry| at.unix_seconds() >= expiry))
+                {
+                    return Next::Continue(Some(refused("KEYS_REVOKE_INVALID")));
+                }
                 let actor = OsActor {
                     uid: self.peer.uid,
                     pid: self.peer.pid,
@@ -1253,6 +1380,9 @@ impl Conn<'_> {
                             eprintln!(
                                 "writ-serviced: key source not synchronized with the revocation"
                             );
+                        }
+                        if bound && row.reason != reason {
+                            return Next::Continue(Some(refused("KEY_ALREADY_REVOKED")));
                         }
                         Next::Continue(Some(revocation_reply(&row)))
                     }

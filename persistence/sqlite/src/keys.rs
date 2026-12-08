@@ -248,6 +248,23 @@ fn insert(
 }
 
 impl SqliteLedger {
+    /// Inspect the durable state of one named key, including after an owner restart.
+    pub fn registered_key_metadata(
+        &self,
+        id: &KeyId,
+    ) -> Result<Option<(String, bool)>, StoreError> {
+        self.transact("key_metadata", |tx| {
+            let status = match registered_by_id(tx, id.as_str())? {
+                Some((_, digest)) => {
+                    Some((digest.clone(), revoked(tx, Some(id.as_str()), &digest)?))
+                }
+                None => None,
+            };
+            Ok(End::Rollback(status))
+        })
+        .map_err(StoreError::from)
+    }
+
     /// Record an operator key revocation (`admin.sock` `keys.revoke`, J-11.8; module
     /// documentation). `at` is trusted time; `actor` the authenticated OS peer.
     pub fn revoke_key(
