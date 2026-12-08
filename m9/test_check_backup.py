@@ -56,8 +56,10 @@ class BackupCheckTests(unittest.TestCase):
             with ZipFile(BytesIO(package)) as sources:
                 sources.extractall(installed)
 
+            delivery = os.environ.get("WRIT_TEST_NATIVE_DELIVERY")
+            operators = Path(delivery) / "m9" if delivery else installed
             stage = root / "staged.sqlite"
-            command = [sys.executable, "-B", str(installed / "stage_restore.py"),
+            command = [sys.executable, "-B", str(operators / "stage_restore.py"),
                        str(archive), str(binding), str(stage), "--tenant", identity.tenant,
                        "--project", identity.project, "--target", "offline",
                        "--schema-epoch", str(identity.schema_epoch)]
@@ -164,7 +166,7 @@ class BackupCheckTests(unittest.TestCase):
                             code, api = get("/api/backup?path=/ignored.zip")
                             self.assertEqual(code, 200)
                             cli = subprocess.run(
-                                [sys.executable, "-B", str(installed / "check_backup.py"),
+                                [sys.executable, "-B", str(operators / "check_backup.py"),
                                  str(archive), str(binding)],
                                 capture_output=True, check=False, timeout=3,
                             )

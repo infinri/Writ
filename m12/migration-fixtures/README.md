@@ -646,6 +646,8 @@ installation inventories and checks every delivered byte against its digest.
 The native run extracts the archive, exercises the installed commands, rebuilds
 the archive commitment from `files.json` and retains the unsigned in-toto statement.
 
+The delivery also ships the local configuration check, backup verifier and offline restore staging command with their Python modules. The Linux jobs run the archive, binding and staged SQLite readback checks against the selected installation.
+
 The delivery includes the knowledge importer and the Recall worker for committed
 source-erasure receipts, with their local modules. Its operator notice index identifies
 the target system CPython, the shipped source files imported by each Python command,
