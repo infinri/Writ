@@ -1277,14 +1277,28 @@ impl WorkflowLedger for SqliteLedger {
             // M4-06: the stored state of each signoff the record names, read here (C2).
             let mut signoffs = Vec::new();
             let signoff_ids = intent.signoff_ids();
-            if !signoff_ids.is_empty() {
-                let realm = crate::delegation_authority::admitted_realm(tx,&key.tenant_id,&key.project_id)?;
-                if realm.is_some_and(|realm| intent.parties().iter().any(|party| party.issuer == realm)) {
-                    return Ok(End::Rollback(Err(Refusal::Approval(writ_broker::approval::ApprovalCode::SeparationViolated))));
-                }
+            let realm = if signoff_ids.is_empty() {
+                None
+            } else {
+                crate::delegation_authority::admitted_realm(tx, &key.tenant_id, &key.project_id)?
+            };
+            let requires_lineage = |party: &writ_broker::human::SubjectId| {
+                realm.as_deref() == Some(party.issuer.as_str())
+            };
+            let missing_lineage = || End::Rollback(Err(Refusal::Approval(
+                writ_broker::approval::ApprovalCode::SeparationViolated,
+            )));
+            if intent.parties().iter().any(requires_lineage) {
+                return Ok(missing_lineage());
             }
             for id in signoff_ids {
                 if let Some(u) = signoff_use(tx, id)? {
+                    // The stored request and the eventual promoter may use different
+                    // adapters. Every contributing request remains a relying party.
+                    let frozen = &u.signoff.fields().exclusions;
+                    if u.exclusions.requesters.iter().chain(&frozen.requesters).any(requires_lineage) {
+                        return Ok(missing_lineage());
+                    }
                     signoffs.push(u);
                 }
             }

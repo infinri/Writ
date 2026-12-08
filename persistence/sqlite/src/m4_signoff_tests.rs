@@ -796,6 +796,32 @@ fn governed_realm_refuses_an_unbound_signoff_at_issue_and_promotion() {
     assert!(!w.ledger.signoff("so-1").unwrap().unwrap().consumed);
     assert_eq!(w.state().1, 1);
 
+    // A request contributed by the governed realm still requires its chain
+    // when a separately authenticated adapter later presents the transition.
+    let w = W::new("governed-signoff-mixed", vec![]);
+    signed(&w, "sara").unwrap();
+    let other = "writ-host-adapter:other";
+    let request = set(
+        &accept("cross-realm", 1, "acc-1"),
+        &["principal", "verified_by"],
+        json::s(other),
+    );
+    let key = writ_broker::keys::IngressKey::from_bytes(vec![0x41; 32]).unwrap();
+    let seal = writ_broker::ingress::Seal::create(&request, other, &key)
+        .unwrap()
+        .to_value();
+    let mut keys = writ_broker::keys::MemoryKeyRing::new();
+    keys.register(other, key);
+    let verified = writ_broker::ingress::verify_ingress(&request, Some(&seal), &keys).unwrap();
+    w.broker().request_signoff(&w.trust(), &verified).unwrap();
+    crate::m4_approval_tests::require_session_lineage(&w.ledger, other);
+    assert_eq!(
+        w.promote(&accept("late", 1, "acc-1")),
+        Err(ap(ApprovalCode::SeparationViolated))
+    );
+    assert!(!w.ledger.signoff("so-1").unwrap().unwrap().consumed);
+    assert_eq!(w.state().1, 1);
+
     let w = W::new("governed-signoff-pending", vec![]);
     crate::m4_approval_tests::require_session_lineage(&w.ledger, ADAPTER);
     assert_eq!(
