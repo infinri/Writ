@@ -162,6 +162,32 @@ class LocalAuditSegmentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call(**tail)
 
+    def test_decision_owner_corroborates_scoped_challenge_and_grant(self):
+        for seq, project, verdict, label in [(1, "project", "approved", "g"), (2, "foreign", "denied", None)]:
+            r, c, at = f"request-{seq}", f"challenge-{seq}", "2026-12-08T00:00:00Z"
+            with closing(sqlite3.connect(self.source)) as db:
+                db.execute("INSERT INTO approval_requests VALUES (?,'tenant',?,'ctx','fp',?,?,?)",
+                           (r, project, at, at, verdict))
+                db.execute("""INSERT INTO challenges VALUES (?,?,x'12','issuer','subject','[]',?,?,
+                        'tenant',?,?,'fp','policy',1,?,?,'key','rp','origin','consumed',NULL,NULL)""",
+                        (c, c, "approve" if label else "deny", verdict, project, r, at, at))
+                db.execute("INSERT INTO approval_decisions VALUES (?,?,?,'issuer','subject','credential','local',?,?,?,?)",
+                           (seq, r, verdict, at, c, "writ-provenance-2", label))
+                db.execute("INSERT INTO ledger_sequence(kind,reference) VALUES ('decision',?)", (c,))
+                if label:
+                    db.execute("INSERT INTO approval_grants VALUES (?,?,?)", (label, r, c))
+                db.commit()
+        first = self.call(stream="decision")
+        self.assertEqual(self.call(stream="decision", mode="verify", sha256=first["sha256"]), first)
+        raw = archive_path(self.root, *self.scope, 0, "decision").read_bytes()
+        self.assertNotIn(b"request-2", raw)
+        self.assertEqual(json.loads(raw)["events"][0]["grant_label"], "g")
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("UPDATE approval_grants SET challenge_id='different'")
+            db.commit()
+        with self.assertRaises(ValueError):
+            self.call(stream="decision")
+
     def test_admin_segments_preserve_scoped_provenance_and_only_explicit_ordering(self):
         dig = "sha256:" + "a" * 64
         target = f"evaluator-publication:tenant/project/check/1/{dig}~{dig}~4/{dig}/{dig}/{dig}"

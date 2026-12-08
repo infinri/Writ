@@ -28,8 +28,15 @@ WORKFLOW_FIELDS = ("seq", "tenant_id", "project_id", "workflow_id", "cause", "fr
                    "revision", "receipt_id", "record_id")
 ADMIN_FIELDS = ("seq", "operation", "tenant_id", "project_id", "target", "operator_id", "operator_issuer",
                 "channel", "evidence_ref", "at")
+DECISION_FIELDS = ("seq", "tenant_id", "project_id", "request_id", "verdict", "issuer", "subject",
+                   "credential_id", "channel", "at", "challenge_id", "provenance_version", "grant_label")
+DECISIONS = """(SELECT d.seq,r.tenant_id,r.project_id,d.request_id,d.verdict,d.issuer,d.subject,
+                d.credential_id,d.channel,d.decided_at AS at,d.challenge_id,d.provenance_version,
+                d.grant_label FROM approval_decisions d
+                LEFT JOIN approval_requests r ON r.request_id=d.request_id)"""
 STREAMS = {
     "approval": (CONTRACT, "approval_events", FIELDS),
+    "decision": ("writ-local-human-decision-audit/1", DECISIONS, DECISION_FIELDS),
     "workflow": ("writ-local-workflow-audit/1", "workflow_events", WORKFLOW_FIELDS),
     "administration": ("writ-local-administration-audit/1", "admin_events", ADMIN_FIELDS),
 }
@@ -85,6 +92,29 @@ def approval_links(db, event):
         raise ValueError("approval history has a missing ordering reference")
     event["ordering_sha256"] = None if reference is None else hashlib.sha256(
         json_bytes([seq, *reference])).hexdigest()
+
+
+def decision_links(db, event):
+    # The request owns the decision's scope. The consuming ceremony and its
+    # unique ordering reference must independently identify the same decision.
+    challenge = event["challenge_id"]
+    operation = {"approved": "approve", "denied": "deny"}[event["verdict"]]
+    signature = tuple(event[k] for k in ("tenant_id", "project_id", "issuer", "subject", "request_id"))
+    if db.execute("""SELECT tenant_id,project_id,issuer,subject,target_id FROM challenges
+            WHERE challenge_id=? AND operation=? AND status='consumed'""",
+            (challenge, operation)).fetchone() != signature:
+        raise ValueError("decision differs from its scoped consumed challenge")
+    order = db.execute("SELECT seq FROM ledger_sequence WHERE kind='decision' AND reference=? LIMIT 2",
+                       (challenge,)).fetchall()
+    if len(order) != 1:
+        raise ValueError("decision has an ambiguous ordering reference")
+    event["ledger_seq"] = order[0][0]
+    approval_links(db, event)
+    grant = db.execute("SELECT label,challenge_id FROM approval_grants WHERE request_id=?",
+                       (event["request_id"],)).fetchone()
+    expected_grant = (event["grant_label"], challenge) if operation == "approve" else None
+    if grant != expected_grant or (operation == "deny" and event["grant_label"] is not None):
+        raise ValueError("decision differs from its issued grant")
 
 
 def workflow_links(db, event):
@@ -149,11 +179,16 @@ def materialize(db, ledger_id, tenant, project, after, through, previous, stream
     high = db.execute(f"SELECT max(seq) FROM {table}").fetchone()[0]
     if high is None or through > high:
         raise ValueError("requested range exceeds durable history")
+    if stream == "decision" and db.execute(
+            f"SELECT 1 FROM {table} WHERE seq>? AND seq<=? AND tenant_id IS NULL LIMIT 1",
+            (after, through)).fetchone():
+        raise ValueError("decision range has an unscoped request")
     # Both the interval and the scoped selection apply before reading event content.
     rows = db.execute(f"""SELECT {','.join(fields)} FROM {table}
         WHERE seq>? AND seq<=? AND tenant_id=? AND project_id=? ORDER BY seq""",
         (after, through, tenant, project))
-    links = {"approval": approval_links, "workflow": workflow_links, "administration": admin_links}[stream]
+    links = {"approval": approval_links, "workflow": workflow_links, "administration": admin_links,
+             "decision": decision_links}[stream]
     events = []
     latest = None
     used = 0

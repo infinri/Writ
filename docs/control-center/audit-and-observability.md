@@ -157,3 +157,12 @@ ordering row at that sequence. Ordinary repeated operations can share
 identical target text and have no global sequence link in the source row.
 Their global order remains unknown. Neither stream establishes a relationship
 to an advisory source or Recall record from a coincident digest.
+
+Use `--stream decision` to close the human decision owner's rows in
+`approval_decisions.seq` order. The operator derives scope from the durable
+approval request and verifies the consumed challenge's operation, principal,
+scope and target. The archive binds the original decision, credential
+identifier, recorded decision time, the decision's ordering reference and
+any issued grant link. A missing request in the interval, a changed grant
+or an ambiguous order refuses closure. The operator reads no ceremony secrets.
+Approval decisions and their links are permanently retained under CO-M4X-03.
