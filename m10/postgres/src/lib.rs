@@ -3,6 +3,9 @@
 mod accounting;
 mod ledger;
 mod migration;
+mod sink;
+
+pub use sink::DispatchBridge;
 
 pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
 pub use ledger::enterprise;

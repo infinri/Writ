@@ -36,6 +36,8 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
     -days 2 -CAcreateserial -extfile "$fixture/server.ext" -out "$fixture/server.pem" >> "$fixture/cert.log" 2>&1
 
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
+hostssl fixture_effect fixture_observer 127.0.0.1/32 scram-sha-256
+hostssl fixture_effect fixture_observer ::1/128 scram-sha-256
 local all fixture_owner,retention_custodian,retention_verifier,retention_holder peer map=writfixture
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
@@ -296,6 +298,22 @@ owner_sql -f "$project/test_ordinary_approval_context.sql" -f "$project/test_app
     export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
     python3 -B "$project/test_sink_properties.py"
 )
+owner_sql -c 'CREATE DATABASE fixture_effect'
+owner_sql -c 'GRANT EXECUTE ON FUNCTION writ_ledger.dispatch_for_sink(text,text,text,text,bigint,text,text,text) TO fixture_observer'
+effect_sql() {
+    pg psql -X -v ON_ERROR_STOP=1 -h "$fixture/socket" -p "$port" -U fixture_owner fixture_effect "$@"
+}
+effect_sql -f "$schema/effect_sink.sql"
+effect_sql <<'SQL'
+REVOKE CONNECT ON DATABASE fixture_effect FROM PUBLIC;
+GRANT CONNECT ON DATABASE fixture_effect TO fixture_observer;
+GRANT USAGE ON SCHEMA writ_effect_sink TO fixture_observer;
+GRANT EXECUTE ON FUNCTION writ_effect_sink.register_bound_dispatch(text,text,text,text,bigint,bigint,text,text,text)
+ TO fixture_observer;
+INSERT INTO writ_effect_sink.epoch_adapter VALUES ('fixture-tenant','fixture-project',1,'fixture_worker');
+INSERT INTO writ_effect_sink.scope VALUES ('fixture-tenant','fixture-project','independent-test-sink',repeat('a',64),repeat('b',64),
+    1,true,'fixture_worker','fixture_takeover','fixture_observer');
+SQL
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
@@ -438,3 +456,5 @@ test "$(owner_sql -Atc "SELECT authorization_revision,acceptance_revision,epoch,
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.execution_receipt WHERE tenant='fixture-tenant'
   AND idempotency_key IN ('failed-event','quota-full','requires-stored-revision','requires-a-grant')")" = 0
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.allow_reservation_event WHERE idempotency_key='historic-no-event'")" = 0
+test "$(effect_sql -Atc "SELECT count(*)=1 AND min(idempotency_key)='quota-two' FROM writ_effect_sink.dispatch_binding
+ WHERE tenant='fixture-tenant' AND project='fixture-project' AND epoch=1")" = t

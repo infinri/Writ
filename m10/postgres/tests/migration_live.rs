@@ -1004,7 +1004,8 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         .map_err(io_error)?;
     let custodian =
         PostgresLedger::connect_tls(&policy_config, &ca, binding.clone(), 1).map_err(io_error)?;
-    let runtime2 = PostgresLedger::connect_tls(&config, &ca, binding, 1).map_err(io_error)?;
+    let runtime2 =
+        PostgresLedger::connect_tls(&config, &ca, binding.clone(), 1).map_err(io_error)?;
     let selected = load_bundle(&document).map_err(|_| fixture())?.sha;
     assert!(ledger
         .publish_current_authorization(&active.shared(), Some(selected.as_str()), 0)
@@ -1140,6 +1141,39 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     assert!(dispatch(&dispatchable)?.is_err());
     let dispatched_fp =
         writ_broker::ingress::RequestFingerprint::of(&dispatchable).ok_or_else(fixture)?;
+    let coordinator_login: Config = std::env::var("WRIT_M10_TEST_POSTGRES_OBSERVER_DSN")
+        .map_err(io_error)?
+        .parse()
+        .map_err(io_error)?;
+    let mut sink_login = coordinator_login.clone();
+    sink_login.dbname("fixture_effect");
+    let bridge = |identity: &str| {
+        writ_ledger_postgres::DispatchBridge::connect_tls(
+            &coordinator_login,
+            &ca,
+            &sink_login,
+            &ca,
+            binding.clone(),
+            identity.to_owned(),
+        )
+        .map_err(io_error)
+    };
+    let mut forward = bridge("independent-test-sink")?;
+    assert!(!bridge("other-sink")?
+        .register_dispatch(1, "quota-two", dispatched_fp.as_str())
+        .map_err(io_error)?);
+    assert!(!forward
+        .register_dispatch(2, "quota-two", dispatched_fp.as_str())
+        .map_err(io_error)?);
+    assert!(!forward
+        .register_dispatch(1, "quota-three", dispatched_fp.as_str())
+        .map_err(io_error)?);
+    assert!(forward
+        .register_dispatch(1, "quota-two", dispatched_fp.as_str())
+        .map_err(io_error)?);
+    assert!(bridge("independent-test-sink")?
+        .register_dispatch(1, "quota-two", dispatched_fp.as_str())
+        .map_err(io_error)?);
     let committed = runtime2
         .discover_execution("quota-two", dispatched_fp.as_str())
         .map_err(io_error)?

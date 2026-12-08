@@ -136,4 +136,14 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA writ_effect_sink FROM PUBLIC;
+-- Destination scope and the independently provisioned logical sink must both agree with the source.
+CREATE FUNCTION writ_effect_sink.register_bound_dispatch(t text,p text,s text,g text,e bigint,num bigint,k text,fp text,sink text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    PERFORM FROM writ_effect_sink.scope v WHERE (v.tenant,v.project,v.sink_id,v.coordinator)=(t,p,sink,session_user::regrole) FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    RETURN writ_effect_sink.register_dispatch(t,p,s,g,e,num,k,fp);
+END;
+$$;
+REVOKE ALL ON FUNCTION writ_effect_sink.register_bound_dispatch(text,text,text,text,bigint,bigint,text,text,text) FROM PUBLIC;
 COMMIT;

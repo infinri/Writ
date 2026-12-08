@@ -57,4 +57,11 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION writ_ledger.read_sink_successor(text,text,text,text,bigint,uuid) FROM PUBLIC;
+-- The independent dispatch bridge binds the destination as well as the durable issuing epoch.
+CREATE FUNCTION writ_ledger.dispatch_for_sink(t text,p text,s text,g text,e bigint,k text,fp text,sink text)
+RETURNS bigint LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT writ_ledger.read_sink_dispatch(t,p,s,g,e,k,fp)
+    FROM writ_ledger.takeover_sink v WHERE (v.tenant,v.project,v.sink_login,v.sink_id)=(t,p,session_user::regrole,sink)
+$$;
+REVOKE ALL ON FUNCTION writ_ledger.dispatch_for_sink(text,text,text,text,bigint,text,text,text) FROM PUBLIC;
 COMMIT;
