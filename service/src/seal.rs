@@ -508,6 +508,7 @@ mod tests {
         assert_eq!(parsed.target, "reports/résumé");
         assert_eq!(parsed.content_digest, content.as_str());
         assert_eq!(sealed.verified.adapter_id(), "writ-host-adapter:cli");
+        check_create_receipt_and_recovery(&connection, &proposal, &sealed);
         for changed in [
             CreateWrite {
                 manifest_digest: content.as_str(),
@@ -540,6 +541,150 @@ mod tests {
             .err(),
             Some(CreateRefusal::SnapshotUnavailable)
         );
+    }
+
+    fn check_create_receipt_and_recovery(
+        connection: &ConnectionIdentity,
+        proposal: &Value,
+        sealed: &Sealed,
+    ) {
+        use crate::host_create::dispatch_sealed;
+        use crate::runner_daemon::RunnerOnly;
+        use writ_broker::clock::FixedClock;
+        use writ_broker::effects::EffectAdapter;
+        use writ_broker::execute::Broker;
+        use writ_broker::keys::PermitKey;
+        use writ_broker::policy::{ActivePolicy, PolicyState};
+        use writ_broker::writ_kernel::policy::load_bundle;
+        use writ_ledger_sqlite::{SqliteEffectStore, SqliteLedger};
+        use writ_rpc::effect::EffectReply;
+
+        let dir = std::env::temp_dir().join(format!(
+            "writ-create-{}-{}",
+            std::process::id(),
+            sealed
+                .verified
+                .request()
+                .get("session_id")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let ledger_path = dir.join("ledger");
+        let effect_path = dir.join("effects");
+        let bundle = json::parse(
+            br#"{
+            "contract_version":"2.0","bundle_id":"create","version":"1","publisher":"fixture",
+            "known_capabilities":["fs.write"],"trusted_principal_issuers":["writ-host-adapter:cli"],
+            "statements":[{"statement_id":"write","effect":"permit","action_kinds":["fs.write"],
+                "resource_prefixes":["file:acme/web/review/"],"reason_code":"WRITE_ALLOWED"}]}"#,
+        )
+        .unwrap();
+        let policy = ActivePolicy::new(PolicyState::loaded(load_bundle(&bundle).unwrap()));
+        let clock = FixedClock::new(now());
+        let permit = PermitKey::from_bytes(vec![0x44; 32]).unwrap();
+        let key = sealed
+            .verified
+            .request()
+            .get("idempotency_key")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let expected = EffectReply::Receipt(key.strip_prefix("sha256:").unwrap().into());
+        for restart in [false, true] {
+            let ledger = if restart {
+                SqliteLedger::open(&ledger_path)
+            } else {
+                SqliteLedger::create(&ledger_path)
+            }
+            .unwrap();
+            let effects = if restart {
+                SqliteEffectStore::open(&effect_path, ledger.ledger_id())
+            } else {
+                SqliteEffectStore::create(&effect_path, ledger.ledger_id())
+            }
+            .unwrap();
+            let broker = Broker::new(
+                &policy,
+                &clock,
+                &ledger,
+                &RunnerOnly as &dyn EffectAdapter,
+                &permit,
+            );
+            if !restart {
+                assert!(matches!(
+                    EffectReply::decode(&dispatch_sealed(&broker, sealed)),
+                    Some(EffectReply::Error(_))
+                ));
+                assert_eq!(ledger.receipt_status("acme", key).unwrap(), None);
+            }
+            // A replay cannot apply again, even if a newly invoked adapter
+            // would now fail the effect.
+            effects.set_effects_fail(restart);
+            let broker = broker.with_fs_root("review", &effects);
+            broker.reconcile().unwrap();
+            let reply = dispatch_sealed(&broker, sealed);
+            assert_eq!(
+                EffectReply::decode(&reply),
+                Some(expected.clone()),
+                "{reply:?}"
+            );
+            assert_eq!(
+                ledger.receipt_status("acme", key).unwrap().as_deref(),
+                Some("observed_success")
+            );
+            if restart {
+                let client_key = "second-create";
+                let scoped =
+                    scoped_idempotency_key(&connection.os_principal, "acme", "web", client_key)
+                        .unwrap();
+                let mut second = proposal.as_obj().unwrap().clone();
+                second.insert("idempotency_key".into(), json::s(client_key));
+                second.insert("request_id".into(), json::s(&scoped));
+                let request = seal(
+                    connection,
+                    &Value::Obj(second),
+                    &keys(),
+                    &MemoryKeyRegistry::new(),
+                    now(),
+                )
+                .unwrap();
+                let reply = dispatch_sealed(&broker, &request);
+                assert_eq!(
+                    EffectReply::decode(&reply),
+                    Some(EffectReply::Receipt(
+                        scoped.strip_prefix("sha256:").unwrap().into()
+                    ))
+                );
+                assert_eq!(
+                    ledger.receipt_status("acme", &scoped).unwrap().as_deref(),
+                    Some("observed_failure")
+                );
+                assert_eq!(ledger.receipt_status("other", &scoped).unwrap(), None);
+            }
+            let reconnected =
+                ConnectionIdentity::new(connection.binding.uid, connection.binding.clone())
+                    .unwrap();
+            let changed = seal(
+                &reconnected,
+                proposal,
+                &keys(),
+                &MemoryKeyRegistry::new(),
+                now(),
+            )
+            .unwrap();
+            let rejected = dispatch_sealed(&broker, &changed);
+            assert!(
+                matches!(EffectReply::decode(&rejected), Some(EffectReply::Error(_))),
+                "{rejected:?}"
+            );
+            assert_eq!(
+                ledger.receipt_status("acme", key).unwrap().as_deref(),
+                Some("observed_success")
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

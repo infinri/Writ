@@ -1,15 +1,18 @@
-//! Trusted preparation of the M5b create-only control, before authorization.
+//! Trusted preparation and broker routing for the M5b create-only control.
 //! The host wire format has no root, identity, revision, key or grant fields.
 //! Socket dispatch stays behind the M5a and J-2/J-8 deployment gates.
 
 use writ_broker::effects::{canonical_target, valid_root_id};
+use writ_broker::execute::Executed;
+use writ_broker::grants::Replay;
 use writ_broker::runner::SnapshotContent;
 use writ_broker::writ_kernel::json::{self, Digest, Value};
 use writ_ledger_sqlite::VerifiedSnapshot;
 use writ_rpc::effect::CreateWrite;
 
+use crate::launcher_runner::{LauncherBroker, LauncherBrokerConfig};
 use crate::seal::{self, ConnectionIdentity, SealRefusal, Sealed};
-use crate::Service;
+use crate::{generic, refused, Running, Service, StartError, SERVICE_STOPPING};
 
 /// The admitted target selected by the trusted host integration. These are
 /// installation inputs, separate from the client's create-only document.
@@ -93,6 +96,74 @@ impl Service {
             now,
         )
         .map_err(CreateRefusal::Seal)
+    }
+}
+
+impl Running {
+    /// Serve create-only controls inside the reconciled service broker. The
+    /// trusted integration supplies its registered root and passes identities
+    /// from J-2 admission. No host frame can choose the route, key or grant.
+    /// The installed runner-only listener does not register this handler.
+    pub fn with_create_only_dispatch<R>(
+        &self,
+        inputs: LauncherBrokerConfig<'_>,
+        target: &CreateTarget<'_>,
+        serve: impl FnOnce(&dyn Fn(&ConnectionIdentity, &Value) -> Value) -> R,
+    ) -> Result<R, StartError> {
+        if !valid_root_id(target.root_id)
+            || inputs
+                .fs_roots
+                .iter()
+                .filter(|(id, _)| *id == target.root_id)
+                .count()
+                != 1
+        {
+            return Err(StartError::CreateTarget);
+        }
+        self.with_launcher_broker(inputs, |broker| {
+            serve(&|connection, control| {
+                let Some(_in_flight) = self.lifecycle().enter() else {
+                    return refused(SERVICE_STOPPING);
+                };
+                if !self.launcher_broker_reconciled() {
+                    return generic();
+                }
+                let sealed = match self.service().seal_create_only(connection, target, control) {
+                    Ok(sealed) => sealed,
+                    Err(CreateRefusal::TimeUnavailable) => return refused("TIME_UNAVAILABLE"),
+                    Err(CreateRefusal::Seal(error)) => return refused(error.external_code()),
+                    Err(_) => return generic(),
+                };
+                if !self.launcher_broker_reconciled() {
+                    return generic();
+                }
+                dispatch_sealed(broker, &sealed)
+            })
+        })
+    }
+}
+
+pub(super) fn dispatch_sealed(broker: &LauncherBroker<'_>, sealed: &Sealed) -> Value {
+    // The receipt key is derived by the service from the authenticated peer,
+    // project and client key. The reply carries its 64-digit opaque ID only
+    // after the broker committed (or replayed) an observed outcome.
+    let Some(id) = sealed
+        .verified
+        .request()
+        .get("idempotency_key")
+        .and_then(Value::as_str)
+        .filter(|key| writ_broker::writ_kernel::ids::is_digest(key))
+        .and_then(|key| key.strip_prefix("sha256:"))
+    else {
+        return generic();
+    };
+    match broker.execute_from_ledger(&sealed.verified, None).result {
+        Ok(
+            Executed::EffectCompleted
+            | Executed::EffectFailed
+            | Executed::Replayed(Replay::EffectCompleted | Replay::EffectFailed),
+        ) => json::obj([("ok", Value::Bool(true)), ("receipt_id", json::s(id))]),
+        Err(error) => refused(error.external_code()),
     }
 }
 

@@ -325,6 +325,110 @@ fn create_only_requires_verified_foundations_and_never_dispatches_on_the_runner_
 }
 
 #[test]
+fn create_dispatch_requires_one_registered_route_and_reconciled_deployment() {
+    use writ_broker::effects::EffectAdapter;
+    use writ_broker::policy::{ActivePolicy, PolicyState};
+    use writ_broker::runner::Limits;
+    use writ_containment::client::ClientConfig;
+    use writ_containment::protocol::{Hello, JobLimits};
+    use writ_ledger_sqlite::SqliteEffectStore;
+    use writ_service::host_create::CreateTarget;
+    use writ_service::LauncherBrokerConfig;
+
+    let env = Env::new("create-registration");
+    let run = env.start(env.config(me(), 0, 4));
+    let effects = SqliteEffectStore::create(
+        &env.dir.join("effects.db"),
+        run.service().ledger().ledger_id(),
+    )
+    .unwrap();
+    let policy = ActivePolicy::new(PolicyState::Absent);
+    let pin = format!("sha256:{}", "a".repeat(64));
+    let client = ClientConfig {
+        socket: "/run/writ-launcher/launch.sock".into(),
+        launcher_uid: 0,
+        run_root: env.dir.join("runs"),
+        runtime_profile: "review".into(),
+        pinned: Hello {
+            launcher_digest: pin.clone(),
+            exec_digest: pin.clone(),
+            bwrap_digest: pin.clone(),
+            bwrap_profile_digest: pin.clone(),
+            apparmor_profile_digest: pin.clone(),
+            runtime_profiles: vec![("review".into(), pin.clone())],
+            maxima_digest: pin,
+            instance: "review".into(),
+            build: "release".into(),
+        },
+        limits: JobLimits {
+            wall_time_ms: 100,
+            memory_max_bytes: 65536,
+            pids_max: 4,
+            cpu_max_quota_us: 1000,
+            cpu_max_period_us: 100000,
+            output_max_bytes: 64,
+            input_max_bytes: 64,
+            file_size_max_bytes: 64,
+            nofile_max: 64,
+            sigpending_max: 64,
+        },
+        hello_deadline: Duration::from_secs(1),
+        slack: Duration::from_secs(1),
+    };
+    let target = CreateTarget {
+        tenant_id: "acme",
+        project_id: "web",
+        root_id: "docs",
+        max_path_bytes: 64,
+        max_depth: 4,
+        max_file_bytes: 16,
+    };
+    let register = |root_id, routes: &[(&str, &dyn EffectAdapter)]| {
+        run.with_create_only_dispatch(
+            LauncherBrokerConfig {
+                runner_store: &env.dir.join("runner.db"),
+                client: client.clone(),
+                limits: Limits {
+                    wall_time: Duration::from_millis(100),
+                    max_output_bytes: 64,
+                },
+                freshness: Duration::from_secs(1),
+                policy: &policy,
+                primary: &effects,
+                fs_roots: routes,
+            },
+            &CreateTarget { root_id, ..target },
+            |_| panic!("unverified deployment installed a create handler"),
+        )
+    };
+    let adapter: &dyn EffectAdapter = &effects;
+    let exact = [("docs", adapter)];
+    assert!(matches!(
+        register("docs", &[]),
+        Err(StartError::CreateTarget)
+    ));
+    assert!(matches!(
+        register("elsewhere", &exact),
+        Err(StartError::CreateTarget)
+    ));
+    assert!(matches!(
+        register("docs", &[exact[0], exact[0]]),
+        Err(StartError::CreateTarget)
+    ));
+    assert!(matches!(
+        register("..", &[("..", adapter)]),
+        Err(StartError::CreateTarget)
+    ));
+    assert!(matches!(
+        register("docs", &exact),
+        Err(StartError::RunnerReadiness)
+    ));
+    assert!(!run.launcher_broker_reconciled());
+    assert_eq!(run.lifecycle().in_flight(), 0);
+    run.shutdown().unwrap();
+}
+
+#[test]
 fn unlisted_uids_are_refused_on_host_sock_and_admin_answers_readiness_without_material() {
     let env = Env::new("admin");
     let run = env.start(env.config(OTHER_UID, me(), 4));

@@ -133,6 +133,8 @@ pub enum StartError {
     RunnerOwned,
     /// Protected runner settings are unavailable or invalid.
     RunnerConfig,
+    /// Create-only composition needs exactly one configured adapter for its root.
+    CreateTarget,
     /// Protected runner provisioning inputs were refused.
     RunnerProvision,
     /// The trusted broker refused a fresh-install workflow change.
@@ -161,6 +163,7 @@ impl std::fmt::Display for StartError {
             StartError::RunnerStore(e) => write!(f, "runner store: {e}"),
             StartError::RunnerOwned => f.write_str("launcher broker ownership unavailable"),
             StartError::RunnerConfig => f.write_str("protected runner configuration unavailable"),
+            StartError::CreateTarget => f.write_str("create-only target registration unavailable"),
             StartError::RunnerProvision => f.write_str("protected runner provisioning refused"),
             StartError::RunnerProvisionRefused(e) => write!(f, "runner provisioning: {}", e.code()),
             StartError::RunnerReadiness => f.write_str("trusted launcher readiness unavailable"),

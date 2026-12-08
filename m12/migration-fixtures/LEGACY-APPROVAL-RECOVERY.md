@@ -48,6 +48,49 @@ historical and active tables. A direct row rewrite or a fallback from
 a new lookup to the legacy label would change the meaning of those
 references. [SQLite ledger schema](../../persistence/sqlite/src/schema_v6.sql)
 
+## Successor identity and consumer contract for review
+
+The decision to review is whether a new, independently evaluated submission of
+the same action may recover under the same policy after a legacy collision.
+The kernel derives the approval reference from the action, scope, principal,
+capabilities and bundle. A new connection, request ID or client idempotency
+key can change the sealed request fingerprint while leaving that approval
+reference unchanged. The current store returns the existing request for the
+reference. A new reference derived by changing the policy or action would
+exercise a different decision. [Kernel derivation](../../kernel/src/decision.rs) ·
+[Request insertion and ceremony](../../persistence/sqlite/src/approval_store.rs)
+
+The proposed contract retains the kernel reference as the decision binding and
+assigns a distinct storage ID to each authorized successor. The stopped-ledger
+migration records the historical grant label, its O-14 marker, source request
+and terminal collision challenge, scoped to the verified source ledger.
+The new lookup key includes the lookup version, ledger identity and successor
+storage ID. It resolves to a unique new storage label. Old callers presenting
+the historical label continue to reach only the historical refusal.
+
+The broker must freshly obtain `require_approval` for the successor under the
+current policy and deadline. The new displayed and authenticated ceremony
+context binds both IDs, the new sealed-request fingerprint, current
+requester and agent, exact action and scope, and the collision lineage. The
+original challenge, request, label and historical uses stay addressable.
+Only a fresh consumed ceremony for the new context may create its grant.
+A unique decision, grant, challenge and successor lineage must commit in
+one transaction. Exact retries read that decision. A conflicting retry
+cannot create another grant.
+
+Both reservation and dispatch must match the successor's exact request
+fingerprint in addition to the existing grant-binding, scope, agent,
+revocation and expiry checks. Revocation must target that same storage
+identity. A retry of an old receipt or terminal ceremony must follow its
+original identity at readback. Current `approval_link` joins the consumed
+challenge, decision, grant and approved request by one request ID. Both
+that join and the use-time consumer must verify the new bindings before
+admitting the successor namespace. The current request-context decoder
+and grant issuer require matching versioned changes, and the stopped
+migration must reject incompatible readers before writer activation.
+[Approval link and historical replay](../../persistence/sqlite/src/approval_store.rs) ·
+[Grant construction and use-time validation](../../broker/src/grants.rs)
+
 ## Disposable qualification fixtures
 
 Use a marked pre-M4 grant with both a carried use and an audit reference.

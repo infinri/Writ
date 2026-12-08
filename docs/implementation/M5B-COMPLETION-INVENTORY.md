@@ -13,13 +13,13 @@ that exact commit. This is historical CI for the recovered baseline.
 | Task | Implemented and conventionally exercised | Ordinary implementation and testing remaining | Protected integration, specialist qualification and owner actions |
 | --- | --- | --- | --- |
 | M5b-00 | Contract and integration sequencing recorded in D-047. | Track evidence against each downstream task. | M5a prerequisites apply independently to the features that consume them. |
-| M5b-01 | Proposed HostAdapter envelopes, coverage and outcome schemas, and Rust mapping and portability fixtures. Ten pinned schema cases pass in the offline M6 replay. | Complete contract review on the designated release input. | Pinned-host evidence is required for coverage claims. |
+| M5b-01 | Proposed HostAdapter envelopes, coverage and outcome schemas, and Rust mapping and portability fixtures. The lead reviewed the three proposed schemas and their fixtures on development source `31473ea717b513efc6afb19f4c2518849d304a9a`. The pinned schema, normalizer and kernel tests verify governed unknown-tool denial, advisory ungoverned reporting, exclusion of host identity from grant selection and refusal of direct promotion. | Development contract review complete at the M5-START-PLAN §6.2 stopping condition. | Observed coverage still requires the pinned-host trials under M5b-03/08. |
 | M5b-02 | Development MCP shim, strict effect-reply decoder and recording-peer forwarding. Locked Linux build and 11 cases, including stdio negotiation at 2025-11-25, passed in the sandbox. | Repeat locked verification for a release candidate when designated. | Combined dependency review and separate D-048 release disposition. The Chrono exception has a defined scope and expiration. |
-| M5b-03 | Bounded native Claude hook reader, advisory executable and registration generator, typed create-only envelope and development MCP forwarding. The package stages the advisory binary and installation-bound registration together. Process tests cover validation and duplicate destinations. The protected Claude, generic JSON and CLI normalizers apply the same snapshot-source bounds as J-2. | Rehearse the package on the pinned host. Prepare service ingress normalization, sealing and effect dispatch behind the existing interfaces. Test malformed inputs, duplicate operations, timeout, failure and recovery. | Activate governed dispatch only after required M5a service, keys and filesystem-effect qualification. The installed authenticated path depends on J-2/J-8. Specialist review covers claimed identity, interleavings and end-to-end side effect boundaries. |
+| M5b-03 | The advisory hook, MCP forwarding, closed create-only decoder and service sealing are implemented. The trusted in-process handler uses the registered root, checked immutable snapshot and sole reconciled broker. The SQLite regression covers normal and failed effects, altered-session rejection and recovery. | The next engineering step is installation wiring to the authenticated host listener and its real filesystem adapter. Both consume the verified M5a service, keys and root. | Obtain M5a-04/05/09 verification and the J-2/J-8 listener disposition, register the admitted peer and effect root, then exercise the installed hook/MCP paths on pinned Claude Code. Publish observed coverage of mediated and unmediated tools. Independent review covers identity, interleavings and side effects. |
 | M5b-04 | One-shot CLI entry point with reviewed installation identity input, argument normalization and result delivery. A single authenticated exchange handles submission or scoped receipt readback, classifies uncertain results and retains the original idempotency key. The packager atomically stages a bound executable from locked build outputs at a new path and refuses existing destinations. Process tests exercise exact-key restart reconciliation with a recording peer and check the stable operator result and exit codes. | Run the installed transport and restart rehearsal on the reviewed endpoint once it is designated. | Trusted endpoint selection and deployment remain bound to the J-2/J-8 disposition. Governed request processing also depends on M5b-03. |
 | M5b-05 | Closed tool arguments, eligible deterministic provider routing, bounded correlated streams and independent usage reconciliation. Managed streaming combines eligibility, a transport callback and a shared fallback budget. An observed cancellation is terminal even when accounting remains uncertain. The optional Linux client loads installation-owned routing configuration, checks local provider and meter identities, and bounds streaming, cancellation and independent usage lookups. Requesting-side SQLite accounting claims unique request IDs, commits exact reservations before transport and records immutable final readings before reuse. A restart can reconcile an exact attempt without readmitting generation. OpenAI Chat Completions translation covers bounded request encoding, streamed text and tool calls, and provider-reported totals. The Linux HTTPS transport enforces its exact configured destination and scoped routing, rejects redirects, interrupts blocked I/O and shares a generation deadline across fallback. Its local provider-unit preflight counts the exact serialized request through a configured counter, and HTTPS requires a journal-backed budget before dispatch. Loopback TLS tests cover outage fallback, exact meter lookups, destination selection, cancellation, and an incomplete transfer. Exact-attempt charge readback recovers an uncertain charge after restart without rerunning inference. The isolated SQLite meter persists immutable final charges from a caller-verified measurement and answers authenticated, bounded read-only lookup connections. Versioned hosted installation settings, exact-digest curl staging and reference count validation are implemented. The packaged executable and hosted settings run through the loopback TLS fixture. Typed HTTPS failures survive normalization and are reported after independent accounting when a final measurement is available. | Select the target model, tokenizer and framing contract, then implement or adopt the production counter and verify reference counts. Select the reviewed target curl build, its runtime libraries and trust bundle. Connect the separately authenticated usage producer with exact attempt correlation and rehearse the installed production peer. | Independent review of data egress, platform HTTPS binding and usage claims. The external-host path remains independent of managed providers. |
 | M5b-06 | Scoped exact-generation session and delegation replay, canonical chain fingerprint and isolated SQLite lifecycle persistence with exact-revision recovery and atomic ordered history import. Tests cover substituted history, exact retries after later revisions, and rollback after a partial write. | Review authoritative store placement, source provenance, authenticated lifecycle writers and lifecycle recovery. Implement reviewed versioned proof encoding, grant, approval and transition bindings, and use-time validation. Exercise these through trusted service entry points, including reissue and substituted parents. | Enforce authenticated delegation only after M5b-03, M5a-05 and proof review. Independent review covers lifecycle authority and all separation-dependent relying parties. |
-| M5b-07 | SR-06 staging manifest verifier and evidence template. Offline tests cover exact source and four staged artifacts. | Build and rehearse the production hookup once the reviewed adapter and installed inputs are designated. | Pin the host, adapter, guest and credential. Owner designates the environment and operator. |
+| M5b-07 | The reviewed staging preflight and evidence template cover the source, Claude executable, adapter and two settings files. The ordinary CLI dry run verified the four file digests and refusal of changed, hidden or substituted inputs. | The next hookup and rehearsal require the admitted M5b-03 adapter and M5a-03 guest, the verified Claude 2.1.318 artifact and both installed settings. | The owner designates the guest and operator. Stage and inspect the actual installation before a credentialed trial. The live 69-case campaign and section 9 remain M5b-08. |
 | M5b-08 | No completed live measurements recorded for this candidate. | Address ordinary product defects revealed by preflight and live trials. | Named operator runs the approved 69 priority cases and section 9 in the designated guest with a dedicated revocable credential. |
 | M5b-09 | Real-authenticator checklist and sanitized evidence index checks. The service has exclusive stopped-ledger admin bootstrap, subject-bound bootstrap audit readback, a browser enrollment workflow and scoped trial readback. The private loopback delivery helper can bind the same port after a completed ceremony. Offline tests cover delivery, evidence indexing and readback. A disposable installed-binary rehearsal used actual SQLite, the private delivery helper and Chromium virtual WebAuthn to verify interrupted bootstrap recovery and committed audit readback. | Rehearse the reviewed private channel and approved packaging in the designated guest. | Verified M5a-04 service environment and approval channel. Owner supplies named devices and browser versions. |
 | M5b-10 | Hardware trial inputs prepared. | Complete the operator rehearsal and resolve demonstrated product defects. | Owner operates roaming FIDO2 and platform passkey in disposable state. Independent review validates host binding, loopback behavior and real user verification. |
@@ -28,6 +28,29 @@ that exact commit. This is historical CI for the recovered baseline.
 | M5b-GATE | M5b remains unaccepted. | Finish ordinary implementation and testing above. | The M5a gate and M5b acceptance criteria require owner disposition. |
 
 ## Conventional verification
+
+- For M5b-01, the Draft 2020-12 schema suite passed with jsonschema 4.23.0.
+  Rust 1.99.1 built the kernel and RPC crates from the locked manifest. The
+  normalizer suite passed with warnings denied, including strict malformed
+  and oversized input refusal, the paired kernel decisions, and forged
+  authority and transition refusals. The development contract applies to
+  fixture behavior. M5b-03 owns the observed coverage matrix.
+- For M5b-03, an absent root route produced an error and no receipt in the
+  SQLite ledger. The registered route applied the sealed request through a
+  controlled SQLite adapter and returned the stored receipt key as an opaque
+  digest. Reopening both stores and reconciling replayed the original outcome
+  even when a new invocation of that adapter would have failed. A new
+  connection with the same key and a different sealed session was refused.
+  A separately submitted adapter failure returned its own receipt with scoped
+  `observed_failure` readback.
+  The normal `Running` registration path refused missing, mismatched,
+  duplicate or malformed roots. An exact root on the unverified deployment
+  refused readiness before installing the callback. A conventional cross-client
+  check passed byte-identical frames from the Claude normalizer and actual
+  CLI argument parser to the in-process service, which refused unverified
+  snapshots. The runner-only socket refused each frame and scoped readback
+  showed no receipt. Installing the host write path still requires
+  M5a-04/05/09 verification and the reviewed J-2/J-8 listener decision.
 
 - On Linux amd64, the staged profile launcher checked the executable, CA
   and reviewed ELF closure before executing the tested curl with the reviewed
@@ -91,13 +114,13 @@ The read-only J-2/J-8 observation requires verified worker readiness.
 | Task | Classification |
 | --- | --- |
 | M5b-00 | 1, 3, 4 |
-| M5b-01 | 1, 2, 3, 4 |
+| M5b-01 | 1, 2 |
 | M5b-02 | 1, 2, 3, 5, 6 |
-| M5b-03 | 1, 2, 3, 4, 5 |
+| M5b-03 | 1, 2, 4, 5 |
 | M5b-04 | 1, 2, 3, 4 |
 | M5b-05 | 1, 2, 3, 4, 5 |
 | M5b-06 | 1, 2, 3, 4, 5 |
-| M5b-07 | 1, 2, 3, 4, 6 |
+| M5b-07 | 1, 2, 4, 6 |
 | M5b-08 | 4, 6 |
 | M5b-09 | 1, 2, 3, 4, 6 |
 | M5b-10 | 1, 2, 3, 4, 5, 6 |
