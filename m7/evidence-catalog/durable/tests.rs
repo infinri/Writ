@@ -512,6 +512,23 @@ fn scoped_reader_fences_reload_and_keeps_caller_limits_for_every_query() {
     expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
     fs::remove_file(directory.0.join(LOCK)).unwrap();
     assert_eq!(read(pin, limits).unwrap(), expected);
+    let serialized: ReadPin<'_, &str> = pin.into();
+    assert_eq!(
+        DurableCatalog::with_scoped_reader(&directory.0, serialized, limits, |r| ids(&r)).unwrap(),
+        expected
+    );
+    assert!(matches!(
+        DurableCatalog::with_scoped_reader(
+            &directory.0,
+            ReadPin {
+                checkpoint_digest: "invalid",
+                ..serialized
+            },
+            limits,
+            |_| panic!("invalid checkpoint pin reached the query handler"),
+        ),
+        Err(DurableError::Catalog(CatalogError::InvalidDigest))
+    ));
     assert!(!directory.0.join(LOCK).exists());
     assert_eq!(
         read(

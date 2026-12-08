@@ -1,0 +1,21 @@
+[package]
+name = "writ-evidence-catalog"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "Advisory retrieval from a scoped and independently pinned Writ evidence checkpoint"
+
+[workspace]
+
+[lib]
+name = "evidence_catalog"
+path = "lib.rs"
+
+[[bin]]
+name = "writ-evidence-read"
+path = "read.rs"
+
+[dependencies]
+writ-kernel = { path = "../../kernel" }

@@ -215,6 +215,19 @@ jobs:
       - name: M7 evidence catalog and weighted retrieval regressions
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
+          manifest=m7/evidence-catalog/Cargo.toml
+          python3 - <<'PYTHON'
+          import pathlib, tomllib
+          def identities(path):
+              packages = tomllib.loads(pathlib.Path(path).read_text())["package"]
+              return {(p["name"], p["version"], p["source"], p["checksum"]) for p in packages if "source" in p}
+          extra = identities("m7/evidence-catalog/Cargo.lock") - identities("Cargo.lock")
+          if extra:
+              raise SystemExit(f"Unreviewed catalog dependency identities: {sorted(extra)}")
+          PYTHON
+          cargo fmt --manifest-path "$manifest" -- --check
+          cargo clippy --locked --manifest-path "$manifest" --target-dir "$check_dir/catalog-build" --all-targets -- -D warnings
+          cargo test --locked --manifest-path "$manifest" --target-dir "$check_dir/catalog-build"
           rustfmt --edition 2021 --check m7/retrieval-harness/weighted.rs
           rustfmt --edition 2021 --check m7/evidence-catalog/lib.rs
           rustc --edition 2021 -D warnings --test m7/evidence-catalog/lib.rs \

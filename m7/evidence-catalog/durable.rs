@@ -67,11 +67,22 @@ impl Snapshot {
 
 /// Independently retained checkpoint and scoped generation for a read session.
 #[derive(Clone, Copy)]
-pub struct ReadPin<'a> {
+pub struct ReadPin<'a, D = &'a Digest> {
     pub checkpoint_revision: u64,
-    pub checkpoint_digest: &'a Digest,
+    pub checkpoint_digest: D,
     pub scope: Scope<'a>,
     pub generation: u64,
+}
+
+impl<'a> From<ReadPin<'a>> for ReadPin<'a, &'a str> {
+    fn from(pin: ReadPin<'a>) -> Self {
+        Self {
+            checkpoint_revision: pin.checkpoint_revision,
+            checkpoint_digest: pin.checkpoint_digest.as_str(),
+            scope: pin.scope,
+            generation: pin.generation,
+        }
+    }
 }
 
 /// Resource ceilings set by the trusted caller before it accepts query text.
@@ -90,6 +101,8 @@ pub struct ScopedReader<'a> {
 }
 
 impl<'a> ScopedReader<'a> {
+    pub const MAX_QUERY_BYTES: usize = super::MAX_QUERY_BYTES;
+
     pub fn retrieve(&self, query: &str) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
         self.index
             .retrieve(query, self.limits.max_matches, self.limits.context_bytes)
@@ -135,13 +148,24 @@ impl DurableCatalog {
         expected_revision: u64,
         expected_digest: &Digest,
     ) -> Result<Snapshot, DurableError> {
+        self.snapshot_at_digest(expected_revision, expected_digest.as_str())
+    }
+
+    fn snapshot_at_digest(
+        &self,
+        expected_revision: u64,
+        expected_digest: &str,
+    ) -> Result<Snapshot, DurableError> {
+        if !writ_kernel::ids::is_digest(expected_digest) {
+            return Err(DurableError::Catalog(CatalogError::InvalidDigest));
+        }
         let snapshot = self.snapshot()?;
         if snapshot.revision != expected_revision {
             return Err(DurableError::StaleRevision {
                 current: snapshot.revision,
             });
         }
-        if &snapshot.checkpoint_digest != expected_digest {
+        if snapshot.checkpoint_digest.as_str() != expected_digest {
             return Err(DurableError::CheckpointMismatch {
                 revision: snapshot.revision,
             });
@@ -152,14 +176,15 @@ impl DurableCatalog {
     /// Serve local reads from an existing directory without opening a writer
     /// or creating a lock file. The caller supplies the authorized scope and
     /// retained identities. A reload is a new call with a fresh pin.
-    pub fn with_scoped_reader<T>(
+    pub fn with_scoped_reader<'a, T>(
         directory: &Path,
-        pin: ReadPin<'_>,
+        pin: impl Into<ReadPin<'a, &'a str>>,
         limits: ReadLimits,
         read: impl FnOnce(ScopedReader<'_>) -> T,
     ) -> Result<T, DurableError> {
         let store = Self::at(directory)?;
-        let snapshot = store.snapshot_at(pin.checkpoint_revision, pin.checkpoint_digest)?;
+        let pin = pin.into();
+        let snapshot = store.snapshot_at_digest(pin.checkpoint_revision, pin.checkpoint_digest)?;
         let active = snapshot
             .catalog
             .active_revision(pin.scope)
