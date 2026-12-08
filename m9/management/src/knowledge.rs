@@ -117,6 +117,13 @@ impl KnowledgeBoundary for KnowledgeReader {
                 }
                 let mut fields = json::Map::from([
                     ("advisory".into(), Value::Bool(true)),
+                    (
+                        "scope".into(),
+                        json::obj([
+                            ("tenant", json::s(&scope.tenant)),
+                            ("project", json::s(&scope.project)),
+                        ]),
+                    ),
                     ("checkpoint_digest".into(), json::s(&digest)),
                     ("generation".into(), json::s(&generation.to_string())),
                     ("policy_digest".into(), json::s(&policy)),

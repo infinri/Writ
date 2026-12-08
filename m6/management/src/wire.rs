@@ -157,6 +157,19 @@ impl RequestV1 {
         matches!(self.operation, Operation::GrantHistory { .. })
     }
 
+    /// Select a read-only presentation only from a fully decoded operation.
+    pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
+        let operation = match &self.operation {
+            Operation::Knowledge { inspect: true, .. } => "knowledge.inspect",
+            Operation::Knowledge { inspect: false, .. } => "knowledge.search",
+            Operation::Memory(crate::memory::MemoryRead::Inspect(_)) => "memory.inspect",
+            Operation::Memory(crate::memory::MemoryRead::List { .. }) => "memory.list",
+            Operation::MemoryGraph(_) => "memory.graph",
+            _ => return None,
+        };
+        Some((&self.scope, operation))
+    }
+
     pub fn reads_knowledge(&self) -> bool {
         matches!(self.operation, Operation::Knowledge { .. })
     }

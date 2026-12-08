@@ -110,7 +110,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
             .unwrap();
     });
 
-    let call = |scope_project: &str, origin: &str, extra: Value| {
+    let raw = |scope_project: &str, origin: &str, extra: Value, html: bool| {
         let mut request = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":scope_project},
                       "operation":"memory.graph","memory_id":origin});
         request
@@ -121,6 +121,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
             .arg("memory")
             .arg(&management)
             .arg(&credential)
+            .args(html.then_some("--html"))
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
             .env_remove("WRIT_RECALL_PYTHON")
             .env_remove("WRIT_RECALL_MODULES")
@@ -139,7 +140,10 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
             .unwrap()
             .write_all(request.to_string().as_bytes())
             .unwrap();
-        let output = child.wait_with_output().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let call = |scope_project: &str, origin: &str, extra: Value| {
+        let output = raw(scope_project, origin, extra, false);
         assert!(!String::from_utf8_lossy(&output.stdout).contains("private fixture content"));
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(Some(output.status.success()), report["ok"].as_bool());
@@ -154,6 +158,12 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
     .unwrap();
     let report = call(&project, "m0", json!({}));
     assert_eq!(report["ok"], true, "{report}");
+    let html = raw(&project, "m0", json!({}), true);
+    assert!(html.status.success());
+    let html = String::from_utf8(html.stdout).unwrap();
+    assert!(html.contains("supports <a href=\"#memory-1\">m1</a>"));
+    assert!(html.contains("0.00%") && html.contains("Unreported"));
+    assert!(!html.contains("private fixture content"));
     let result = &report["result"];
     let ids: Vec<_> = result["nodes"]
         .as_array()

@@ -327,12 +327,41 @@ impl<'a> Service<'a> {
         self.dispatch(credential, self.authenticate(credential)?, request)
     }
 
+    /// Render an authorized advisory read while its authenticated identity and
+    /// scope grants are still pinned. The presentation receives only the
+    /// decoded view and the owner response. Mutations have no presentation.
+    pub fn present_advisory<T>(
+        &self,
+        credential: &[u8],
+        request: RequestV1,
+        present: impl FnOnce(&Scope, &'static str, ResponseV1) -> Result<T>,
+    ) -> Result<T> {
+        let (scope, operation) = request.advisory_view().ok_or(Error::InvalidRequest)?;
+        let scope = scope.clone();
+        self.dispatch_with(
+            credential,
+            self.authenticate(credential)?,
+            request,
+            |response| present(&scope, operation, response),
+        )
+    }
+
     fn dispatch(
         &self,
         credential: &[u8],
         principal: Principal,
         request: RequestV1,
     ) -> Result<ResponseV1> {
+        self.dispatch_with(credential, principal, request, Ok)
+    }
+
+    fn dispatch_with<T>(
+        &self,
+        credential: &[u8],
+        principal: Principal,
+        request: RequestV1,
+        present: impl FnOnce(ResponseV1) -> Result<T>,
+    ) -> Result<T> {
         let identity_guard = if self.authority.is_some_and(|owner| owner.pin_requests()) {
             let guard = self
                 .authority
@@ -348,6 +377,7 @@ impl<'a> Service<'a> {
         let read_only = request.is_observation();
         let response =
             self.dispatch_pinned(credential, principal, request, identity_guard.as_deref())?;
+        let response = present(response)?;
         if read_only && identity_guard.is_some_and(|guard| !guard.still_valid()) {
             return Err(Error::Unauthorized);
         }

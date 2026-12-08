@@ -21,7 +21,7 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
         project: "project",
     };
     let records = [
-        ("manual", "needle eligible", 15),
+        ("manual", "needle eligible <em>source</em> & context", 15),
         ("manual", "needle obsolete", 4),
         ("archive", "needle archived", 15),
     ];
@@ -86,11 +86,12 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     let program = env!("CARGO_BIN_EXE_writ-manage-local");
     let store = root.join("management.db");
     Store::create(&store).unwrap();
-    let call = |operation: &str, project: &str| {
+    let raw = |operation: &str, project: &str, html: bool| {
         let mut child = Command::new(program)
             .arg("knowledge")
             .arg(&store)
             .arg(&credential)
+            .args(html.then_some("--html"))
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
             .env("WRIT_KNOWLEDGE_POLICY", &policy)
             .env("WRIT_KNOWLEDGE_CATALOG", &root)
@@ -107,7 +108,10 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
             .unwrap()
             .write_all(request.as_bytes())
             .unwrap();
-        let output = child.wait_with_output().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let call = |operation: &str, project: &str| {
+        let output = raw(operation, project, false);
         let response = json::parse(&output.stdout).unwrap();
         assert_eq!(
             output.status.success(),
@@ -125,6 +129,16 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
             [],
         )
         .unwrap();
+    let html = raw("search", "project", true);
+    assert!(html.status.success());
+    let html = String::from_utf8(html.stdout).unwrap();
+    assert!(html.contains("needle eligible &lt;em&gt;source&lt;/em&gt; &amp; context"));
+    assert!(!html.contains("<em>source"));
+    assert!(html.contains("Content-Security-Policy"));
+    let inspection = raw("inspect", "project", true);
+    assert!(inspection.status.success());
+    assert!(!String::from_utf8_lossy(&inspection.stdout).contains("needle eligible"));
+    assert!(!raw("search", "elsewhere", true).status.success());
     let search = call("search", "project");
     let rows = search
         .get("result")
@@ -134,7 +148,10 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
         .as_arr()
         .unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get("text"), Some(&json::s("needle eligible")));
+    assert_eq!(
+        rows[0].get("text"),
+        Some(&json::s("needle eligible <em>source</em> & context"))
+    );
     let inspect = call("inspect", "project");
     let inspected = inspect.get("result").unwrap();
     assert_eq!(inspected.get("eligible_candidates"), Some(&Value::Int(1)));

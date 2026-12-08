@@ -1,0 +1,298 @@
+//! Server-rendered Control Center views of already authorized advisory API reads.
+use std::collections::BTreeMap;
+use writ_kernel::json::Value;
+use writ_policy_management_lab::{Error, ResponseV1, Result, Scope};
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> Result<&'a Value> {
+    row.get(key).ok_or(Error::Unavailable)
+}
+fn string<'a>(row: &'a Value, key: &str) -> Result<&'a str> {
+    field(row, key)?.as_str().ok_or(Error::Unavailable)
+}
+fn value(row: &Value, key: &str) -> Result<String> {
+    match field(row, key)? {
+        Value::Str(s) => Ok(escape(s)),
+        Value::Int(i) => Ok(i.to_string()),
+        _ => Err(Error::Unavailable),
+    }
+}
+fn array<'a>(row: &'a Value, key: &str) -> Result<&'a [Value]> {
+    match field(row, key)? {
+        Value::Arr(rows) => Ok(rows),
+        _ => Err(Error::Unavailable),
+    }
+}
+fn item(out: &mut String, label: &str, escaped_value: &str) {
+    out.push_str(&format!("<dt>{label}</dt><dd>{escaped_value}</dd>"));
+}
+
+fn memory(out: &mut String, row: &Value) -> Result<()> {
+    let source = field(row, "provenance")?;
+    let consent = field(row, "consent")?;
+    out.push_str("<dl>");
+    item(out, "Revision", &value(row, "revision")?);
+    item(out, "Source", &value(source, "source_id")?);
+    item(out, "Evidence digest", &value(source, "evidence_sha256")?);
+    item(
+        out,
+        "Observed at (Unix seconds)",
+        &value(source, "observed_at")?,
+    );
+    let confidence = field(row, "confidence")?;
+    if *confidence == Value::Null {
+        item(out, "Confidence", "Unreported");
+    } else {
+        if field(confidence, "source")? != source {
+            return Err(Error::Unavailable);
+        }
+        let Some(Value::Int(score @ 0..=10000)) = confidence.get("basis_points") else {
+            return Err(Error::Unavailable);
+        };
+        item(
+            out,
+            "Source-reported confidence",
+            &format!("{}.{:02}%", score / 100, score % 100),
+        );
+    }
+    item(out, "Consent", &value(consent, "status")?);
+    item(out, "Consent ID", &value(consent, "id")?);
+    item(
+        out,
+        "Consent granted (Unix seconds)",
+        &value(consent, "granted_at")?,
+    );
+    item(
+        out,
+        "Consent expires (Unix seconds)",
+        &value(consent, "expires_at")?,
+    );
+    item(
+        out,
+        "Retained until (Unix seconds)",
+        &value(row, "retained_until")?,
+    );
+    if let Some(parent) = row.get("supersedes") {
+        item(
+            out,
+            "Supersedes",
+            &format!(
+                "{} revision {} ({})",
+                value(parent, "memory_id")?,
+                value(parent, "revision")?,
+                value(parent, "evidence_sha256")?
+            ),
+        );
+    }
+    out.push_str("</dl>");
+    Ok(())
+}
+
+fn memory_list(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
+    let rows = if inspect {
+        let record = field(data, "memory")?;
+        if *record == Value::Null {
+            &[][..]
+        } else {
+            std::slice::from_ref(record)
+        }
+    } else {
+        array(data, "memories")?
+    };
+    if rows.is_empty() {
+        out.push_str("<p>No visible memories.</p>");
+    }
+    for row in rows {
+        out.push_str(&format!(
+            "<details><summary>{}</summary>",
+            value(row, "id")?
+        ));
+        memory(out, row)?;
+        out.push_str("</details>");
+    }
+    if !inspect {
+        if let Some(next) = field(data, "next_after")?.as_str() {
+            out.push_str(&format!(
+                "<p>Next page cursor <code>{}</code>, authority revision {}.</p>",
+                escape(next),
+                value(field(data, "binding")?, "revision")?
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn graph(out: &mut String, data: &Value) -> Result<()> {
+    let nodes = array(data, "nodes")?;
+    let edges = array(data, "edges")?;
+    if nodes.is_empty() {
+        out.push_str("<p>No visible neighborhood.</p>");
+    }
+    let mut indexes = BTreeMap::new();
+    let mut outgoing = vec![Vec::new(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        if indexes.insert(string(node, "memory_id")?, index).is_some() {
+            return Err(Error::Unavailable);
+        }
+    }
+    for edge in edges {
+        let source = *indexes
+            .get(string(edge, "origin")?)
+            .ok_or(Error::Unavailable)?;
+        let target = *indexes
+            .get(string(edge, "target")?)
+            .ok_or(Error::Unavailable)?;
+        outgoing[source].push((target, edge));
+    }
+    if field(data, "truncated")?
+        .as_bool()
+        .ok_or(Error::Unavailable)?
+    {
+        out.push_str(
+            "<p>The traversal limit was reached. Additional relationships may be available.</p>",
+        );
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        out.push_str(&format!("<article id=\"memory-{index}\"><h2>{}</h2><details><summary>Source, confidence and consent</summary>",value(node,"memory_id")?));
+        memory(out, node)?;
+        out.push_str("</details>");
+        if !outgoing[index].is_empty() {
+            out.push_str("<ul aria-label=\"Outgoing relationships\">");
+            for (target, edge) in &outgoing[index] {
+                out.push_str(&format!("<li>{} <a href=\"#memory-{target}\">{}</a> <details><summary>Relationship evidence</summary><dl>",
+                    value(edge,"relation")?,value(edge,"target")?));
+                item(out, "Source", &value(edge, "source_id")?);
+                item(out, "Evidence digest", &value(edge, "evidence_sha256")?);
+                item(
+                    out,
+                    "Observed at (Unix seconds)",
+                    &value(edge, "observed_at")?,
+                );
+                out.push_str("</dl></details></li>");
+            }
+            out.push_str("</ul>");
+        }
+        out.push_str("</article>");
+    }
+    Ok(())
+}
+
+fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
+    let matches = array(data, "matches")?;
+    if matches.is_empty() {
+        out.push_str("<p>No matching evidence.</p>");
+    } else {
+        out.push_str("<ol aria-label=\"Ranked evidence\">");
+        for hit in matches {
+            out.push_str("<li>");
+            if !inspect {
+                out.push_str(&format!("<p>{}</p>", value(hit, "text")?));
+            }
+            out.push_str("<details><summary>Ranking and evidence</summary><dl>");
+            item(out, "Evidence digest", &value(hit, "digest")?);
+            item(out, "Matched terms", &value(hit, "matched_terms")?);
+            out.push_str("</dl></details></li>");
+        }
+        out.push_str("</ol>");
+    }
+    out.push_str("<details><summary>Retrieval details</summary><dl>");
+    item(out, "Generation", &value(data, "generation")?);
+    item(out, "Policy digest", &value(data, "policy_digest")?);
+    item(
+        out,
+        "Catalog checkpoint",
+        &value(data, "checkpoint_digest")?,
+    );
+    if inspect {
+        if let Some(reason) = field(data, "abstention")?.as_str() {
+            item(out, "Abstention", &escape(reason));
+        }
+        if field(data, "eligible_candidates")? != &Value::Null {
+            item(
+                out,
+                "Eligible candidates",
+                &value(data, "eligible_candidates")?,
+            );
+        }
+        for window in array(data, "source_windows")? {
+            item(
+                out,
+                "Allowed source window",
+                &format!(
+                    "{} ({} to {})",
+                    value(window, "source")?,
+                    value(window, "from")?,
+                    value(window, "through")?
+                ),
+            );
+        }
+    }
+    out.push_str("</dl></details>");
+    Ok(())
+}
+
+/// Render the authorized operation into a complete hybrid document. Callers supply
+/// the same scope and operation returned by the decoded request's advisory_view.
+pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<String> {
+    let ResponseV1::Metadata(data) = response else {
+        return Err(Error::Unavailable);
+    };
+    if data.get("advisory").and_then(Value::as_bool) != Some(true) {
+        return Err(Error::Unavailable);
+    }
+    let binding = match operation {
+        "memory.list" | "memory.inspect" => field(&data, "binding")?,
+        _ => &data,
+    };
+    let owner = field(binding, "scope")?;
+    if string(owner, "tenant")? != scope.tenant || string(owner, "project")? != scope.project {
+        return Err(Error::Unavailable);
+    }
+    let mut details = String::new();
+    let title = match operation {
+        "memory.list" => {
+            memory_list(&mut details, &data, false)?;
+            "Memories"
+        }
+        "memory.inspect" => {
+            memory_list(&mut details, &data, true)?;
+            "Memory details"
+        }
+        "memory.graph" => {
+            graph(&mut details, &data)?;
+            "Memory neighborhood"
+        }
+        "knowledge.search" => {
+            knowledge(&mut details, &data, false)?;
+            "Knowledge search"
+        }
+        "knowledge.inspect" => {
+            knowledge(&mut details, &data, true)?;
+            "Retrieval inspection"
+        }
+        _ => return Err(Error::InvalidRequest),
+    };
+    // The installed hybrid can serve its existing local stylesheet. The document
+    // also works offline with browser-native disclosures and fragment navigation.
+    Ok(format!(
+        include_str!("../../ui_assets/control-center.html"),
+        heading = title,
+        status = "Advisory evidence",
+        navigation = "",
+        script = "",
+        security = r#"<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">"#,
+        scope = format_args!(
+            "<p>Tenant {} · Project {}</p>",
+            escape(&scope.tenant),
+            escape(&scope.project)
+        ),
+        content = details,
+    ))
+}

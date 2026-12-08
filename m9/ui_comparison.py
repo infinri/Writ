@@ -16,6 +16,7 @@ from restore_preview import project_restore_preview
 from restore_workflow import Destination, preview_restore
 
 
+PAGE_TEMPLATE = (Path(__file__).resolve().parent / "ui_assets/control-center.html").read_text(encoding="utf-8")
 MODES = ("server", "client", "hybrid")
 PAGES = ("install", "audit", "restore")
 OVERVIEW = "overview"
@@ -132,14 +133,10 @@ def document(mode, page, view, *, operational_pages=()):
         status = escape(view["status"])
         content = render_details(page, view)
     script = f'<script src="/{mode}.js" defer></script>'
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width, initial-scale=1"><title>{heading} | Control Center</title>'
-            f'<link rel="stylesheet" href="/common.css">{script}</head><body>'
-            '<a class="skip-link" href="#main-content">Skip to main content</a>'
-            f'<nav aria-label="Control Center">{nav}</nav>'
-            f'<main id="main-content" tabindex="-1"><h1 tabindex="-1">{heading}</h1>'
-            f'<section id="result" aria-label="{heading} status"><p role="status">{status}</p>'
-            f'<div id="result-details">{content}</div></section></main></body></html>')
+    return PAGE_TEMPLATE.format(
+        heading=heading, scope="", content=content, status=status, security="", script=script,
+        navigation=f'<nav aria-label="Control Center">{nav}</nav>',
+    )
 
 
 def configured_reports(config_path, backup_check, staging_check):

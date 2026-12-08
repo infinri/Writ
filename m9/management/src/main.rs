@@ -5,13 +5,12 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-use writ_kernel::json::{self, Value};
 use writ_local_management::{
-    graph::GraphReader, knowledge::KnowledgeReader, recall::RecallLifecycle,
+    graph::GraphReader, knowledge::KnowledgeReader, recall::RecallLifecycle, views,
 };
 use writ_policy_management_lab::{
-    error_response, identity::CatalogAuthority, memory::MemoryReader, preflight_v1, Error, Result,
-    Scope, Service, Store, MAX_CREDENTIAL, MAX_REQUEST,
+    error_response, identity::CatalogAuthority, memory::MemoryReader, preflight_v1, Error,
+    RequestV1, Result, Scope, Service, Store, MAX_CREDENTIAL, MAX_REQUEST,
 };
 
 fn configured_path(name: &str) -> Result<PathBuf> {
@@ -34,10 +33,21 @@ fn input(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn run() -> Result<Vec<u8>> {
-    let arguments: Vec<_> = env::args_os().skip(1).take(4).collect();
-    let [command, store, credential] = arguments.as_slice() else {
-        return Err(Error::InvalidRequest);
+fn output(service: Service<'_>, token: &[u8], request: RequestV1, html: bool) -> Result<Vec<u8>> {
+    if html {
+        return service
+            .present_advisory(token, request, views::render)
+            .map(String::into_bytes);
+    }
+    Ok(service.execute(token, request)?.encode())
+}
+
+fn run() -> Result<(Vec<u8>, bool)> {
+    let arguments: Vec<_> = env::args_os().skip(1).take(5).collect();
+    let (command, store, credential, html) = match arguments.as_slice() {
+        [cmd, db, token] => (cmd, db, token, false),
+        [cmd, db, token, format] if format == "--html" => (cmd, db, token, true),
+        _ => return Err(Error::InvalidRequest),
     };
     if command != "memory" && command != "knowledge" && command != "audit" {
         return Err(Error::InvalidRequest);
@@ -53,7 +63,7 @@ fn run() -> Result<Vec<u8>> {
     let bytes = input(io::stdin().lock(), MAX_REQUEST)?;
     let request = match preflight_v1(&identity, &token, &bytes, false, false) {
         Ok(req) => req,
-        Err(report) => return Ok(report),
+        Err(report) => return Ok((report, false)),
     };
     if !(command == "knowledge" && request.reads_knowledge()
         || command == "audit" && request.reads_grant_history()
@@ -61,16 +71,19 @@ fn run() -> Result<Vec<u8>> {
     {
         return Err(Error::InvalidRequest);
     }
+    if html && request.advisory_view().is_none() {
+        return Err(Error::InvalidRequest);
+    }
     let store = Store::open_without_recovery(Path::new(store))?;
     let service = Service::new(&store, Some(&identity));
     let response = if command == "audit" {
-        service.execute(&token, request)?
+        output(service, &token, request, html)?
     } else if command == "knowledge" {
         let reader = KnowledgeReader {
             directory: configured_path("WRIT_KNOWLEDGE_CATALOG")?,
             policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,
         };
-        service.with_knowledge(&reader).execute(&token, request)?
+        output(service.with_knowledge(&reader), &token, request, html)?
     } else {
         let setting = |name| env::var(name).map_err(|_| Error::Unavailable);
         let database = configured_path("WRIT_RECALL_DB")?;
@@ -99,7 +112,7 @@ fn run() -> Result<Vec<u8>> {
                 &password,
             )?;
             let graph = GraphReader::new(query, &database, &scope, generation, max_state_bytes)?;
-            service.with_memory_graph(&graph).execute(&token, request)?
+            output(service.with_memory_graph(&graph), &token, request, html)?
         } else {
             let reader = MemoryReader {
                 python: configured_path("WRIT_RECALL_PYTHON")?,
@@ -127,17 +140,19 @@ fn run() -> Result<Vec<u8>> {
                 generation: reader.generation.clone(),
                 max_state_bytes: reader.max_state_bytes,
             };
-            service
-                .with_memory(&reader)
-                .with_memory_lifecycle(&writer)
-                .execute(&token, request)?
+            output(
+                service.with_memory(&reader).with_memory_lifecycle(&writer),
+                &token,
+                request,
+                html,
+            )?
         }
     };
-    Ok(response.encode())
+    Ok((response, true))
 }
 
 fn main() -> ExitCode {
-    let report = run().unwrap_or_else(error_response);
+    let (report, ok) = run().unwrap_or_else(|error| (error_response(error), false));
     let mut output = io::stdout().lock();
     if output
         .write_all(&report)
@@ -146,11 +161,7 @@ fn main() -> ExitCode {
     {
         return ExitCode::FAILURE;
     }
-    if json::parse(&report)
-        .ok()
-        .and_then(|v| v.get("ok").and_then(Value::as_bool))
-        == Some(true)
-    {
+    if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

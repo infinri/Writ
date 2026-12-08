@@ -61,3 +61,24 @@ requests pass `next_after` as `after` and repeat the original `through`
 sequence. A null `next_after` marks the end. Retaining these pages and their
 SHA-256 commitments independently permits later comparison with the owner
 catalog. The accountable reviewer records the review decision separately.
+
+## Authorized Control Center read views
+
+Append `--html` to a local `writ-manage-local memory` or `knowledge`
+invocation to render its authorized response in the selected hybrid's shared
+page template. The same `/manage/v1` request on standard input and the same
+scoped Viewer credential apply. Accepted views are `memory.list`,
+`memory.inspect`, `memory.graph`, `knowledge.search` and `knowledge.inspect`.
+The graph links each returned relationship to its visible target within the
+page. Native disclosures show source, revisions, consent, confidence and
+retention. A missing score displays as “Unreported”. Retrieval inspection
+displays the catalog and policy bindings, eligible candidates, allowed source
+windows and abstention when provided. All source content is escaped.
+
+The CLI writes HTML to standard output after a successful read. Refusals
+return the existing error document and an unsuccessful exit status. An HTML
+request for a mutation is rejected before dispatch. The comparison listener
+continues to serve its configured workflows. Mounting the authorized views in
+the human-facing service requires its admitted human management session
+issuer, protected cookies, CSRF and Origin/Host enforcement from the
+[management API contract](../../docs/control-center/management-api.md).

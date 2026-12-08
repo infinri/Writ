@@ -61,7 +61,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         )
         .unwrap();
     };
-    let call = |project: &str, fields: &str| {
+    let raw = |project: &str, fields: &str, html: bool| {
         let request = format!(
             r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"{project}"}},{fields}}}"#
         );
@@ -69,6 +69,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             .arg("memory")
             .arg(&store)
             .arg(&credential)
+            .args(html.then_some("--html"))
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
             .env("WRIT_RECALL_PYTHON", python)
             .env("WRIT_RECALL_MODULES", &modules)
@@ -89,7 +90,10 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             .unwrap()
             .write_all(request.as_bytes())
             .unwrap();
-        let output = child.wait_with_output().unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let call = |project: &str, fields: &str| {
+        let output = raw(project, fields, false);
         let value = json::parse(&output.stdout).unwrap();
         assert_eq!(
             output.status.success(),
@@ -105,6 +109,14 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         Some(&Value::Bool(false))
     );
     grant("viewer");
+    for fields in [inspect, r#""operation":"memory.list","limit":1"#] {
+        let html = raw("project", fields, true);
+        assert!(html.status.success());
+        let page = String::from_utf8(html.stdout).unwrap();
+        assert!(page.contains("25.00%"));
+        assert!(page.contains("Retained until"));
+        assert!(!page.contains("sensitive"));
+    }
     let visible = call("project", inspect);
     let metadata = visible.get("result").unwrap().get("memory").unwrap();
     assert_eq!(
@@ -142,6 +154,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             )
         };
         let archive = commit("archive", 1, "hide");
+        assert!(!raw("project", &archive, true).status.success());
         let archived = call("project", &archive);
         assert_eq!(
             archived.get("result").unwrap().get("committed_revision"),
