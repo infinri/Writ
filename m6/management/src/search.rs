@@ -33,38 +33,65 @@ impl Service<'_> {
         limit: usize,
     ) -> Result<Value> {
         let principal = guard.principal();
-        let mut groups = json::Map::new();
-        for kind in [
-            "audit",
-            "rules",
-            "contracts",
-            "knowledge",
-            "memories",
-            "users",
-            "integrations",
-        ] {
-            if !guard.still_valid() {
-                return Err(Error::Unauthorized);
-            }
-            let found = self.search_class(scope, guard, kind, term, limit);
-            let value = match found {
-                Ok(mut hits) => {
-                    let more = hits.len() > limit;
-                    hits.truncate(limit);
-                    json::obj([
-                        ("available", Value::Bool(true)),
-                        ("more", Value::Bool(more)),
-                        ("matches", Value::Arr(hits)),
-                    ])
-                }
-                Err(Error::Unauthorized | Error::NotFound) => continue,
-                Err(Error::Unavailable | Error::LimitExceeded | Error::RevisionConflict) => {
-                    json::obj([("available", Value::Bool(false))])
-                }
-                Err(e) => return Err(e),
+        let groups = std::thread::scope(|threads| -> Result<json::Map> {
+            let mut groups = json::Map::new();
+            let mut collect = |kind: &str, found: Result<Vec<Value>>| -> Result<()> {
+                let value = match found {
+                    Ok(mut hits) => {
+                        let more = hits.len() > limit;
+                        hits.truncate(limit);
+                        json::obj([
+                            ("available", Value::Bool(true)),
+                            ("more", Value::Bool(more)),
+                            ("matches", Value::Arr(hits)),
+                        ])
+                    }
+                    Err(Error::Unauthorized | Error::NotFound) => return Ok(()),
+                    Err(Error::Unavailable | Error::LimitExceeded | Error::RevisionConflict) => {
+                        json::obj([("available", Value::Bool(false))])
+                    }
+                    Err(e) => return Err(e),
+                };
+                groups.insert(kind.into(), value);
+                Ok(())
             };
-            groups.insert(kind.into(), value);
-        }
+            // The isolated Recall child owns only its configured read-only store.
+            // Keep the caller's authorization fence on this thread through the join.
+            let recall = authorize_viewer(principal, scope).is_ok().then(|| {
+                let reader = self.memory;
+                threads.spawn(move || {
+                    let page = reader.ok_or(Error::Unavailable)?.read(
+                        scope,
+                        memory::MemoryRead::List {
+                            limit: limit as i64 + 1,
+                            cursor: None,
+                            query: Some(term.to_owned()),
+                        },
+                    )?;
+                    rows(&page, "memories")?
+                        .iter()
+                        .map(|v| Ok(json::obj([("memory_id", json::s(&id(v, "id")?))])))
+                        .collect()
+                })
+            });
+            for kind in [
+                "audit",
+                "rules",
+                "contracts",
+                "knowledge",
+                "users",
+                "integrations",
+            ] {
+                if !guard.still_valid() {
+                    return Err(Error::Unauthorized);
+                }
+                collect(kind, self.search_class(scope, guard, kind, term, limit))?;
+            }
+            if let Some(recall) = recall {
+                collect("memories", recall.join().map_err(|_| Error::Unavailable)?)?;
+            }
+            Ok(groups)
+        })?;
         if principal.realm != Realm::Management || !guard.still_valid() {
             return Err(Error::Unauthorized);
         }
@@ -132,19 +159,6 @@ impl Service<'_> {
                 self.knowledge
                     .ok_or(Error::Unavailable)?
                     .search_sources(scope, term, limit + 1)
-            }
-            "memories" => {
-                let query = memory::MemoryRead::List {
-                    limit: cap,
-                    cursor: None,
-                    query: Some(term.into()),
-                };
-                authorize_viewer(principal, scope)?;
-                let page = self.memory.ok_or(Error::Unavailable)?.read(scope, query)?;
-                rows(&page, "memories")?
-                    .iter()
-                    .map(|v| Ok(reference("memory_id", &id(v, "id")?)))
-                    .collect()
             }
             "users" => guard.search_subjects(scope, term, cap),
             "integrations" => {

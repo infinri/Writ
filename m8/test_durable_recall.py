@@ -72,6 +72,27 @@ class SQLiteRecallTests(unittest.TestCase):
         with self.assertRaises(GraphUnavailable):
             self.store.inspect_memory(SCOPE, "first", 5, max_state_bytes=1)
 
+    def test_search_returns_only_current_consent_visible_scoped_identifiers(self):
+        self.store.reconcile(0, [memory("match-a"), memory("match-b"),
+                                 memory("match-b", revision=2, until=4), memory("other")])
+        def search(at, limit=5):
+            return self.reopen().search_memory_ids(SCOPE, at, "MATCH", limit, 32768)["memories"]
+        self.assertEqual(search(3, 1), [{"id": "match-a"}])
+        self.assertEqual(search(3), [{"id": "match-a"}, {"id": "match-b"}])
+        self.assertEqual(search(4), [{"id": "match-a"}])
+        self.store.revoke(1, "match-a-1", 7)
+        self.assertEqual(search(7), [])
+        self.store.apply_cleanup(self.store.preview_retention(7))
+        self.assertEqual(search(3), [])
+        with self.assertRaises(ValueError):
+            self.reopen().search_memory_ids(Scope("foreign", "project"), 3, "match", 2, 32768)
+        with self.assertRaises(GraphUnavailable):
+            self.reopen().search_memory_ids(SCOPE, 3, "match", 2, 1)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE recall_state SET state_sha256=?", ("0" * 64,))
+        with self.assertRaises(GraphUnavailable):
+            search(3)
+
     def test_committed_source_purge_marks_matching_revision_and_keeps_content(self):
         from reconcile_source import reconcile
         policy = self.path.with_name("knowledge.sqlite")

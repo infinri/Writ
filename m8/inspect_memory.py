@@ -26,8 +26,13 @@ def main():
         store = SQLiteRecall(args.database, scope, args.store_generation)
         now = time.time_ns() // 1_000_000_000
         if args.list is not None:
-            result = store.list_memories(scope, now, limit=args.list, max_state_bytes=args.max_state_bytes,
-                                         after=args.after, expected_revision=args.expected_revision,query=args.query)
+            if args.query is not None:
+                if args.after is not None or args.expected_revision is not None:
+                    parser.error("identifier search takes no list cursor")
+                result = store.search_memory_ids(scope, now, args.query, args.list, args.max_state_bytes)
+            else:
+                result = store.list_memories(scope, now, limit=args.list, max_state_bytes=args.max_state_bytes,
+                                             after=args.after, expected_revision=args.expected_revision)
         else:
             if args.after is not None or args.expected_revision is not None or args.query is not None:
                 parser.error("pagination requires --list")

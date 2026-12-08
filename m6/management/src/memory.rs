@@ -58,6 +58,7 @@ impl MemoryReader {
                 query,
             } => {
                 command.arg("--list").arg(limit.to_string());
+                let search = query.is_some();
                 if let Some(term) = query {
                     command.arg(format!("--query={term}"));
                 }
@@ -68,7 +69,11 @@ impl MemoryReader {
                         .arg("--expected-revision")
                         .arg(revision.to_string());
                 }
-                "writ-recall-memory-list/1"
+                if search {
+                    "writ-recall-visible-identifiers/1"
+                } else {
+                    "writ-recall-memory-list/1"
+                }
             }
         };
         let mut child = command

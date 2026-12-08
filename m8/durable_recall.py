@@ -21,7 +21,7 @@ from projection_fixture import ViewBinding
 from projection_snapshot import ProjectionLimitExceeded, ProjectionNode, ProjectionSnapshot
 from recall_fixture import (
     Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier,
-    timestamp, validate_walk,
+    timestamp, validate_walk, visible_interval,
 )
 
 _SCHEMA = """
@@ -161,6 +161,53 @@ def _encode(management, scope):
     if management._visibility_history:
         state["visibility_history"] = management._visibility_history
     return json.dumps(state, sort_keys=True, separators=(",", ":"))
+
+
+def _visible_identifiers(binding, image, term, at, limit):
+    """Project current consent-visible identifiers directly from the original v1 image."""
+    heads = {}
+    scope = binding.scope
+    expected_scope = {"tenant": scope.tenant, "project": scope.project}
+
+    def consider(consent, record):
+        if consent["scope"] != expected_scope:
+            raise ValueError("stored Recall record differs from the pinned scope")
+        name, revision = consent["memory_id"], consent["revision"]
+        if term in name.casefold():
+            identifier(name)
+            timestamp(revision)
+            if revision < 1:
+                raise ValueError("invalid consent revision")
+            if name not in heads or revision > heads[name][0]:
+                heads[name] = (revision, record)
+            elif heads[name][0] == revision:
+                raise ValueError("duplicate stored consent revision")
+
+    for record in image["memories"]:
+        consider(record["consent"], record)
+    for consent, _ in image["expired"]:
+        consider(consent, None)
+    deleted = set(image["deleted"])
+    deleted_consents = set(image["deleted_consents"])
+    revoked = {}
+    for consent_id, withdrawn_at in image["revoked"]:
+        timestamp(withdrawn_at)
+        if consent_id in revoked:
+            raise ValueError("duplicate stored consent revocation")
+        revoked[consent_id] = withdrawn_at
+    found = []
+    for name in sorted(heads):
+        _, record = heads[name]
+        if record is None or name in deleted:
+            continue
+        consent = _consent(scope, record["consent"])
+        memory = Memory(consent, record["text"], record["retained_until"])
+        starts, ends = visible_interval(memory)
+        if consent.consent_id not in deleted_consents and starts <= at < min(ends, revoked.get(consent.consent_id, ends)):
+            found.append(name)
+            if len(found) == limit:
+                break
+    return found
 
 
 def _decode(binding, raw):
@@ -342,6 +389,13 @@ class SQLiteRecall:
         return state
 
     def _load_with_digest(self, sql, *, max_state_bytes=None):
+        binding, raw, state_sha256 = self._verified_bytes(sql, max_state_bytes)
+        try:
+            return _decode(binding, raw), state_sha256
+        except (KeyError, TypeError, ValueError) as error:
+            raise GraphUnavailable("invalid stored Recall state") from error
+
+    def _verified_bytes(self, sql, max_state_bytes):
         scope, store_id = self._binding.scope, self._binding.store_id
         if max_state_bytes is not None:
             # Check the byte length before decoding the state into Python, in the same snapshot.
@@ -363,10 +417,33 @@ class SQLiteRecall:
         binding = ViewBinding(scope, store_id, revision)
         if _state_digest(binding, raw) != state_sha256:
             raise GraphUnavailable("stored Recall state digest differs")
+        return binding, raw, state_sha256
+
+    def search_memory_ids(self, scope, at, query, limit, max_state_bytes):
+        timestamp(at)
+        if (scope != self._binding.scope or type(query) is not str or not query.strip()
+                or len(query.encode()) > 128 or type(limit) is not int or not 1 <= limit <= 200
+                or type(max_state_bytes) is not int or max_state_bytes <= 0):
+            raise ValueError("invalid scoped memory search")
         try:
-            return _decode(binding, raw), state_sha256
-        except (KeyError, TypeError, ValueError) as error:
-            raise GraphUnavailable("invalid stored Recall state") from error
+            with self._connection(write=False) as sql:
+                binding, raw, _ = self._verified_bytes(sql, max_state_bytes)
+                image = json.loads(raw)
+                term = query.casefold()
+                if set(image) == {"memories", "expired", "edges", "revoked", "deleted",
+                                  "deleted_consents", "purged_through", "receipts"}:
+                    names = _visible_identifiers(binding, image, term, at, limit)
+                else:
+                    # The full owner decoder validates versioned lifecycle and capture histories.
+                    state = _decode(binding, raw)
+                    names = nsmallest(limit, (name for owner, name in state._graph._heads
+                                              if owner == scope and term in name.casefold()
+                                              and state.get(name, at) is not None))
+                return {"contract": "writ-recall-visible-identifiers/1", "advisory": True,
+                        "binding": asdict(binding), "observed_at": at,
+                        "memories": [{"id": name} for name in names]}
+        except (KeyError, AttributeError, TypeError, ValueError, sqlite3.Error) as error:
+            raise GraphUnavailable("invalid stored Recall search source") from error
 
     def _read(self, operation, *args, **kwargs):
         try:

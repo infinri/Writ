@@ -663,6 +663,28 @@ permission. Only Security Auditors search other scoped accounts. A missing or
 unavailable source is reported as unavailable. Search returns at most 50
 hits per class and signals additional matches.
 
+The CC-G01 reference exercise used the installed debug-profile
+`writ-manage-local search` process on Linux 7.0.14 x86_64, AMD EPYC,
+CPython 3.14.10 and the pinned Rust 1.99 toolchain. The scoped stores held
+100,000 decision audit records, 10,000 individually published sources in
+one active 10,000-entry M7 generation, 50,000 separately consented Recall
+memories, a policy draft, release contracts, an observed adapter and an
+auditor account. Memory IDs and consents were distinct. The reference
+memories shared one payload and evidence origin. A neighboring project
+held a separate marker record.
+
+Five consecutive rounds each queried `event-99999`, `reference-draft`,
+`action-request`, `source-09999`, `memory-49999`, `adapter`, `reader`
+and `e`. The last term returned matches in all seven classes in a single
+response. Every group was available in every response. Searching for the
+neighbor's marker returned no matches, and a request scoped to the
+neighbor was denied. Wall time included process startup, authorization,
+all owner reads, and reply. Across 40 queries the nearest-rank p95 was
+0.954053 seconds, median 0.696047 seconds and maximum 1.312226 seconds.
+The original p95 gate is below one second. Large versioned Recall
+lifecycle images still use the full owner decoder. Their latency was not
+measured in this reference exercise.
+
 The optional observational owner maintains `operations_catalog.sql` in its
 private rollback-journal store. Configure the absolute `WRIT_OPERATIONS_DB`
 and its pinned `WRIT_OPERATIONS_OWNER` and `WRIT_OPERATIONS_GENERATION`.
