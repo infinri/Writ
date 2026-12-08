@@ -304,6 +304,7 @@ pub struct SqliteLedger {
     // Field order matters (no custom Drop): fields drop in declaration order, so the
     // connection closes before the ownership lock is released.
     inner: Mutex<Inner>,
+    anonymous_login: Mutex<()>,
     epoch: u64,
     id: LedgerId,
     waiver_lab: bool,
@@ -652,6 +653,7 @@ fn finish(
         waiver_lab: version == WAIVER_SCHEMA_VERSION,
         quorum_lab: version == QUORUM_SCHEMA_VERSION,
         collision_review: version == "writ-ledger-7-collision-review/1",
+        anonymous_login: Mutex::new(()),
         channel: std::sync::OnceLock::new(),
         _lock: Some(lock),
     })

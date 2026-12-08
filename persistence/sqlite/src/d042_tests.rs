@@ -769,4 +769,64 @@ fn anonymous_login_storage_admission_accounts_for_live_wal_and_recovers() {
     assert!(seq > 0);
     assert_eq!(code, "PERMISSION_MISSING");
     assert_eq!(observed, m.now().at().to_string());
+
+    // Keep exactly one byte of headroom after a checkpoint. Four workers
+    // reach the same owner together; the first real denial grows its WAL,
+    // and all remaining workers must observe that write before admission.
+    let size = || {
+        ["ledger.db", "ledger.db-shm", "ledger.db-wal"]
+            .iter()
+            .map(|file| std::fs::metadata(m.w.dir.join(file)).unwrap().len())
+            .sum::<u64>()
+    };
+    {
+        let inner = ledger.lock("test").unwrap();
+        inner
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        inner
+            .conn
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='anonymous_login_storage_bytes'",
+                [(size() + 1).to_string()],
+            )
+            .unwrap();
+        inner
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+    }
+    let when = m.now();
+    let before = ledger.refusal_count().unwrap();
+    let start = std::sync::Barrier::new(4);
+    let completed = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    ledger
+                        .with_anonymous_login(|| {
+                            ledger.begin_ceremony(&writ_broker::approval_store::CeremonyBegin {
+                                op: &login,
+                                subject: &unregistered,
+                                idempotency_key: "ordinary-check",
+                                now: when,
+                            })
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .filter_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(completed.len(), 1);
+    assert_eq!(
+        completed.into_iter().next().unwrap().unwrap().err(),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    assert_eq!(ledger.refusal_count().unwrap(), before + 1);
+    assert_eq!(ledger.anonymous_login_available(), Ok(false));
 }

@@ -89,16 +89,20 @@ where
     for<'a> &'a L: LedgerStore,
     C: EffectiveClock,
 {
-    fn ceremony_time(&self, op: &CeremonyOp) -> Result<ObservedTime, Unavailable> {
-        if matches!(op, CeremonyOp::ReadSession { .. })
-            && !self
-                .ledger
-                .anonymous_login_available()
+    fn ceremony<T>(
+        &self,
+        op: &CeremonyOp,
+        action: impl FnOnce(ObservedTime) -> Result<T, Unavailable>,
+    ) -> Result<T, Unavailable> {
+        let run = || action(self.now()?);
+        if matches!(op, CeremonyOp::ReadSession { .. }) {
+            self.ledger
+                .with_anonymous_login(run)
                 .map_err(|_| Unavailable)?
-        {
-            return Err(Unavailable);
+                .ok_or(Unavailable)?
+        } else {
+            run()
         }
-        self.now()
     }
 
     fn now(&self) -> Result<ObservedTime, Unavailable> {
@@ -134,15 +138,16 @@ where
         subject: &SubjectId,
         idempotency_key: &str,
     ) -> Result<Result<IssuedChallenge, Refusal>, Unavailable> {
-        let now = self.ceremony_time(op)?;
-        self.ledger
-            .begin_ceremony(&CeremonyBegin {
-                op,
-                subject,
-                idempotency_key,
-                now,
-            })
-            .map_err(|_| Unavailable)
+        self.ceremony(op, |now| {
+            self.ledger
+                .begin_ceremony(&CeremonyBegin {
+                    op,
+                    subject,
+                    idempotency_key,
+                    now,
+                })
+                .map_err(|_| Unavailable)
+        })
     }
 
     fn finish(
@@ -152,16 +157,17 @@ where
         response: &[u8],
         idempotency_key: &str,
     ) -> Result<Result<CeremonyOutcome, Refusal>, Unavailable> {
-        let now = self.ceremony_time(op)?;
-        self.ledger
-            .finish_ceremony(&CeremonyFinish {
-                op,
-                challenge_id,
-                response,
-                idempotency_key,
-                now,
-            })
-            .map_err(|_| Unavailable)
+        self.ceremony(op, |now| {
+            self.ledger
+                .finish_ceremony(&CeremonyFinish {
+                    op,
+                    challenge_id,
+                    response,
+                    idempotency_key,
+                    now,
+                })
+                .map_err(|_| Unavailable)
+        })
     }
 
     fn credential_id_lengths(&self) -> Result<Vec<usize>, Unavailable> {

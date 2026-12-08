@@ -138,9 +138,12 @@ or an unreadable configured file, the page returns its ordinary unavailable
 response before any broker ceremony or trusted-clock write. Absence of the
 setting preserves the existing bounded session and rate controls.
 
-Allow space above the anonymous budget for already admitted work, hot
-sidecars, authenticated operators and maintenance. An in-flight ceremony
-can commit after the measurement. A legitimately configured increase or
+The SQLite owner serializes metered anonymous read-session begin and
+finish from its capacity measurement through trusted-clock observation,
+the ceremony and its final audit. All listeners sharing that owner use
+the same admission. A concurrent login remeasures after the admitted
+transaction completes. Leave space above the threshold for one admitted
+ceremony, hot sidecars, authenticated operators and maintenance. A legitimately configured increase or
 checkpoint/maintenance that returns actual file lengths below the budget
 admits new logins. The setting neither drops an existing refusal nor
 changes an authenticated action's audit. An unauthenticated peer sharing

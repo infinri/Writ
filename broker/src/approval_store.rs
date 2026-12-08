@@ -1097,7 +1097,19 @@ pub struct SignoffState {
 pub trait ApprovalLedger: ExecuteLedger {
     /// Read the installation's storage admission for an unauthenticated page login.
     /// Capacity refusal occurs before clock observation or a governed ceremony begins.
-    fn anonymous_login_available(&self) -> Result<bool, StoreError>;
+    fn anonymous_login_available(&self) -> Result<bool, StoreError>
+    where
+        Self: Sized,
+    {
+        self.with_anonymous_login(|| ()).map(|r| r.is_some())
+    }
+
+    /// Execute one admitted anonymous ceremony, including its trusted clock update and
+    /// final audit, while the owner retains its storage admission. Capacity refusal
+    /// returns None before any of these operations can write to the owner.
+    fn with_anonymous_login<T>(&self, work: impl FnOnce() -> T) -> Result<Option<T>, StoreError>
+    where
+        Self: Sized;
 
     /// A stored approval request and its status (a read).
     fn approval_request(

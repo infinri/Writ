@@ -3899,7 +3899,7 @@ fn visit_expiry_pages<T>(
 }
 
 impl ApprovalLedger for SqliteLedger {
-    fn anonymous_login_available(&self) -> Result<bool, StoreError> {
+    fn with_anonymous_login<T>(&self, work: impl FnOnce() -> T) -> Result<Option<T>, StoreError> {
         let inner = self.lock("read")?;
         let limit: Option<String> = inner
             .conn
@@ -3911,7 +3911,8 @@ impl ApprovalLedger for SqliteLedger {
             .optional()
             .map_err(|e| unavailable("read", code_name(&e)))?;
         let Some(limit) = limit else {
-            return Ok(true);
+            drop(inner);
+            return Ok(Some(work()));
         };
         let invalid = || unavailable("read", "login_storage");
         let limit = limit
@@ -3919,7 +3920,11 @@ impl ApprovalLedger for SqliteLedger {
             .ok()
             .filter(|n| *n > 0)
             .ok_or_else(invalid)?;
-        let path = inner.conn.path().ok_or_else(invalid)?;
+        let path = inner.conn.path().ok_or_else(invalid)?.to_owned();
+        drop(inner);
+        // Every listener using this owner shares one admission lock. Normal
+        // authenticated ceremonies use the ledger directly and do not wait on it.
+        let _admission = self.anonymous_login.lock().map_err(|_| invalid())?;
         // Include uncheckpointed WAL, shared memory and any rollback journal.
         // File lengths are conservative even if the filesystem has sparse pages.
         let mut bytes = 0_u64;
@@ -3932,7 +3937,7 @@ impl ApprovalLedger for SqliteLedger {
                 _ => return Err(invalid()),
             }
         }
-        Ok(bytes < limit)
+        Ok((bytes < limit).then(work))
     }
 
     fn approval_request(
