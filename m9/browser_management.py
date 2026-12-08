@@ -34,6 +34,8 @@ ADMIN_CHANGES = {
 MAX_REQUEST = 40 * 1024
 FORMS = {
     "approvals": ("approvals","approval.channel",(),"Open approval channel"),
+    "metrics": ("operations", "control.metrics", ("window",), "Operational metrics"),
+    "warnings": ("operations", "control.warnings", ("class","after","snapshot"), "Warnings and pending approvals"),
     "components": ("operations","control.health",(),"Component health"),
     "global": ("search","control.search",("query","limit"),"Search Control Center"),
     "account": ("identity", "identity.credential", (), "Current management credential"),
@@ -165,16 +167,16 @@ def document(scope,title,content):
             f'<h1>{html.escape(title)}</h1><p>{html.escape(scope["tenant"])} / {html.escape(scope["project"])}</p>'
             +content+'</main></html>').encode()
 
-def control(field):
+def control(field, name=None):
     label = field.replace("_"," ").capitalize()
     if field in JSON_FIELDS:
         return f'<label>{label} (JSON)<textarea name="{field}" required></textarea></label>'
-    options = {"component":("knowledge","recall","access-review","settings"),"level":("info","error"),
+    options = {"window":("1h","24h","7d"),"component":("knowledge","recall","access-review","settings"),"level":("info","error"),
                "sink":("stderr","local-journal"),"source_kind":("legacy","import")}.get(field)
     if options:
         choices = "".join(f"<option>{item}</option>" for item in options)
         return f'<label>{label} <select name="{field}">{choices}</select></label>'
-    kind = ' type="number" min="0"' if field in NUMBERS else ''
+    kind = ' type="number" min="0"' if field in NUMBERS and not (name=="warnings" and field=="after") else ''
     return f'<label>{label} <input name="{field}"{kind}></label>'
 
 def hidden(name,value):
@@ -185,7 +187,7 @@ def overview(scope,csrf):
     for name,(family,_,fields,title) in FORMS.items():
         action="Review" if name in CHANGES else "Open"
         groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
-            +hidden("csrf",csrf)+"".join(control(field) for field in fields)+f'<button>{action}</button></form></details>')
+            +hidden("csrf",csrf)+"".join(control(field, name) for field in fields)+f'<button>{action}</button></form></details>')
     titles={"administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
             "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
     return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
@@ -198,7 +200,7 @@ def form_body(name,scope,form):
     for k in fields:
         raw=form[k]
         if raw:
-            values[k]=json.loads(raw,object_pairs_hook=unique) if k in JSON_FIELDS else int(raw) if k in NUMBERS else raw
+            values[k]=json.loads(raw,object_pairs_hook=unique) if k in JSON_FIELDS else int(raw) if k in NUMBERS and not (name=="warnings" and k=="after") else raw
     if name in {"draft","validate"}:
         values={"draft":{"id":values["id"],"revision":values["revision"]}}
     if name=="draft-clone":

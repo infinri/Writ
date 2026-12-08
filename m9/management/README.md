@@ -776,3 +776,41 @@ audit and state commit. Absent evidence refuses the change. Choosing or deployin
 those authorities is an installation responsibility. Physical deletion remains
 subject to cross-owner retention, legal-hold and erasure authority. Integration
 administrator permissions require an admitted adapter or pack owner.
+
+### Measurement windows and current warnings
+
+Install `operations_observations.sql` in the designated installation
+observation store. A scoped viewer can call `control.metrics` through
+`operations` with `window` set to `1h`, `24h` or `7d`. The server
+reports sampled decisions per minute, the failed fraction of observed
+operations, nearest-rank decision p95 for the original timed decisions,
+broker outcomes and resource sample count and peak resident/disk bytes.
+The CLI reports rates in thousandths per minute and basis points. The
+browser displays rates as decimals. Missing measurements remain explicit.
+
+Run `collect_operations.py --help` as the installation observation owner.
+The `audit` command reads the original scoped audit read model, consumes
+up to 500 consecutive records per invocation and pins the last record
+across retries. Run until `more` is false to publish the current
+unresolved attempt set. Reconciliation of a recorded attempt clears its
+warning. A decision contributes latency only if the source carries its
+measured `duration_us`. The `knowledge` command reads the knowledge
+owner's actual indexed-job and freshness view. For both commands the
+owner designates the authorized subject and end of the observation's
+validity. The `resources` command samples an installation-selected Linux
+PID and verifies its original start ticks before and after measuring the
+assigned data directory. This collector expires only diagnostic samples
+outside the original seven-day window in the selected scope.
+
+`control.warnings` reads current per-subject observations for pending
+approvals, expiring keys, stale indexes, UNKNOWN effects and unverified
+integrations. A missing or expired source displays unavailable. Counts
+link to the scoped filtered view. Its opaque snapshot binds the
+continuation, with up to 50 references per page. Knowledge drilldowns
+require current curator access. Key warnings require current administrator
+access to that specific installation. The designated approval observer
+supplies a count only. Its link opens the separately admitted original
+approval service, which authenticates the actual human at its own origin.
+Only the key custodian supplies key-expiry reports. Only the host evidence
+owner supplies integration coverage. No observation grants permission or
+qualifies an adapter.

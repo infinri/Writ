@@ -1,4 +1,6 @@
 //! Server-rendered Control Center views of authorized, scoped management responses.
+#[path = "operational_views.rs"]
+mod operational;
 use std::collections::BTreeMap;
 use writ_kernel::json::Value;
 use writ_policy_management_lab::{Error, ResponseV1, Result, Scope};
@@ -745,6 +747,12 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         let details = format!("<p><a rel=\"noreferrer\" href=\"http://localhost:{port}/\">Open approval sign-in</a></p>\
             <p>Sign in there with your passkey to review requests or revoke a grant. Each decision requires fresh verification.</p>");
         return Ok(document(scope, "Approvals", "Approval service", &details));
+    }
+    if operation == "control.metrics" {
+        return operational::metrics(scope, &data);
+    }
+    if operation == "control.warnings" {
+        return operational::warnings(scope, &data);
     }
     if operation == "control.health" {
         let mut details = String::new();

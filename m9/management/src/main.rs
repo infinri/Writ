@@ -169,9 +169,12 @@ fn run() -> Result<(Vec<u8>, bool)> {
                 .advisory_view()
                 .is_some_and(|(_, v)| v.starts_with("contracts."))
         || command == "operations"
-            && request
-                .advisory_view()
-                .is_some_and(|(_, op)| op == "control.health")
+            && request.advisory_view().is_some_and(|(_, op)| {
+                matches!(
+                    op,
+                    "control.health" | "control.metrics" | "control.warnings"
+                )
+            })
         || command == "search"
             && request
                 .advisory_view()
