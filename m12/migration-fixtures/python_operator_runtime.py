@@ -11,10 +11,11 @@ from service_distribution_bom import binary_digest
 
 PYTHON = "/usr/bin/python3"
 RECALL_FILES = tuple("m8/" + name for name in (
-    "reconcile_source.py", "durable_recall.py", "manage_removal.py", "management_fixture.py",
+    "reconcile_source.py", "inspect_memory.py", "durable_recall.py", "manage_removal.py", "management_fixture.py",
     "projection_fixture.py", "projection_snapshot.py", "recall_fixture.py",
 ))
 COMMANDS = (
+    "m8/inspect_memory.py",
     "m8/reconcile_source.py",
     "m12/migration-fixtures/install_policy_compiler.py",
     "m12/migration-fixtures/local_audit_segment.py",
