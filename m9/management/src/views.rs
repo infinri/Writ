@@ -38,6 +38,13 @@ fn memory(out: &mut String, row: &Value) -> Result<()> {
     let source = field(row, "provenance")?;
     let consent = field(row, "consent")?;
     out.push_str("<dl>");
+    if let Some(status) = row.get("review_status") {
+        item(
+            out,
+            "Review status",
+            status.as_str().ok_or(Error::Unavailable)?,
+        );
+    }
     if row.get("record_kind").is_some() {
         item(out, "Record type", &value(row, "record_kind")?);
         let capture = field(row, "capture")?;

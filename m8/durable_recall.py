@@ -13,6 +13,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from manage_removal import pending_removals
+from reconcile_source import review_revisions
 from management_fixture import (
     CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan, validate_cleanup_plan,
 )
@@ -151,6 +152,10 @@ def _encode(management, scope):
         shape = next(k for k in ("correction_records", "lifecycle_records", "managed_records", "memories") if k in state)
         state["capture_records"] = state.pop(shape)
         state["capture_history"] = management._capture_history
+    if management._source_reviews:
+        shape = next(k for k in ("capture_records", "correction_records", "lifecycle_records", "managed_records", "memories") if k in state)
+        state["review_records"] = state.pop(shape)
+        state["source_reviews"] = management._source_reviews
     if management._removal_history:
         state["removal_history"] = management._removal_history
     if management._visibility_history:
@@ -164,14 +169,21 @@ def _decode(binding, raw):
     management._revision = binding.revision
     graph = management._graph
     state = json.loads(raw)
-    shape = ("capture_records" if state.get("capture_history") else
+    shape = ("review_records" if state.get("source_reviews") else
+             "capture_records" if state.get("capture_history") else
              "correction_records" if state.get("correction_history") else
              "lifecycle_records" if state.get("removal_history") else
              "managed_records" if state.get("visibility_history") else "memories")
-    shapes = {"capture_records", "memories", "managed_records", "lifecycle_records", "correction_records"}
+    shapes = {"review_records", "capture_records", "memories", "managed_records", "lifecycle_records", "correction_records"}
     if state.keys() & shapes != {shape}:
         raise ValueError("invalid Recall authority image version")
     records = state[shape]
+    reviewed = set()
+    if "source_reviews" in state:
+        if not state["source_reviews"]:
+            raise ValueError("empty Recall source review history")
+        reviewed = review_revisions(state["source_reviews"], binding.revision)
+        management._source_reviews = state["source_reviews"]
     if "removal_history" in state:
         if not state["removal_history"]:
             raise ValueError("empty Recall removal history")
@@ -278,6 +290,9 @@ def _decode(binding, raw):
         graph.revoke_consent(scope, consent_id, at)
     graph._deleted.update((scope, memory_id) for memory_id in state["deleted"])
     graph._deleted_consents.update((scope, consent_id) for consent_id in state["deleted_consents"])
+    if any((scope, name) not in graph._deleted and (scope, name, version) not in graph._memories
+           and (scope, name, version) not in graph._expired_revisions for name, version in reviewed):
+        raise ValueError("source review refers to an unknown memory revision")
     timestamp(state["purged_through"])
     graph._purged_through[scope] = state["purged_through"]
     for row in state["receipts"]:
@@ -357,9 +372,9 @@ class SQLiteRecall:
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall authority unavailable") from error
 
-    def _write(self, expected_revision, operation, *args, operation_id=None, fingerprint=None):
+    def _write(self, expected_revision, operation, *args, operation_id=None, fingerprint=None, max_state_bytes=None):
         with self._connection(write=True) as sql:
-            state = self._load(sql)
+            state, _ = self._load_with_digest(sql, max_state_bytes=max_state_bytes)
             if operation_id is not None:
                 sql.execute(_OPERATION_SCHEMA)
                 prior = sql.execute(
@@ -380,6 +395,8 @@ class SQLiteRecall:
             if state.revision != previous_revision:
                 scope, store_id = self._binding.scope, self._binding.store_id
                 raw = _encode(state, scope)
+                if max_state_bytes is not None and len(raw.encode()) > max_state_bytes:
+                    raise GraphUnavailable("updated Recall authority exceeds the admitted size")
                 binding = ViewBinding(scope, store_id, state.revision)
                 changed = sql.execute(
                     "UPDATE recall_state SET revision = ?, state = ?, state_sha256 = ? "
@@ -586,7 +603,7 @@ class SQLiteRecall:
             raise GraphUnavailable("Recall inspection unavailable") from error
 
     @staticmethod
-    def _metadata(memory, corrections, captures):
+    def _metadata(memory, corrections, captures, reviews):
         consent = memory.consent
         metadata = {
             "id": consent.memory_id, "revision": consent.revision,
@@ -599,6 +616,8 @@ class SQLiteRecall:
             "retained_until": memory.retained_until,
         }
 
+        if (consent.memory_id, consent.revision) in reviews:
+            metadata["review_status"] = "needs_review"
         if consent.record_kind is not None:
             metadata["record_kind"] = consent.record_kind
             capture = captures[consent.memory_id]
@@ -620,7 +639,8 @@ class SQLiteRecall:
         with self._inspection(scope, at, max_state_bytes) as (state, report):
             memory = state.get(memory_id, at)
             captures = {r["memory_id"]: r for r in state._capture_history}
-            metadata = self._metadata(memory, self._corrections(state), captures) if memory else None
+            reviews = review_revisions(state._source_reviews, state.revision)
+            metadata = self._metadata(memory, self._corrections(state), captures, reviews) if memory else None
             if metadata and memory.consent.record_kind is not None:
                 metadata["evidence_links"] = json.loads(memory.text)["evidence"]
             return {**report, "contract": "writ-recall-memory-inspection/1", "memory": metadata}
@@ -642,7 +662,8 @@ class SQLiteRecall:
             ids = nsmallest(limit + 1, visible)
             corrections = self._corrections(state)
             captures = {r["memory_id"]: r for r in state._capture_history}
-            page = [self._metadata(state.get(memory_id, at), corrections, captures) for memory_id in ids[:limit]]
+            reviews = review_revisions(state._source_reviews, state.revision)
+            page = [self._metadata(state.get(memory_id, at), corrections, captures, reviews) for memory_id in ids[:limit]]
             return {**report, "contract": "writ-recall-memory-list/1", "memories": page,
                     "next_after": ids[limit - 1] if len(ids) > limit else None}
 

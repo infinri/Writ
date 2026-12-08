@@ -671,3 +671,32 @@ existing `WRIT_M8_NEO4J_PORT` and `WRIT_M8_NEO4J_PASSWORD_FILE` for schema
 setup and publication. The test invokes the normal managed command. The
 deployed account, certificate management, graph recovery, and independent
 observations retain their existing acceptance requirements.
+
+### Mark memories after committed source erasure
+
+The trusted source reconciliation worker invokes the Recall owner with its
+configured knowledge journal, Recall store, scope, generation and state limit.
+Only the purge identifier comes from the source job.
+
+```sh
+python3 -B m8/reconcile_source.py "$knowledge_policy" "$recall_db" "$tenant" "$project" \
+    "$recall_generation" "$max_state_bytes" "$purge_id"
+```
+
+The worker holds a read transaction on the source owner's rollback-journal
+database while committing the marks and a replay receipt in Recall. The owner
+publishes one completed row in `knowledge_purge_receipts` and its
+`knowledge_purge_members` atomically after content erasure. The receipt binds
+the scope, source, purge ID, before/after checkpoints, generation and commit
+time. Each membership carries the exact observation source, digest and
+whether that digest lost its last source. A matching origin or a typed
+citation to an exclusive removed digest marks the affected memory revision
+`needs_review`. Unrelated revisions and citations with surviving provenance
+remain available with their existing status. Inspection, listing and scoped
+graph metadata display the mark under the normal consent and retention rules.
+
+An archive, a failed retrieval, a policy change or an uncommitted erasure
+has no purge receipt. A failed reconciliation can resume using the same
+purge ID after restart. This worker mutates only Recall annotations. The
+eligible soft/hard-delete producer, zero-residue reconciliation and independent
+security decision audit remain obligations of their respective owners.

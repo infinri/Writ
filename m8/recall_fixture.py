@@ -40,7 +40,10 @@ class Provenance:
     observed_at: int
 
     def __post_init__(self):
-        identifier(self.source_id)
+        if type(self.source_id) is str and self.source_id.startswith("import/sha256:"):
+            digest(self.source_id[len("import/sha256:"):])
+        else:
+            identifier(self.source_id)
         timestamp(self.observed_at)
         if type(self.evidence_sha256) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", self.evidence_sha256):
             raise ValueError("expected a canonical catalog evidence digest")

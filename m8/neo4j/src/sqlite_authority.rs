@@ -579,7 +579,7 @@ struct Evidence {
 impl Evidence {
     fn valid(&self) -> bool {
         self.observed_at >= 0
-            && identifier(&self.source_id)
+            && crate::graph::source_id_valid(&self.source_id)
             && self
                 .evidence_sha256
                 .strip_prefix("sha256:")
@@ -643,7 +643,8 @@ struct StateImage<M> {
         alias = "managed_records",
         alias = "lifecycle_records",
         alias = "correction_records",
-        alias = "capture_records"
+        alias = "capture_records",
+        alias = "review_records"
     )]
     memories: Vec<M>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -654,6 +655,8 @@ struct StateImage<M> {
     correction_history: Vec<writer::CorrectionEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     capture_history: Vec<writer::CaptureEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_reviews: Vec<SourceReview>,
     expired: Vec<(Consent, i64)>,
     edges: Vec<StoredEdge>,
     revoked: Vec<(String, i64)>,
@@ -661,6 +664,43 @@ struct StateImage<M> {
     deleted_consents: Vec<String>,
     purged_through: i64,
     receipts: Vec<CleanupReceipt>,
+}
+
+/// Revisions that depended on evidence covered by a committed source purge.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceReview {
+    purge_digest: String,
+    committed_revision: i64,
+    revisions: Vec<(String, i64)>,
+}
+
+fn reviewed_revisions(
+    events: &[SourceReview],
+    revision: i64,
+) -> Result<HashSet<(&str, i64)>, GraphError> {
+    let mut marked = HashSet::new();
+    let mut purges = HashSet::new();
+    let mut previous = 0;
+    for event in events {
+        if !digest_valid(&event.purge_digest)
+            || !purges.insert(&event.purge_digest)
+            || event.committed_revision <= previous
+            || event.committed_revision > revision
+            || event.revisions.is_empty()
+            || event.revisions.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(GraphError::Unavailable);
+        }
+        previous = event.committed_revision;
+        for (id, version) in &event.revisions {
+            if !identifier(id) || *version < 1 {
+                return Err(GraphError::Unavailable);
+            }
+            marked.insert((id.as_str(), *version));
+        }
+    }
+    Ok(marked)
 }
 
 /// An immutable visibility transition recorded with the corresponding receipt.
@@ -802,16 +842,21 @@ impl State<'_> {
             lifecycle_records: Option<serde::de::IgnoredAny>,
             correction_records: Option<serde::de::IgnoredAny>,
             capture_records: Option<serde::de::IgnoredAny>,
+            review_records: Option<serde::de::IgnoredAny>,
         }
         let shape: WireShape = serde_json::from_str(raw).map_err(|_| invalid)?;
+        let reviewed = !self.source_reviews.is_empty();
+        let marks = reviewed_revisions(&self.source_reviews, binding.revision)?;
         let captured = !self.capture_history.is_empty();
         let corrected = !self.correction_history.is_empty();
-        if shape.capture_records.is_some() != captured
-            || shape.correction_records.is_some() != (!captured && corrected)
+        if shape.review_records.is_some() != reviewed
+            || shape.capture_records.is_some() != (!reviewed && captured)
+            || shape.correction_records.is_some() != (!reviewed && !captured && corrected)
             || shape.lifecycle_records.is_some()
-                != (!captured && !corrected && !self.removal_history.is_empty())
+                != (!reviewed && !captured && !corrected && !self.removal_history.is_empty())
             || shape.managed_records.is_some()
-                != (!captured
+                != (!reviewed
+                    && !captured
                     && !corrected
                     && self.removal_history.is_empty()
                     && !self.visibility_history.is_empty())
@@ -936,6 +981,14 @@ impl State<'_> {
             return Err(invalid);
         }
 
+        if marks.iter().any(|(id, version)| {
+            !deleted.contains(*id)
+                && !groups
+                    .get(*id)
+                    .is_some_and(|history| *version as u64 <= history.len() as u64)
+        }) {
+            return Err(invalid);
+        }
         let mut memories = HashMap::new();
         let mut metadata = Vec::new();
         for (id, mut revisions) in groups {
@@ -968,6 +1021,7 @@ impl State<'_> {
                     let slot = memories.len();
                     if retain_metadata {
                         metadata.push(ManagementMetadata {
+                            needs_review: marks.contains(&(id.as_str(), c.revision)),
                             provenance: c.evidence,
                             confidence: c.confidence_basis_points,
                             record_kind: c.record_kind,

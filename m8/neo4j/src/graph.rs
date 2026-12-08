@@ -622,6 +622,13 @@ pub(crate) fn identifier(value: &str) -> bool {
         })
 }
 
+pub(crate) fn source_id_valid(value: &str) -> bool {
+    identifier(value)
+        || value
+            .strip_prefix("import/sha256:")
+            .is_some_and(digest_valid)
+}
+
 pub(crate) fn digest_valid(value: &str) -> bool {
     value.len() == 64
         && value
@@ -669,7 +676,7 @@ fn normalize(snapshot: &mut Snapshot, limits: Limits) -> Result<(), GraphError> 
         if edge.origin == edge.target
             || edge.origin_revision != source.revision
             || edge.target_revision != target.revision
-            || !identifier(&edge.source_id)
+            || !source_id_valid(&edge.source_id)
             || !edge
                 .evidence_sha256
                 .strip_prefix("sha256:")

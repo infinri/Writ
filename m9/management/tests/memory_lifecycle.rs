@@ -470,6 +470,14 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             "kind":"experience", "observation":"Unpublished reference", "outcome":"Reported without source",
             "reported_by":"user", "evidence":[format!("sha256:{}", "f".repeat(64))]
         }).to_string();
+        let import_origin = format!("import/{}", Digest::of_bytes(b"design import"));
+        let origin = |id: &str| {
+            if id == "design-choice" {
+                import_origin.clone()
+            } else {
+                id.to_owned()
+            }
+        };
         let documents = [
             ("design-choice", "decision", &decision),
             ("check-result", "experience", &experience),
@@ -482,7 +490,7 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             entries.push((
                 body.as_bytes().to_vec(),
                 evidence_catalog::Observation {
-                    source_ref: id.into(),
+                    source_ref: origin(id),
                     observed_at_unix_secs: 20,
                 },
             ));
@@ -526,7 +534,7 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             let admission = format!("consent-admit-{id}");
             let record = serde_json::json!({
                 "consent":{"scope":{"tenant":"tenant","project":"project"},"consent_id":format!("consent-{id}"),
-                "subject_id":"subject","memory_id":id,"revision":1,"evidence":{"source_id":id,"evidence_sha256":digest.to_string(),"observed_at":20},
+                "subject_id":"subject","memory_id":id,"revision":1,"evidence":{"source_id":origin(id),"evidence_sha256":digest.to_string(),"observed_at":20},
                 "content_sha256":digest.hex(),"granted_at":20,"expires_at":4102444800_i64,"record_kind":kind},
                 "retained_until":4102444800_i64,"text":body
             });
@@ -662,6 +670,68 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
                 );
             }
         }
+        // Exercise the Recall consumer with the committed source-owner receipt contract.
+        // Conventional input does not stand in for the source owner's purge or live graph verification.
+        let policy = root.join("policy.sqlite");
+        let source_db = Connection::open(&policy).unwrap();
+        source_db.execute_batch("PRAGMA application_id=1464553521;
+            CREATE TABLE knowledge_purge_receipts(tenant,project,purge_id,source_kind,source,prior_revision,prior_digest,checkpoint_revision,checkpoint_digest,generation,committed_at);
+            CREATE TABLE knowledge_purge_members(tenant,project,purge_id,source_ref,digest,exclusive);").unwrap();
+        let reconcile = |id: &str| {
+            Command::new(python)
+                .arg("-B")
+                .arg(modules.join("reconcile_source.py"))
+                .arg(&policy)
+                .arg(&database)
+                .args(["tenant", "project", "generation", "65536", id])
+                .output()
+                .unwrap()
+        };
+        let inspect = r#""operation":"memory.inspect","memory_id":"design-choice""#;
+        let review = || {
+            call("project", inspect)
+                .get("result")
+                .unwrap()
+                .get("memory")
+                .unwrap()
+                .get("review_status")
+                .cloned()
+        };
+        assert!(!reconcile("missing").status.success());
+        let header = |id: &str| {
+            source_db.execute("INSERT INTO knowledge_purge_receipts VALUES('tenant','project',?1,'legacy','cited-source',1,?2,2,?3,2,4102444700)",
+                  [id,Digest::of_bytes(b"old").as_str(), Digest::of_bytes(b"new").as_str()]).unwrap()
+        };
+        header("shared");
+        source_db.execute("INSERT INTO knowledge_purge_members VALUES('tenant','project','shared','cited-source',?1,0)", [evidence.as_str()]).unwrap();
+        assert!(reconcile("shared").status.success());
+        assert_eq!(review(), None);
+        header("exclusive");
+        source_db.execute("INSERT INTO knowledge_purge_members VALUES('tenant','project','exclusive','last-cited-source',?1,1)", [evidence.as_str()]).unwrap();
+        let result = reconcile("exclusive");
+        assert!(result.status.success(), "{:?}", result.stdout);
+        assert_eq!(result.stdout, reconcile("exclusive").stdout);
+        assert_eq!(review(), Some(json::s("needs_review")));
+        let graph = writ_neo4j::SqliteMetadataAuthority::new(
+            &database,
+            capture_scope.clone(),
+            "generation".into(),
+            65536,
+        )
+        .unwrap();
+        use writ_neo4j::{AuthorityReadPort, AuthorityView};
+        let graph_after = graph.read_view(&capture_scope, 4102444701).unwrap();
+        assert_eq!(
+            graph_after
+                .visible_memory("design-choice")
+                .unwrap()
+                .unwrap()
+                .value["review_status"],
+            "needs_review"
+        );
+        assert!(String::from_utf8(raw("project", inspect, true).stdout)
+            .unwrap()
+            .contains("needs_review"));
         let cleanup = importer.preview_retention(24).unwrap();
         importer
             .apply_cleanup(&cleanup, "capture-retention")

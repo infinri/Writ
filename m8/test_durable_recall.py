@@ -72,6 +72,49 @@ class SQLiteRecallTests(unittest.TestCase):
         with self.assertRaises(GraphUnavailable):
             self.store.inspect_memory(SCOPE, "first", 5, max_state_bytes=1)
 
+    def test_committed_source_purge_marks_matching_revision_and_keeps_content(self):
+        from reconcile_source import reconcile
+        policy = self.path.with_name("knowledge.sqlite")
+        imported = "import/sha256:" + "1" * 64
+        origin = replace(EVIDENCE, source_id=imported)
+        first, other, future = memory(), memory("other"), memory("later")
+        first = replace(first, consent=replace(first.consent, evidence=origin))
+        future = replace(future, consent=replace(future.consent, evidence=replace(origin, observed_at=8)))
+        self.store.reconcile(0, [first, other, future])
+        with closing(sqlite3.connect(policy, isolation_level=None)) as source:
+            source.executescript("""PRAGMA application_id=1464553521;
+                CREATE TABLE knowledge_purge_receipts(tenant,project,purge_id,source_kind,source,
+                  prior_revision,prior_digest,checkpoint_revision,checkpoint_digest,generation,committed_at);
+                CREATE TABLE knowledge_purge_members(tenant,project,purge_id,source_ref,digest,exclusive);""")
+            apply = lambda: reconcile(self.reopen(), SCOPE, policy, "issued", 131072)
+            with self.assertRaises(GraphUnavailable):
+                apply()
+            source.execute("INSERT INTO knowledge_purge_receipts VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                           (SCOPE.tenant, "another", "issued", "import", "design", 1, "sha256:"+"b"*64,
+                            2, "sha256:"+"c"*64, 2, 7))
+            with self.assertRaises(GraphUnavailable):
+                apply()
+            source.execute("UPDATE knowledge_purge_receipts SET project=?", (SCOPE.project,))
+            source.execute("INSERT INTO knowledge_purge_members VALUES(?,?,?,?,?,0)",
+                           (SCOPE.tenant, SCOPE.project, "issued", imported, EVIDENCE.evidence_sha256))
+            with self.assertRaises(GraphUnavailable):
+                reconcile(self.reopen(), SCOPE, policy, "issued", 1)
+            receipt = apply()
+            self.assertEqual(receipt.binding.revision, 2)
+            records = self.reopen().list_memories(SCOPE, 9, limit=10, max_state_bytes=131072)["memories"]
+            self.assertEqual([row["id"] for row in records if row.get("review_status") == "needs_review"], ["first"])
+            # A new revision has its own evidence. The old review cannot silently apply to it.
+            self.store.reconcile(2, [memory(revision=2)])
+            self.assertEqual(apply(), receipt)
+            self.assertNotIn("review_status", self.reopen().inspect_memory(
+                SCOPE, "first", 9, max_state_bytes=131072)["memory"])
+            checkpoint = self.store.restore_checkpoint()
+            source.execute("UPDATE knowledge_purge_members SET exclusive=1")
+            with self.assertRaises(ValueError):
+                apply()
+            self.assertEqual(self.store.restore_checkpoint(), checkpoint)
+            self.assertEqual(self.reopen().read_view(SCOPE, 9).get("first").text, memory(revision=2).text)
+
     def test_sweep_erases_consent_expiry_and_withdrawal_before_retention(self):
         first = memory()
         ending = replace(first, consent=replace(first.consent, expires_at=6))
