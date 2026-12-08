@@ -7,7 +7,7 @@ import stat
 
 from check_backup import BackupCheck
 from durable_backup import recover_backup
-from durable_restore import stage_backup
+from durable_restore import recover_staged_restore, stage_backup
 from install_fixture import canonical
 from restore_preview import project_restore_preview
 from restore_workflow import Destination, preview_restore
@@ -21,7 +21,7 @@ def _private_parent(path):
     return directory
 
 
-def stage(check, destination, path):
+def stage(check, destination, path, *, verify_only=False):
     identity = check.identity
     if (destination.scope != (identity.tenant, identity.project)
             or destination.schema_epoch != check.target_schema_epoch):
@@ -37,10 +37,22 @@ def stage(check, destination, path):
                               expected_manifest_sha256=check.manifest_sha256, destination=destination)
     if not os.path.samestat(parent, _private_parent(path)):
         raise ValueError("private staging directory changed before publication")
-    progress = stage_backup(path, preview, archive.manifest, archive.files)
+    if verify_only:
+        progress = recover_staged_restore(path, preview)
+        if progress is None:
+            return project_restore_preview()
+    else:
+        progress = stage_backup(path, preview, archive.manifest, archive.files)
     if not os.path.samestat(parent, _private_parent(path)):
         raise ValueError("private staging directory changed during publication")
     return project_restore_preview(progress, current_state=(progress.binding, progress.phase))
+
+
+def check_staging(check, destination, path):
+    try:
+        return stage(check, destination, path, verify_only=True)
+    except (ValueError, OSError):
+        return project_restore_preview()
 
 
 def main():
@@ -48,6 +60,7 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("binding", type=Path)
     parser.add_argument("stage", type=Path)
+    parser.add_argument("--verify-only", action="store_true", help="Check an existing stage without publishing")
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--target", required=True)
@@ -55,11 +68,15 @@ def main():
     args = parser.parse_args()
     destination = Destination((args.tenant, args.project), args.target, args.schema_epoch)
     try:
-        result = stage(BackupCheck.load(args.archive, args.binding), destination, args.stage)
+        check = BackupCheck.load(args.archive, args.binding)
+        result = stage(check, destination, args.stage, verify_only=args.verify_only)
     except (ValueError, OSError):
-        parser.exit(1, "Restore staging could not be verified\n")
+        if not args.verify_only:
+            parser.exit(1, "Restore staging could not be verified\n")
+        result = project_restore_preview()
     print(canonical(result).decode("ascii"), end="")
+    return int(result["status"] == "Restore status unavailable")
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

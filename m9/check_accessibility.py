@@ -15,9 +15,11 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from backup_fixture import BackupIdentity, SnapshotSources
-from check_backup import BINDING_CONTRACT
+from check_backup import BINDING_CONTRACT, BackupCheck
 from durable_backup import capture_durable_backup
 from operations_fixture import CONFIG_CONTRACT
+from restore_workflow import Destination
+from stage_restore import stage
 from benchmark_ui import Browser, assert_view, prototype_package, start_process
 
 
@@ -79,7 +81,10 @@ def operational_inputs(root):
     binding.write_text(json.dumps({"contract": BINDING_CONTRACT, "identity": asdict(identity),
                                    "target_schema_epoch": 1, "manifest_sha256": plan.manifest_sha256,
                                    "max_payload_bytes": budget}))
-    return config, backup, binding
+    staging = root / "stage.sqlite"
+    destination = Destination((identity.tenant, identity.project), "rehearsal", 1)
+    stage(BackupCheck.load(backup, binding), destination, staging)
+    return config, backup, binding, staging, destination
 
 
 def scan_themes(browser, script, reports, name):
@@ -104,9 +109,10 @@ def main():
         root = Path(temporary)
         with ZipFile(BytesIO(package)) as archive:
             archive.extractall(root / "installed")
-        config, backup, binding = operational_inputs(root)
+        config, backup, binding, staging, destination = operational_inputs(root)
         command = [sys.executable, "-B", str(root / "installed/ui_comparison.py"), "hybrid",
-                   "--config", str(config), "--backup", str(backup), str(binding)]
+                   "--config", str(config), "--backup", str(backup), str(binding),
+                   "--staging", str(staging), *destination.scope, destination.restore_target]
         with (start_process(command, "--port={}") as (_, port),
               start_process([args.driver], "--port={}") as (_, driver_port)):
             browser = Browser(driver_port, args.binary, str(root / "profile"))
@@ -120,11 +126,14 @@ def main():
                 for status in ("verified", "unavailable"):
                     if status == "unavailable":
                         config.unlink()
+                        staging.unlink()
                         backup.unlink()
-                    for page, label in (("configuration", "Configuration"), ("backup", "Backup")):
+                    staged_status = "Backup staged" if status == "verified" else "Restore status unavailable"
+                    for page, expected in (("configuration", f"Configuration {status}"),
+                                           ("backup", f"Backup {status}"), ("staging", staged_status)):
                         browser.navigate(f"http://127.0.0.1:{port}/{page}")
                         observed = browser.script("return document.querySelector('[role=status]').textContent")
-                        if observed != f"{label} {status}":
+                        if observed != expected:
                             raise RuntimeError(f"unexpected {page} projection: {observed}")
                         scan_themes(browser, script, reports, f"/{page} ({status})")
             finally:

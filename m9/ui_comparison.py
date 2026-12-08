@@ -20,8 +20,9 @@ MODES = ("server", "client", "hybrid")
 PAGES = ("install", "audit", "restore")
 CONFIGURATION = "configuration"
 BACKUP = "backup"
+STAGING = "staging"
 LINKS = {"install": "Install and update", "audit": "Operations audit", "restore": "Restore preview",
-         CONFIGURATION: "Configuration", BACKUP: "Verify backup"}
+         CONFIGURATION: "Configuration", BACKUP: "Verify backup", STAGING: "Verify restore staging"}
 ASSETS = Path(__file__).parent / "ui_assets"
 
 
@@ -138,13 +139,15 @@ def document(mode, page, view, *, operational_pages=()):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def __init__(self, *args, mode, config_path=None, backup_check=None, **kwargs):
+    def __init__(self, *args, mode, config_path=None, backup_check=None, staging_check=None, **kwargs):
         self.mode = mode
         self.config_path = config_path if mode == "hybrid" else None
         self.backup_check = backup_check if mode == "hybrid" else None
+        self.staging_check = staging_check if mode == "hybrid" else None
         self.operational_pages = {
             page for page, enabled in (
                 (CONFIGURATION, self.config_path is not None), (BACKUP, self.backup_check is not None),
+                (STAGING, self.staging_check is not None),
             ) if enabled
         }
         super().__init__(*args, **kwargs)
@@ -170,19 +173,24 @@ class Handler(BaseHTTPRequestHandler):
             if (url.scheme or url.netloc or len(supplied_hosts) != 1
                     or supplied_hosts[0] not in allowed_hosts):
                 return self.respond(400, "text/plain", f"Invalid {page} request authority".encode())
-            if page == CONFIGURATION:
-                report = check_config(self.config_path)
-                label = "Configuration"
+            if page == STAGING:
+                report = self.staging_check()
+                view = {"status": report["status"], "rows": list(report["checks"].items()),
+                        "next": ["Recheck staging", "recheck"]}
             else:
-                report = self.backup_check.check()
-                label = "Backup"
+                if page == CONFIGURATION:
+                    report = check_config(self.config_path)
+                    label = "Configuration"
+                else:
+                    report = self.backup_check.check()
+                    label = "Backup"
+                view = {
+                    "status": f"{label} {report['status']}",
+                    "rows": [["Diagnostic", report["diagnostic"]]] if report["diagnostic"] is not None else [],
+                    "next": [f"Recheck {label.lower()}", "recheck"],
+                }
             if api:
                 return self.respond(200, "application/json", canonical(report))
-            view = {
-                "status": f"{label} {report['status']}",
-                "rows": [["Diagnostic", report["diagnostic"]]] if report["diagnostic"] is not None else [],
-                "next": [f"Recheck {label.lower()}", "recheck"],
-            }
             return self.respond(200, "text/html", document(
                 self.mode, page, view, operational_pages=self.operational_pages,
             ).encode())
@@ -213,6 +221,8 @@ def main():
     parser.add_argument("--config", type=Path, help="Fixed local configuration file for the hybrid shell")
     parser.add_argument("--backup", type=Path, nargs=2, metavar=("ARCHIVE", "BINDING"),
                         help="Fixed private archive and independent binding for the hybrid shell")
+    parser.add_argument("--staging", nargs=4, metavar=("FILE", "TENANT", "PROJECT", "TARGET"),
+                        help="Verify this existing stage against --backup and an exact destination")
     parser.add_argument("--json", action="store_true", help="Print the shared CLI and API projection")
     parser.add_argument("--page", choices=PAGES, default="install")
     parser.add_argument("--state", default="current")
@@ -223,9 +233,12 @@ def main():
         parser.error("--config requires hybrid mode")
     if arguments.backup and arguments.json:
         parser.error("--backup cannot be combined with --json; use check_backup.py")
+    if arguments.staging and not arguments.backup:
+        parser.error("--staging requires --backup")
     if arguments.json:
         print(json.dumps(projection(arguments.page, arguments.state)[1], ensure_ascii=False))
         return
+    staging_check = None
     backup_check = None
     if arguments.backup:
         if arguments.mode != "hybrid":
@@ -236,7 +249,14 @@ def main():
             backup_check = BackupCheck.load(*arguments.backup)
         except (OSError, ValueError):
             parser.exit(2, "Invalid backup binding\n")
-    handler = partial(Handler, mode=arguments.mode, config_path=arguments.config, backup_check=backup_check)
+    if arguments.staging:
+        from stage_restore import check_staging
+
+        path, tenant, project, target = arguments.staging
+        destination = Destination((tenant, project), target, backup_check.target_schema_epoch)
+        staging_check = partial(check_staging, backup_check, destination, Path(path))
+    handler = partial(Handler, mode=arguments.mode, config_path=arguments.config,
+                      backup_check=backup_check, staging_check=staging_check)
     with HTTPServer(("127.0.0.1", arguments.port), handler) as server:
         server.serve_forever()
 

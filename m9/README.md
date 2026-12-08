@@ -232,16 +232,18 @@ Run the installed hybrid pages against the authenticated npm axe-core 4.11.0
 archive with `python3 -B m9/check_accessibility.py axe-core-4.11.0.tgz
 --integrity <independently-retained-dist.integrity>` (one command). The audit
 records the exact installed package, browser, passed rules, incomplete rules
-and violation targets for ten states across install, audit, restore, configuration
-and backup in both light and dark themes. A detected
+and violation targets for twelve states across install, audit, restore, configuration,
+backup and restore staging in both light and dark themes. A detected
 violation exits nonzero. Incomplete rules need manual evaluation. The audit
 runner is development tooling and adds no asset to the installed UI.
 
 The December 7 installed-package run found serious link contrast violations
 in all ten dark-theme states. After the dark palette change, Chromium
 156.0.8078.79 and axe-core 4.11.0 reported 27–30 passing rules per scan,
-zero violations and zero incomplete rules across all twenty scans. The
-install, audit and restore screens use the local comparison projections.
+zero violations and zero incomplete rules across all twenty scans. A later run with
+the installed staging check enabled passed all twenty-four scans, including
+the verified and unavailable staging states. The install, audit and restore
+screens use the local comparison projections.
 The configuration and backup screens read real disposable files, first
 valid and then removed. The human guided-workflow gate and authenticated
 management integration remain open. [Installed scan results](INSTALLED-AXE-4.11.0.json)
@@ -267,3 +269,12 @@ label. On Chromium 156.0.8078.79, a single sandbox sample measured
 780.17 ms browser startup and initial render and 24.02 ms audit navigation.
 The sampled server and browser-tree RSS peaks were 28,762,112 and 949,776,384
 bytes. These shared-sandbox measurements cover the installed hybrid fixture.
+
+The installed `stage_restore.py --verify-only` command reopens an existing
+destination-bound stage against the fixed backup archive and its independent
+binding. It emits the same redacted status as the installed hybrid shell's
+`/api/staging` and native HTML `/staging` pages. Configure that shell with
+`--backup ARCHIVE BINDING --staging FILE TENANT PROJECT TARGET`. Missing or
+conflicting evidence returns an unavailable status. Checking never creates
+a missing stage. A staged result leaves store consistency and audit continuity
+pending for independent review.

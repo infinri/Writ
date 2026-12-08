@@ -21,6 +21,8 @@ from backup_fixture import BackupIdentity, SnapshotSources
 from benchmark_ui import prototype_package
 from check_backup import BINDING_CONTRACT, BackupCheck
 from durable_backup import capture_durable_backup
+from restore_workflow import Destination
+from stage_restore import check_staging
 from ui_comparison import Handler
 
 
@@ -58,12 +60,44 @@ class BackupCheckTests(unittest.TestCase):
                        str(archive), str(binding), str(stage), "--tenant", identity.tenant,
                        "--project", identity.project, "--target", "offline",
                        "--schema-epoch", str(identity.schema_epoch)]
+            check_stage = [*command, "--verify-only"]
+            missing = subprocess.run(check_stage, capture_output=True, timeout=5)
+            self.assertEqual(missing.returncode, 1)
+            self.assertEqual(json.loads(missing.stdout)["status"], "Restore status unavailable")
+            self.assertFalse(stage.exists())
             for _ in range(2):
                 staged = subprocess.run(command, check=True, capture_output=True, timeout=5)
                 view = json.loads(staged.stdout)
                 self.assertEqual(view["status"], "Backup staged")
                 self.assertEqual(view["checks"]["Audit continuity"], "Pending")
                 self.assertNotIn(b"private-", staged.stdout)
+            verified = subprocess.run(check_stage, check=True, capture_output=True, timeout=5)
+            self.assertEqual(verified.stdout, staged.stdout)
+            wrong_target = check_stage.copy()
+            wrong_target[wrong_target.index("--target") + 1] = "different"
+            refused_check = subprocess.run(wrong_target, capture_output=True, timeout=5)
+            self.assertEqual(refused_check.returncode, 1)
+            self.assertEqual(refused_check.stdout, missing.stdout)
+            backup_check = BackupCheck.load(archive, binding)
+            destination = Destination((identity.tenant, identity.project), "offline", 1)
+            read_stage = partial(check_staging, backup_check, destination, stage)
+            handler = partial(Handler, mode="hybrid", staging_check=read_stage)
+            with HTTPServer(("127.0.0.1", 0), handler) as server:
+                thread = Thread(target=server.serve_forever)
+                thread.start()
+                try:
+                    with closing(HTTPConnection(*server.server_address, timeout=3)) as connection:
+                        connection.request("GET", "/api/staging?target=other")
+                        self.assertEqual(connection.getresponse().read(), verified.stdout)
+                        connection.request("GET", "/staging?state=recheck")
+                        self.assertIn(b"Backup staged", connection.getresponse().read())
+                        connection.request("GET", "/api/staging", headers={"Host": "other.example"})
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, 400)
+                        response.read()
+                finally:
+                    server.shutdown()
+                    thread.join()
             wrong = command.copy()
             wrong[wrong.index("--project") + 1] = "other"
             refused = subprocess.run(wrong, capture_output=True, timeout=5)
