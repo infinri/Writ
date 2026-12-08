@@ -1,8 +1,8 @@
 """Exercise measured source collection and the installed scoped operations UI."""
 from argparse import Namespace
-from contextlib import closing
 from datetime import UTC, datetime
 from hashlib import sha256
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,11 +12,12 @@ import tempfile
 import time
 import unittest
 
-from collect_operations import collect
-
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY", Path(__file__).resolve().parents[1])).resolve()
 SQL = ROOT / "m9/management/src"
+spec = importlib.util.spec_from_file_location("collect_operations", ROOT / "m9/collect_operations.py")
+collector = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(collector)
+collect = collector.collect
 
 
 class Reports(unittest.TestCase):
