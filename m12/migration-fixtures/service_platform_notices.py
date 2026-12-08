@@ -1,6 +1,7 @@
 """Match the static SQLite and Rust library notices to the native service build inventory."""
 
 import hashlib
+import os
 from io import BytesIO
 from pathlib import Path
 import re
@@ -89,6 +90,10 @@ def package_owners(paths, *, batch=True):
     """Find each exact installed path's unique Debian owner, including merged-/usr spellings."""
     by_spelling = {}
     found = {str(p): set() for p in paths}
+    package_name = r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?"
+    diverted = set()
+    exact_claims = {}
+    env = {**os.environ, "LC_ALL": "C"}
     for name in found:
         path = Path(name)
         if not path.is_absolute() or ".." in path.parts:
@@ -107,23 +112,52 @@ def package_owners(paths, *, batch=True):
     group_size = 128 if batch else 1
     for offset in range(0, len(spellings), group_size):
         query = subprocess.run(["dpkg-query", "-S", *spellings[offset:offset + group_size]],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, env=env)
         if query.returncode not in (0, 1):
             raise ValueError("package ownership query failed")
         for line in query.stdout.splitlines():
             owner, sep, spelling = line.partition(": ")
             if sep and spelling in by_spelling:
-                if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", owner):
+                if re.fullmatch(rf"(?:local diversion|diversion by {package_name}) (?:from|to)", owner):
+                    diverted.add(spelling)
+                    continue
+                if not re.fullmatch(package_name, owner):
                     if batch:
                         raise ValueError("ambiguous installed package owner: " + spelling)
                     # A diversion or shared spelling cannot attest ownership.
                     # An independent, exact canonical/merged spelling must.
                     continue
+                exact_claims.setdefault(spelling, set()).add(owner)
                 for name in by_spelling[spelling]:
                     found[name].add(owner)
     for name, matches in found.items():
         if len(matches) != 1:
             raise ValueError("no unique installed package for " + name)
+    # A diversion declaration describes redirection; it is not a file owner.
+    # For regular files affected by one, require an independently claimed,
+    # undiverted spelling and the installed package's own file content record.
+    # Debian's md5sums list identifies package inputs here. SHA-256 remains
+    # the delivery digest for the actual file.
+    checksums = {}
+    affected = {name for spelling in diverted for name in by_spelling[spelling]}
+    for name in affected:
+        owner, = found[name]
+        if owner not in checksums:
+            listing = subprocess.check_output(["dpkg-query", "--control-show", owner, "md5sums"],
+                                              text=True, env=env)
+            records = {}
+            for digest, path in re.findall(r"^([0-9a-f]{32})  (.+)$", listing, re.MULTILINE):
+                if path in records:
+                    raise ValueError("duplicate installed package file record for " + path)
+                records[path] = digest
+            checksums[owner] = records
+        expected = {checksums[owner][spelling[1:]] for spelling in exact_claims.keys() - diverted
+                    if name in by_spelling[spelling] and exact_claims[spelling] == {owner}
+                    and spelling[1:] in checksums[owner]}
+        with Path(name).resolve(strict=True).open("rb") as installed:
+            actual = hashlib.file_digest(installed, lambda: hashlib.md5(usedforsecurity=False)).hexdigest()
+        if expected != {actual}:
+            raise ValueError("no matching undiverted package file record for " + name)
     return {name: next(iter(matches)) for name, matches in found.items()}
 
 

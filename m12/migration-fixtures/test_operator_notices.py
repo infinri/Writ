@@ -1,4 +1,5 @@
 from io import BytesIO
+import hashlib
 from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
@@ -26,6 +27,35 @@ class OperatorSources(unittest.TestCase):
             self.assertTrue(all(len(call.args[0]) == 3 for call in dpkg.call_args_list))
             with self.assertRaisesRegex(ValueError, "ambiguous"):
                 package_owners([legacy], batch=True)
+
+    def test_diverted_readline_alias_requires_an_independent_matching_package_file(self):
+        for triple, arch in [("aarch64", "arm64"), ("x86_64", "amd64")]:
+            canonical = Path(f"/usr/lib/{triple}-linux-gnu/libreadline.so.8.2")
+            legacy = Path("/") / canonical.relative_to("/usr")
+            owner = "libreadline8t64:" + arch
+            status = (f"diversion by libreadline8t64 from: {legacy}\n"
+                      f"diversion by libreadline8t64 to: {legacy}.usr-is-merged\n")
+            claim = f"{owner}: {canonical}\n"
+            content = b"installed readline"
+            digest = hashlib.md5(content, usedforsecurity=False).hexdigest()
+            file_record = f"{digest}  {str(canonical)[1:]}\n"
+            for rows, hashes, actual, valid in [
+                (status + claim, file_record, content, True),
+                (status, file_record, content, False),
+                (status + claim + f"other:{arch}: {canonical}\n", file_record, content, False),
+                (status + claim, file_record.replace("usr/lib/", "lib/"), content, False),
+                (status + claim, file_record, b"replaced", False),
+            ]:
+                with self.subTest(triple=triple, rows=rows, hashes=hashes, actual=actual), \
+                     patch.object(Path, "resolve", lambda path, strict=False: canonical if path == legacy else path), \
+                     patch.object(Path, "open", return_value=BytesIO(actual)), \
+                     patch("service_platform_notices.subprocess.run", return_value=CompletedProcess([], 0, rows)), \
+                     patch("service_platform_notices.subprocess.check_output", return_value=hashes):
+                    if valid:
+                        self.assertEqual(package_owners([canonical]), {str(canonical): owner})
+                    else:
+                        with self.assertRaises(ValueError):
+                            package_owners([canonical])
 
     def test_only_unreachable_unobserved_tk_may_lack_a_library(self):
         with TemporaryDirectory() as tmp:
