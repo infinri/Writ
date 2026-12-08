@@ -454,6 +454,46 @@ pub struct Evidence<'a> {
     pub ingress_seal: &'a Value,
 }
 
+/// Proofs held by the trusted relying integration during a human ceremony.
+/// The ceremony's observed time and authenticated actor come from its owner.
+pub struct CeremonyProof<'a> {
+    /// Independently admitted issuer.
+    pub authority: &'a Authority<'a>,
+    /// Key source admitted by the owning service.
+    pub keys: &'a dyn KeySource,
+    /// Exact session, signed request and live issuer head.
+    pub evidence: &'a Evidence<'a>,
+}
+
+impl CeremonyProof<'_> {
+    pub(super) fn permits_request(
+        &self,
+        tx: &Transaction<'_>,
+        request: &writ_broker::approval::ApprovalRequest,
+        actor: &SubjectId,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        let verified = self.authority.authenticated_action(
+            tx,
+            &Verifier {
+                keys: self.keys,
+                now,
+            },
+            self.evidence,
+        )?;
+        if request.fields().request_fingerprint != verified.request.fingerprint().as_str()
+            || request.session_lineage() != Some(&verified.context)
+        {
+            return Err(StoreError::Authority);
+        }
+        let enrollment =
+            crate::approval_store::enrollment(tx, actor).map_err(|_| StoreError::Authority)?;
+        request
+            .check_reviewer(actor, enrollment.as_ref())
+            .map_err(|_| StoreError::Separation)
+    }
+}
+
 /// Read-only result of checking the scoped journal, each exact-generation
 /// member, the bound request, the registered keys and both seals.
 /// The leaf is the sole agent eligible for grant matching. Ancestors contribute

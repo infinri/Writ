@@ -2982,3 +2982,230 @@ fn exercise_collision_successor(revoke_before_dispatch: bool) {
     assert_eq!(uses(m.l(), grant.as_str()), Some(1));
     assert_eq!(m.status(&original_request), ApprovalStatus::Pending);
 }
+
+#[test]
+fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions() {
+    use crate::delegation::lifecycle::{Row, Transition};
+    use crate::delegation::{SessionBinding, SessionRef, SessionScope};
+    use crate::delegation_authority::{Authority, CeremonyProof, Evidence, Head, Preparation};
+    use writ_broker::ingress::Seal;
+    use writ_broker::keys::{
+        IngressKey, KeyId, KeyPurpose, KeyRegistry, KeyValidity, Material, MemoryKeySource,
+    };
+
+    let m = M4::new("attested-approval");
+    let mut ledger = m.l();
+    let writer = KeyId::parse("ingress/lifecycle").unwrap();
+    let adapter = KeyId::parse("ingress/host").unwrap();
+    let at = m.now();
+    let mut keys = MemoryKeySource::new(60);
+    for (id, byte) in [(&writer, 1), (&adapter, 2)] {
+        let material = Material::new(KeyPurpose::Ingress, vec![byte; 32]).unwrap();
+        ledger
+            .admit(id, KeyPurpose::Ingress, material.digest())
+            .unwrap();
+        keys.insert(
+            id.clone(),
+            material,
+            KeyValidity::new(at.at().plus_seconds(-1200), at.at().plus_seconds(1200)).unwrap(),
+        );
+    }
+    let scope = SessionScope {
+        tenant: T,
+        project: P,
+    };
+    let authority = Authority {
+        ledger: ledger.ledger_id().as_str(),
+        issuer: "lifecycle",
+        realm: ADAPTER,
+        generation: 1,
+        scope,
+        key: &writer,
+        ingress_key: &adapter,
+    };
+    let sign = |value: &Value| {
+        Seal::create_keyed(
+            value,
+            authority.issuer,
+            &writer,
+            &IngressKey::from_bytes(vec![1; 32]).unwrap(),
+        )
+        .unwrap()
+        .to_value()
+    };
+    let initial = Head {
+        revision: 0,
+        history: authority.empty_history().unwrap(),
+    };
+    ledger
+        .db()
+        .conn
+        .execute(
+            "INSERT INTO delegation_authorities VALUES(?1,?2,?3,'lifecycle',?4,1,?5,?6,0,?7)",
+            rusqlite::params![
+                T,
+                P,
+                authority.ledger,
+                ADAPTER,
+                writer.as_str(),
+                adapter.as_str(),
+                initial.history.as_str()
+            ],
+        )
+        .unwrap();
+    let write = |prev: &Head, transition| {
+        let row = Row {
+            scope,
+            revision: prev.revision + 1,
+            transition,
+        };
+        let head = Head {
+            revision: row.revision,
+            history: authority.next_history(prev, row).unwrap(),
+        };
+        let seal = sign(&authority.head_document(&head).unwrap());
+        ledger
+            .record_session_event(&authority, &keys, &at, prev, row, &seal)
+            .unwrap()
+            .unwrap();
+        (head, seal)
+    };
+    let root = SessionBinding {
+        scope,
+        session: SessionRef {
+            id: "root",
+            generation: 1,
+        },
+        principal: "upstream",
+        agent: "parent",
+    };
+    let child = SessionBinding {
+        scope,
+        session: SessionRef {
+            id: "session-1",
+            generation: 1,
+        },
+        principal: "agent:claude-session-1",
+        agent: "child",
+    };
+    let (prior, _) = write(
+        &initial,
+        Transition::Open {
+            binding: root,
+            parent: None,
+        },
+    );
+    let (current, head_seal) = write(
+        &prior,
+        Transition::Open {
+            binding: child,
+            parent: Some(root.session),
+        },
+    );
+    let prepare = |key, n| {
+        ledger
+            .prepare_session_request(
+                &authority,
+                &keys,
+                &at,
+                Preparation {
+                    connection: child,
+                    current: &current,
+                    head_seal: &head_seal,
+                    base: set(&action(key, n), &["expected_state_revision"], Value::Null),
+                },
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    for (n, key) in [(1, "approved"), (2, "retired-after-begin")] {
+        let prepared = prepare(key, n);
+        let seal = sign(&prepared.attestation);
+        let evidence = Evidence {
+            connection: child,
+            request: prepared.envelope.get("action_request").unwrap(),
+            current: &current,
+            head_seal: &head_seal,
+            request_seal: &seal,
+            ingress_seal: &prepared.ingress_seal,
+        };
+        let proof = CeremonyProof {
+            authority: &authority,
+            keys: &keys,
+            evidence: &evidence,
+        };
+        let request_id = ledger
+            .record_delegated_approval(&authority, &keys, at, &m.w.active.shared(), &evidence)
+            .unwrap()
+            .unwrap();
+        let op = CeremonyOp::Approve {
+            request_id: request_id.clone(),
+        };
+        let alice = human("alice");
+        let begin = CeremonyBegin {
+            op: &op,
+            subject: &alice,
+            idempotency_key: key,
+            now: at,
+        };
+        assert_eq!(
+            ledger.begin_ceremony(&begin).unwrap(),
+            Err(ap(ApprovalCode::SeparationViolated))
+        );
+        ledger
+            .db()
+            .conn
+            .execute(
+                "INSERT INTO enrollment_links VALUES(?1,?2,?3,'parent')",
+                (&alice.issuer, &alice.subject, ADAPTER),
+            )
+            .unwrap();
+        assert_eq!(
+            ledger.begin_delegated_approval(&begin, &proof).unwrap(),
+            Err(ap(ApprovalCode::SeparationViolated))
+        );
+        ledger.db().conn.execute("DELETE FROM enrollment_links WHERE issuer=?1 AND subject=?2 AND linked_issuer=?3 AND linked_subject='parent'", (&alice.issuer,&alice.subject,ADAPTER)).unwrap();
+        let issued = ledger
+            .begin_delegated_approval(&begin, &proof)
+            .unwrap()
+            .unwrap();
+        let response = ok(&alice);
+        let finish = CeremonyFinish {
+            op: &op,
+            challenge_id: &issued.challenge_id,
+            response: response.as_bytes(),
+            idempotency_key: key,
+            now: at,
+        };
+        if n == 1 {
+            let approved = ledger
+                .finish_delegated_approval(&finish, &proof)
+                .unwrap()
+                .unwrap();
+            assert!(matches!(approved.result, CeremonyResult::Approved { .. }));
+            assert_eq!(
+                ledger.approval_request(&request_id).unwrap().unwrap().1,
+                ApprovalStatus::Approved
+            );
+            assert!(
+                ledger
+                    .finish_delegated_approval(&finish, &proof)
+                    .unwrap()
+                    .unwrap()
+                    .replayed
+            );
+        } else {
+            write(&current, Transition::Close(root.session));
+            assert_eq!(
+                ledger.finish_delegated_approval(&finish, &proof).unwrap(),
+                Err(ap(ApprovalCode::SeparationViolated))
+            );
+            assert_eq!(
+                ledger.approval_request(&request_id).unwrap().unwrap().1,
+                ApprovalStatus::Pending
+            );
+            assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 1);
+        }
+    }
+}

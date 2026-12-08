@@ -1649,21 +1649,50 @@ fn target(
 // ---------------------------------------------------------------------------
 // Ceremony transactions.
 
+fn verify_ceremony_lineage(
+    tx: &Transaction<'_>,
+    target: &mut Target,
+    op: &CeremonyOp,
+    proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
+    actor: &SubjectId,
+    now: Timestamp,
+) -> Result<(), BodyError> {
+    let Some(proof) = proof else { return Ok(()) };
+    let TargetKind::Request { request, .. } = &target.kind else {
+        return Err(BodyError::Integrity);
+    };
+    if !matches!(op, CeremonyOp::Approve { .. }) {
+        return Err(BodyError::Integrity);
+    }
+    match proof.permits_request(tx, request, actor, now) {
+        Ok(()) => {
+            if target.blocked == Some(ap(ApprovalCode::SeparationViolated)) {
+                target.blocked = None;
+            }
+        }
+        Err(crate::delegation_store::StoreError::Sqlite(e)) => return Err(e.into()),
+        Err(_) => target.blocked = Some(ap(ApprovalCode::SeparationViolated)),
+    }
+    Ok(())
+}
+
 fn begin_in(
     tx: &Transaction<'_>,
     b: &CeremonyBegin<'_>,
     challenge_id: &str,
     channel: &ApprovalChannel,
     waiver: Option<&WaiverIntent<'_>>,
+    proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
 ) -> Outcome<(IssuedChallenge, Option<WaiverBinding>)> {
     let now = b.now.at();
-    let t = check!(target(
+    let mut t = check!(target(
         tx,
         b.op,
         SignoffExpiry::Compute(now),
         Some(channel.relying_party()),
         waiver
     )?);
+    verify_ceremony_lineage(tx, &mut t, b.op, proof, b.subject, now)?;
     if let Some(refusal) = t.blocked.clone() {
         return Ok(Err(refusal));
     }
@@ -2382,6 +2411,7 @@ fn finish_in(
     f: &CeremonyFinish<'_>,
     channel: &ApprovalChannel,
     waiver: Option<&WaiverIntent<'_>>,
+    proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
 ) -> Outcome<CeremonyOutcome> {
     let now = f.now.at();
     let Some(row) = challenge_row(tx, f.challenge_id)? else {
@@ -2396,7 +2426,7 @@ fn finish_in(
     if &row.relying_party != channel.relying_party() {
         return Ok(Err(challenge_refused(ChallengeRefusal::ChannelMismatch)));
     }
-    let t = check!(target(
+    let mut t = check!(target(
         tx,
         f.op,
         SignoffExpiry::Stored(row.signoff_expires_at),
@@ -2428,6 +2458,7 @@ fn finish_in(
     let accepted = check!(assertion
         .check(&challenge, &t.binding, f.idempotency_key, now)
         .map_err(ap));
+    verify_ceremony_lineage(tx, &mut t, f.op, proof, accepted.subject(), now)?;
     if let Some(refusal) = t.blocked.clone() {
         return Ok(Err(refusal));
     }
@@ -3523,10 +3554,41 @@ impl SqliteLedger {
         }
     }
 
+    /// Begin a delegated approval with the configured human verifier after
+    /// authenticating the entire current lineage inside challenge issuance.
+    pub fn begin_delegated_approval(
+        &self,
+        begin: &CeremonyBegin<'_>,
+        proof: &crate::delegation_authority::CeremonyProof<'_>,
+    ) -> Result<Result<IssuedChallenge, Refusal>, TxFailure> {
+        if !matches!(begin.op, CeremonyOp::Approve { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.begin_ceremony_for(begin, None, Some(proof), |issued, _| Ok(issued))
+    }
+
+    /// Complete the issued challenge using its authenticated human subject;
+    /// recheck the issuer, signed request and each linked identity at commit.
+    pub fn finish_delegated_approval(
+        &self,
+        finish: &CeremonyFinish<'_>,
+        proof: &crate::delegation_authority::CeremonyProof<'_>,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
+        if !matches!(finish.op, CeremonyOp::Approve { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.finish_ceremony_for(finish, None, Some(proof))
+    }
+
     pub(crate) fn begin_ceremony_for<T>(
         &self,
         begin: &CeremonyBegin<'_>,
         waiver: Option<&WaiverIntent<'_>>,
+        proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
         prepare: impl FnOnce(IssuedChallenge, Option<WaiverBinding>) -> Result<T, BodyError>,
     ) -> Result<Result<T, Refusal>, TxFailure> {
         if !self.supports_ceremony(begin.op, waiver) {
@@ -3545,7 +3607,7 @@ impl SqliteLedger {
                     return Ok(End::Rollback(Err(refusal)));
                 }
             }
-            match begin_in(tx, begin, &id, channel, waiver)? {
+            match begin_in(tx, begin, &id, channel, waiver, proof)? {
                 Ok((issued, context)) => Ok(End::Commit(Ok(prepare(issued, context)?))),
                 Err(refusal) => Ok(End::Rollback(Err(refusal))),
             }
@@ -3557,6 +3619,7 @@ impl SqliteLedger {
         &self,
         finish: &CeremonyFinish<'_>,
         waiver: Option<&WaiverIntent<'_>>,
+        proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
     ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
         if !self.supports_ceremony(finish.op, waiver) {
             return self.audited(Ok(Err(challenge_refused(
@@ -3580,7 +3643,7 @@ impl SqliteLedger {
             // if that commit fails or its outcome is unknown the answer is the storage failure
             // (fail closed), and the next ceremony reads the stored status again.
             tx.execute_batch("SAVEPOINT ceremony_body")?;
-            match finish_in(tx, finish, channel, waiver)? {
+            match finish_in(tx, finish, channel, waiver, proof)? {
                 Ok(outcome) if outcome.replayed => Ok(End::Rollback(Ok(outcome))),
                 Ok(outcome) => {
                     tx.execute_batch("RELEASE ceremony_body")?;
@@ -3709,14 +3772,14 @@ impl ApprovalLedger for SqliteLedger {
         &self,
         begin: &CeremonyBegin<'_>,
     ) -> Result<Result<IssuedChallenge, Refusal>, TxFailure> {
-        self.begin_ceremony_for(begin, None, |issued, _| Ok(issued))
+        self.begin_ceremony_for(begin, None, None, |issued, _| Ok(issued))
     }
 
     fn finish_ceremony(
         &self,
         finish: &CeremonyFinish<'_>,
     ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
-        self.finish_ceremony_for(finish, None)
+        self.finish_ceremony_for(finish, None, None)
     }
 
     fn signoff(&self, signoff_id: &str) -> Result<Option<SignoffState>, StoreError> {
