@@ -904,6 +904,7 @@ pub struct ReserveRequest<'a> {
     fingerprint: &'a str,
     grant: Option<GrantUse>,
     effect: EffectContext<'a>,
+    independent_of_workflow_state: bool,
     seal_key: Option<(&'a KeyId, &'a MaterialDigest)>,
 }
 
@@ -990,6 +991,18 @@ impl<'a> ReserveRequest<'a> {
                 promotion_receipt_id: attr("promotion_receipt_id"),
                 authorization_bundle_sha: authorized.policy_bundle_sha(),
             },
+            independent_of_workflow_state: request.expected_state_revision.is_none()
+                && !request
+                    .action
+                    .resource
+                    .canonical_resource_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("workflow:"))
+                && request
+                    .action
+                    .attributes
+                    .as_ref()
+                    .is_none_or(|attrs| attrs.get("workflow_id").is_none()),
             seal_key: authorized.verified().seal_key(),
         })
     }
@@ -1000,6 +1013,12 @@ impl<'a> ReserveRequest<'a> {
     /// was revoked.
     pub fn seal_key(&self) -> Option<(&'a KeyId, &'a MaterialDigest)> {
         self.seal_key
+    }
+
+    /// True when the sealed action names no workflow and pins no state
+    /// revision. A coordinated store still checks active effect prerequisites.
+    pub fn independent_of_workflow_state(&self) -> bool {
+        self.independent_of_workflow_state
     }
 
     /// The presenting ingress realm and project when a grant is effective.

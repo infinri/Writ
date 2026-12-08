@@ -739,7 +739,8 @@ fn registry_preserves_immutable_material_and_orders_global_revocations() -> io::
 
 #[test]
 #[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
-fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::Result<()> {
+fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authorities() -> io::Result<()>
+{
     use writ_broker::clock::FixedClock;
     use writ_broker::grants::{GrantService, Replay, ReserveOutcome};
     use writ_broker::ingress::{verify_ingress_keyed, IngressBindings, Seal};
@@ -764,7 +765,7 @@ fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::
         "b".repeat(64),
     )
     .map_err(io_error)?;
-    let ledger = PostgresLedger::connect_tls(&config, &ca, binding, 1).map_err(io_error)?;
+    let ledger = PostgresLedger::connect_tls(&config, &ca, binding.clone(), 1).map_err(io_error)?;
     let document = json::parse(include_bytes!(
         "../../../docs/contracts/fixtures/policy/m0-reference.bundle.json"
     ))
@@ -853,6 +854,10 @@ fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::
             })
         }
     }
+    let acceptance_login = inputs()?.0;
+    let acceptance_ledger = PostgresLedger::connect_tls(&acceptance_login, &ca, binding.clone(), 1)
+        .map_err(io_error)?;
+    let acceptance_admin = GrantService::new(&active, &clock, &acceptance_ledger);
     let presentation = AdminPresentation {
         channel: "integration",
         operator: "fixture-operator",
@@ -869,8 +874,12 @@ fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::
             vec![]
         },
     };
+    assert!(matches!(
+        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(true)),
+        Err(Refusal::LedgerUnavailable(_))
+    ));
     assert_eq!(
-        broker.activate_acceptance_policy(
+        acceptance_admin.activate_acceptance_policy(
             &PolicyOperator,
             &AdminPresentation {
                 credential: b"wrong",
@@ -882,11 +891,21 @@ fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::
         Err(Refusal::OperatorUnauthenticated)
     );
     assert_eq!(
-        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(true)),
+        acceptance_admin.activate_acceptance_policy(
+            &PolicyOperator,
+            &presentation,
+            0,
+            change(true)
+        ),
         Ok(1)
     );
     assert_eq!(
-        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(true)),
+        acceptance_admin.activate_acceptance_policy(
+            &PolicyOperator,
+            &presentation,
+            0,
+            change(true)
+        ),
         Ok(1)
     );
     assert_eq!(reserve(&altered)?, Err(Refusal::PromotionReceiptInvalid));
@@ -895,17 +914,185 @@ fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::
         Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
     );
     assert!(matches!(
-        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(false)),
+        acceptance_admin.activate_acceptance_policy(
+            &PolicyOperator,
+            &presentation,
+            0,
+            change(false)
+        ),
         Err(Refusal::RevisionConflict(_))
     ));
     assert_eq!(
-        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 1, change(false)),
+        acceptance_admin.activate_acceptance_policy(
+            &PolicyOperator,
+            &presentation,
+            1,
+            change(false)
+        ),
         Ok(2)
     );
     assert!(matches!(
         reserve(&altered)?,
         Err(Refusal::LedgerUnavailable(_))
     ));
+    let policy_config: Config = std::env::var("WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN")
+        .map_err(io_error)?
+        .parse()
+        .map_err(io_error)?;
+    let custodian =
+        PostgresLedger::connect_tls(&policy_config, &ca, binding.clone(), 1).map_err(io_error)?;
+    let runtime2 = PostgresLedger::connect_tls(&config, &ca, binding, 1).map_err(io_error)?;
+    let selected = load_bundle(&document).map_err(|_| fixture())?.sha;
+    assert!(ledger
+        .publish_current_authorization(&active.shared(), Some(selected.as_str()), 0)
+        .is_err());
+    assert_eq!(
+        custodian
+            .publish_current_authorization(&active.shared(), Some("different"), 0)
+            .map_err(io_error)?,
+        None
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            custodian
+                .publish_current_authorization(&active.shared(), Some(selected.as_str()), 0)
+                .map_err(io_error)?,
+            Some(1)
+        );
+    }
+    let seal = Seal::create_keyed(&altered, adapter, &key, &material).ok_or_else(fixture)?;
+    let verified = verify_ingress_keyed(&altered, Some(&seal.to_value()), &source, &bindings, at)
+        .map_err(io_error)?;
+    let broker2 = GrantService::new(&active, &clock, &runtime2);
+    let revision = StateRevision::new(0).ok_or_else(fixture)?;
+    let barrier = Barrier::new(2);
+    let pair = thread::scope(|threads| {
+        let one = threads.spawn(|| {
+            barrier.wait();
+            broker.reserve(&verified, revision, None)
+        });
+        barrier.wait();
+        let two = broker2.reserve(&verified, revision, None);
+        one.join().map(|one| [one, two])
+    })
+    .map_err(|_| fixture())?;
+    assert!(pair.contains(&Ok(ReserveOutcome::Reserved)));
+    assert!(pair.contains(&Ok(ReserveOutcome::Resumed)));
+    let with_key = |id: &str| {
+        let mut value = altered.clone();
+        if let json::Value::Obj(fields) = &mut value {
+            fields.insert("idempotency_key".into(), json::s(id));
+        }
+        value
+    };
+    let historical = with_key("historic-no-event");
+    let historical_fp =
+        writ_broker::ingress::RequestFingerprint::of(&historical).ok_or_else(fixture)?;
+    let prior = runtime2
+        .discover_execution("historic-no-event", historical_fp.as_str())
+        .map_err(io_error)?
+        .ok_or_else(fixture)?;
+    assert_eq!(prior.status, writ_broker::grants::ReceiptStatus::Reserved);
+    assert!(
+        matches!(reserve(&historical)?,Err(Refusal::LedgerUnavailable(StoreError::Unavailable {code,..})) if code=="POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE")
+    );
+    let mut pinned = with_key("requires-stored-revision");
+    if let json::Value::Obj(fields) = &mut pinned {
+        fields.insert("expected_state_revision".into(), json::Value::Int(5));
+    }
+    assert!(matches!(
+        reserve(&pinned)?,
+        Err(Refusal::LedgerUnavailable(_))
+    ));
+    let failed = with_key("failed-event");
+    assert!(matches!(
+        reserve(&failed)?,
+        Err(Refusal::LedgerUnavailable(_))
+    ));
+    let failed_fp = writ_broker::ingress::RequestFingerprint::of(&failed).ok_or_else(fixture)?;
+    assert_eq!(
+        runtime2
+            .discover_execution("failed-event", failed_fp.as_str())
+            .map_err(io_error)?,
+        None
+    );
+    let mut publish = with_key("requires-a-grant");
+    if let json::Value::Obj(fields) = &mut publish {
+        let Some(json::Value::Obj(action)) = fields.get_mut("action") else {
+            return Err(fixture());
+        };
+        action.insert("kind".into(), json::s("repository.publish"));
+        let Some(json::Value::Obj(resource)) = action.get_mut("resource") else {
+            return Err(fixture());
+        };
+        resource.insert(
+            "canonical_resource_id".into(),
+            json::s("repo:fixture-tenant/fixture-project/origin"),
+        );
+    }
+    let grant = writ_broker::grants::GrantLabel::new("fixture-required").ok_or_else(fixture)?;
+    let pseal = Seal::create_keyed(&publish, adapter, &key, &material).ok_or_else(fixture)?;
+    let signed = verify_ingress_keyed(&publish, Some(&pseal.to_value()), &source, &bindings, at)
+        .map_err(io_error)?;
+    assert_eq!(
+        broker.reserve(&signed, revision, None),
+        Err(Refusal::ApprovalRequired)
+    );
+    assert!(matches!(
+        broker.reserve(&signed, revision, Some(&grant)),
+        Err(Refusal::LedgerUnavailable(_))
+    ));
+    assert_eq!(
+        reserve(&with_key("quota-two"))?,
+        Ok(ReserveOutcome::Reserved)
+    );
+    assert_eq!(
+        reserve(&with_key("quota-three"))?,
+        Ok(ReserveOutcome::Reserved)
+    );
+    assert!(
+        matches!(reserve(&with_key("quota-full"))?,Err(Refusal::LedgerUnavailable(StoreError::Unavailable {code,..})) if code=="POSTGRES_QUOTA_EXCEEDED")
+    );
+    let durable = runtime2
+        .discover_execution("new-receipt", verified.fingerprint().as_str())
+        .map_err(io_error)?
+        .ok_or_else(fixture)?;
+    assert_eq!(durable.status, writ_broker::grants::ReceiptStatus::Reserved);
+    assert_eq!(durable.permit_number, None);
+    let offline = ActivePolicy::new(PolicyState::Absent);
+    assert_eq!(
+        custodian
+            .publish_current_authorization(&offline.shared(), None, 1)
+            .map_err(io_error)?,
+        Some(2)
+    );
+    assert!(matches!(
+        reserve(&altered)?,
+        Err(Refusal::LedgerUnavailable(_))
+    ));
+    assert_eq!(
+        custodian
+            .publish_current_authorization(&active.shared(), Some(selected.as_str()), 0)
+            .map_err(io_error)?,
+        None
+    );
+    assert_eq!(
+        custodian
+            .publish_current_authorization(&active.shared(), Some(selected.as_str()), 2)
+            .map_err(io_error)?,
+        Some(3)
+    );
+    assert_eq!(reserve(&altered)?, Ok(ReserveOutcome::Resumed));
+    assert_eq!(
+        acceptance_admin.activate_acceptance_policy(
+            &PolicyOperator,
+            &presentation,
+            2,
+            change(true)
+        ),
+        Ok(3)
+    );
+    assert_eq!(reserve(&altered)?, Err(Refusal::PromotionReceiptInvalid));
     ledger
         .revoke_key_material(
             &digest,

@@ -66,7 +66,7 @@ VALUES ('pre-upgrade','project','original','sha256:' || repeat('f',64),'reserved
 INSERT INTO writ_ledger.audit_event (tenant,project,epoch,event_class,code)
 VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
-owner_sql -f "$project/enterprise_lifecycle.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql"
+owner_sql -f "$project/enterprise_lifecycle.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
     JOIN writ_ledger.audit_event a USING (tenant,project)
@@ -166,25 +166,42 @@ GRANT EXECUTE ON FUNCTION writ_ledger.key_revoked(text,text,text,text,bigint,tex
     writ_ledger.read_floor(text,text,text,text,bigint) TO fixture_worker,fixture_takeover;
 INSERT INTO writ_migration.writer_admission VALUES
     ('fixture-tenant','fixture-project',repeat('a',64),repeat('b',64),1,1);
-INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_worker');
+INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_worker'),
+    ('fixture-tenant','fixture-project','fixture_takeover'), ('fixture-tenant','fixture-project','fixture_migrator');
+GRANT USAGE ON SCHEMA writ_ledger TO fixture_migrator;
+GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
+    writ_ledger.raise_floor(text,text,text,text,bigint,bigint,integer),
+    writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_migrator;
+INSERT INTO writ_ledger.authorization_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');
+GRANT EXECUTE ON FUNCTION writ_ledger.publish_authorization(text,text,text,text,bigint,bigint,text) TO fixture_takeover;
+GRANT EXECUTE ON FUNCTION writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
 INSERT INTO writ_migration.writer_admission VALUES ('integration','acceptance-test',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES
     ('integration','acceptance-test','fixture_worker'), ('integration','acceptance-test','fixture_takeover');
 INSERT INTO writ_ledger.acceptance_policy_custodian VALUES
-    ('fixture-tenant','fixture-project','fixture_worker'), ('integration','acceptance-test','fixture_worker');
-INSERT INTO writ_ledger.tenant_quota VALUES ('fixture-tenant',3,0);
+    ('fixture-tenant','fixture-project','fixture_migrator'), ('integration','acceptance-test','fixture_worker');
+INSERT INTO writ_ledger.tenant_quota VALUES ('fixture-tenant',4,0);
+INSERT INTO writ_ledger.execution_receipt(tenant,project,idempotency_key,fingerprint,status)
+VALUES ('fixture-tenant','fixture-project','historic-no-event','sha256:ed89f546e840d8016cab22e0da55a6b0738058f6516e088206f9c6fac9776ccc','reserved');
 -- D-012 fingerprint of the M0 golden base_request read by the broker test.
 INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
 VALUES ('fixture-tenant','fixture-project','idem-1',
         'sha256:887e121280c452dfb4ffb5387d03681562f929bd84cb824bac9ca474c4509c3e','observed_success',20);
 GRANT EXECUTE ON FUNCTION writ_ledger.publish_acceptance_policy(text,text,text,text,bigint,bigint,text,text,text,text,text,text,text),
-    writ_ledger.read_acceptance_prerequisites(text,text,text,text,bigint,text) TO fixture_worker, fixture_takeover;
+    writ_ledger.read_acceptance_prerequisites(text,text,text,text,bigint,text) TO fixture_worker, fixture_takeover, fixture_migrator;
 GRANT EXECUTE ON FUNCTION writ_ledger.read_sealed_receipt(text,text,text,text,bigint,text,text,text,text,text)
     TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.admit_key(text,text,text,text,bigint,text,text,text),
     writ_ledger.revoke_key(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.advance_accounted_fence(text,text,text,text,bigint,uuid),
     writ_ledger.read_accounted_fence(text,text,text,text,bigint,bigint,uuid) TO fixture_takeover;
+CREATE FUNCTION writ_migration.fixture_suppress_allow_event() RETURNS trigger LANGUAGE plpgsql AS \$fixture\$
+BEGIN
+    RETURN NULL;
+END;
+\$fixture\$;
+CREATE TRIGGER fixture_suppress_allow_event BEFORE INSERT ON writ_ledger.allow_reservation_event
+FOR EACH ROW WHEN (NEW.idempotency_key = 'failed-event') EXECUTE FUNCTION writ_migration.fixture_suppress_allow_event();
 CREATE FUNCTION writ_migration.fixture_fail_receipt() RETURNS trigger LANGUAGE plpgsql AS \$fixture\$
 BEGIN
     IF NEW.project = TG_ARGV[0] AND NEW.operation_id = '093fd24a-7c43-404d-884c-067a818e2bb4' THEN
@@ -335,3 +352,14 @@ test "$(owner_sql -Atc "
       AND recorded_by='fixture_worker' AND scope='key_id' AND reason='original'
       AND key_id='ingress/alpha' AND purpose='ingress'")" = 1
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.key_revocation")" = 4
+
+# Inspect the exact fresh reservation after restart, including the separately
+# authorized replay. No attempted insert survived a suppressed creation event.
+test "$(owner_sql -Atc "SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant='fixture-tenant'")" = 4
+test "$(owner_sql -Atc "SELECT authorization_revision,acceptance_revision,epoch,recorded_by
+  FROM writ_ledger.allow_reservation_event WHERE tenant='fixture-tenant' AND idempotency_key='new-receipt'
+  ORDER BY authorization_revision")" = '1|2|1|fixture_worker
+3|2|1|fixture_worker'
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.execution_receipt WHERE tenant='fixture-tenant'
+  AND idempotency_key IN ('failed-event','quota-full','requires-stored-revision','requires-a-grant')")" = 0
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.allow_reservation_event WHERE idempotency_key='historic-no-event'")" = 0

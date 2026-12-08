@@ -3,8 +3,66 @@ use crate::{driver_error, unavailable, write_transaction, Finish};
 use writ_broker::grants::{
     GrantInsert, NewGrant, ReceiptStatus, ReserveOutcome, ReserveRequest, StoredReceipt,
 };
+use writ_broker::policy::SharedPolicy;
 use writ_broker::refusal::Refusal;
 use writ_broker::store::{GrantLedger, StoreError, TxFailure, TxStage};
+use writ_broker::writ_kernel::decision::Policy;
+
+impl PostgresLedger {
+    /// Publish the bundle selected by the governed deployment's trusted policy
+    /// source. The scope-specific SQL custodian login is mandatory. Unavailable
+    /// or rejected policy may only withdraw authority. Workers cannot publish.
+    pub fn publish_current_authorization(
+        &self,
+        policy: &SharedPolicy<'_>,
+        expected_bundle: Option<&str>,
+        expected_revision: i64,
+    ) -> Result<Option<i64>, TxFailure> {
+        const CATEGORY: &str = "transaction policy_authority";
+        let current = match policy.policy() {
+            Policy::Loaded(bundle) => Some(bundle.sha.as_str()),
+            Policy::Rejected | Policy::Absent => None,
+        };
+        if expected_revision < 0 || expected_revision == i64::MAX || current != expected_bundle {
+            return Ok(None);
+        }
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let decode = |error| driver_error(CATEGORY, &error);
+            let row = tx
+                .query_one(
+                    "SELECT * FROM writ_ledger.publish_authorization($1,$2,$3,$4,$5,$6,$7)",
+                    &[
+                        tenant,
+                        project,
+                        source,
+                        staged,
+                        epoch,
+                        &expected_revision,
+                        &current,
+                    ],
+                )
+                .map_err(decode)?;
+            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+            let revision = row.try_get("revision").map_err(decode)?;
+            Ok(
+                match row
+                    .try_get::<_, Option<bool>>("committed")
+                    .map_err(decode)?
+                {
+                    Some(true) => Finish::Commit(Some(revision)),
+                    Some(false) => Finish::Rollback(Some(revision)),
+                    None => Finish::Rollback(None),
+                },
+            )
+        })
+    }
+}
 
 impl GrantLedger for PostgresLedger {
     fn insert_grant(&self, _grant: &NewGrant) -> Result<GrantInsert, StoreError> {
@@ -105,10 +163,43 @@ impl GrantLedger for PostgresLedger {
                     return Ok(Finish::Rollback(Err(Refusal::PromotionReceiptInvalid)));
                 }
             }
-            Err(unavailable(
-                CATEGORY,
-                "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
-            ))
+            if request.grant_label().is_some() || !request.independent_of_workflow_state() {
+                return Err(unavailable(
+                    CATEGORY,
+                    "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
+                ));
+            }
+            let row = tx
+                .query_one(
+                    "SELECT * FROM writ_ledger.reserve_allowed($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    &[
+                        tenant,
+                        project,
+                        source,
+                        staged,
+                        epoch,
+                        &id.as_str(),
+                        &digest.as_str(),
+                        &request.idempotency_key(),
+                        &request.fingerprint(),
+                        &request.effect().kind,
+                        &request.effect().authorization_bundle_sha,
+                    ],
+                )
+                .map_err(decode)?;
+            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+            match row.try_get::<_, Option<&str>>("outcome").map_err(decode)? {
+                Some("reserved") => Ok(Finish::Commit(Ok(ReserveOutcome::Reserved))),
+                Some("resumed") => Ok(Finish::Commit(Ok(ReserveOutcome::Resumed))),
+                Some("seal") => Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated))),
+                Some("conflict") => Ok(Finish::Rollback(Err(Refusal::IdempotencyConflict))),
+                Some("quota") => Err(unavailable(CATEGORY, "POSTGRES_QUOTA_EXCEEDED")),
+                Some("authority") => Err(unavailable(
+                    CATEGORY,
+                    "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
+                )),
+                _ => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+            }
         })
     }
 }

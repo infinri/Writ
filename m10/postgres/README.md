@@ -605,9 +605,9 @@ policy and checks the exact tenant, project, idempotency key, fingerprint and
 grant binding before returning an observed outcome. Conflicts disclose no
 other receipt contents. This path also preserves reconciliation-required for
 an already dispatched or uncertain receipt. New reservations and resumes
-remain unavailable until the PostgreSQL policy, promotion and approval facts
-can authorize them. No permit or effect is issued by a replay. Dispatch and
-promotion still require their own transactional key and authority checks.
+use the live policy and typed ALLOW path below. A replay issues no permit or
+effect. Dispatch and promotion still require their own transactional key
+and authority checks.
 
 
 ### Live acceptance requirements at reservation
@@ -629,7 +629,35 @@ read-committed transaction as seal and receipt checks. Policy publication,
 ownership changes and consumers share the admitted scope lock. For a kind
 requiring a promotion, missing workflow, snapshot, digest or receipt bindings
 give the broker's `PROMOTION_RECEIPT_INVALID` refusal. Terminal replay keeps
-the recorded outcome. Complete promotion facts, distributed active
-authorization, current human grants and dispatch still require their own
-transactional producers and consumers. Historic migrations cannot populate
-the live revisions.
+the recorded outcome. Historic migrations cannot populate the live revisions.
+
+### Fresh ALLOW reservations
+
+Install `allow_reservation.sql` after the key, acceptance-policy and sealed
+receipt routines. The deployment's trusted policy publisher holds an
+`ActivePolicy` shared guard across `PostgresLedger::publish_current_authorization`.
+It compares the loaded D-006 digest with the separately expected bundle and
+records its revision under the current ownership fence and its dedicated
+SQL login. An absent or rejected trusted policy can withdraw authorization.
+Only the scope's configured `authorization_custodian` can publish. Ordinary
+workers receive the reserve function and the two scoped read functions.
+Creating another process-local policy cache cannot change the coordinated
+authorization head.
+
+The real broker produces a grantless `ReserveRequest` only for a fresh
+kernel ALLOW. PostgreSQL rechecks the seal, the current authorization bundle
+and current acceptance policy inside the reservation transaction. The action
+must be independent of a workflow revision and its effect kind must have no
+current promotion prerequisite. An approval-required decision cannot use this
+route. With the tenant quota locked, the transaction claims the idempotency
+key, charges one outstanding receipt and appends an event tied to the live
+policy revisions, seal identity, SQL principal and fence. A concurrent exact
+retry resumes the existing reservation without a second charge. After
+reauthorization a matching reservation retains its identity and records the
+new revision. A migrated reserved receipt lacks the live creation event and
+cannot be resumed by this operation.
+
+An accepted reservation has no permit. M4 grant issuance and consumption,
+governed workflow/promotion facts, cross-worker dispatch and controlled
+effect coordination remain required. Installed workers stay gated on the
+complete enterprise authority path and qualification.
