@@ -115,3 +115,79 @@ pub(crate) fn core_catalog() -> Vec<Value> {
         .filter_map(|(id, _)| core_contract(id))
         .collect()
 }
+
+/// Source-owned core release catalog. This adapter has no custom registry
+/// writer and resolves core identities only from the compiled release inputs.
+pub struct ReleaseContracts {
+    pub validator: Option<ContractValidator>,
+}
+
+impl ContractBoundary for ReleaseContracts {
+    fn execute(
+        &self,
+        call: &ContractCall<'_>,
+        operation: ContractOperation,
+        mut fields: Map,
+    ) -> Result<Value> {
+        use crate::Error;
+        if call.operation != operation {
+            return Err(Error::Unauthorized);
+        }
+        (call.reauthorize)()?;
+        let result = match operation {
+            ContractOperation::Browse if fields.is_empty() => json::obj([
+                ("source", json::s("release")),
+                (
+                    "contracts",
+                    Value::Arr(
+                        core_catalog()
+                            .into_iter()
+                            .map(|entry| entry.without("schema"))
+                            .collect(),
+                    ),
+                ),
+            ]),
+            ContractOperation::Inspect => {
+                let id = fields.remove("contract_id").ok_or(Error::InvalidRequest)?;
+                let core = core_contract(id.as_str().ok_or(Error::InvalidRequest)?)
+                    .ok_or(Error::NotFound)?;
+                json::obj([
+                    ("source", json::s("release")),
+                    ("versions", Value::Arr(vec![core])),
+                ])
+            }
+            ContractOperation::ValidateSchema => {
+                let schema = fields.remove("schema").ok_or(Error::InvalidRequest)?;
+                crate::contract_registry::validation_report(
+                    self.validator
+                        .as_ref()
+                        .ok_or(Error::Unavailable)?
+                        .validate_schema(&schema)?
+                        .diagnostics,
+                )
+            }
+            ContractOperation::ValidateExample => {
+                let id = fields.remove("contract_id").ok_or(Error::InvalidRequest)?;
+                let core = core_contract(id.as_str().ok_or(Error::InvalidRequest)?)
+                    .ok_or(Error::NotFound)?;
+                if fields.remove("version").as_ref() != core.get("version") {
+                    return Err(Error::NotFound);
+                }
+                let example = fields.remove("example").ok_or(Error::InvalidRequest)?;
+                let schema = core.get("schema").ok_or(Error::Unavailable)?;
+                crate::contract_registry::validation_report(
+                    self.validator
+                        .as_ref()
+                        .ok_or(Error::Unavailable)?
+                        .validate_example(schema, &example, true)?,
+                )
+            }
+            _ => return Err(Error::InvalidRequest),
+        };
+        if !fields.is_empty() {
+            return Err(Error::InvalidRequest);
+        }
+        (call.reauthorize)()?;
+        Ok(result)
+    }
+}

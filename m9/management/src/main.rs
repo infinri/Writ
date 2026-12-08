@@ -91,6 +91,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         _ => return Err(Error::InvalidRequest),
     };
     if command != "identity"
+        && command != "contracts"
         && command != "policy"
         && command != "settings"
         && command != "memory"
@@ -113,6 +114,10 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Err(report) => return Ok((report, false)),
     };
     if !(command == "identity" && request.reads_credential_metadata()
+        || command == "contracts"
+            && request
+                .advisory_view()
+                .is_some_and(|(_, v)| v.starts_with("contracts."))
         || command == "policy" && request.manages_local_drafts()
         || command == "settings" && request.manages_installation_logging()
         || command == "knowledge" && request.reads_knowledge()
@@ -135,7 +140,15 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Store::open_without_recovery(Path::new(store))?
     };
     let service = Service::new(&store, Some(&identity));
-    let response = if command == "policy" || command == "identity" {
+    let response = if command == "contracts" {
+        use writ_policy_management_lab::contracts::{ContractValidator, ReleaseContracts};
+        let validator = env::var_os("WRIT_CONTRACT_PYTHON")
+            .map(PathBuf::from)
+            .map(ContractValidator::new)
+            .transpose()?;
+        let owner = ReleaseContracts { validator };
+        output(service.with_contracts(&owner), &token, request, html)?
+    } else if command == "policy" || command == "identity" {
         output(service, &token, request, html)?
     } else if command == "settings" {
         let owner = logging_owner()?;

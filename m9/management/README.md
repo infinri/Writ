@@ -589,3 +589,21 @@ verified selection and a current full media disposition release the scoped
 purge receipt to Recall. After the Recall and graph owners consume the
 receipt, an auditor can run the readback above. A later retry with a renewed
 session or changed eligibility head requires a new preview and fresh proof.
+
+The installed `contracts` family serves the source-owned release schema
+catalogue, version/field inspection, bounded custom-schema validation and
+validation of examples against the exact core contract version. Its views
+include JSON-pointer diagnostics. A launcher can provision an absolute
+`WRIT_CONTRACT_PYTHON` with the reviewed jsonschema 4.23.0 runtime. The
+embedded validator uses isolated Python, clears inherited environment, checks
+that dependency version and restricts schema references to its local catalog.
+Inspection works directly from the compiled source schemas. Missing validator
+configuration or a mismatched environment refuses validation.
+
+The scoped browser groups the installed account, audit, draft policy,
+contract, knowledge, memory and installation logging workflows. Draft
+create/edit/clone, logging changes and source schedule/undo/purge have
+review and confirmation forms. Confirmation binds the exact reviewed body,
+scope, operation and expiry to that browser session. Source destruction
+requires the owner-provided statement, typed confirmation and fresh proof,
+and the CLI rechecks the current grant before every mutation.

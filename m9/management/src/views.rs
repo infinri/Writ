@@ -682,6 +682,50 @@ fn draft_view(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
 /// Render the authorized operation into a complete hybrid document. Callers supply
 /// the same scope and operation returned by the decoded request's advisory_view.
 pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<String> {
+    if let ResponseV1::Contract(data) = response {
+        let mut details = String::new();
+        let title = match operation {
+            "contracts.browse" => {
+                details.push_str("<ul>");
+                for entry in array(&data, "contracts")? {
+                    details.push_str(&format!(
+                        "<li>{} {}</li>",
+                        value(entry, "contract_id")?,
+                        value(entry, "version")?
+                    ));
+                }
+                details.push_str("</ul>");
+                "Release contracts"
+            }
+            "contracts.inspect" => {
+                for entry in array(&data, "versions")? {
+                    details.push_str(&format!(
+                        "<h2>{} {}</h2><pre>{}</pre>",
+                        value(entry, "contract_id")?,
+                        value(entry, "version")?,
+                        escape(&field(entry, "schema")?.to_json_text())
+                    ));
+                }
+                "Release contract schema"
+            }
+            "contracts.validate-example" | "contracts.validate-schema" => {
+                details.push_str(if field(&data, "valid")?.as_bool() == Some(true) {
+                    "<p>Valid.</p>"
+                } else {
+                    "<p>Validation failed.</p>"
+                });
+                for diagnostic in array(&data, "diagnostics")? {
+                    details.push_str(&format!(
+                        "<pre>{}</pre>",
+                        escape(&diagnostic.to_json_text())
+                    ));
+                }
+                "Contract validation"
+            }
+            _ => return Err(Error::InvalidRequest),
+        };
+        return Ok(document(scope, title, "Source-owned schemas", &details));
+    }
     if operation.starts_with("draft.") {
         return draft_view(scope, operation, response);
     }

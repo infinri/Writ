@@ -1,4 +1,5 @@
 """Exercise the shipped TLS management process with disposable session and scope owners."""
+import html
 import http.client
 import importlib.util
 import json
@@ -14,6 +15,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
+from urllib.parse import urlencode
 
 SOURCE=Path(__file__).resolve().parents[1]
 DELIVERY=Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY", SOURCE))
@@ -81,6 +83,45 @@ class BrowserTest(unittest.TestCase):
                     self.assertEqual(code,200,response)
                     self.assertEqual(json.loads(response)["result"]["subject"],"reader")
                     self.assertNotIn(token,response)
+                    form_headers={"Origin":"https://"+server.authority,"Content-Type":"application/x-www-form-urlencoded"}
+                    def submit(path,values):
+                        return request("POST",path,urlencode({"csrf":csrf,**values}),**form_headers)
+                    code,_,release=submit("/view/contracts",{})
+                    self.assertEqual(code,200,release)
+                    self.assertIn(b"principal-proof",release)
+                    code,_,schema=submit("/view/schema",{"contract_id":"action-request"})
+                    self.assertEqual(code,200,schema)
+                    self.assertIn(b"properties",schema)
+                    code,_,unknown=submit("/view/schema",{"contract_id":"unknown"})
+                    self.assertEqual(code,400,unknown)
+                    if os.environ.get("WRIT_CONTRACT_PYTHON"):
+                        code,_,errors=submit("/view/example",{"contract_id":"action-request","contract_version":"1.0.0","example":"{}"})
+                        self.assertEqual(code,200,errors)
+                        self.assertIn(b"Validation failed",errors)
+                        self.assertIn(b"pointer",errors)
+                    candidate=(SOURCE/"m6/compiler/fixtures/permit.input.json").read_text()
+                    fields={"id":"trial","expected_revision":"0","idempotency_key":"browser-create","candidate":candidate}
+                    self.assertEqual(submit("/view/draft-create",fields)[0],400)
+                    db.execute("INSERT INTO scoped_grants VALUES('reader','tenant','project','policy-author')")
+                    db.commit()
+                    code,_,preview=submit("/view/draft-create",fields)
+                    self.assertEqual(code,200,preview)
+                    def retained(name):
+                        return html.unescape(re.search(rb'name="'+name.encode()+rb'" value="([^"]+)"',preview).group(1).decode())
+                    apply={"review":retained("review"),"signature":retained("signature")}
+                    self.assertEqual(submit("/apply/draft-create",apply|{"review":apply["review"].replace("trial","other")})[0],403)
+                    self.assertEqual(submit("/apply/draft-clone",apply)[0],403)
+                    db.execute("DELETE FROM scoped_grants WHERE role='policy-author'")
+                    db.commit()
+                    self.assertEqual(submit("/apply/draft-create",apply)[0],400)
+                    db.execute("INSERT INTO scoped_grants VALUES('reader','tenant','project','policy-author')")
+                    db.commit()
+                    code,_,receipt=submit("/apply/draft-create",apply)
+                    self.assertEqual(code,200,receipt)
+                    self.assertEqual(submit("/apply/draft-create",apply)[2],receipt)
+                    code,_,version=submit("/view/draft",{"id":"trial","revision":"1"})
+                    self.assertEqual(code,200,version)
+                    self.assertIn(b"Content digest",version)
                     for overrides in [{"Origin":"https://foreign.example"},{"Host":"foreign.example"},
                                       {"X-Writ-CSRF":"incorrect"},{"Sec-Fetch-Site":"cross-site"}]:
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)

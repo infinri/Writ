@@ -16,7 +16,7 @@ import time
 from urllib.parse import parse_qs
 
 COOKIE = "__Host-writ-session"
-FAMILIES = {"audit", "knowledge", "curate", "memory", "settings", "identity", "policy"}
+FAMILIES = {"audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts"}
 MAX_REQUEST = 40 * 1024
 FORMS = {
     "account": ("identity", "identity.credential", (), "Current management credential"),
@@ -24,6 +24,31 @@ FORMS = {
     "audit": ("audit", "audit.search", ("action_kind",), "Audit search"),
     "search": ("knowledge", "knowledge.search", ("query",), "Search knowledge"),
     "draft": ("policy", "get", ("id", "revision"), "Inspect policy draft"),
+    "draft-history": ("policy", "history", ("id","after","limit"), "Draft version history"),
+    "validate": ("policy", "validate", ("id","revision"), "Validate policy draft"),
+    "draft-create": ("policy","create",("id","expected_revision","idempotency_key","candidate"),"Create a policy draft"),
+    "draft-edit": ("policy","edit",("id","expected_revision","idempotency_key","candidate"),"Edit a policy draft"),
+    "draft-clone": ("policy","clone",("id","expected_revision","idempotency_key","source_id","source_revision"),"Clone a policy draft"),
+    "timeline": ("audit","audit.timeline",("trace_id",),"Trace timeline"),
+    "explain": ("audit","audit.explain",("event_id",),"Explain a recorded event"),
+    "contracts": ("contracts","contracts.browse",(),"Browse release contracts"),
+    "schema": ("contracts","contracts.inspect",("contract_id",),"Inspect release schema"),
+    "example": ("contracts","contracts.validate-example",("contract_id","contract_version","example"),"Validate an example against the release schema"),
+    "validate-schema": ("contracts","contracts.validate-schema",("schema",),"Validate a custom schema"),
+    "source": ("curate","knowledge.source.inspect",("source_ref",),"Inspect source"),
+    "health": ("curate","knowledge.health",(),"Knowledge health"),
+    "browse": ("knowledge","knowledge.browse",("limit",),"Browse knowledge"),
+    "provenance": ("knowledge","knowledge.provenance",("digest","limit"),"Inspect chunk provenance"),
+    "impact": ("curate","knowledge.source.delete_impact",("source_ref",),"Inspect deletion impact"),
+    "delete": ("curate","knowledge.source.schedule_delete",("source_ref","expected_deletion_revision","idempotency_key"),"Schedule source deletion"),
+    "undo": ("curate","knowledge.source.undo_delete",("source_ref","expected_deletion_revision","idempotency_key"),"Undo scheduled deletion"),
+    "purge": ("curate","knowledge.source.purge",("source","source_kind","deletion_revision","receipt_digest","purge_id"),"Review post-grace source erasure"),
+    "decision": ("curate","knowledge.source.deletion_audit",("source","source_kind","deletion_revision","receipt_digest"),"Verify deletion decision"),
+    "readback": ("curate","knowledge.source.erasure_readback",("source","source_kind","deletion_revision","receipt_digest","purge_id"),"Verify source erasure"),
+    "memory-list": ("memory","memory.list",("limit",),"Browse memories"),
+    "memory": ("memory","memory.inspect",("memory_id",),"Inspect a memory"),
+    "logging": ("settings","admin.logging.inspect",("installation","component"),"Inspect component logging"),
+    "logging-change": ("settings","admin.logging.configure",("installation","component","level","sink","expected_revision","idempotency_key"),"Change component logging"),
 }
 
 def digest(data):
@@ -81,15 +106,80 @@ def unique(pairs):
         result[key] = value
     return result
 
-def overview(scope, csrf):
-    forms = []
-    for name, (_, _, fields, title) in FORMS.items():
-        controls = "".join(f'<label>{field.replace("_"," ").title()} <input name="{field}"></label>' for field in fields)
-        forms.append(f'<form method="post" action="/view/{name}"><input type="hidden" name="csrf" value="{csrf}">'
-                     f'{controls}<button>{title}</button></form>')
+JSON_FIELDS = {"candidate","example","schema"}
+NUMBERS = {"after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
+CHANGES = {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
+SOURCE_CHANGES = {"delete","undo","purge"}
+
+def document(scope,title,content):
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            '<title>Control Center</title><link rel="stylesheet" href="/common.css"><main><h1>Control Center</h1>'
-            f'<p>{html.escape(scope["tenant"])} / {html.escape(scope["project"])}</p>' + "".join(forms) + "</main></html>").encode()
+            '<title>'+html.escape(title)+'</title><link rel="stylesheet" href="/common.css"><main>'
+            f'<h1>{html.escape(title)}</h1><p>{html.escape(scope["tenant"])} / {html.escape(scope["project"])}</p>'
+            +content+'</main></html>').encode()
+
+def control(field):
+    label = field.replace("_"," ").capitalize()
+    if field in JSON_FIELDS:
+        return f'<label>{label} (JSON)<textarea name="{field}" required></textarea></label>'
+    options = {"component":("knowledge","recall","access-review","settings"),"level":("info","error"),
+               "sink":("stderr","local-journal"),"source_kind":("legacy","import")}.get(field)
+    if options:
+        choices = "".join(f"<option>{item}</option>" for item in options)
+        return f'<label>{label} <select name="{field}">{choices}</select></label>'
+    kind = ' type="number" min="0"' if field in NUMBERS else ''
+    return f'<label>{label} <input name="{field}"{kind}></label>'
+
+def hidden(name,value):
+    return f'<input type="hidden" name="{name}" value="{html.escape(value, quote=True)}">'
+
+def overview(scope,csrf):
+    groups={}
+    for name,(family,_,fields,title) in FORMS.items():
+        action="Review" if name in CHANGES else "Open"
+        groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
+            +hidden("csrf",csrf)+"".join(control(field) for field in fields)+f'<button>{action}</button></form></details>')
+    titles={"identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
+            "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
+    return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
+                                                    for group,forms in groups.items()))
+
+def form_body(name,scope,form):
+    _,op,fields,_=FORMS[name]
+    require(set(fields)==set(form))
+    values={}
+    for k in fields:
+        raw=form[k]
+        if raw:
+            values[k]=json.loads(raw,object_pairs_hook=unique) if k in JSON_FIELDS else int(raw) if k in NUMBERS else raw
+    if name in {"draft","validate"}:
+        values={"draft":{"id":values["id"],"revision":values["revision"]}}
+    if name=="draft-clone":
+        values["source"]={"id":values.pop("source_id"),"revision":values.pop("source_revision")}
+    if name in CHANGES:
+        values["preview"]=True
+    if name=="logging-change":
+        values.pop("idempotency_key")
+    return {"version":"/manage/v1","scope":scope,"operation":op,**values}
+
+def review_signature(cookie,name,review):
+    return hmac.new(bytes.fromhex(cookie),("writ-browser-review/1\0"+name+"\0"+review).encode(),hashlib.sha256).hexdigest()
+
+def review_page(name,body,form,result,scope,csrf,cookie,expires):
+    reviewed=body|{"preview":False}
+    if name=="logging-change":
+        reviewed.update(preview_digest=result["preview_digest"],idempotency_key=form["idempotency_key"])
+    if name in SOURCE_CHANGES:
+        reviewed["statement"]=result["statement"]
+    expiry=min(int(time.time())+300,expires)
+    review=json.dumps({"body":reviewed,"expiry":expiry},separators=(",",":"))
+    title=FORMS[name][3]
+    summary='<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre>'
+    inputs=hidden("csrf",csrf)+hidden("review",review)+hidden("signature",review_signature(cookie,name,review))
+    if name in SOURCE_CHANGES:
+        inputs+=f'<label>Type {html.escape(result["confirmation"])} <input name="confirmation" required></label>'
+        if name!="undo":
+            inputs+='<label>Fresh step-up proof ID <input name="proof_id" required></label>'
+    return document(scope,title,summary+f'<form method="post" action="/apply/{name}">{inputs}<button>Confirm change</button></form>')
 
 class Management(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -138,22 +228,34 @@ class Management(BaseHTTPRequestHandler):
             if self.command == "GET":
                 require(self.path == "/")
                 return self.respond(200,overview(scope,csrf),"text/html; charset=utf-8",cookie)
-            if self.path.startswith("/view/"):
+            name=None
+            apply=False
+            if self.path.startswith(("/view/","/apply/")):
                 require(self.one("Content-Type")=="application/x-www-form-urlencoded")
-                form = parse_qs(data.decode(),keep_blank_values=True,max_num_fields=5,strict_parsing=True)
-                require(all(len(v)==1 for v in form.values()))
-                require(hmac.compare_digest(form.pop("csrf",[""])[0],csrf))
-                name=self.path.removeprefix("/view/")
+                values=parse_qs(data.decode(),keep_blank_values=True,max_num_fields=12,strict_parsing=True)
+                require(all(len(v)==1 for v in values.values()))
+                form={k:v[0] for k,v in values.items()}
+                require(hmac.compare_digest(form.pop("csrf",""),csrf))
+                _,phase,name=self.path.split("/")
                 require(name in FORMS)
-                family, op, fields, _ = FORMS[name]
-                require(set(fields)==set(form))
-                body={"version":"/manage/v1","scope":scope,"operation":op}
-                params={k:v[0] for k,v in form.items() if v[0]}
-                if name=="draft":
-                    params={"draft":{"id":params["id"], "revision":int(params["revision"])}}
-                body.update(params)
+                family=FORMS[name][0]
+                apply=phase=="apply"
+                if apply:
+                    require(name in CHANGES)
+                    review=form.pop("review")
+                    require(hmac.compare_digest(form.pop("signature"),review_signature(cookie,name,review)))
+                    approved=json.loads(review,object_pairs_hook=unique)
+                    require(time.time()<approved["expiry"]<=expires)
+                    body=approved["body"]
+                    require(body.get("scope")==scope and body.get("operation")==FORMS[name][1] and body.get("preview") is False)
+                    extra={"confirmation","proof_id"} if name in {"delete","purge"} else {"confirmation"} if name=="undo" else set()
+                    require(set(form)==extra)
+                    body.update(form)
+                else:
+                    body=form_body(name,scope,form)
                 data=json.dumps(body).encode()
-                as_html=True
+                require(len(data)<=MAX_REQUEST)
+                as_html=name not in CHANGES
             else:
                 require(self.path.startswith("/manage/v1/") and self.one("Content-Type")=="application/json")
                 family=self.path.removeprefix("/manage/v1/")
@@ -170,6 +272,14 @@ class Management(BaseHTTPRequestHandler):
             cmd=subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,
                                timeout=max(0.01, min(30,expires-time.time())),check=False)
             require(time.time()<expires)
+            if name in CHANGES:
+                report=json.loads(cmd.stdout,object_pairs_hook=unique)
+                if cmd.returncode==0 and report.get("ok") and not apply:
+                    page=review_page(name,body,form,report["result"],scope,csrf,cookie,expires)
+                else:
+                    result=report.get("result",report.get("error",report))
+                    page=document(scope,FORMS[name][3],'<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre><a href="/">Control Center</a>')
+                return self.respond(200 if cmd.returncode==0 else 400,page,"text/html; charset=utf-8")
             self.respond(200 if cmd.returncode==0 else 400,cmd.stdout,
                          "text/html; charset=utf-8" if as_html else "application/json")
 

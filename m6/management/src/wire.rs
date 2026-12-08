@@ -211,6 +211,14 @@ impl RequestV1 {
         let operation = match &self.operation {
             Operation::Mutation(op) if op.preview => "draft.preview",
             Operation::Get(_) => "draft.version",
+            Operation::Contract(ContractOperation::Browse, _) => "contracts.browse",
+            Operation::Contract(ContractOperation::Inspect, _) => "contracts.inspect",
+            Operation::Contract(ContractOperation::ValidateSchema, _) => {
+                "contracts.validate-schema"
+            }
+            Operation::Contract(ContractOperation::ValidateExample, _) => {
+                "contracts.validate-example"
+            }
             Operation::CredentialMetadata => "identity.credential",
             Operation::GrantHistory { .. } => "identity.grant-history",
             Operation::History { .. } => "draft.history",

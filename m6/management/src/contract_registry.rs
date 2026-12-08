@@ -1347,7 +1347,7 @@ fn empty(fields: &Map) -> Result<()> {
     }
 }
 
-fn validation_report(diagnostics: Value) -> Value {
+pub(crate) fn validation_report(diagnostics: Value) -> Value {
     json::obj([
         (
             "valid",
