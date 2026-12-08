@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import socket
 import sqlite3
 import stat
@@ -15,7 +14,9 @@ import struct
 import sys
 import time
 
-assess_disposition = runpy.run_path(str(Path(__file__).with_name("project_disposition.py")))["assess"]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from integration_configuration import transact as configure
+from project_disposition import assess as assess_disposition
 
 LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 LIMIT = 40960
@@ -455,7 +456,6 @@ if __name__ == "__main__":
         authorities[key] = config
     if options.integration_catalog:
         check(not authorities)
-        configure = runpy.run_path(str(Path(__file__).with_name("integration_configuration.py")))["transact"]
         def handler(path, installation, generation, request, token):
             return configure(path, installation, generation, request, token, options.integration_catalog,
                              (check, version, exact, label, digest, canonical))
