@@ -13,7 +13,7 @@ import sqlite3
 import ssl
 import subprocess
 import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 COOKIE = "__Host-writ-session"
 FAMILIES = {"audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts"}
@@ -110,6 +110,24 @@ JSON_FIELDS = {"candidate","example","schema"}
 NUMBERS = {"after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
 CHANGES = {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
 SOURCE_CHANGES = {"delete","undo","purge"}
+# Schema/example validator submissions may contain private documents. Entity
+# and filtered observation URLs contain only their exact scoped selectors.
+LINKS = FORMS.keys() - CHANGES - {"example", "validate-schema"}
+
+def decoded_form(text):
+    values=parse_qs(text,keep_blank_values=True,max_num_fields=12,strict_parsing=True)
+    require(all(len(v)==1 for v in values.values()))
+    return {k:v[0] for k,v in values.items()}
+
+def permalink(name,scope,form):
+    return "/view/"+name+"?"+urlencode({**scope,**form})
+
+def navigation(page,name,scope,form):
+    stable=permalink(name,scope,form)
+    controls=(f'<nav aria-label="Breadcrumb"><a href="/">Control Center</a> / '
+              f'<a aria-current="page" href="{html.escape(stable,quote=True)}">{html.escape(FORMS[name][3])}</a></nav>')
+    return page.replace(b"<main ",controls.encode()+b"<main ",1)
+
 
 def document(scope,title,content):
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
@@ -225,18 +243,21 @@ class Management(BaseHTTPRequestHandler):
             data = self.rfile.read(int(length))
             require(len(data)==int(length))
         with session(config, cookie, int(time.time())) as (scope, fingerprint, csrf, expires):
-            if self.command == "GET":
-                require(self.path == "/")
+            if self.command == "GET" and self.path=="/":
                 return self.respond(200,overview(scope,csrf),"text/html; charset=utf-8",cookie)
             name=None
             apply=False
             if self.path.startswith(("/view/","/apply/")):
-                require(self.one("Content-Type")=="application/x-www-form-urlencoded")
-                values=parse_qs(data.decode(),keep_blank_values=True,max_num_fields=12,strict_parsing=True)
-                require(all(len(v)==1 for v in values.values()))
-                form={k:v[0] for k,v in values.items()}
-                require(hmac.compare_digest(form.pop("csrf",""),csrf))
-                _,phase,name=self.path.split("/")
+                path,separator,query=self.path.partition("?")
+                _,phase,name=path.split("/")
+                if self.command=="GET":
+                    require(phase=="view" and name in LINKS and separator and len(query)<=8192)
+                    form=decoded_form(query)
+                    require({k:form.pop(k) for k in ("tenant","project")}==scope)
+                else:
+                    require(not separator and self.one("Content-Type")=="application/x-www-form-urlencoded")
+                    form=decoded_form(data.decode())
+                    require(hmac.compare_digest(form.pop("csrf",""),csrf))
                 require(name in FORMS)
                 family=FORMS[name][0]
                 apply=phase=="apply"
@@ -257,7 +278,7 @@ class Management(BaseHTTPRequestHandler):
                 require(len(data)<=MAX_REQUEST)
                 as_html=name not in CHANGES
             else:
-                require(self.path.startswith("/manage/v1/") and self.one("Content-Type")=="application/json")
+                require(self.command=="POST" and self.path.startswith("/manage/v1/") and self.one("Content-Type")=="application/json")
                 family=self.path.removeprefix("/manage/v1/")
                 require(family in FAMILIES and hmac.compare_digest(self.one("X-Writ-CSRF"), csrf))
                 body=json.loads(data, object_pairs_hook=unique)
@@ -280,7 +301,10 @@ class Management(BaseHTTPRequestHandler):
                     result=report.get("result",report.get("error",report))
                     page=document(scope,FORMS[name][3],'<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre><a href="/">Control Center</a>')
                 return self.respond(200 if cmd.returncode==0 else 400,page,"text/html; charset=utf-8")
-            self.respond(200 if cmd.returncode==0 else 400,cmd.stdout,
+            content=cmd.stdout
+            if cmd.returncode==0 and name in LINKS:
+                content=navigation(content,name,scope,form)
+            self.respond(200 if cmd.returncode==0 else 400,content,
                          "text/html; charset=utf-8" if as_html else "application/json")
 
     def do_GET(self):

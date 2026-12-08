@@ -29,7 +29,7 @@ class BrowserTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             db=sqlite3.connect(root/"identity")
-            sql=SOURCE/"m6/management/src"
+            sql=DELIVERY/"m6/management/src"
             for name in ["identity","installation_admins","memory_stewards","knowledge_curators","identity_audit_order","knowledge_operators"]:
                 db.executescript((sql/(name+".sql")).read_text())
             expires=int(time.time())+600
@@ -122,6 +122,11 @@ class BrowserTest(unittest.TestCase):
                     code,_,version=submit("/view/draft",{"id":"trial","revision":"1"})
                     self.assertEqual(code,200,version)
                     self.assertIn(b"Content digest",version)
+                    link=html.unescape(re.search(rb'aria-current="page" href="([^"]+)"',version).group(1).decode())
+                    self.assertEqual(request("GET",link)[2],version)
+                    self.assertEqual(request("GET",link.replace("project=project","project=other"))[0],403)
+                    self.assertEqual(request("GET",link.replace("id=trial","id=trial&id=foreign"))[0],403)
+                    self.assertEqual(request("GET",link.replace("/view/draft?","/apply/draft-create?"))[0],403)
                     for overrides in [{"Origin":"https://foreign.example"},{"Host":"foreign.example"},
                                       {"X-Writ-CSRF":"incorrect"},{"Sec-Fetch-Site":"cross-site"}]:
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)

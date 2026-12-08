@@ -607,3 +607,9 @@ review and confirmation forms. Confirmation binds the exact reviewed body,
 scope, operation and expiry to that browser session. Source destruction
 requires the owner-provided statement, typed confirmation and fresh proof,
 and the CLI rechecks the current grant before every mutation.
+
+Successful entity and filtered observations in the browser include a scoped
+breadcrumb with a shareable URL. Opening the link authenticates the current
+browser session, checks its exact tenant/project and repeats the installed
+owner read. Change confirmations and submitted example/schema documents use
+POST. The gateway omits request URLs from its access log.
