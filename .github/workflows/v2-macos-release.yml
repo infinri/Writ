@@ -379,6 +379,8 @@ jobs:
             --files "$delivery/files.json" --archive "$archive" --statement "$delivery/assembly.intoto.json" \
             --stage-root "$signed_stage" --target "$NATIVE_TARGET" --sha256 "$digest" --source-commit "$GITHUB_SHA" \
             --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT")"
+          run_checked "Scan installed operator sources" python3 -B m12/migration-fixtures/scan_profile_sources.py \
+            --root "$install" --files "$delivery/files.json"
           run_checked "Native delivery file SBOM" python3 -B m12/migration-fixtures/assemble_distribution.py \
             --root "$install" --files "$delivery/files.json" --inventory-for "$digest" \
             --created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$delivery/native-delivery.cdx.json"

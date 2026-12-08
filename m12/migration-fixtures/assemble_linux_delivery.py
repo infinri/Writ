@@ -182,7 +182,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination = stage / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
-        for path in (*distribution_licences(repo, commit), *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
+        for path in (*distribution_licences(repo, commit), *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/browser_management.py", "m9/knowledge_import.py",
                      "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css"):
             raw = source(path)

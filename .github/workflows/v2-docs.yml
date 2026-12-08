@@ -120,6 +120,7 @@ jobs:
           image="$(python3 -B m12/migration-fixtures/test_distribution_provenance.py --files "$schema/files.json" \
             --archive "$schema/schema.tar" --statement "$schema/statement.json" --stage-root "$schema/staged" \
             --source-commit "$GITHUB_SHA" --sha256 "$pin" --builder "$builder" --profile enterprise --target postgresql-17)"
+          python3 -B m12/migration-fixtures/scan_profile_sources.py --root "$image" --files "$schema/files.json"
           WRIT_TEST_PG_SCHEMA_DIR="$image/m10/postgres" m10/postgres/tests/run-disposable.sh
       - name: Check locked database adapter and local management packages against OSV
         env:

@@ -26,7 +26,7 @@ class NativeDelivery(unittest.TestCase):
             (repo / "m9/ui_assets").mkdir(parents=True)
             (repo / "m6/management/src").mkdir(parents=True)
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
-            for name in (*COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+            for name in (*COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
             terms = "third-party-licenses/MPL-2.0.txt"
             (repo / terms).parent.mkdir()

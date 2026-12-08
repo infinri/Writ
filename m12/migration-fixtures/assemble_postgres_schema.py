@@ -35,7 +35,7 @@ def assemble_schema(repo, commit, destination):
     manifest = "m12/migration-fixtures/legacy-approval-operator-files.json"
     stopped = read_members(subprocess.check_output([*git, "show", commit + ":" + manifest]))
     groups = {
-        "coordinator-schema": [f"m10/postgres/{name}.sql" for name in COORDINATOR] + ["LICENSE", "m10/postgres/README.md"],
+        "coordinator-schema": [f"m10/postgres/{name}.sql" for name in COORDINATOR] + ["LICENSE", "SECURITY.md", "m10/postgres/README.md"],
         "migration-statements": [f"m10/postgres/{name}.sql" for name in STAGING],
         "effect-sink-schema": ["m10/postgres/effect_sink.sql"],
         "stopped-ledger-operators": sorted(stopped),

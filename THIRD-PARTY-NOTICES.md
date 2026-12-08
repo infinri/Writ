@@ -114,7 +114,7 @@ The following eight dispositions apply to the exact unmodified registry archives
 
 ### Corresponding source for crypto-glue
 
-Recipients of an executable containing `crypto-glue` 0.2.3 can obtain its complete unmodified MPL-2.0 Source Code Form from the registry archive below. Its SHA-256 is recorded in the table. The archived VCS record marks the working tree dirty at `d2fdb84f5cc13812eb4265d0582e25b21fd8375c`, so the offer identifies the crate bytes themselves. Distribution packaging must carry this source location and the MPL terms with the executable, preserve source notices, and make any future modified covered files available under MPL-2.0. [Exact corresponding source](https://static.crates.io/crates/crypto-glue/crypto-glue-0.2.3.crate) · [MPL-2.0](third-party-licenses/MPL-2.0.txt)
+Recipients of an executable containing `crypto-glue` 0.2.3 can obtain its complete unmodified MPL-2.0 Source Code Form from the registry archive below. Its SHA-256 is recorded in the table. The archived VCS record marks the working tree dirty at `d2fdb84f5cc13812eb4265d0582e25b21fd8375c`, so the offer identifies the crate bytes themselves. In native Linux deliveries containing this crate, the bundled corresponding source is the unchanged `sources/crypto-glue-0.2.3.crate` member of the service or operator notices archive in `share/writ/`. Its SHA-256 must equal the table entry. Distribution packaging must carry this source location and the MPL terms with the executable, preserve source notices, and make any future modified covered files available under MPL-2.0. [Exact corresponding source](https://static.crates.io/crates/crypto-glue/crypto-glue-0.2.3.crate) · [MPL-2.0](third-party-licenses/MPL-2.0.txt)
 
 ### Notices accompanying the development shim
 
