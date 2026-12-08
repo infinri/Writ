@@ -32,12 +32,15 @@ def schema_objects(connection):
     ).fetchall()
 
 
+def schema_files(revision):
+    if revision not in (REVISION, "writ-ledger-7"):
+        raise PreflightError("unsupported source ledger revision")
+    return SCHEMA_FILES + (("schema_delegation.sql",) if revision == "writ-ledger-7" else ())
+
+
 def expected_schema(revision=REVISION):
     with closing(sqlite3.connect(":memory:")) as connection:
-        if revision not in (REVISION, "writ-ledger-7"):
-            raise PreflightError("unsupported source ledger revision")
-        files = SCHEMA_FILES + (("schema_delegation.sql",) if revision == "writ-ledger-7" else ())
-        for name in files:
+        for name in schema_files(revision):
             connection.executescript((SCHEMA_DIR / name).read_text(encoding="utf-8"))
         return schema_objects(connection)
 
@@ -113,10 +116,7 @@ def inspect_source(path, *, postgres=False, copy_sink=None):
         schema = schema_objects(connection)
         revision = REVISION
         if schema != expected_schema():
-            # The verified PostgreSQL archive/conversion contract still names
-            # the v6 inventory. A native census can preserve the additional
-            # v7 lifecycle tables in the same full-row commitment.
-            if postgres or schema != expected_schema("writ-ledger-7"):
+            if schema != expected_schema("writ-ledger-7"):
                 raise PreflightError("source schema differs from the supported production ledger")
             revision = "writ-ledger-7"
         schema_digest = hashlib.sha256(json_bytes(schema)).hexdigest()

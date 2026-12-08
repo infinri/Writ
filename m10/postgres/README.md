@@ -396,7 +396,7 @@ that target requires the governed migration binding and recovery procedure.
 
 ## Convert staged execution receipts
 
-Within a conversion transaction, load the 42 exact SQLite source tables as
+Within a conversion transaction, load the exact SQLite source tables (42 for v6, 45 for v7) as
 session-local tables and verify their COPY readback against the pinned source
 inventory. Load the independently verified receipt assignments in a temporary
 table with these columns.
@@ -718,3 +718,32 @@ the receipt permit after the independent effect commit and confirms that the
 ledger preserves the pending observation. New enterprise dispatch still
 requires a qualified effect target with cross-process fencing; these checks
 exercise observation of an existing dispatch.
+
+
+### Preserve controlled adapter outcomes across permit renumbering
+
+For a source that used the local M3 controlled adapter, stop that owner and
+run `python3 -B m10/postgres/controlled_history.py PATH_TO_EFFECT_DB` as its OS
+owner. Retain the reported SHA-256 and ledger ID independently. The reader
+takes the controlled store's canonical owner lock, verifies the exact
+`writ-effects-2` schema and its ledger identity, and reads committed WAL.
+Each applied permit must have one independent effect row with identical
+tenant, idempotency key and request fingerprint. A consumed failed permit
+must have zero effect rows. An orphaned or inconsistent effect refuses the
+whole conversion.
+
+Add `--controlled-effects PATH_TO_EFFECT_DB --expected-controlled-effects SHA256`
+to the receipt conversion with its required target-accounting and assignment
+pins. The version 4 projection contains a `staged_controlled_effect` COPY
+stream. In the verified PostgreSQL staging transaction every record must
+join its original ledger, source permit, tenant, key and fingerprint to an
+original receipt and its assigned project and target permit. The stream
+retains the result and the original applied effect sequence. An incompatible
+terminal receipt, absent mapping, duplicate permit or changed source
+aborts publication. The ordinary receipt and tenant charge streams retain
+their source state, including outstanding uncertainty. The v7 source stage also
+retains the three delegation authority, scope and event tables and verifies
+each returned COPY stream. These remain historical records. A missing controlled
+record provides no outcome. Filesystem and runner effects retain their own
+observation procedures. Installing recovered outcomes on an admitted target
+still requires the governed migration and effect coordination.

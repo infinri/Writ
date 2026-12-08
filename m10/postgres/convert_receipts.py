@@ -36,7 +36,7 @@ APPROVAL_PROJECTIONS = {
                                 "source_seq"),
 }
 
-INTEGER_COLUMNS = {"permit", "source_seq", "receipt_event_seq", "source_permit", "target_permit"}
+INTEGER_COLUMNS = {"permit", "source_seq", "receipt_event_seq", "source_permit", "target_permit", "source_effect_seq"}
 
 
 ACCOUNTING = {
@@ -121,7 +121,7 @@ def prepare_accounting(directory, path, pin, stage, assignments):
 
 
 def convert(archive, archive_digest, source_digest, stage_digest, assignments, assignments_digest, output, accounting=None, accounting_digest=None,
-            *, include_approvals=False):
+            *, include_approvals=False, controlled_effects=None, controlled_pin=None):
     require(digest(stage_digest) and digest(assignments_digest), "invalid receipt migration commitments")
     with tempfile.TemporaryDirectory(prefix="writ-receipt-convert-") as scratch:
         directory = Path(scratch)
@@ -145,6 +145,20 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
             approvals_sql = Path(__file__).with_name("stage_approval_requests.sql").read_bytes()
             extra_manifest["approval_sql_sha256"] = hashlib.sha256(approvals_sql).hexdigest()
             projections.update(APPROVAL_PROJECTIONS)
+
+        if (controlled_effects is None) != (controlled_pin is None):
+            raise ValueError("controlled owner requires both source and commitment")
+        if controlled_effects is not None:
+            from controlled_history import capture
+
+            require(accounting is not None and digest(controlled_pin), "controlled outcomes require permit accounting")
+            with (directory / "controlled.copy").open("xb") as evidence:
+                owner_ledger, source_count, actual = capture(controlled_effects, evidence)
+            require(actual == controlled_pin, "controlled source differs")
+            extra_manifest["controlled_source"] = {"ledger_id": owner_ledger, "sha256": actual, "records": source_count}
+            projections["staged_controlled_effect"] = (
+                "source_ledger,source_permit,target_permit,tenant,project,idempotency_key,fingerprint,result,source_effect_seq",
+                "source_permit")
 
         def project(exchange, schema, session_dir):
             shutil.move(directory / "assignments.copy", session_dir / "assignments.copy")
@@ -186,6 +200,26 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
                 for table in ("approval_requests", "approval_events"):
                     exchange([f'CREATE TEMP VIEW {table} AS SELECT * FROM ONLY "{schema}".{table};'])
                 exchange([approvals_sql.decode("utf-8")])
+            if controlled_effects is not None:
+                shutil.move(directory / "controlled.copy", session_dir / "controlled.copy")
+                # owner_ledger has been parsed as a fixed lowercase hex ledger identity.
+                exchange([sql_check(f"(SELECT value FROM pg_temp.meta WHERE key='ledger_id')='{owner_ledger}'"),
+                          'CREATE TEMP TABLE controlled_input (source_permit bigint PRIMARY KEY,tenant text COLLATE "C",'
+                          ' idempotency_key text COLLATE "C",fingerprint text COLLATE "C",result text COLLATE "C",'
+                          ' source_effect_seq bigint UNIQUE) ON COMMIT DROP;',
+                          "\\copy pg_temp.controlled_input FROM 'controlled.copy' WITH (FORMAT binary)",
+                          """CREATE TEMP TABLE staged_controlled_effect ON COMMIT DROP AS
+                             SELECT a.source_ledger,c.source_permit,a.target_permit,a.tenant,a.project,a.idempotency_key,
+                                    a.fingerprint,c.result,c.source_effect_seq
+                             FROM pg_temp.controlled_input c JOIN pg_temp.receipt_assignment a
+                               ON (c.source_permit,c.tenant,c.idempotency_key,c.fingerprint)=
+                                  (a.source_permit,a.tenant,a.idempotency_key,a.fingerprint)
+                             JOIN pg_temp.staged_execution_receipt r ON (r.tenant,r.project,r.idempotency_key,r.permit)=
+                                  (a.tenant,a.project,a.idempotency_key,a.target_permit)
+                             WHERE r.status IN ('dispatched','unknown_reconcile')
+                                OR (r.status='observed_success' AND c.result='applied')
+                                OR (r.status='observed_failure' AND c.result='failed');""",
+                          sql_check(f"(SELECT count(*) FROM pg_temp.staged_controlled_effect)={source_count}")])
             for table, (columns, order) in projections.items():
                 descriptors = ",".join(f"('{col}','{kind}')" for col, kind in
                                        zip(columns.split(","), projection_types(columns), strict=True))
@@ -199,6 +233,8 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
 
         result = load(archive, archive_digest, source_digest, stage_digest, conversion=project)
         version = "3" if include_approvals else ("2" if accounting is not None else "1")
+        if controlled_effects is not None:
+            version = "4"
         manifest = {"contract": "writ-migration-receipt-projection/" + version, **result, **extra_manifest,
                     "assignment_sha256": assignments_digest, "projection_sql_sha256": hashlib.sha256(projection).hexdigest(),
                     "streams": {}}
@@ -229,12 +265,15 @@ if __name__ == "__main__":
                         help="also map approval request state and its original creation audit")
     parser.add_argument("--target-accounting", type=Path)
     parser.add_argument("--expected-target-accounting")
+    parser.add_argument("--controlled-effects", type=Path)
+    parser.add_argument("--expected-controlled-effects")
     args = parser.parse_args()
     # Match PostgreSQL text capacity instead of the csv module's default 128 KiB limit.
     csv.field_size_limit(sys.maxsize)
     try:
         print(convert(args.archive, args.expected_archive, args.expected_source_rows, args.expected_stage,
                       args.assignments, args.expected_assignments, args.destination, args.target_accounting,
-                      args.expected_target_accounting, include_approvals=args.include_approvals))
+                      args.expected_target_accounting, include_approvals=args.include_approvals,
+                      controlled_effects=args.controlled_effects, controlled_pin=args.expected_controlled_effects))
     except (OSError, ValueError, KeyError, TypeError, csv.Error, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError):
         parser.exit(1, "receipt projection could not be verified and published\n")

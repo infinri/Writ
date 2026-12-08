@@ -9,7 +9,7 @@
   },
   "m10/storage-fixtures/sqlite_preflight.py": {
     "mode": "0644",
-    "sha256": "688fac8e7815b43fcaf6010abf480c8fb44478415b4c07ea50c6e93113bcfcce"
+    "sha256": "3c3986686e74d11554f155a1ab9ca1043185ddead4d7579aa2ae9eb6e6b44e65"
   },
   "m12/migration-fixtures/local_audit_segment.py": {
     "mode": "0644",

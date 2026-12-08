@@ -74,6 +74,115 @@ def verify_accounting(directory, converter, mapping_hash, stage_hash):
             assert readback.stdout.splitlines() == expected
     print("Receipt quota and allocator conversion verified three PostgreSQL binary streams")
 
+    verify_controlled_history(directory, [*command, hashlib.sha256(account.read_bytes()).hexdigest()])
+
+
+def verify_controlled_history(directory, command):
+    from controlled_history import capture
+
+    effects = directory / "controlled.sqlite"
+    Path(str(effects) + ".owner").touch(mode=0o600)
+    output = directory / "controlled-projection.tar"
+    command[5] = str(output)
+    options = [*command, "--controlled-effects", str(effects), "--expected-controlled-effects"]
+
+    with sqlite3.connect(effects) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript((SCHEMA_DIR / "effects.sql").read_text())
+        db.execute("INSERT INTO meta VALUES ('ledger_id',?)", ("b"*32,))
+        db.execute("INSERT INTO consumed_permits VALUES ('permit-4','tenant','dispatched',?,'applied')",
+                   ("sha256:" + "a"*64,))
+        db.execute("INSERT INTO effects(permit_id,tenant_id,idempotency_key,request_fingerprint) "
+                   "SELECT permit_id,tenant_id,idempotency_key,request_fingerprint FROM consumed_permits")
+        db.commit()
+        _, count, pin = capture(effects)
+        assert count == 1
+
+        def convert(committed, success):
+            result = subprocess.run([*options, committed], capture_output=True, text=True)
+            assert (result.returncode == 0) == success, result.stderr
+            return result.stdout.strip()
+
+        convert("0"*64, False)
+        assert not output.exists()
+        expected = convert(pin, True)
+        assert expected == convert(pin, True)
+        with tarfile.open(output, "r:") as archive:
+            manifest = json.load(archive.extractfile("manifest.json"))
+            assert manifest["contract"] == "writ-migration-receipt-projection/4"
+            assert manifest["controlled_source"] == {"ledger_id": "b"*32, "records": 1, "sha256": pin}
+            stream = archive.extractfile("staged_controlled_effect.copy").read()
+            schema = manifest["streams"]["staged_controlled_effect"]
+        assert hashlib.sha256(stream).hexdigest() == schema["sha256"]
+        (directory / "readback.copy").write_bytes(stream)
+        columns = ",".join(" ".join(pair) for pair in zip(schema["columns"], schema["types"], strict=True))
+        readback = (f"CREATE TEMP TABLE proof ({columns});\n"
+                    "\\copy proof FROM 'readback.copy' WITH (FORMAT binary)\n"
+                    "SELECT source_ledger,source_permit,target_permit,tenant,project,idempotency_key,"
+                    "fingerprint,result,source_effect_seq FROM proof;")
+        def read_effect():
+            return subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory,
+                                  input=readback, check=True, capture_output=True, text=True).stdout.strip()
+        assert read_effect() == "b"*32 + "|4|44|tenant|project|dispatched|sha256:" + "a"*64 + "|applied|1"
+        output.unlink()
+        db.execute("UPDATE effects SET idempotency_key='different'")
+        db.commit()
+        convert(pin, False)
+        assert not output.exists()
+        db.execute("DELETE FROM effects")
+        db.execute("UPDATE consumed_permits SET result='failed'")
+        db.commit()
+        _, _, failure = capture(effects)
+        convert(pin, False)
+        convert(failure, True)
+        with tarfile.open(output, "r:") as archive:
+            (directory / "readback.copy").write_bytes(archive.extractfile("staged_controlled_effect.copy").read())
+        assert read_effect().endswith("|failed|")
+        output.unlink()
+        for changes in ["UPDATE meta SET value='" + "c"*32 + "' WHERE key='ledger_id'",
+                        "UPDATE consumed_permits SET permit_id='permit-5'",
+                        "UPDATE consumed_permits SET tenant_id='other'",
+                        "UPDATE consumed_permits SET request_fingerprint='sha256:' || replace(printf('%064d',0),'0','c')"]:
+            db.execute(changes)
+            db.commit()
+            _, _, wrong = capture(effects)
+            convert(wrong, False)
+            assert not output.exists()
+            db.execute("UPDATE meta SET value=? WHERE key='ledger_id'", ("b"*32,))
+            db.execute("UPDATE consumed_permits SET permit_id='permit-4',tenant_id='tenant',request_fingerprint=?",
+                       ("sha256:"+"a"*64,))
+            db.commit()
+
+def verify_current_source_stage(directory, original):
+    from load_sqlite_archive import load
+
+    source = directory / "current.sqlite"
+    with closing(sqlite3.connect(original)) as initial, closing(sqlite3.connect(source)) as current:
+        initial.backup(current)
+        current.executescript((SCHEMA_DIR / "schema_delegation.sql").read_text())
+        current.execute("UPDATE meta SET value='writ-ledger-7' WHERE key='schema_version'")
+        current.execute("INSERT INTO delegation_authorities VALUES "
+                        "('tenant','project',?,'issuer','realm',1,'ingress/writer','ingress/agent',1,?)",
+                        ("b"*32, "sha256:"+"c"*64))
+        current.execute("INSERT INTO delegation_scopes VALUES ('tenant','project',1)")
+        current.execute("INSERT INTO delegation_events VALUES ('tenant','project',1,'history-session',1,"
+                        "'principal','agent',NULL,NULL)")
+        current.commit()
+    census = inspect_source(source, postgres=True)
+    output = directory / "current.tar"
+    pin = publish(source, output, census["source_rows_sha256"])
+    receipt = load(output, pin, census["source_rows_sha256"], None)
+    assert receipt["tables"] == 45 and census["source_revision"] == "writ-ledger-7"
+    schema = receipt["schema"]
+    readback = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1","-c",f"""
+        SELECT a.writer_key,a.ingress_key,s.through,e.session FROM "{schema}".delegation_authorities a
+        JOIN "{schema}".delegation_scopes s USING (tenant,project)
+        JOIN "{schema}".delegation_events e USING (tenant,project);"""],
+        text=True, capture_output=True, check=True).stdout.strip()
+    assert readback == "ingress/writer|ingress/agent|1|history-session"
+    assert receipt == load(output, pin, census["source_rows_sha256"], receipt["staged_inventory_sha256"])
+
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="writ-m10-copy-") as temporary:
@@ -252,6 +361,7 @@ def main():
                 (r["request_id"],r["tenant"],r["project"],r["created_at"]) for r in rows[0]]
             assert sorted(r["source_seq"] for r in rows[1]) == [1,2,3,4]
         verify_accounting(directory, converter, mapping_hash, stage["staged_inventory_sha256"])
+        verify_current_source_stage(directory, source)
         original_csv = assignments.read_bytes()
         for changed in (
             original_csv.replace(b"project,4,44", b"project,99,44"),

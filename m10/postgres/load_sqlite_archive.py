@@ -17,7 +17,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage-fixtures"))
 from postgres_copy import column_types
-from sqlite_preflight import CONTRACT, REVISION, SCHEMA_DIR, SCHEMA_FILES, expected_schema, identifier, json_bytes
+from sqlite_preflight import CONTRACT, REVISION, SCHEMA_DIR, expected_schema, schema_files, identifier, json_bytes
 
 
 def require(condition, message):
@@ -29,10 +29,10 @@ def digest(value):
     return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
 
 
-def columns_for_source():
+def columns_for_source(revision=REVISION):
     columns = {}
     with closing(sqlite3.connect(":memory:")) as db:
-        for name in SCHEMA_FILES:
+        for name in schema_files(revision):
             db.executescript((SCHEMA_DIR / name).read_text())
         for table, in db.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"):
             fields = db.execute(f"PRAGMA table_info({identifier(table)})").fetchall()
@@ -41,16 +41,19 @@ def columns_for_source():
 
 
 def verify_manifest(archive, archive_digest, source_digest):
-    columns = columns_for_source()
     members = archive.getmembers()
+    manifests = [m for m in members if m.name == "manifest.json"]
+    require(len(manifests) == 1 and manifests[0].isreg() and manifests[0].size <= 1024 * 1024,
+            "invalid manifest member")
+    with archive.extractfile(manifests[0]) as stream:
+        manifest = json.load(stream)
+    revision = manifest["source_revision"]
+    columns = columns_for_source(revision)
     names = {"manifest.json"} | {f"tables/{table}.copy" for table in columns}
     require(len(members) == len(names) and {m.name for m in members} == names and
             all(m.isreg() for m in members), "unexpected archive members")
-    with archive.extractfile("manifest.json") as stream:
-        require(archive.getmember("manifest.json").size <= 1024 * 1024, "invalid manifest size")
-        manifest = json.load(stream)
-    schema = hashlib.sha256(json_bytes(expected_schema())).hexdigest()
-    require(manifest["contract"] == CONTRACT and manifest["source_revision"] == REVISION and
+    schema = hashlib.sha256(json_bytes(expected_schema(revision))).hexdigest()
+    require(manifest["contract"] == CONTRACT and
             manifest["source_rows_sha256"] == source_digest and manifest["schema_sha256"] == schema,
             "source commitment differs")
     projection = manifest["postgres_copy"]
