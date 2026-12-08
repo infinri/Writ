@@ -39,3 +39,15 @@ CREATE TABLE IF NOT EXISTS unresolved_observation(
  tenant TEXT NOT NULL,project TEXT NOT NULL,source TEXT NOT NULL,attempt TEXT NOT NULL,
  PRIMARY KEY(tenant,project,source,attempt)
 ) STRICT,WITHOUT ROWID;
+-- Capability-level evidence supplied by the scoped host-observation owner.
+-- A live qualification verdict is published only by the separately designated SR-06 authority.
+CREATE TABLE IF NOT EXISTS adapter_coverage (
+ tenant TEXT NOT NULL, project TEXT NOT NULL, adapter TEXT NOT NULL, host_version TEXT NOT NULL,
+ source_digest TEXT NOT NULL, ordinal INTEGER NOT NULL, capability TEXT, event TEXT NOT NULL,
+ tool_name TEXT, tool_variant TEXT, environment TEXT NOT NULL,
+ interceptor TEXT NOT NULL CHECK(interceptor IN ('hook','permission_prompt','broker_effect_path','none')),
+ can_observe INTEGER NOT NULL CHECK(can_observe IN (0,1)), can_prevent INTEGER NOT NULL CHECK(can_prevent IN (0,1)),
+ evidence_kind TEXT NOT NULL CHECK(evidence_kind IN ('fixture','observed')), test_id TEXT NOT NULL,
+ PRIMARY KEY(tenant,project,adapter,host_version,source_digest,ordinal),
+ CHECK(interceptor!='none' OR (can_observe=0 AND can_prevent=0)), CHECK(event!='after_tool' OR can_prevent=0)
+) STRICT,WITHOUT ROWID;

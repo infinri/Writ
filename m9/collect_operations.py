@@ -153,6 +153,8 @@ def collect(args):
         # reconciliation state remain under their own retention authorities.
         db.execute("DELETE FROM metric_event WHERE tenant=? AND project=? AND occurred_at<=?", (*scope, now-7*86400))
         db.execute("DELETE FROM resource_sample WHERE tenant=? AND project=? AND sampled_at<=?", (*scope, now-7*86400))
+        if args.command == "coverage":
+            return collect_coverage(db, args, scope, now)
         if args.command == "resources":
             return collect_resources(db, args, scope, now)
         with closing(connect(args.source, "ro")) as source:
@@ -168,6 +170,72 @@ def collect(args):
             return {"observed_at": now}
 
 
+def collect_coverage(db, args, scope, now):
+    """Ingest a locally selected, byte-pinned M5b host-coverage document under its evidence kind."""
+    adapter = label(args.adapter)
+    if args.valid_until <= now:
+        raise ValueError("expired observation")
+    path = Path(args.source)
+    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", args.source_digest)
+            or not path.is_absolute() or path.resolve(strict=True) != path):
+        raise ValueError("invalid coverage source")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("expected a regular coverage source")
+        raw = stream.read(1024 * 1024 + 1)
+    stamp = "sha256:" + sha256(raw).hexdigest()
+    if len(raw) > 1024 * 1024 or stamp != args.source_digest:
+        raise ValueError("coverage source differs")
+    def unique(items):
+        doc = dict(items)
+        if len(doc) != len(items):
+            raise ValueError("duplicate coverage field")
+        return doc
+    def text(value, size):
+        if not isinstance(value, str) or not 0 < len(value) <= size or not value.isprintable():
+            raise ValueError("invalid coverage label")
+        return value
+    doc = json.loads(raw, object_pairs_hook=unique)
+    if (set(doc) != {"contract_version","host","host_version","environment","evidence_kind","rows"}
+            or doc["contract_version"] != "writ-host-coverage/1"
+            or doc["evidence_kind"] not in ("fixture", "observed") or type(doc["rows"]) is not list
+            or not 1 <= len(doc["rows"]) <= 1024):
+        raise ValueError("invalid coverage document")
+    host, version, environment = text(doc["host"], 128), text(doc["host_version"], 256), text(doc["environment"], 256)
+    seen = set()
+    values = []
+    for index, row in enumerate(doc["rows"]):
+        if set(row) != {"event","tool_variant","capability","interceptor","can_observe","can_prevent","test_id"}:
+            raise ValueError("invalid coverage row")
+        event, tool = row["event"], row["tool_variant"]
+        if event in ("before_tool", "after_tool", "permission_prompt"):
+            if not isinstance(tool, dict) or set(tool) != {"name","variant"}:
+                raise ValueError("missing tool variant")
+            name, variant = text(tool["name"], 256), text(tool["variant"], 128)
+        elif event in ("session_start","session_end","subagent_start","subagent_end") and tool is None:
+            name = variant = None
+        else:
+            raise ValueError("invalid event")
+        observe, prevent, interceptor = row["can_observe"], row["can_prevent"], row["interceptor"]
+        if (type(observe) is not bool or type(prevent) is not bool or interceptor not in
+                ("hook","permission_prompt","broker_effect_path","none") or interceptor == "none" and (observe or prevent)
+                or event == "after_tool" and prevent):
+            raise ValueError("invalid interception evidence")
+        capability = None if row["capability"] is None else text(row["capability"],128)
+        test = text(row["test_id"],128)
+        identity = (capability,event,name,variant,interceptor,observe,prevent,test)
+        if identity in seen:
+            raise ValueError("duplicate coverage row")
+        seen.add(identity)
+        values.append((*scope, adapter, version, stamp, index, capability, event, name, variant, environment,
+                       interceptor, observe, prevent, doc["evidence_kind"], test))
+    db.execute("DELETE FROM adapter_coverage WHERE tenant=? AND project=? AND adapter=?", (*scope, adapter))
+    db.executemany("INSERT INTO adapter_coverage VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", values)
+    db.execute("INSERT OR REPLACE INTO observed_integrations VALUES(?,?,?,?,?,?,?,?)",
+               (*scope, adapter, host, version, stamp, now, args.valid_until))
+    return {"rows": len(values), "source_digest": stamp, "evidence_kind": doc["evidence_kind"]}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for option in ("observer","owner","generation","tenant","project"):
@@ -180,6 +248,10 @@ def main():
         sub.add_argument("--valid-until", type=int, required=True)
         if command == "audit":
             sub.add_argument("--source-generation", required=True)
+    coverage = commands.add_parser("coverage")
+    for field in ("adapter", "source", "source-digest"):
+        coverage.add_argument("--"+field, required=True)
+    coverage.add_argument("--valid-until", type=int, required=True)
     resource = commands.add_parser("resources")
     resource.add_argument("--component", choices=("kernel","broker","adapters","indexes","graph"), required=True)
     for flag in ("pid","start-ticks"):

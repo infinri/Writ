@@ -940,6 +940,28 @@ reauthenticates, resumes an uncertain dispatch or returns its recorded
 outcome. Revocation returns its original broker-ledger sequence. A custom
 or enterprise external KMS requires its own admitted custodian.
 
+### Audit exports, adapter coverage and diagnostics
+
+Use the `audit` command family or `POST /manage/v1/audit` with
+`audit.export` and the scoped Security Auditor role. Select the existing
+audit source at installation. Supply an exclusive `after`, an inclusive
+`through` at or before the current scoped head, and optional audit search
+filters. Split large exports into bounded ranges. Retain the returned
+`commitment` independently of the archive. Verify a copy offline with
+`writ verify-audit COMMITMENT < archive.json`, or send both fields to the
+scoped `audit.verify` operation. The digest binds the source range, filters,
+order and projected records. Independent audit signatures and custody remain
+with their designated owners.
+
+The installation observer can ingest a byte-pinned M5b host-coverage file
+with `collect_operations.py … coverage --adapter ID --source ABSOLUTE_FILE
+--source-digest SHA256 --valid-until UNIX_TIME`. Use `integration.coverage`
+in the `operations` family with `adapter`; continue with the returned
+`next` as `after` and the `observation_digest` as `snapshot`. Each entry
+shows the host event, observed interception and evidence kind. Fixture
+evidence is labeled UNVERIFIED. `control.diagnostics` in the same family
+lets an Operator export only the fixed component names and health states.
+
 ### Bootstrap the first local management administrator
 
 Run `writ bootstrap-admin IDENTITY_DB CREDENTIAL_FILE --preview` as the

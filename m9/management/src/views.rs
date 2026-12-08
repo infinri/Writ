@@ -554,6 +554,10 @@ fn audit_event(out: &mut String, row: &Value) -> Result<()> {
 fn audit_view(operation: &str, data: &Value) -> Result<(&'static str, String)> {
     let mut details = String::new();
     let title = match operation {
+        "audit.export" | "audit.verify" => {
+            details.push_str(&format!("<pre>{}</pre>", escape(&data.to_json_text())));
+            "Scoped audit export"
+        }
         "audit.explain" => {
             audit_event(&mut details, data)?;
             "Audit event"
@@ -777,6 +781,14 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         let details = format!("<p><a rel=\"noreferrer\" href=\"http://localhost:{port}/\">Open approval sign-in</a></p>\
             <p>Sign in there with your passkey to review requests or revoke a grant. Each decision requires fresh verification.</p>");
         return Ok(document(scope, "Approvals", "Approval service", &details));
+    }
+    if matches!(operation, "control.diagnostics" | "integration.coverage") {
+        return Ok(document(
+            scope,
+            operation,
+            "Scoped result",
+            &format!("<pre>{}</pre>", escape(&data.to_json_text())),
+        ));
     }
     if operation == "control.metrics" {
         return operational::metrics(scope, &data);

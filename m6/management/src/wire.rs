@@ -25,6 +25,8 @@ pub struct RequestV1 {
 
 pub(crate) enum Operation {
     ComponentHealth,
+    Diagnostics,
+    AdapterCoverage(String, i64, Option<String>),
     Metrics {
         window: i64,
     },
@@ -241,6 +243,8 @@ impl RequestV1 {
                 "contracts.validate-example"
             }
             Operation::ComponentHealth => "control.health",
+            Operation::Diagnostics => "control.diagnostics",
+            Operation::AdapterCoverage(..) => "integration.coverage",
             Operation::Metrics { .. } => "control.metrics",
             Operation::Warnings { .. } => "control.warnings",
             Operation::ApprovalChannel => "approval.channel",
@@ -253,6 +257,8 @@ impl RequestV1 {
             Operation::Compare { .. } => "draft.compare",
             Operation::Audit(kind, _) => match kind {
                 crate::audit::AuditOperation::Search => "audit.search",
+                crate::audit::AuditOperation::Export => "audit.export",
+                crate::audit::AuditOperation::Verify => "audit.verify",
                 crate::audit::AuditOperation::Timeline => "audit.timeline",
                 crate::audit::AuditOperation::Explain => "audit.explain",
             },
@@ -470,6 +476,28 @@ impl RequestV1 {
         };
         let operation = match operation.as_str() {
             "control.health" => Operation::ComponentHealth,
+            "control.diagnostics" => Operation::Diagnostics,
+            "integration.coverage" => {
+                let adapter = label(&mut fields, "adapter", "/adapter")?;
+                let cursor = fields
+                    .remove("after")
+                    .map_or(Some(0), |v| v.as_int())
+                    .filter(|v| (0..1024).contains(v))
+                    .ok_or(invalid("/after"))?;
+                let snapshot = fields
+                    .remove("snapshot")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| writ_kernel::ids::is_digest(s))
+                            .map(str::to_owned)
+                            .ok_or(invalid("/snapshot"))
+                    })
+                    .transpose()?;
+                if cursor > 0 && snapshot.is_none() {
+                    return Err(invalid("/snapshot"));
+                }
+                Operation::AdapterCoverage(adapter, cursor, snapshot)
+            }
             "control.metrics" => {
                 let window = match fields.remove("window").as_ref().and_then(Value::as_str) {
                     Some("1h") => 3600,
@@ -1050,6 +1078,14 @@ impl RequestV1 {
                 Operation::GrantHistory { after, through }
             }
             "identity.credential" => Operation::CredentialMetadata,
+            "audit.export" => Operation::Audit(
+                crate::audit::AuditOperation::Export,
+                std::mem::take(&mut fields),
+            ),
+            "audit.verify" => Operation::Audit(
+                crate::audit::AuditOperation::Verify,
+                std::mem::take(&mut fields),
+            ),
             "audit.search" => Operation::Audit(
                 crate::audit::AuditOperation::Search,
                 std::mem::take(&mut fields),

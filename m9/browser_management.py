@@ -35,6 +35,9 @@ ADMIN_CHANGES = {
 }
 MAX_REQUEST = 40 * 1024
 FORMS = {
+    "support-bundle": ("operations", "control.diagnostics", (), "Redacted component diagnostics"),
+    "adapter-coverage": ("operations", "integration.coverage", ("adapter","after","snapshot"), "Show adapter coverage"),
+    "audit-export": ("audit", "audit.export", ("after", "through", "action_kind"), "Export scoped audit range"),
     "keys-list": ("keys","keys.list",("installation","after"),"Browse key metadata"),
     "keys-rotate": ("keys","keys.rotate",("installation","key_id","successor_key_id","idempotency_key"),"Rotate a provisioned key"),
     "keys-revoke": ("keys","keys.revoke",("installation","key_id","idempotency_key"),"Revoke a key"),
@@ -175,7 +178,7 @@ def unique(pairs):
     return result
 
 JSON_FIELDS = {"candidate","example","schema","successor","record","corpus","tags"}
-NUMBERS = {"depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
+NUMBERS = {"through","depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
 TEXT_CURSORS = {"keys-list","warnings","retrieval","browse","memory-list"}
 CHANGES = {"contract-draft"} | set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
 CHANGES.update({"integration-select", "keys-rotate", "keys-revoke"})

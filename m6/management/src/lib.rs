@@ -1,6 +1,7 @@
 //! Disposable policy management at the typed /manage/v1 boundary.
 
 pub mod audit;
+pub mod audit_export;
 mod boundary;
 pub mod comparison;
 #[cfg(feature = "fixtures")]
@@ -240,6 +241,14 @@ pub trait OperationsBoundary {
         term: &str,
         limit: usize,
     ) -> Result<Vec<Value>>;
+    fn coverage(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        adapter: &str,
+        after: i64,
+        snapshot: Option<&str>,
+    ) -> Result<Value>;
     fn health(&self, scope: &Scope, guard: &dyn PinnedPrincipal) -> Result<Value>;
     fn metrics(&self, scope: &Scope, guard: &dyn PinnedPrincipal, window: i64) -> Result<Value>;
     fn warnings(
@@ -656,7 +665,12 @@ impl<'a> Service<'a> {
                     .authority
                     .and_then(|authority| authority.pin(credential))
                     .ok_or(Error::Unauthorized)?;
-                authorize_audit(guard.principal(), &scope)?;
+                authorize_resource(
+                    guard.principal(),
+                    &scope,
+                    &Operation::Audit(kind, writ_kernel::json::Map::new()),
+                    self.allow_self_publication,
+                )?;
                 if guard.principal().subject != principal.subject || !guard.still_valid() {
                     return Err(Error::Unauthorized);
                 }
@@ -748,6 +762,50 @@ impl<'a> Service<'a> {
                 after.as_deref(),
                 snapshot.as_deref(),
             )?),
+            Operation::Diagnostics => {
+                let health = self
+                    .operations
+                    .ok_or(Error::Unavailable)?
+                    .health(&scope, _identity_guard.ok_or(Error::Unauthorized)?)?;
+                // Return only the defined component names and enumerated states, even if a diagnostic source gains free-text fields.
+                let mut checks = Vec::new();
+                for component in health
+                    .get("components")
+                    .and_then(Value::as_arr)
+                    .ok_or(Error::Unavailable)?
+                {
+                    let name = component
+                        .get("component")
+                        .and_then(Value::as_str)
+                        .ok_or(Error::Unavailable)?;
+                    let status = component
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .ok_or(Error::Unavailable)?;
+                    if !matches!(name, "kernel" | "broker" | "adapters" | "indexes" | "graph")
+                        || !matches!(status, "HEALTHY" | "UNAVAILABLE" | "DEGRADED" | "UNKNOWN")
+                    {
+                        return Err(Error::Unavailable);
+                    }
+                    checks.push(json::obj([
+                        ("component", json::s(name)),
+                        ("status", json::s(status)),
+                    ]));
+                }
+                ResponseV1::Metadata(json::obj([
+                    ("contract", json::s("writ-component-diagnostics/1")),
+                    ("checks", Value::Arr(checks)),
+                ]))
+            }
+            Operation::AdapterCoverage(adapter, after, snapshot) => {
+                ResponseV1::Metadata(self.operations.ok_or(Error::Unavailable)?.coverage(
+                    &scope,
+                    _identity_guard.ok_or(Error::Unauthorized)?,
+                    &adapter,
+                    after,
+                    snapshot.as_deref(),
+                )?)
+            }
             Operation::ComponentHealth => ResponseV1::Metadata(
                 self.operations
                     .ok_or(Error::Unavailable)?
@@ -1089,7 +1147,29 @@ fn authorize_resource(
         | Operation::KnowledgeBrowse(_)
         | Operation::Memory(_)
         | Operation::MemoryGraph(_) => authorize_viewer(principal, scope),
+        Operation::Diagnostics => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|g| g.scope == *scope && g.role == Role::Operator)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
+        Operation::AdapterCoverage(..)
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|g| g.scope == *scope && g.role == Role::IntegrationAdmin) =>
+        {
+            Ok(())
+        }
         Operation::ApprovalChannel
+        | Operation::AdapterCoverage(..)
         | Operation::ComponentHealth
         | Operation::Metrics { .. }
         | Operation::Warnings { .. } => authorize_viewer(principal, scope),
@@ -1122,6 +1202,18 @@ fn authorize_resource(
             }
         }
         Operation::CredentialMetadata => policy_reader(principal, scope),
+        Operation::Audit(audit::AuditOperation::Export | audit::AuditOperation::Verify, _) => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|g| g.scope == *scope && g.role == Role::SecurityAuditor)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
         Operation::Audit(..) => authorize_audit(principal, scope),
         Operation::Get(_) | Operation::History { .. } => authorize(principal, scope, false),
         Operation::Mutation(_)

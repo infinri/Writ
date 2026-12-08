@@ -37,6 +37,10 @@ def check_cli_api_parity(case, request, headers, config, credential, scope):
         ("policy", "validate", {"draft": {"id": "trial", "revision": 1}}),
         ("contracts", "contracts.browse", {}),
         ("contracts", "contracts.inspect", {"contract_id": "action-request"}),
+        ("audit", "audit.explain", {"event_id": "draft-1"}),
+        ("operations", "integration.coverage", {"adapter": "tested-adapter"}),
+        ("policy", "simulate", {"draft": {"id":"trial", "revision":1},
+          "corpus":[{"kind":"synthetic.inspect","resource":"synthetic:tenant/project/inventory/report"}]}),
         ("identity", "identity.credential", {}),
         ("search", "control.search", {"query": "trial", "limit": 10}),
     ]
@@ -133,6 +137,7 @@ class BrowserTest(unittest.TestCase):
                     credentials=root,assets=DELIVERY/"m9/ui_assets",port=0)
             observer=sqlite3.connect(root/"observations")
             observer.executescript((DELIVERY/"m9/management/src/operations_catalog.sql").read_text())
+            observer.executescript((DELIVERY/"m9/management/src/operations_observations.sql").read_text())
             observer.execute("INSERT INTO installation_observer VALUES(1,'monitor','head')")
             sample_time=int(time.time())
             attestation=browser.digest(b"scoped owner observation")
@@ -149,6 +154,13 @@ class BrowserTest(unittest.TestCase):
             observer.execute("INSERT INTO admitted_approval_channels VALUES('tenant','project',?,?,?,?)",
                              (service_digest,attestation,sample_time,sample_time+600))
             observer.commit()
+            coverage = SOURCE / "docs/contracts/proposed/examples/host-coverage.valid.json"
+            subprocess.run([
+                sys.executable, "-I", DELIVERY / "m9/collect_operations.py",
+                "--observer", root/"observations", "--owner", "monitor", "--generation", "head",
+                "--tenant", "tenant", "--project", "project", "coverage", "--adapter", "tested-adapter",
+                "--source", coverage, "--source-digest", browser.digest(coverage.read_bytes()), "--valid-until", str(expires),
+            ], check=True, stdout=subprocess.DEVNULL)
             settings={"WRIT_OPERATIONS_DB":str(root/"observations"),"WRIT_OPERATIONS_OWNER":"monitor",
                       "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner",
                       "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
@@ -217,7 +229,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         self.assertEqual(code,200,errors)
                         self.assertIn(b"Validation failed",errors)
                         self.assertIn(b"pointer",errors)
-                    candidate=(SOURCE/"m6/compiler/fixtures/permit.input.json").read_text()
+                    candidate=(SOURCE/"m6/compiler/fixtures/permit.input.json").read_text().replace("m6-lab","tenant").replace("offline-proof","project")
                     fields={"id":"trial","expected_revision":"0","idempotency_key":"browser-create","candidate":candidate}
                     self.assertEqual(submit("/view/draft-create",fields)[0],400)
                     db.execute("INSERT INTO scoped_grants VALUES('reader','tenant','project','policy-author')")
@@ -257,6 +269,29 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertNotIn(b"writ_session",channel)
                     self.assertEqual(submit("/view/approvals",{"port":"8888"})[0],403)
                     check_cli_api_parity(self, request, headers, config, credential, body["scope"])
+                    code, _, coverage_page = submit("/view/adapter-coverage", {"adapter":"tested-adapter"})
+                    self.assertEqual(code,200,coverage_page)
+                    self.assertIn(b"UNMEDIATED", coverage_page)
+                    self.assertIn(b"UNVERIFIED", coverage_page)
+                    self.assertEqual(submit("/view/adapter-coverage", {"adapter":"trial-host"})[0],400)
+                    self.assertEqual(submit("/view/support-bundle", {})[0], 400)
+                    db.execute("INSERT INTO knowledge_operators VALUES('reader','tenant','project')")
+                    db.commit()
+                    cmd = DELIVERY/"bin/writ" if "WRIT_TEST_NATIVE_DELIVERY" in os.environ else config.management
+                    def compare(family, operation, **fields):
+                        envelope = json.dumps({"version":"/manage/v1","scope":body["scope"],"operation":operation, **fields})
+                        direct = subprocess.run([cmd, family, config.management_db, credential], input=envelope, text=True,
+                            capture_output=True, env=os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db)}, timeout=6)
+                        code, _, payload = request("POST", "/manage/v1/"+family, envelope, **headers)
+                        self.assertEqual(code,200,payload)
+                        self.assertEqual(direct.returncode,0,direct.stdout)
+                        self.assertEqual(json.loads(direct.stdout),json.loads(payload))
+                        return json.loads(payload)["result"]
+                    diagnostic = compare("operations","control.diagnostics")
+                    self.assertTrue(all(set(row)=={"component","status"} for row in diagnostic["checks"]))
+                    self.assertNotIn(attestation, json.dumps(diagnostic))
+                    self.assertNotIn(fp, json.dumps(diagnostic))
+                    self.assertNotIn(str(root), json.dumps(diagnostic))
                     service_path.write_text(json.dumps(service|{"approval":{"port":8888}}))
                     self.assertEqual(submit("/view/approvals",{})[0],400)
                     service_path.write_text(json.dumps(service))
@@ -276,11 +311,33 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     observer.commit()
                     self.assertEqual(components()["broker"],"UNAVAILABLE")
                     search=body|{"operation":"control.search","query":"reader"}
+                    self.assertEqual(submit("/view/audit-export", {"after":"0","through":"2","action_kind":"draft.create"})[0],400)
                     db.execute("INSERT INTO scoped_grants VALUES('reader','tenant','project','security-auditor')")
                     db.commit()
                     code,_,payload=request("POST","/manage/v1/search",json.dumps(search),**headers)
                     self.assertEqual(code,200,payload)
                     self.assertEqual(json.loads(payload)["result"]["groups"]["users"]["matches"],[{"subject":"reader"}])
+                    compare("policy","create",id="second",expected_revision=0,idempotency_key="proof-range",
+                            candidate=json.loads(candidate),preview=False)
+                    first = compare("audit","audit.export", after=0, through=2, action_kind="draft.create")
+                    self.assertEqual(len(first["archive"]["events"]),2)
+                    valid = compare("audit","audit.verify", **first)
+                    self.assertTrue(valid["verified"])
+                    self.assertEqual(submit("/view/audit-export", {"after":"0","through":"2","action_kind":"draft.create"})[0],200)
+                    def verify_offline(archive):
+                        return subprocess.run([cmd,"verify-audit",first["commitment"]], input=json.dumps(archive),
+                                              text=True,capture_output=True,timeout=4)
+                    self.assertEqual(json.loads(verify_offline(first["archive"]).stdout), valid)
+                    import copy
+                    for change in ["modify", "remove", "order"]:
+                        altered = copy.deepcopy(first["archive"])
+                        if change == "modify":
+                            altered["events"][0]["status"] = "modified"
+                        elif change == "remove":
+                            altered["events"].pop()
+                        else:
+                            altered["events"].reverse()
+                        self.assertNotEqual(verify_offline(altered).returncode,0)
                     for overrides in [{"Origin":"https://foreign.example"},{"Host":"foreign.example"},
                                       {"X-Writ-CSRF":"incorrect"},{"Sec-Fetch-Site":"cross-site"}]:
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)

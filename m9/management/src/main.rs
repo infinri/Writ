@@ -123,6 +123,18 @@ fn run() -> Result<(Vec<u8>, bool)> {
     if arguments.len() == 1 && arguments[0] == "help" {
         return Ok((views::error_help_page().into_bytes(), true));
     }
+    if let [command, pin] = arguments.as_slice() {
+        if command == "verify-audit" {
+            let raw = input(io::stdin().lock(), MAX_REQUEST)?;
+            let archive = writ_kernel::json::parse(&raw).map_err(|_| Error::InvalidRequest)?;
+            let result = writ_policy_management_lab::audit_export::verify(
+                &archive,
+                pin.to_str().ok_or(Error::InvalidRequest)?,
+                None,
+            )?;
+            return Ok((result.to_json_text().into_bytes(), true));
+        }
+    }
     if let [command, purge] = arguments.as_slice() {
         if command == "verify-recovery-catalog" {
             recovery_catalog::verify(Path::new(purge))?;
@@ -189,7 +201,11 @@ fn run() -> Result<(Vec<u8>, bool)> {
             && request.advisory_view().is_some_and(|(_, op)| {
                 matches!(
                     op,
-                    "control.health" | "control.metrics" | "control.warnings"
+                    "control.health"
+                        | "control.metrics"
+                        | "control.warnings"
+                        | "control.diagnostics"
+                        | "integration.coverage"
                 )
             })
         || command == "search"

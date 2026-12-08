@@ -20,6 +20,8 @@ pub const REPLICA_SCHEMA: &str = include_str!("audit_replica.sql");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditOperation {
     Search,
+    Export,
+    Verify,
     Timeline,
     Explain,
 }
@@ -52,6 +54,37 @@ impl AuditReader {
         operation: AuditOperation,
         mut fields: Map,
     ) -> Result<Value> {
+        if operation == AuditOperation::Verify {
+            let document = fields.remove("archive").ok_or(Error::InvalidRequest)?;
+            let pin = fields.remove("commitment").ok_or(Error::InvalidRequest)?;
+            if !fields.is_empty() {
+                return Err(Error::InvalidRequest);
+            }
+            return crate::audit_export::verify(
+                &document,
+                pin.as_str().ok_or(Error::InvalidRequest)?,
+                Some(scope),
+            );
+        }
+        let export = operation == AuditOperation::Export;
+        let filter = fields.clone();
+        let through = if export {
+            let after = fields
+                .get("after")
+                .and_then(Value::as_int)
+                .ok_or(Error::InvalidRequest)?;
+            let through = fields
+                .remove("through")
+                .and_then(|v| v.as_int())
+                .ok_or(Error::InvalidRequest)?;
+            if after < 0 || through < after || fields.contains_key("limit") {
+                return Err(Error::InvalidRequest);
+            }
+            fields.insert("limit".into(), Value::Int(500));
+            Some(through)
+        } else {
+            None
+        };
         let explain = operation == AuditOperation::Explain;
         let relation = match self.source {
             AuditSource::Replica(_) => "audit_events",
@@ -72,7 +105,11 @@ impl AuditReader {
             args.push(after.into());
             integer(&mut fields, "limit", 50, 1, 500)?
         };
-        if operation == AuditOperation::Search {
+        if let Some(through) = through {
+            sql.push_str(" AND sequence <= ?");
+            args.push(through.into());
+        }
+        if matches!(operation, AuditOperation::Search | AuditOperation::Export) {
             if let Some(term) = fields.remove("query") {
                 let term = term
                     .as_str()
@@ -92,7 +129,8 @@ impl AuditReader {
                 }
                 &[("trace_id", "trace_id=?"), ("request_id", "request_id=?")]
             }
-            AuditOperation::Search => &[
+            AuditOperation::Verify => return Err(Error::InvalidRequest),
+            AuditOperation::Search | AuditOperation::Export => &[
                 ("event_type", "event_type=?"),
                 ("trace_id", "trace_id=?"),
                 ("request_id", "request_id=?"),
@@ -128,6 +166,14 @@ impl AuditReader {
             AuditSource::DraftOwner(store) => store.connection(false)?,
             AuditSource::Replica(path) => open_replica(path)?,
         };
+        if let Some(through) = through {
+            db.execute_batch("BEGIN").map_err(unavailable)?;
+            let head: i64 = db.query_row(&format!("SELECT coalesce(max(sequence),0) FROM {relation} WHERE tenant=? AND project=?"),
+                (&scope.tenant,&scope.project), |row|row.get(0)).map_err(unavailable)?;
+            if through > head {
+                return Err(Error::RevisionConflict);
+            }
+        }
         let mut query = db.prepare(&sql).map_err(unavailable)?;
         let mut rows = query.query(params_from_iter(args)).map_err(unavailable)?;
         let mut events = Vec::new();
@@ -147,6 +193,12 @@ impl AuditReader {
         }
         if explain {
             return Err(Error::NotFound);
+        }
+        if export {
+            if cursor != Value::Null {
+                return Err(Error::LimitExceeded);
+            }
+            return crate::audit_export::archive(scope, filter, events);
         }
         Ok(json::obj([
             ("events", Value::Arr(events)),
