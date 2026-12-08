@@ -166,3 +166,40 @@ identifier, recorded decision time, the decision's ordering reference and
 any issued grant link. A missing request in the interval, a changed grant
 or an ambiguous order refuses closure. The operator reads no ceremony secrets.
 Approval decisions and their links are permanently retained under CO-M4X-03.
+
+### Scoped PostgreSQL retention
+
+Apply `m10/postgres/audit_retention.sql` after `audit_segments.sql`. The
+deployment owner provisions one policy for the tenant/project with its
+minimum retention days, distinct hold and verification logins, and the
+SHA-256 of the independent signer's Ed25519 public key (RFC 8410 DER
+SubjectPublicKeyInfo). Give the hold login only `set_audit_hold`, the
+verification service `audit_expiry_statement` and
+`record_audit_expiry_verification`, and the scoped segment custodian
+`audit_expiry_statement`, `expire_audit_segment` and `read_audit_tombstone`.
+These operations also require schema USAGE. Protect the verification
+login as a service credential. It can attest verification, so access to
+that credential belongs within the independent verifier's trust boundary.
+
+A hold names the exact closed range, its digest, the case ID and the prior
+hold revision. Repeat the same placement or release to recover its receipt.
+The independent signer signs the exact bytes from `audit_expiry_statement`.
+With the separate verifier's authenticated libpq configuration, run
+`verify_audit_tombstone.py --tenant T --project P --after N --public-key
+issuer.der --key-sha256 PIN --signature statement.sig`. The verifier
+checks the independent pin and detached Ed25519 signature before recording
+its attestation. The signer key stays with its issuer. The custodian submits
+the signed bytes and segment commitment to `expire_audit_segment`.
+
+The transaction takes the writer's scope lock and checks the current
+policy, hold generation, trusted floor, database observation time, range
+and signature attestation. Every event in the closed range must be an
+eligible scoped refusal with a recorded time and without failure detail.
+Expiry preserves the segment anchor, original sequence numbers and a signed
+tombstone in one transaction. FKs preserve owner references. An exact retry
+or `read_audit_tombstone` with the scope and pinned segment digest recovers
+the surviving bytes. Scope owners, hold placement, release and verifier
+credentials are deployment inputs. The disposable PG17.12 run used
+separate logins and an independent test key; it exercised an actual
+concurrent hold, signature rejection, a stale release, atomic 256-event
+expiry and tombstone recovery.
