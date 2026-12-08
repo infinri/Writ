@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
+import io
 from pathlib import Path
 import json
 import shutil
@@ -72,6 +73,57 @@ def main():
         assert publish(source, package, before) == digest and package.stat().st_ino == inode
         with package.open("rb") as published:
             assert hashlib.file_digest(published, "sha256").hexdigest() == digest
+
+        loader = [sys.executable, "-B", str(Path(__file__).with_name("load_sqlite_archive.py").resolve()),
+                  str(package), "--expected-archive", digest, "--expected-source-rows", before]
+        def psql(statement):
+            return subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1","-c",statement],
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        # Pin a synthetic archive with a wrong final table count. The loader
+        # must roll back all previously staged tables and its binding.
+        damaged = directory / "bad-count.tar"
+        with tarfile.open(package) as original, tarfile.open(damaged, "w") as copy:
+            for member in original.getmembers():
+                with original.extractfile(member) as data:
+                    if member.name == "manifest.json":
+                        manifest = json.load(data)
+                        last = sorted(manifest["table_counts"])[-1]
+                        manifest["table_counts"][last] += 1
+                        manifest["postgres_copy"]["tables"][last]["rows"] += 1
+                        replacement = json.dumps(manifest).encode()
+                        member.size = len(replacement)
+                        copy.addfile(member, io.BytesIO(replacement))
+                    else:
+                        copy.addfile(member, data)
+        damaged.chmod(0o600)
+        count_stages = "SELECT count(*) FROM pg_namespace WHERE nspname LIKE 'writ_copy_%'"
+        stage_count = psql(count_stages)
+        with damaged.open("rb") as file:
+            damaged_digest = hashlib.file_digest(file,"sha256").hexdigest()
+        failed = subprocess.run([*loader[:3], str(damaged), "--expected-archive", damaged_digest,
+                                 "--expected-source-rows", before], capture_output=True, text=True)
+        assert failed.returncode != 0 and psql(count_stages) == stage_count
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            runs = [pool.submit(subprocess.run, loader, capture_output=True, text=True, check=True) for _ in range(2)]
+            stage, replay = (json.loads(run.result().stdout) for run in runs)
+        assert stage == replay and stage["tables"] == 42 and stage["source_rows_sha256"] == before
+        assert stage["archive_sha256"] == digest
+        pinned = [*loader, "--expected-stage", stage["staged_inventory_sha256"]]
+        assert json.loads(subprocess.run(pinned,capture_output=True, text=True,check=True).stdout) == stage
+        name = identifier(stage["schema"])
+        assert psql(f"SELECT code FROM {name}.audit_refusals") == "拒否"
+        psql(f"UPDATE {name}.audit_refusals SET code='changed'")
+        assert subprocess.run(pinned, capture_output=True).returncode != 0
+        assert psql(f"SELECT code FROM {name}.audit_refusals") == "changed"
+        psql(f"UPDATE {name}.audit_refusals SET code='拒否'")
+        psql(f"GRANT SELECT ON {name}.registrations TO PUBLIC")
+        try:
+            assert subprocess.run(pinned,capture_output=True).returncode != 0
+        finally:
+            psql(f"REVOKE SELECT ON {name}.registrations FROM PUBLIC")
+        assert json.loads(subprocess.run(pinned,capture_output=True, text=True,check=True).stdout) == stage
+        assert subprocess.run([*loader,"--expected-stage","0"*64],capture_output=True).returncode != 0
 
         def load_table(archive, table, names, kinds):
             ordinal = len(streams)

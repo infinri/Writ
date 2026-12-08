@@ -450,3 +450,35 @@ Abrupt process termination can leave a private `.writ-copy-*` staging file.
 Only the named, verified destination is a migration input. Keep orphaned
 staging files private and dispose of them with the migration scratch data
 once all publishers using that private directory have stopped.
+
+### Load and recover an isolated PostgreSQL source stage
+
+Use the dedicated staging owner in the intended isolated database. Set
+`PGHOST`, `PGDATABASE`, `PGUSER` and, if needed, `PGPORT`. TCP uses libpq
+hostname and CA verification with required channel binding. An explicit
+Unix socket directory uses the local server's configured authentication.
+Use libpq's trust root and private credential configuration for that endpoint.
+
+```sh
+python3 -B m10/postgres/load_sqlite_archive.py private/source.tar \
+  --expected-archive "$reviewed_archive_sha256" \
+  --expected-source-rows "$reviewed_source_rows"
+```
+
+The loader snapshots the owner-private archive, verifies the archive digest,
+source commitment, schema and COPY manifest, then creates a private durable
+schema. In one PostgreSQL transaction it checks all table types, row counts,
+ordered binary readback digests and role privileges before committing the
+source and staged-inventory binding. A staging login with default grants
+that would expose the stage is refused. Scratch storage holds a private
+archive copy and the current table's input and readback streams.
+
+The JSON result gives the schema, source rows digest, archive digest and
+staged inventory digest. Use `--expected-stage "$staged_inventory_sha256"`
+when the independent staged commitment is available. Exact retries verify
+the existing durable stage, including after a lost commit response. Changed
+data, schema or privileges fail verification and preserve the existing
+stage. Concurrent exact loads serialize on the same stage. This schema
+contains source columns and preserves original COPY order. The verified
+scope and permit assignments, runtime transformation and protected admission
+are subsequent operations.
