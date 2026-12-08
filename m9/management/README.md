@@ -177,11 +177,34 @@ from the pinned catalog and source windows. Its receipt identifies the
 staged generation and verified document and posting counts. Refresh and
 reindex both require the independent publisher to admit a new checkpoint.
 
-Hard deletion remains open under CC-K05. The destructive owner must obtain
-fresh human step-up and authoritative eligibility for legal holds and open
-task/approval references, enforce grace and undo, and reconcile all content,
-derived data, dependent memories and surviving decision-audit references.
-Only that owner can issue a committed purge receipt.
+A scoped Knowledge curator can preview deletion impact in JSON or HTML.
+
+```sh
+writ-manage-local curate "$management_db" "$credential_file" --html <<'JSON'
+{"version":"/manage/v1","scope":{"tenant":"example","project":"example"},"operation":"knowledge.source.delete_impact","source_ref":"source"}
+JSON
+```
+
+Omit `--html` for JSON. The owner reads the selected `WRIT_KNOWLEDGE_POLICY`,
+`WRIT_KNOWLEDGE_CATALOG` and completed import/reindex checkpoints registered
+under `WRIT_KNOWLEDGE_STAGES`. Configure the selected scoped Recall database
+and its authenticated TLS Neo4j connection as for the memory graph. The
+preview counts distinct chunks, bytes, copies, shared digests, affected
+graph endpoints and relationships, stored relationships, and dependent
+memories and revisions. A missing or drifted checkpoint, an inconsistent
+graph or Recall state, or an expired grant refuses the preview. The
+synchronous request accepts up to 32 catalog slots and 64 MiB of encoded
+checkpoints combined. Exceeding either limit refuses the entire preview.
+
+This inventory covers the selected and registered completed checkpoints.
+Pending jobs and uploads, unregistered historical directories, backup copies
+and separate embedding stores require independent accounting. Hard deletion
+remains open under CC-K05. Its owner must obtain fresh human step-up bound to
+the source and destructive intent, authoritative legal-hold and open
+task/approval references, and a complete inventory of stores. The owner must
+enforce the seven-day grace period and undo, reconcile actual erasure of
+content and derivatives and the treatment of dependent memories, and
+preserve referring decision audit records before issuing a purge receipt.
 
 ### Inspect knowledge health
 

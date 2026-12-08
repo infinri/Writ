@@ -143,7 +143,49 @@ fn run() -> Result<(Vec<u8>, bool)> {
     } else if command == "audit" {
         output(service, &token, request, html)?
     } else if command == "curate" && request.manages_knowledge_lifecycle() {
+        let impact_graph = if request.reads_source_deletion_impact() {
+            let setting = |k| env::var(k).map_err(|_| Error::Unavailable);
+            let scope = writ_neo4j::Scope {
+                tenant: setting("WRIT_RECALL_TENANT")?,
+                project: setting("WRIT_RECALL_PROJECT")?,
+            };
+            let db = writ_neo4j::SqliteAuthority::new(
+                &configured_path("WRIT_RECALL_DB")?,
+                scope.clone(),
+                setting("WRIT_RECALL_GENERATION")?,
+                setting("WRIT_RECALL_MAX_STATE_BYTES")?
+                    .parse()
+                    .map_err(|_| Error::Unavailable)?,
+            )
+            .map_err(|_| Error::Unavailable)?;
+            let password = String::from_utf8(input(
+                credential_file(&configured_path("WRIT_RECALL_NEO4J_PASSWORD_FILE")?)?,
+                4096,
+            )?)
+            .map_err(|_| Error::Unavailable)?;
+            let query = GraphReader::tls(
+                &setting("WRIT_RECALL_NEO4J_AUTHORITY")?,
+                input(
+                    regular_file(&configured_path("WRIT_RECALL_NEO4J_ROOT_DER")?)?,
+                    65536,
+                )?,
+                &setting("WRIT_RECALL_NEO4J_USER")?,
+                &password,
+            )?;
+            let graph = writ_neo4j::Neo4jGraphPort::new(
+                query,
+                writ_neo4j::Limits {
+                    nodes: 100_000,
+                    edges: 100_000,
+                },
+            )
+            .map_err(|_| Error::Unavailable)?;
+            Some(writ_local_management::source_lifecycle::ImpactGraph { scope, db, graph })
+        } else {
+            None
+        };
         let owner = writ_local_management::source_lifecycle::LifecycleOwner {
+            impact_graph,
             policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,
             catalog: env::var_os("WRIT_KNOWLEDGE_CATALOG").map(PathBuf::from),
             stages: env::var_os("WRIT_KNOWLEDGE_STAGES").map(PathBuf::from),

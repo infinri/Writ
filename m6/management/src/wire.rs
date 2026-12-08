@@ -121,7 +121,9 @@ impl RequestV1 {
                 op.preview
                     || matches!(
                         op.operation.as_str(),
-                        "knowledge.source.inspect" | "knowledge.reindex.status"
+                        "knowledge.source.inspect"
+                            | "knowledge.source.delete_impact"
+                            | "knowledge.reindex.status"
                     )
             }
             Operation::InstallationLogging(request) => request
@@ -206,6 +208,11 @@ impl RequestV1 {
                 crate::audit::AuditOperation::Timeline => "audit.timeline",
                 crate::audit::AuditOperation::Explain => "audit.explain",
             },
+            Operation::KnowledgeLifecycle(op)
+                if op.operation == "knowledge.source.delete_impact" =>
+            {
+                "knowledge.source.delete_impact"
+            }
             Operation::KnowledgeLifecycle(op) if op.operation == "knowledge.source.inspect" => {
                 "knowledge.source.inspect"
             }
@@ -267,6 +274,10 @@ impl RequestV1 {
             _ => return None,
         };
         Some((&self.scope, operation))
+    }
+
+    pub fn reads_source_deletion_impact(&self) -> bool {
+        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if req.operation == "knowledge.source.delete_impact")
     }
 
     pub fn manages_knowledge_lifecycle(&self) -> bool {
@@ -682,6 +693,7 @@ impl RequestV1 {
                 Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
             }
             "knowledge.source.inspect"
+            | "knowledge.source.delete_impact"
             | "knowledge.source.archive"
             | "knowledge.source.restore"
             | "knowledge.source.reindex"
@@ -690,7 +702,9 @@ impl RequestV1 {
             | "knowledge.reindex.cancel" => {
                 let preview = if matches!(
                     operation.as_str(),
-                    "knowledge.source.inspect" | "knowledge.reindex.status"
+                    "knowledge.source.inspect"
+                        | "knowledge.source.delete_impact"
+                        | "knowledge.reindex.status"
                 ) {
                     false
                 } else {

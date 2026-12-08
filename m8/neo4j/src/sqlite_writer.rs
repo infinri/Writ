@@ -21,7 +21,7 @@ mod capture;
 mod correction;
 #[path = "sqlite_removal.rs"]
 mod removal;
-pub(super) use capture::CaptureEvent;
+pub(super) use capture::{record_references, CaptureEvent};
 pub(super) use correction::CorrectionEvent;
 pub use correction::{ConsentedMemory, CorrectionEvidence, CorrectionRequest};
 pub(super) use removal::{pending_removals, RemovalEvent};

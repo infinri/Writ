@@ -90,17 +90,23 @@ fn text(s: &str, bytes: usize) -> bool {
 /// A capture's authorized text is exactly the primary published document. Referenced
 /// evidence is fenced in the same active M7 generation by the management consumer.
 pub(super) fn references(memory: &ImportMemory) -> Result<Vec<String>, GraphError> {
-    let c = &memory.consent;
+    record_references(&memory.consent, &memory.text)
+}
+
+pub(in crate::sqlite_authority) fn record_references(
+    c: &super::super::Consent,
+    text_value: &str,
+) -> Result<Vec<String>, GraphError> {
     let Some(kind) = c.record_kind else {
         return Ok(Vec::new());
     };
-    if memory.text.len() > 32_768
+    if text_value.len() > 32_768
         || c.evidence.evidence_sha256.strip_prefix("sha256:") != Some(c.content_sha256.as_str())
     {
         return Err(GraphError::Contract);
     }
     let document: SourceRecord =
-        serde_json::from_str(&memory.text).map_err(|_| GraphError::Contract)?;
+        serde_json::from_str(text_value).map_err(|_| GraphError::Contract)?;
     let links = match (kind, document) {
         (
             RecordKind::Decision,

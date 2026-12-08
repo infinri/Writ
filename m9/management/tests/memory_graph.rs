@@ -59,7 +59,7 @@ from dataclasses import replace
 from durable_recall import SQLiteRecall
 from recall_fixture import Consent, Edge, Memory, Provenance, Scope
 scope = Scope('tenant', sys.argv[3])
-source = Provenance('source', 'sha256:' + 'a' * 64, 1)
+source = Provenance('source', 'sha256:' + sha256(b'source-runbook').hexdigest(), 1)
 rows = []
 for i in range(205):
     text = f'private fixture content {i}'
@@ -270,7 +270,177 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
     deletion
         .execute_batch(writ_local_management::knowledge::POLICY_SCHEMA)
         .unwrap();
-    let evidence = format!("sha256:{}", "a".repeat(64));
+    let evidence = Digest::of_bytes(b"source-runbook").to_string();
+    let stages = root.join("stages");
+    let knowledge = root.join("m7");
+    for path in [&stages, &knowledge] {
+        std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+    let catalog = evidence_catalog::DurableCatalog::create(&knowledge, 4096).unwrap();
+    let kscope = evidence_catalog::Scope {
+        tenant: "tenant",
+        project: &project,
+    };
+    let shared = Digest::of_bytes(b"referenced twice");
+    let observation = |source: &str| evidence_catalog::Observation {
+        source_ref: source.into(),
+        observed_at_unix_secs: 1,
+    };
+    let (rev, generation) = catalog
+        .record_and_refresh(
+            0,
+            kscope,
+            None,
+            vec![
+                (b"source-runbook".to_vec(), observation("source")),
+                (b"referenced twice".to_vec(), observation("source")),
+                (b"referenced twice".to_vec(), observation("another-source")),
+            ],
+            &[&evidence, shared.as_str()],
+        )
+        .unwrap();
+    let pin = catalog.snapshot().unwrap();
+    deletion
+        .execute(
+            "INSERT INTO knowledge_publications VALUES('tenant',?,?,?,?,?)",
+            rusqlite::params![
+                project,
+                Digest::of_bytes(b"policy").as_str(),
+                rev as i64,
+                pin.checkpoint_digest().as_str(),
+                generation as i64
+            ],
+        )
+        .unwrap();
+    deletion
+        .execute(
+            "INSERT INTO knowledge_sources VALUES('tenant',?,'source',1,1)",
+            [&project],
+        )
+        .unwrap();
+    let impact = |html: bool| {
+        let req = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
+            "operation":"knowledge.source.delete_impact","source_ref":"source"});
+        let mut command = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
+        command.arg("curate").arg(&management).arg(&credential);
+        if html {
+            command.arg("--html");
+        }
+        command
+            .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
+            .env("WRIT_KNOWLEDGE_POLICY", &source_db)
+            .env("WRIT_KNOWLEDGE_CATALOG", &knowledge)
+            .env("WRIT_KNOWLEDGE_STAGES", &stages)
+            .env("WRIT_RECALL_NEO4J_PASSWORD_FILE", &graph_password)
+            .env("WRIT_RECALL_DB", &database)
+            .env("WRIT_RECALL_GENERATION", "generation")
+            .env("WRIT_RECALL_TENANT", "tenant")
+            .env("WRIT_RECALL_PROJECT", &project)
+            .env("WRIT_RECALL_MAX_STATE_BYTES", "1048576")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(req.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(!impact(false).status.success());
+    db.execute(
+        "INSERT INTO knowledge_curators VALUES('alice','tenant',?)",
+        [&project],
+    )
+    .unwrap();
+    let file = root.join("import.md");
+    std::fs::write(&file, "a separate source").unwrap();
+    let imported = Command::new(&python)
+        .arg("-B")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../knowledge_import.py"))
+        .arg(&file)
+        .args([
+            "--tenant",
+            "tenant",
+            "--project",
+            &project,
+            "--source",
+            "unrelated",
+            "--version",
+            "v1",
+            "--management",
+            env!("CARGO_BIN_EXE_writ-manage-local"),
+            "--management-db",
+        ])
+        .arg(&management)
+        .arg("--credential")
+        .arg(&credential)
+        .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
+        .env("WRIT_KNOWLEDGE_POLICY", &source_db)
+        .env("WRIT_KNOWLEDGE_CATALOG", &knowledge)
+        .env("WRIT_KNOWLEDGE_STAGES", &stages)
+        .output()
+        .unwrap();
+    assert!(imported.status.success(), "{:?}", imported.stderr);
+    let shown = impact(false);
+    assert!(shown.status.success(), "{:?}", shown.stdout);
+    let report: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let counts = &report["result"];
+    for (key, value) in [
+        ("chunks", 2),
+        ("registered_catalogs", 2),
+        ("chunk_copies", 4),
+        ("shared_chunks", 1),
+    ] {
+        assert_eq!(counts[key], value, "{counts}");
+    }
+    for (key, value) in [
+        ("graph_edges", 203),
+        ("stored_edges", 203),
+        ("graph_endpoints", 205),
+        ("dependent_memories", 205),
+        ("dependent_revisions", 205),
+    ] {
+        assert_eq!(counts["recall"][key], value, "{counts}");
+    }
+    let page = impact(true);
+    assert!(page.status.success());
+    let html = String::from_utf8(page.stdout).unwrap();
+    assert!(
+        html.contains("Knowledge source deletion impact")
+            && html.contains("Affected projected relationships")
+    );
+    assert!(!html.contains("private fixture content"));
+    assert_eq!(
+        deletion
+            .query_row("SELECT count(*) FROM knowledge_purge_receipts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap(),
+        0
+    );
+    let uploaded: Value = serde_json::from_slice(&imported.stdout).unwrap();
+    let staged = stages.join(uploaded["job"]["result"]["slot"].as_str().unwrap());
+    let moved = root.join("unavailable-stage");
+    std::fs::rename(&staged, &moved).unwrap();
+    assert!(!impact(false).status.success());
+    std::fs::rename(&moved, &staged).unwrap();
+    // Each file fits the single-checkpoint limit. Their sum exceeds the
+    // synchronous impact budget, which must refuse before decoding this file.
+    let checkpoint = staged.join("catalog.checkpoint");
+    let saved = root.join("saved-checkpoint");
+    std::fs::rename(&checkpoint, &saved).unwrap();
+    std::fs::File::create(&checkpoint)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    let refused = impact(false);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stdout)
+        .unwrap()
+        .contains("LIMIT_EXCEEDED"));
+    std::fs::rename(&saved, &checkpoint).unwrap();
     deletion
         .execute(
             "INSERT INTO knowledge_purge_receipts

@@ -229,9 +229,28 @@ impl DurableCatalog {
 
     /// All scoped evidence and generation reads use one verified checkpoint.
     pub fn snapshot(&self) -> Result<Snapshot, DurableError> {
-        let file = File::open(self.directory.join(CHECKPOINT))?;
+        let mut budget = codec::MAX_BYTES;
+        Self::snapshot_with_budget(&self.directory, &mut budget)
+    }
+
+    /// Read one checkpoint from a caller's cumulative encoded-byte budget.
+    /// Charge the bytes actually read from the same file handle used to decode.
+    pub fn snapshot_with_budget(
+        directory: &Path,
+        remaining: &mut u64,
+    ) -> Result<Snapshot, DurableError> {
+        let file = File::open(directory.join(CHECKPOINT))?;
+        let limit = (*remaining).min(codec::MAX_BYTES);
+        if file.metadata()?.len() > limit {
+            return Err(DurableError::CheckpointLimit);
+        }
         let mut bytes = Vec::new();
-        file.take(codec::MAX_BYTES + 1).read_to_end(&mut bytes)?;
+        file.take(limit + 1).read_to_end(&mut bytes)?;
+        let size = bytes.len() as u64;
+        if size > limit {
+            return Err(DurableError::CheckpointLimit);
+        }
+        *remaining -= size;
         codec::decode(&bytes)
     }
 

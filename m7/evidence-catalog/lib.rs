@@ -89,6 +89,14 @@ pub enum CatalogError {
     Integrity,
 }
 
+/// Source membership retained in one scoped checkpoint, including inactive
+/// generations. Shared bytes still have at least one other observation source.
+pub struct SourceMember {
+    pub origins: BTreeSet<String>,
+    pub shared: bool,
+    pub bytes: usize,
+}
+
 /// Ranked evidence for context only. Scores confer no authority.
 #[derive(Debug, PartialEq, Eq)]
 pub struct AdvisoryMatch<'a> {
@@ -107,6 +115,45 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Include other-source-only copies so multiple checkpoints can be merged without
+    /// exposing payloads or evidence from another scope.
+    pub fn source_members(
+        &self,
+        scope: Scope<'_>,
+        sources: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, SourceMember>, CatalogError> {
+        if !scope.is_valid() || sources.is_empty() {
+            return Err(CatalogError::InvalidScope);
+        }
+        let mut members = BTreeMap::new();
+        if let Some(records) = self
+            .tenants
+            .get(scope.tenant)
+            .and_then(|p| p.get(scope.project))
+        {
+            for (digest, evidence) in records {
+                let mut origins = BTreeSet::new();
+                let mut shared = false;
+                for obs in evidence.observations() {
+                    if sources.contains(&obs.source_ref) {
+                        origins.insert(obs.source_ref.clone());
+                    } else {
+                        shared = true;
+                    }
+                }
+                members.insert(
+                    digest.clone(),
+                    SourceMember {
+                        origins,
+                        shared,
+                        bytes: evidence.payload.len(),
+                    },
+                );
+            }
+        }
+        Ok(members)
+    }
+
     pub fn new(max_evidence_bytes: usize) -> Self {
         Self {
             tenants: BTreeMap::new(),

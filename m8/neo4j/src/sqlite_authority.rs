@@ -74,6 +74,9 @@ impl SqliteAuthority {
     }
 }
 
+#[path = "sqlite_source_impact.rs"]
+mod source_impact;
+
 impl Neo4jGraphPort {
     /// Delivers one revision from the current SQLite authority to the fenced graph.
     /// The service supplies the authorized scope, generation, revision and trusted

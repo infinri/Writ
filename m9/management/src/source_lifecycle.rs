@@ -19,7 +19,12 @@ use writ_policy_management_lab::{
     Error, PinnedPrincipal, Realm, Result, Role, Scope,
 };
 
+#[path = "source_impact.rs"]
+mod source_impact;
+pub use source_impact::ImpactGraph;
+
 pub struct LifecycleOwner {
+    pub impact_graph: Option<ImpactGraph>,
     pub policy: PathBuf,
     pub catalog: Option<PathBuf>,
     pub stages: Option<PathBuf>,
@@ -160,15 +165,18 @@ fn status(scope: &Scope, id: &str, j: &Reindex) -> Result<Value> {
 }
 
 impl LifecycleOwner {
-    fn open(&self) -> Result<Connection> {
+    fn open(&self, read_only: bool) -> Result<Connection> {
         if !self.policy.is_absolute() {
             return Err(Error::Unavailable);
         }
-        let db = Connection::open_with_flags(
-            &self.policy,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(database)?;
+        let access = if read_only {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        };
+        let db =
+            Connection::open_with_flags(&self.policy, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+                .map_err(database)?;
         db.busy_timeout(Duration::from_millis(500))
             .map_err(database)?;
         db.execute_batch(
@@ -264,7 +272,7 @@ impl LifecycleOwner {
         req: SourceRequest,
     ) -> Result<Value> {
         let actor = &guard.principal().subject;
-        let mut db = self.open()?;
+        let mut db = self.open(false)?;
         let mut fields = req.fields;
         let binding = request_digest(scope, actor, &req.operation, &fields);
         let id = digest(&mut fields, "job")?;
@@ -453,9 +461,9 @@ impl LifecycleBoundary for LifecycleOwner {
             | "knowledge.reindex.status"
             | "knowledge.reindex.run"
             | "knowledge.reindex.cancel" => role == Role::Operator,
-            "knowledge.source.archive" | "knowledge.source.restore" => {
-                role == Role::KnowledgeCurator
-            }
+            "knowledge.source.delete_impact"
+            | "knowledge.source.archive"
+            | "knowledge.source.restore" => role == Role::KnowledgeCurator,
             _ => false,
         };
         if principal.realm != Realm::Management
@@ -470,15 +478,24 @@ impl LifecycleBoundary for LifecycleOwner {
         if request.operation.starts_with("knowledge.reindex.") {
             return self.job_action(scope, guard, request);
         }
-        let mut db = self.open()?;
+        let impact = request.operation == "knowledge.source.delete_impact";
+        let mut db = self.open(impact)?;
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction_with_behavior(if impact {
+                TransactionBehavior::Deferred
+            } else {
+                TransactionBehavior::Immediate
+            })
             .map_err(database)?;
         let mut fields = request.fields;
         let binding = request_digest(scope, &principal.subject, &request.operation, &fields);
         let reference = take_text(&mut fields, "source_ref", 4096)?;
         let (kind, source) = identity(&tx, scope, &reference)?;
         let pin = publication(&tx, scope)?;
+        if request.operation == "knowledge.source.delete_impact" {
+            empty(&fields)?;
+            return self.deletion_impact(&tx, scope, guard, &kind, &source, &pin);
+        }
         let args = params![scope.tenant, scope.project, kind, source];
         let head: i64 = tx
             .query_row(

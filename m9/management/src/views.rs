@@ -657,6 +657,32 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             graph(&mut details, &data)?;
             "Memory neighborhood"
         }
+        "knowledge.source.delete_impact" => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("source", "Source"),
+                ("chunks", "Distinct chunks"),
+                ("shared_chunks", "Chunks with another source"),
+                ("chunk_copies", "Retained chunk copies"),
+                ("registered_catalogs", "Published and registered catalogs"),
+                ("chunk_bytes", "Distinct chunk bytes"),
+            ] {
+                item(&mut details, label, &value(&data, key)?);
+            }
+            let recall = field(&data, "recall")?;
+            for (key, label) in [
+                ("graph_edges", "Affected projected relationships"),
+                ("graph_endpoints", "Affected memory nodes"),
+                ("stored_edges", "Affected stored relationships"),
+                ("dependent_memories", "Dependent memories"),
+                ("dependent_revisions", "Dependent memory revisions"),
+                ("graph_digest", "Verified graph checkpoint"),
+            ] {
+                item(&mut details, label, &value(recall, key)?);
+            }
+            details.push_str("</dl><p>Deletion eligibility requires a current legal-hold and open-evidence check and fresh human authentication.</p>");
+            "Knowledge source deletion impact"
+        }
         "knowledge.source.inspect" | "knowledge.source.preview" | "knowledge.reindex.status" => {
             details.push_str("<dl>");
             for (key, label) in [
