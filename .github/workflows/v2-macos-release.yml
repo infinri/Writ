@@ -282,6 +282,7 @@ jobs:
             --repo . --source-commit "$GITHUB_SHA" --build-bom "$evidence/service.cdx.json" \
             --build-sha256 "$BUILD_BOM_SHA256" --dependency-bom "$evidence/locked.cdx.json" \
             --dependency-sha256 "$(sha256sum "$evidence/locked.cdx.json" | cut -d' ' -f1)" \
+            --sqlite-source "$RUNNER_TEMP/dl/sqlite-amalgamation-3540100.zip" --rust-sysroot "$(rustc --print sysroot)" \
             "${args[@]}" --output "$evidence/service-cargo-notices.tar"
       - name: Retain the unsigned build inventory and link evidence
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}

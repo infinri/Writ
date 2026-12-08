@@ -63,7 +63,8 @@ def add(output, name, data):
     output.addfile(_archive_entry(name, len(data)), BytesIO(data))
 
 
-def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dirs, destination):
+def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dirs, destination,
+           *, sqlite_archive=None, rust_sysroot=None):
     build = reviewed_inputs(build_raw, build_pin)
     review = reviewed_inputs(review_raw, review_pin)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -85,6 +86,15 @@ def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dir
         with tarfile.open(fileobj=staged, mode="w|", format=tarfile.PAX_FORMAT) as output:
             for path in sorted(paths):
                 add(output, path, subprocess.check_output([*git, "show", f"{commit}:{path}"]))
+            if (sqlite_archive is None) != (rust_sysroot is None):
+                raise ValueError("supply both native platform inputs")
+            if sqlite_archive is not None:
+                from service_platform_notices import platform_notices
+                materials, platform = platform_notices(build, repo, commit, sqlite_archive, rust_sysroot)
+                platform["build_bom_sha256"] = build_pin
+                for name, data in sorted(materials.items()):
+                    add(output, name, data)
+                add(output, "platform/index.json", (json.dumps(platform, indent=2, sort_keys=True) + "\n").encode())
             records = []
             for stem, (checksum, record) in sorted(selected.items()):
                 name = f"{stem}.crate"
@@ -129,10 +139,13 @@ if __name__ == "__main__":
     parser.add_argument("--dependency-bom", required=True, type=Path)
     parser.add_argument("--dependency-sha256", required=True)
     parser.add_argument("--crate-dir", action="append", required=True, type=Path)
+    parser.add_argument("--sqlite-source", type=Path, help="amalgamation archive used by the native build")
+    parser.add_argument("--rust-sysroot", type=Path, help="native build toolchain with installed library notices")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
         bundle(args.repo, args.source_commit, _read_regular(args.build_bom, BOM_LIMIT), args.build_sha256,
-               _read_regular(args.dependency_bom, BOM_LIMIT), args.dependency_sha256, args.crate_dir, args.output)
+               _read_regular(args.dependency_bom, BOM_LIMIT), args.dependency_sha256, args.crate_dir, args.output,
+               sqlite_archive=args.sqlite_source, rust_sysroot=args.rust_sysroot)
     except (KeyError, OSError, TypeError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot package native service Cargo notices: {exc}\n")
