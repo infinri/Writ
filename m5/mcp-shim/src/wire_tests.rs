@@ -304,82 +304,98 @@ fn delayed_callback_keeps_pre_initialized_refusal() {
     });
 }
 
-#[test]
-fn cancel_disconnect_and_duplicates_revoke_pending_forward() {
-    for case in [
-        "cancel",
-        "eof",
-        "duplicate-id",
-        "duplicate-init",
-        "duplicate-initialized",
-    ] {
-        run(async {
-            let peer = Peer::bind();
-            let admission = Admission::default();
-            let (entered, waiting) = oneshot::channel();
-            let (resume, release) = oneshot::channel();
-            let handler = peer
-                .handler(admission.clone())
-                .pause_before_submit(entered, release);
-            let mut wire = Wire::open(admission.clone(), handler);
-            wire.initialize("2025-11-25").await;
-            wire.initialized().await;
-            wire.send(call(2)).await;
-            waiting.await.unwrap();
-            let id = rmcp::model::RequestId::Number(2);
-            assert!(admission.allowed(&id), "{case}");
-            match case {
-                "cancel" => {
-                    wire.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+fn assert_revoked_forward(case: &str) {
+    run(async {
+        let peer = Peer::bind();
+        let admission = Admission::default();
+        let (entered, waiting) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        let handler = peer
+            .handler(admission.clone())
+            .pause_before_submit(entered, release);
+        let mut wire = Wire::open(admission.clone(), handler);
+        wire.initialize("2025-11-25").await;
+        wire.initialized().await;
+        wire.send(call(2)).await;
+        waiting.await.unwrap();
+        let id = rmcp::model::RequestId::Number(2);
+        assert!(admission.allowed(&id), "{case}");
+        match case {
+            "cancel" => {
+                wire.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled",
                         "params":{"requestId":2,"reason":"test"}}))
-                        .await;
-                    wire.ping(3).await;
-                }
-                "eof" => {
-                    wire.input.take();
-                }
-                "duplicate-id" => wire.send(call(2)).await,
-                "duplicate-init" => {
-                    wire.send(request(
-                        3,
-                        "initialize",
-                        json!({
-                            "protocolVersion":"2025-11-25", "capabilities":{},
-                            "clientInfo":{"name":"test","version":"1"}
-                        }),
-                    ))
-                    .await
-                }
-                _ => wire.initialized().await,
+                    .await;
+                wire.ping(3).await;
             }
-            while admission.allowed(&id) {
-                tokio::task::yield_now().await;
+            "eof" => {
+                wire.input.take();
             }
-            let _ = resume.send(());
-            if case.starts_with("duplicate") {
-                wire.observe_eof().await;
-            } else {
-                wire.finish().await;
+            "duplicate-id" => wire.send(call(2)).await,
+            "duplicate-init" => {
+                wire.send(request(
+                    3,
+                    "initialize",
+                    json!({
+                        "protocolVersion":"2025-11-25", "capabilities":{},
+                        "clientInfo":{"name":"test","version":"1"}
+                    }),
+                ))
+                .await
             }
-            peer.zero_bytes().await;
+            _ => wire.initialized().await,
+        }
+        while admission.allowed(&id) {
+            tokio::task::yield_now().await;
+        }
+        let _ = resume.send(());
+        if case.starts_with("duplicate") {
+            wire.observe_eof().await;
+        } else {
+            wire.finish().await;
+        }
+        peer.zero_bytes().await;
+        peer.no_connect().await;
+        if case == "duplicate-initialized" {
+            let new = Admission::default();
+            let mut fresh = Wire::open(new.clone(), peer.handler(new));
+            fresh.send(request(2, "tools/list", json!({}))).await;
+            refused(&fresh.reply(2).await);
+            fresh.initialize("2025-11-25").await;
+            fresh.initialized().await;
+            fresh.send(request(2, "tools/list", json!({}))).await;
+            assert_eq!(
+                fresh.reply(2).await["result"]["tools"][0]["name"],
+                "fs.write"
+            );
+            fresh.finish().await;
             peer.no_connect().await;
-            if case == "duplicate-initialized" {
-                let new = Admission::default();
-                let mut fresh = Wire::open(new.clone(), peer.handler(new));
-                fresh.send(request(2, "tools/list", json!({}))).await;
-                refused(&fresh.reply(2).await);
-                fresh.initialize("2025-11-25").await;
-                fresh.initialized().await;
-                fresh.send(request(2, "tools/list", json!({}))).await;
-                assert_eq!(
-                    fresh.reply(2).await["result"]["tools"][0]["name"],
-                    "fs.write"
-                );
-                fresh.finish().await;
-                peer.no_connect().await;
-            }
-        });
-    }
+        }
+    });
+}
+
+#[test]
+fn cancel_revokes_pending_forward() {
+    assert_revoked_forward("cancel");
+}
+
+#[test]
+fn eof_revokes_pending_forward() {
+    assert_revoked_forward("eof");
+}
+
+#[test]
+fn duplicate_id_revokes_pending_forward() {
+    assert_revoked_forward("duplicate-id");
+}
+
+#[test]
+fn duplicate_init_revokes_pending_forward() {
+    assert_revoked_forward("duplicate-init");
+}
+
+#[test]
+fn duplicate_initialized_revokes_pending_forward() {
+    assert_revoked_forward("duplicate-initialized");
 }
 
 #[test]
