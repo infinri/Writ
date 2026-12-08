@@ -173,7 +173,9 @@ jobs:
               printf '::error title=Native service inventory::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-build.log")"
               exit 1
             }
+          printf 'bom_sha256=%s\n' "$(sha256sum "$evidence/service.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Install the inventoried service and verify durable bootstrap status
+        id: installed
         shell: bash
         run: |
           binary="$RUNNER_TEMP/writ-arm64/aarch64-unknown-linux-gnu/release/writ-serviced"
@@ -191,13 +193,51 @@ jobs:
               raise ValueError("service inventory differs from the installation input")
           PYTHON
           python3 -B m12/migration-fixtures/rehearse_service_install.py \
-            "$binary" --architecture aarch64 --source-commit "$GITHUB_SHA" \
+            "$binary" --architecture aarch64 --source-commit "$GITHUB_SHA" --runtime-bom "$evidence/installed.cdx.json" \
             > "$evidence/installation.log" 2> "$RUNNER_TEMP/writ-native-install.log" || {
               cat "$RUNNER_TEMP/writ-native-install.log"
               printf '::error title=Native installation::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-install.log")"
               exit 1
             }
           cat "$evidence/installation.log"
+          printf 'bom_sha256=%s\n' "$(sha256sum "$evidence/installed.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Bind and validate the native service distribution SBOM
+        shell: bash
+        env:
+          BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
+          INSTALLED_BOM_SHA256: ${{ steps.installed.outputs.bom_sha256 }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          binary="$RUNNER_TEMP/writ-arm64/aarch64-unknown-linux-gnu/release/writ-serviced"
+          python3 -B m12/migration-fixtures/service_distribution_bom.py --binary "$binary" \
+            --source-commit "$GITHUB_SHA" --target aarch64-unknown-linux-gnu \
+            --build-bom "$evidence/service.cdx.json" --build-sha256 "$BUILD_BOM_SHA256" \
+            --installed-bom "$evidence/installed.cdx.json" --installed-sha256 "$INSTALLED_BOM_SHA256" \
+            > "$RUNNER_TEMP/service-distribution.cdx.json"
+          schema="$RUNNER_TEMP/bom-1.6.schema.json"
+          curl --fail --silent --show-error --location --proto '=https' \
+            --header 'Accept: application/vnd.github.raw+json' \
+            https://api.github.com/repos/CycloneDX/specification/git/blobs/0ee4f855faf5b0b7ada6c2a995a87c37acc91a27 \
+            --output "$schema"
+          printf '%s  %s\n' '1ebcb88a2c845ecb6ff7bee7aeabdff9422cb0347f3d6875b241bd444b7e098f' "$schema" | sha256sum --check
+          if ! /usr/bin/python3 -c 'import jsonschema'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends python3-jsonschema
+          fi
+          /usr/bin/python3 - "$schema" "$evidence/service.cdx.json" "$evidence/installed.cdx.json" \
+            "$RUNNER_TEMP/service-distribution.cdx.json" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          import jsonschema
+
+          schema, *reports = map(Path, sys.argv[1:])
+          validate = jsonschema.Draft7Validator(json.loads(schema.read_bytes())).validate
+          for report in reports:
+              validate(json.loads(report.read_bytes()))
+          PYTHON
+          mv "$RUNNER_TEMP/service-distribution.cdx.json" "$evidence/service-distribution.cdx.json"
       - name: Retain the unsigned build inventory and link evidence
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
