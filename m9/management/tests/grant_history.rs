@@ -4,6 +4,7 @@ use rusqlite::Connection;
 use std::{
     fs,
     io::Write,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 use writ_kernel::json::{self, Digest, Value};
@@ -13,6 +14,19 @@ use writ_policy_management_lab::{identity::CATALOG_SCHEMA, Store};
 fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
     let root = std::env::temp_dir().join(format!("writ-grant-history-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
+    let (management, review_script, interpreter) =
+        match std::env::var_os("WRIT_TEST_NATIVE_DELIVERY").map(PathBuf::from) {
+            Some(stage) => (
+                stage.join("bin/writ-manage-local"),
+                stage.join("m9/access_review.py"),
+                "/usr/bin/python3",
+            ),
+            None => (
+                PathBuf::from(env!("CARGO_BIN_EXE_writ-manage-local")),
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../access_review.py"),
+                "python3",
+            ),
+        };
     let store = root.join("management.sqlite");
     Store::create(&store).unwrap();
     let identity = root.join("identity.sqlite");
@@ -36,7 +50,7 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         let body = format!(
             r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"{project}"}},"operation":"identity.grant-history"{cursor}}}"#
         );
-        let mut command = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"))
+        let mut command = Command::new(&management)
             .arg("audit")
             .arg(&store)
             .arg(&credential)
@@ -77,7 +91,7 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         fs::rename(&pinned, &credential).unwrap();
     }
     // Private conventional copies at two recovery points. The installed read still
-    // authenticates against whichever restored identity catalog is selected.
+    // compares the selected recovered history under current auditor authority.
     let stale = root.join("stale.sqlite");
     db.execute("VACUUM INTO ?", [stale.to_str().unwrap()])
         .unwrap();
@@ -133,9 +147,9 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         let archive = directory.join("history.jsonl");
         let review = |verb: &str| {
-            let mut cmd = Command::new("python3");
-            cmd.arg("-B")
-                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../access_review.py"))
+            let mut cmd = Command::new(interpreter);
+            cmd.args(["-E", "-s", "-S", "-B"])
+                .arg(&review_script)
                 .arg(verb)
                 .arg(&archive)
                 .args(["--tenant", "tenant", "--project", "one"])
@@ -144,11 +158,9 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         };
         let write = || {
             review("export")
-                .args([
-                    "--manage",
-                    env!("CARGO_BIN_EXE_writ-manage-local"),
-                    "--management-db",
-                ])
+                .arg("--manage")
+                .arg(&management)
+                .arg("--management-db")
                 .arg(&store)
                 .arg("--credential")
                 .arg(&credential)
@@ -183,13 +195,9 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         );
         let compare = |identity: &std::path::Path| {
             review("verify-restored")
-                .args([
-                    "--sha256",
-                    digest,
-                    "--manage",
-                    env!("CARGO_BIN_EXE_writ-manage-local"),
-                    "--management-db",
-                ])
+                .args(["--sha256", digest, "--manage"])
+                .arg(&management)
+                .arg("--management-db")
                 .arg(&restored_store)
                 .arg("--identity-db")
                 .arg(identity)
