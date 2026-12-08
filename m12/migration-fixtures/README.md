@@ -650,6 +650,8 @@ installation inventories and checks every delivered byte against its digest.
 The native run extracts the archive, exercises the installed commands, rebuilds
 the archive commitment from `files.json` and retains the unsigned in-toto statement.
 
+The contract browser uses the release schemas embedded in the management binary. For example validation, the registry owner configures an absolute `WRIT_CONTRACT_PYTHON` from the protected installation. The archive ships its required top-level version in `requirements-v2-docs.txt`. Record this deployment-provided interpreter, installed validation packages, native extensions and their applicable terms in the selected deployment inventory. The management process runs the validator in isolated mode and checks the installed jsonschema version.
+
 The delivery also ships the local configuration check, backup verifier and offline restore staging command with their Python modules. The Linux jobs run the archive, binding and staged SQLite readback checks against the selected installation.
 
 The delivery includes the knowledge importer and the Recall worker for committed
