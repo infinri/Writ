@@ -98,6 +98,22 @@ class BrowserTest(unittest.TestCase):
                       "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner",
                       "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
             settings.update(WRIT_ADMIN_OWNER_SOCKET=str(channel), WRIT_ADMIN_OWNER_UID=str(os.geteuid()))
+            modules=DELIVERY/"m8"
+            subprocess.run([sys.executable,"-I","-B","-c", """
+import sys
+sys.path.insert(0,sys.argv[1])
+from hashlib import sha256
+from durable_recall import SQLiteRecall
+from recall_fixture import Consent, Memory, Provenance, Scope
+scope=Scope("tenant","project")
+source=Provenance("source","sha256:"+"a"*64,1)
+consent=Consent(scope,"consent","subject","memory",1,source,sha256(b"ordinary").hexdigest(),1,4102444800)
+SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,"ordinary",4102444800)])
+""",str(modules),str(root/"recall")],check=True)
+            settings.update(WRIT_RECALL_PYTHON=sys.executable, WRIT_RECALL_MODULES=str(modules),
+                            WRIT_RECALL_DB=str(root/"recall"), WRIT_RECALL_TENANT="tenant",
+                            WRIT_RECALL_PROJECT="project",WRIT_RECALL_GENERATION="generation",
+                            WRIT_RECALL_MAX_STATE_BYTES="65536")
             with patch.dict(os.environ,settings), browser.server(config) as server:
                 thread=threading.Thread(target=server.serve_forever,daemon=True)
                 thread.start()
@@ -206,6 +222,27 @@ class BrowserTest(unittest.TestCase):
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)
                     self.assertEqual(request("GET","/",Host="foreign.example")[0],403)
                     self.assertEqual(request("POST",route,json.dumps(body|{"scope":{"tenant":"tenant","project":"other"}}),**headers)[0],403)
+                    code,_,filtered=submit("/view/audit",{"principal_id":"reader","action_kind":"draft.create","status":"","limit":"3"})
+                    self.assertEqual(code,200,filtered)
+                    self.assertIn(b"principal_id",filtered)
+                    db.execute("INSERT INTO memory_stewards VALUES('reader','tenant','project')")
+                    db.commit()
+                    memory_form={"memory_id":"memory","idempotency_key":"archive-once"}
+                    code,_,preview=submit("/view/memory-archive",memory_form)
+                    self.assertEqual(code,200,preview)
+                    self.assertIn(b"Type archive memory",preview)
+                    response={"review":retained("review"),"signature":retained("signature"),"confirmation":"archive other"}
+                    self.assertEqual(submit("/apply/memory-archive",response)[0],400)
+                    response["confirmation"]="archive memory"
+                    code,_,saved=submit("/apply/memory-archive",response)
+                    self.assertEqual(code,200,saved)
+                    self.assertEqual(submit("/apply/memory-archive",response)[2],saved)
+                    code,_,preview=submit("/view/memory-restore",memory_form|{"idempotency_key":"restore-once"})
+                    self.assertEqual(code,200,preview)
+                    restore={"review":retained("review"),"signature":retained("signature"),"confirmation":"restore memory"}
+                    db.execute("DELETE FROM memory_stewards WHERE subject='reader'")
+                    db.commit()
+                    self.assertEqual(submit("/apply/memory-restore",restore)[0],400)
                     change = {"installation": "site", "display_name": "Reviewed project",
                               "expected_revision": "0", "idempotency_key": "browser-rename"}
                     self.assertEqual(submit("/view/project-rename", change)[0], 400)

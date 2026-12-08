@@ -40,7 +40,7 @@ FORMS = {
     "global": ("search","control.search",("query","limit"),"Search Control Center"),
     "account": ("identity", "identity.credential", (), "Current management credential"),
     "roles": ("audit", "identity.grant-history", (), "Role assignment history"),
-    "audit": ("audit", "audit.search", ("action_kind",), "Audit search"),
+    "audit": ("audit", "audit.search", ("query","event_type","action_kind","principal_id","status","policy_version","trace_id","request_id","since","until","after","limit"), "Audit search"),
     "search": ("knowledge", "knowledge.search", ("query",), "Search knowledge"),
     "draft": ("policy", "get", ("id", "revision"), "Inspect policy draft"),
     "draft-history": ("policy", "history", ("id","after","limit"), "Draft version history"),
@@ -48,27 +48,47 @@ FORMS = {
     "draft-create": ("policy","create",("id","expected_revision","idempotency_key","candidate"),"Create a policy draft"),
     "draft-edit": ("policy","edit",("id","expected_revision","idempotency_key","candidate"),"Edit a policy draft"),
     "draft-clone": ("policy","clone",("id","expected_revision","idempotency_key","source_id","source_revision"),"Clone a policy draft"),
-    "timeline": ("audit","audit.timeline",("trace_id",),"Trace timeline"),
+    "timeline": ("audit","audit.timeline",("trace_id","request_id","after","limit"),"Trace or request timeline"),
     "explain": ("audit","audit.explain",("event_id",),"Explain a recorded event"),
+    "simulate": ("policy","simulate",("id","revision","corpus"),"Simulate a draft"),
+    "compare": ("policy","compare",("id","revision","source_id","source_revision","corpus"),"Compare two draft versions"),
     "contracts": ("contracts","contracts.browse",(),"Browse release contracts"),
     "schema": ("contracts","contracts.inspect",("contract_id",),"Inspect release schema"),
     "example": ("contracts","contracts.validate-example",("contract_id","contract_version","example"),"Validate an example against the release schema"),
     "validate-schema": ("contracts","contracts.validate-schema",("schema",),"Validate a custom schema"),
     "source": ("curate","knowledge.source.inspect",("source_ref",),"Inspect source"),
-    "health": ("curate","knowledge.health",(),"Knowledge health"),
-    "browse": ("knowledge","knowledge.browse",("limit",),"Browse knowledge"),
-    "provenance": ("knowledge","knowledge.provenance",("digest","limit"),"Inspect chunk provenance"),
+    "health": ("curate","knowledge.health",("class","digest","offset","selection_digest","limit"),"Knowledge health"),
+    "browse": ("knowledge","knowledge.browse",("limit","after","selection_digest"),"Browse knowledge"),
+    "provenance": ("knowledge","knowledge.provenance",("digest","limit","offset","selection_digest"),"Inspect chunk provenance"),
+    "retrieval": ("knowledge","knowledge.inspect",("query","limit","after","selection_digest"),"Inspect retrieval ranking and filter decisions"),
+    "metadata": ("curate","knowledge.metadata.inspect",("source",),"Inspect source metadata"),
+    "metadata-edit": ("curate","knowledge.metadata.edit",("source","policy_digest","expected_revision","title","tags","authority_level","owner","idempotency_key"),"Edit source metadata"),
+    "source-archive": ("curate","knowledge.source.archive",("source_ref","policy_digest","expected_revision","idempotency_key"),"Archive a knowledge source"),
+    "source-restore": ("curate","knowledge.source.restore",("source_ref","policy_digest","expected_revision","idempotency_key"),"Restore an archived knowledge source"),
+    "source-reindex": ("curate","knowledge.source.reindex",("source_ref","policy_digest","expected_revision","idempotency_key"),"Queue source reindex"),
+    "reindex-status": ("curate","knowledge.reindex.status",("job",),"Inspect reindex job"),
+    "reindex-run": ("curate","knowledge.reindex.run",("job","expected_revision","idempotency_key"),"Run reindex job"),
+    "reindex-cancel": ("curate","knowledge.reindex.cancel",("job","expected_revision","idempotency_key"),"Cancel reindex job"),
+    "memory-graph": ("memory","memory.graph",("memory_id","depth","limit"),"Explore a memory neighborhood"),
     "impact": ("curate","knowledge.source.delete_impact",("source_ref",),"Inspect deletion impact"),
     "delete": ("curate","knowledge.source.schedule_delete",("source_ref","expected_deletion_revision","idempotency_key"),"Schedule source deletion"),
     "undo": ("curate","knowledge.source.undo_delete",("source_ref","expected_deletion_revision","idempotency_key"),"Undo scheduled deletion"),
     "purge": ("curate","knowledge.source.purge",("source","source_kind","deletion_revision","receipt_digest","purge_id"),"Review post-grace source erasure"),
     "decision": ("curate","knowledge.source.deletion_audit",("source","source_kind","deletion_revision","receipt_digest"),"Verify deletion decision"),
     "readback": ("curate","knowledge.source.erasure_readback",("source","source_kind","deletion_revision","receipt_digest","purge_id"),"Verify source erasure"),
-    "memory-list": ("memory","memory.list",("limit",),"Browse memories"),
+    "memory-list": ("memory","memory.list",("limit","after","expected_revision"),"Browse memories"),
     "memory": ("memory","memory.inspect",("memory_id",),"Inspect a memory"),
     "logging": ("settings","admin.logging.inspect",("installation","component"),"Inspect component logging"),
     "logging-change": ("settings","admin.logging.configure",("installation","component","level","sink","expected_revision","idempotency_key"),"Change component logging"),
 }
+
+MEMORY_CHANGES = {"memory-archive":("archive","archive"),"memory-restore":("restore","restore"),
+                  "memory-delete":("delete","delete"),"memory-undo":("undo_delete","undo delete"),
+                  "memory-finalize":("finalize_delete","permanently delete"),"memory-correct":("correct","correct"),
+                  "memory-capture":("capture","capture")}
+for name, (operation, verb) in MEMORY_CHANGES.items():
+    extra = ("admission_id","successor") if operation=="correct" else ("admission_id","record") if operation=="capture" else ()
+    FORMS[name] = ("memory","memory."+operation,("memory_id",*extra,"idempotency_key"),verb.capitalize()+" memory")
 
 def digest(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
@@ -138,16 +158,17 @@ def unique(pairs):
         result[key] = value
     return result
 
-JSON_FIELDS = {"candidate","example","schema"}
-NUMBERS = {"after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
-CHANGES = set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
+JSON_FIELDS = {"candidate","example","schema","successor","record","corpus","tags"}
+NUMBERS = {"depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
+TEXT_CURSORS = {"warnings","retrieval","browse","memory-list"}
+CHANGES = set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
 SOURCE_CHANGES = {"delete","undo","purge"}
 # Schema/example validator submissions may contain private documents. Entity
 # and filtered observation URLs contain only their exact scoped selectors.
-LINKS = FORMS.keys() - CHANGES - {"example", "validate-schema"}
+LINKS = FORMS.keys() - CHANGES - {"example", "validate-schema","simulate","compare"}
 
 def decoded_form(text):
-    values=parse_qs(text,keep_blank_values=True,max_num_fields=12,strict_parsing=True)
+    values=parse_qs(text,keep_blank_values=True,max_num_fields=24,strict_parsing=True)
     require(all(len(v)==1 for v in values.values()))
     return {k:v[0] for k,v in values.items()}
 
@@ -176,7 +197,7 @@ def control(field, name=None):
     if options:
         choices = "".join(f"<option>{item}</option>" for item in options)
         return f'<label>{label} <select name="{field}">{choices}</select></label>'
-    kind = ' type="number" min="0"' if field in NUMBERS and not (name=="warnings" and field=="after") else ''
+    kind = ' type="number" min="0"' if field in NUMBERS and not (name in TEXT_CURSORS and field=="after") else ''
     return f'<label>{label} <input name="{field}"{kind}></label>'
 
 def hidden(name,value):
@@ -195,14 +216,23 @@ def overview(scope,csrf):
 
 def form_body(name,scope,form):
     _,op,fields,_=FORMS[name]
-    require(set(fields)==set(form))
+    require(set(form)<=set(fields))
     values={}
     for k in fields:
-        raw=form[k]
+        raw=form.get(k,"")
         if raw:
-            values[k]=json.loads(raw,object_pairs_hook=unique) if k in JSON_FIELDS else int(raw) if k in NUMBERS and not (name=="warnings" and k=="after") else raw
+            values[k]=json.loads(raw,object_pairs_hook=unique) if k in JSON_FIELDS else int(raw) if k in NUMBERS and not (name in TEXT_CURSORS and k=="after") else raw
     if name in {"draft","validate"}:
         values={"draft":{"id":values["id"],"revision":values["revision"]}}
+    if name in {"simulate","compare"}:
+        target={"id":values.pop("id"),"revision":values.pop("revision")}
+        if name=="simulate":
+            values["draft"]=target
+        else:
+            values["before"]={"id":values.pop("source_id"),"revision":values.pop("source_revision")}
+            values["after"]=target
+    if name in MEMORY_CHANGES:
+        values.pop("idempotency_key")
     if name=="draft-clone":
         values["source"]={"id":values.pop("source_id"),"revision":values.pop("source_revision")}
     if name in CHANGES:
@@ -218,6 +248,9 @@ def review_page(name,body,form,result,scope,csrf,cookie,expires):
     reviewed=body|{"preview":False}
     if name in ADMIN_CHANGES:
         reviewed["confirmation"]=result["preview_digest"]
+    if name in MEMORY_CHANGES:
+        reviewed.update({k:result[k] for k in ("expected_revision","head_revision","evidence_sha256")})
+        reviewed["idempotency_key"]=form["idempotency_key"]
     if name=="logging-change":
         reviewed.update(preview_digest=result["preview_digest"],idempotency_key=form["idempotency_key"])
     if name in SOURCE_CHANGES:
@@ -227,6 +260,9 @@ def review_page(name,body,form,result,scope,csrf,cookie,expires):
     title=FORMS[name][3]
     summary='<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre>'
     inputs=hidden("csrf",csrf)+hidden("review",review)+hidden("signature",review_signature(cookie,name,review))
+    if name in MEMORY_CHANGES or name in {"source-archive","source-restore"}:
+        phrase=MEMORY_CHANGES[name][1]+" "+body["memory_id"] if name in MEMORY_CHANGES else result["confirmation"]
+        inputs+=f'<label>Type {html.escape(phrase)} <input name="confirmation" required></label>'
     if name in SOURCE_CHANGES:
         inputs+=f'<label>Type {html.escape(result["confirmation"])} <input name="confirmation" required></label>'
         if name!="undo":
@@ -307,7 +343,7 @@ class Management(BaseHTTPRequestHandler):
                     require(time.time()<approved["expiry"]<=expires)
                     body=approved["body"]
                     require(body.get("scope")==scope and body.get("operation")==FORMS[name][1] and body.get("preview") is False)
-                    extra={"confirmation","proof_id"} if name in {"delete","purge"} else {"confirmation"} if name=="undo" else set()
+                    extra={"confirmation","proof_id"} if name in {"delete","purge"} else {"confirmation"} if name in MEMORY_CHANGES or name in {"undo","source-archive","source-restore"} else set()
                     require(set(form)==extra)
                     body.update(form)
                 else:
