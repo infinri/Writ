@@ -72,19 +72,23 @@ class RuntimeProfileTests(unittest.TestCase):
         trace = runpy.run_path(str(HERE / "curl-runtime.py"))["trace_verified_closure"]
         interpreter = "/lib64/ld-linux-x86-64.so.2"
         libraries = {"interpreter": {"path": str(Path(interpreter).resolve())}}
-        aux = "AT_SYSINFO_EHDR: 0x1234\n"
+        evidence = {"vdso": 0x1234, "binary_base": 0x4242,
+                    "bases": {libraries["interpreter"]["path"]: {0x5678}},
+                    "mapped": {str(CURL.resolve()), libraries["interpreter"]["path"]}}
         file_row = f"\t{interpreter} (0x5678)\n"
-        for row in ("\t (0x00001234)\n", "\tlinux-vdso.so.1 (0x1234)\n"):
-            tool = Mock(return_value=aux + row + file_row)
-            with patch.dict(trace.__globals__, run_tool=tool):
+        for row in ("\t (0x00001234)\n", "\tlinux-vdso.so.1 (0x1234)\n",
+                    "\t (0x4242)\n\tlinux-vdso.so.1 (0x1234)\n"):
+            with patch.dict(trace.__globals__, loader_snapshot=Mock(return_value=(row + file_row, evidence))):
                 trace(CURL, libraries)
-            self.assertTrue(tool.call_args.kwargs["show_auxv"])
-        for rows in (aux + file_row, file_row, "\t (0x1234)\n" + file_row,
-                     aux + "\t (0x4444)\n" + file_row,
-                     aux + "\t (0x1234)\n\t (0x2468)\n" + file_row,
-                     aux + "\t (0x1234)\n\tlibother => not found\n" + file_row):
-            with patch.dict(trace.__globals__, run_tool=Mock(return_value=rows)), self.assertRaises(ValueError):
+        for rows in (file_row, "\t (0x4444)\n" + file_row,
+                     "\t (0x1234)\n\t (0x2468)\n" + file_row,
+                     "\t (0x1234)\n\t (0x4242)\n\t (0x4242)\n" + file_row,
+                     "\t (0x1234)\n\tlibother => not found\n" + file_row):
+            with patch.dict(trace.__globals__, loader_snapshot=Mock(return_value=(rows, evidence))), self.assertRaises(ValueError):
                 trace(CURL, libraries)
+        unexpected = evidence | {"mapped": evidence["mapped"] | {"/tmp/other.so"}}
+        with patch.dict(trace.__globals__, loader_snapshot=Mock(return_value=("\t (0x1234)\n" + file_row, unexpected))), self.assertRaises(ValueError):
+            trace(CURL, libraries)
 
     def test_rotated_profile_requires_its_own_trust_and_previous_bundle_reopens(self):
         with TemporaryDirectory() as directory, ExitStack() as stack:

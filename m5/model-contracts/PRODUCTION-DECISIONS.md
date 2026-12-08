@@ -168,10 +168,14 @@ for review. Staging and standalone readback require the independently
 supplied profile SHA-256. Only after checking the complete reviewed closure
 does readback call the verified interpreter with `--list`, a clean
 environment, configured library directory and disabled cache and hwcaps.
-It refuses a system preload. The loader trace requests its own auxiliary vector
-and identifies the kernel vDSO by the matching `AT_SYSINFO_EHDR` address,
-including on glibc releases that leave its mapping unnamed. Trace output must match the verified static
-closure before the packaging helper atomically publishes the directory.
+It refuses a system preload. The verifier blocks the controlled loader at its first
+listing write, then reads that child's Linux procfs auxiliary vector and memory
+maps. It checks file device and inode identities, requires the complete mapped
+file set, binds each named row to its file mapping, and identifies the kernel
+vDSO by its mapping and `AT_SYSINFO_EHDR`. An unnamed row must match the
+vDSO or the packaged executable's unique offset-zero mapping. Unrecognized
+executable mappings fail verification. Trace output must match the verified
+static closure before the packaging helper atomically publishes the directory.
 This requires Python 3.11 or later, GNU binutils and the supported glibc
 loader at packaging and readback time. The target image and its tools
 must already be trusted, and its paths must remain stable during review.

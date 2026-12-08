@@ -2,13 +2,17 @@
 """Inspect or verify the glibc load-time closure of an authenticated curl bundle."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import selectors
 import stat
+import struct
 import subprocess
+import time
 
 
 CONTRACT = "writ-glibc-curl-runtime/2"
@@ -66,9 +70,9 @@ def system_path(path, remaining_links=32):
     return current
 
 
-def run_tool(arguments, directory, *, show_auxv=False):
+def run_tool(arguments, directory):
     result = subprocess.run(
-        arguments, env={**ENVIRONMENT, "LD_SHOW_AUXV": "1"} if show_auxv else ENVIRONMENT,
+        arguments, env=ENVIRONMENT,
         cwd=directory,
         check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, timeout=10,
@@ -133,29 +137,98 @@ def loader_command(libraries):
             str(LIBRARIES), "--glibc-hwcaps-mask", ""]
 
 
+def kernel_loader_evidence(proc, binary):
+    """Read the controlled loader while its first --list write is blocked."""
+    auxv = list(struct.iter_unpack("=QQ", (proc / "auxv").read_bytes()))
+    headers = [value for key, value in auxv if key == 33]  # AT_SYSINFO_EHDR
+    if len(headers) != 1 or not headers[0]:
+        raise ValueError("missing or duplicate kernel AT_SYSINFO_EHDR")
+    vdso = headers[0]
+    vdso_seen = False
+    bases = {}
+    mapped = set()
+    for row in (proc / "maps").read_text().splitlines():
+        span, perms, offset, device, inode, *paths = row.split(maxsplit=5)
+        start, end = (int(value, 16) for value in span.split("-"))
+        path = paths[0] if paths else ""
+        if path.startswith("/"):
+            info = os.stat(path)
+            major, minor = (int(value, 16) for value in device.split(":"))
+            if (os.major(info.st_dev), os.minor(info.st_dev), info.st_ino) != (major, minor, int(inode)):
+                raise ValueError("kernel loader file differs from its path identity")
+            resolved = str(Path(path).resolve(strict=True))
+            mapped.add(resolved)
+            if int(offset, 16) == 0:
+                bases.setdefault(resolved, set()).add(start)
+        elif path == "[vdso]":
+            if vdso_seen or start != vdso or perms != "r-xp" or int(inode):
+                raise ValueError("kernel vDSO mapping differs from loader AT_SYSINFO_EHDR")
+            vdso_seen = True
+        elif "x" in perms:
+            if (os.uname().machine, path, start, end, perms, int(inode)) != (
+                    "x86_64", "[vsyscall]", 0xffffffffff600000, 0xffffffffff601000, "--xp", 0):
+                raise ValueError("unrecognized executable kernel loader mapping")
+    binary_bases = bases.get(str(binary.resolve(strict=True)), set())
+    if not vdso_seen or len(binary_bases) != 1:
+        raise ValueError("missing kernel vDSO or unique executable file mapping")
+    return {"vdso": vdso, "binary_base": next(iter(binary_bases)), "mapped": mapped, "bases": bases}
+
+
+def loader_snapshot(command, binary, env):
+    """Bind the loader listing to the same child's kernel file and vDSO inventory."""
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb", buffering=0) as stream, os.fdopen(write_fd, "wb", buffering=0) as output:
+        # Issue a single exact-capacity write to an empty pipe. glibc blocks
+        # when emitting its first dependency row, after mapping the closure.
+        capacity = fcntl.fcntl(write_fd, fcntl.F_GETPIPE_SZ)
+        if output.write(bytes(capacity)) != capacity:
+            raise ValueError("could not synchronize the loader inventory")
+        with subprocess.Popen(command, cwd=binary.parent, env=env, stdin=subprocess.DEVNULL,
+                              stdout=output, stderr=subprocess.PIPE) as process:
+            output.close()
+            try:
+                proc = Path("/proc") / str(process.pid)
+                deadline = time.monotonic() + 5
+                while process.poll() is None:
+                    if "pipe_write" in (proc / "wchan").read_text():
+                        break
+                    if time.monotonic() >= deadline:
+                        raise ValueError("timed out synchronizing the loader inventory")
+                    time.sleep(0.001)
+                else:
+                    raise ValueError("loader exited before inventory capture")
+                evidence = kernel_loader_evidence(proc, binary)
+                if stream.read(capacity) != bytes(capacity):
+                    raise ValueError("invalid loader synchronization bytes")
+                listing = bytearray()
+                with selectors.DefaultSelector() as selector:
+                    selector.register(stream, selectors.EVENT_READ)
+                    while selector.select(max(0, deadline - time.monotonic())):
+                        chunk = stream.read(8192)
+                        if not chunk:
+                            break
+                        listing.extend(chunk)
+                        if len(listing) > PROFILE_LIMIT:
+                            raise ValueError("oversized loader inventory")
+                    else:
+                        raise ValueError("timed out reading the loader inventory")
+                _, error = process.communicate(timeout=5)
+                if process.returncode or error:
+                    raise ValueError("loader reported a diagnostic")
+                return listing.decode(), evidence
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+
 def trace_verified_closure(binary, libraries):
     require_no_preload()
-    observed = run_tool(
-        [*loader_command(libraries), "--list", binary], binary.parent, show_auxv=True,
-    )
+    observed, evidence = loader_snapshot([*loader_command(libraries), "--list", binary], binary, ENVIRONMENT)
     traced = {}
-    vdso = None
+    vdso = evidence["vdso"]
     vdso_seen = False
     addresses = set()
-    listing = False
     for line in observed.splitlines():
-        if not listing and re.fullmatch(r"AT_(?:[A-Z_0-9]+|\?\?\? \(0x[0-9a-f]+\)):.*", line):
-            if line.startswith("AT_SYSINFO_EHDR:"):
-                entry = re.fullmatch(r"AT_SYSINFO_EHDR:\s*(0x[0-9a-fA-F]{1,16})\s*", line)
-                if vdso is not None:
-                    raise ValueError("duplicate loader AT_SYSINFO_EHDR")
-                if entry is None:
-                    raise ValueError("invalid loader AT_SYSINFO_EHDR syntax")
-                vdso = int(entry[1], 16)
-                if not vdso:
-                    raise ValueError("zero loader AT_SYSINFO_EHDR")
-            continue
-        listing = True
         match = LOADER_ROW.fullmatch(line)
         if match is None:
             raise ValueError("unresolved or unrecognized dynamic input")
@@ -166,8 +239,8 @@ def trace_verified_closure(binary, libraries):
         addresses.add(address)
         if name is None and path in (None, "linux-vdso.so.1"):
             shape = "unnamed" if path is None else "named"
-            if vdso is None:
-                raise ValueError(f"{shape} vDSO row has no loader AT_SYSINFO_EHDR")
+            if path is None and address == evidence["binary_base"]:
+                continue
             if address != vdso:
                 raise ValueError(f"{shape} vDSO row differs from loader AT_SYSINFO_EHDR")
             if vdso_seen:
@@ -180,8 +253,12 @@ def trace_verified_closure(binary, libraries):
                 or name in traced or address == vdso):
             raise ValueError("unrecognized dynamic input in distro loader trace")
         traced[name] = str(system_path(Path(path)))
+        if address not in evidence["bases"].get(traced[name], set()):
+            raise ValueError("named loader row differs from its kernel file mapping")
     if not vdso_seen:
         raise ValueError("missing vDSO mapping for loader AT_SYSINFO_EHDR")
+    if evidence["mapped"] != {str(binary.resolve(strict=True)), *traced.values()}:
+        raise ValueError("kernel file mappings differ from loader inventory")
     if traced != {name: entry["path"] for name, entry in libraries.items()}:
         raise ValueError("glibc trace differs from the reviewed static closure")
 

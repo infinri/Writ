@@ -19,25 +19,26 @@ def version(package):
     return value if re.fullmatch(r"[a-zA-Z0-9~:.+_-]{1,80}", value) else "unavailable"
 
 
-def trace_facts(trace, runtime):
-    """Public output describes the record format, never addresses or paths."""
-    headers = []
-    vdso_rows = []
-    unrecognized = 0
+def trace_facts(trace, runtime, evidence):
+    """Report only kernel identity classes, never addresses or paths."""
+    rows = []
     for line in trace.splitlines():
-        if line.startswith("AT_SYSINFO_EHDR:"):
-            token = line.partition(":")[2].strip()
-            headers.append(int(token, 16) if re.fullmatch(r"0x[0-9a-fA-F]{1,16}", token) else None)
-        elif not line.startswith("AT_"):
-            row = runtime["LOADER_ROW"].fullmatch(line)
-            if row is None:
-                unrecognized += 1
-            elif row[1] is None and row[2] in (None, "linux-vdso.so.1"):
-                vdso_rows.append(("named" if row[2] else "unnamed", int(row[3], 16)))
-    return {"headers": len(headers), "header_valid": len(headers) == 1 and bool(headers[0]),
-            "vdso": [shape for shape, _ in vdso_rows],
-            "matching": len(headers) == 1 and [address for _, address in vdso_rows] == headers,
-            "unrecognized_rows": unrecognized}
+        row = runtime["LOADER_ROW"].fullmatch(line)
+        if row is None:
+            rows.append("unrecognized")
+        elif row[1] is None and row[2] in (None, "linux-vdso.so.1"):
+            address = int(row[3], 16)
+            kind = "named" if row[2] else "unnamed"
+            if address == evidence["vdso"]:
+                identity = "vdso"
+            elif address == evidence["binary_base"]:
+                identity = "executable"
+            elif any(address in bases for bases in evidence["bases"].values()):
+                identity = "other-file"
+            else:
+                identity = "unidentified"
+            rows.append(f"{kind}-{identity}")
+    return {"special_rows": rows, "mapped_files": len(evidence["mapped"])}
 
 
 def transfer(executable, bundle, url):
@@ -65,8 +66,9 @@ def main():
             report["static_libraries"] = len(profile["libraries"])
             report["auxv"] = []
             for _ in range(4):
-                raw = runtime["run_tool"]([*command, "--list", bundle / "curl"], bundle, show_auxv=True)
-                report["auxv"].append(trace_facts(raw, runtime))
+                raw, evidence = runtime["loader_snapshot"]([*command, "--list", bundle / "curl"],
+                                                           bundle / "curl", runtime["ENVIRONMENT"])
+                report["auxv"].append(trace_facts(raw, runtime, evidence))
             raw = runtime["encode"](profile)
             profile_file = Path(temp) / "expected.json"
             profile_file.write_bytes(raw)
