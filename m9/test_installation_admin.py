@@ -27,7 +27,7 @@ class InstallationTest(unittest.TestCase):
             db = sqlite3.connect(owner)
             sql = ROOT / "m6/management/src"
             for schema in ["identity", "installation_admins", "memory_stewards", "knowledge_curators", "identity_audit_order",
-                           "knowledge_operators", "local_administration"]:
+                           "knowledge_operators", "local_administration", "project_dispositions"]:
                 db.executescript((sql / (schema + ".sql")).read_text())
             store = sqlite3.connect(root / "store")
             store.executescript((sql / "store.sql").read_text())
@@ -41,6 +41,13 @@ class InstallationTest(unittest.TestCase):
                 attestor.execute("INSERT INTO administration_authority VALUES(1,?,?,?,1)", (kind, kind, "v1"))
                 attestor.commit()
                 authority[kind] = attestor
+            for name in ("retention", "custodian"):
+                authority[name] = sqlite3.connect(root / name)
+                authority[name].executescript((ROOT / "m9/project_disposition.sql").read_text())
+                authority[name].execute("INSERT INTO project_authority VALUES(1,?,'v1',1)", (name,))
+                authority[name].commit()
+            config = sqlite3.connect(root / "configuration")
+            config.executescript((ROOT / "m9/integration_configuration.sql").read_text())
             now = int(time.time())
 
             def credential(subject):
@@ -61,19 +68,28 @@ class InstallationTest(unittest.TestCase):
             channel = root / "authority.sock"
             proc = subprocess.Popen([sys.executable, "-I", str(ROOT / "m9/installation_admin.py"), "--identity-db", str(owner),
                                    "--socket", str(channel), "--installation", "site", "--generation", "generation", "--client-uid", str(os.geteuid()),
-                                   "--stepup", str(root / "stepup"), "stepup", "v1", "--archive", str(root / "archive"), "archive", "v1"])
+                                   "--stepup", str(root / "stepup"), "stepup", "v1", "--archive", str(root / "archive"), "archive", "v1",
+                                   "--retention", str(root / "retention"), "retention", "v1",
+                                   "--disposition", str(root / "custodian"), "custodian", "v1"])
+            integration_socket = root / "integration.sock"
+            installer = subprocess.Popen([
+                sys.executable, "-I", ROOT / "m9/installation_admin.py", "--identity-db", owner,
+                "--socket", integration_socket, "--installation", "site", "--generation", "generation",
+                "--client-uid", str(os.geteuid()), "--integration-catalog", root / "configuration",
+            ])
             env = os.environ | {"WRIT_ADMIN_OWNER_SOCKET": str(channel), "WRIT_ADMIN_OWNER_UID": str(os.geteuid()),
-                            "WRIT_MANAGEMENT_IDENTITY_DB": str(owner)}
+                            "WRIT_MANAGEMENT_IDENTITY_DB": str(owner), "WRIT_INTEGRATION_OWNER_SOCKET": str(integration_socket),
+                            "WRIT_INTEGRATION_OWNER_UID": str(os.geteuid())}
             try:
                 for _ in range(200):
-                    if channel.exists():
+                    if channel.exists() and integration_socket.exists():
                         break
                     self.assertIsNone(proc.poll())
                     time.sleep(.01)
 
                 def call(op, who=admin, scope="project", family="administration", envs=env, **fields):
                     body = {"version": "/manage/v1", "scope": {"tenant": "tenant", "project": scope}, "operation": op}
-                    if family == "administration":
+                    if family in ("administration", "integrations"):
                         body["installation"] = "site"
                     r = subprocess.run([CLI, family, str(root / "store"), str(who)], input=json.dumps(body | fields), text=True, capture_output=True,
                                      env=envs, timeout=8, check=False)
@@ -173,10 +189,107 @@ class InstallationTest(unittest.TestCase):
                 self.assertEqual([row["purpose"] for row in history[-1]["evidence"]], ["stepup", "archive"])
                 self.assertEqual(history[-1]["audit_record"], copies[0]["result"]["audit_record"])
                 self.assertFalse(preview("admin.project.rename", 11, "blocked", display_name="invalid")["ok"])
+                retention = authority["retention"]
+                custodian = authority["custodian"]
+                evidence = "sha256:" + hashlib.sha256(b"verified owner receipt").hexdigest()
+                retention.execute("INSERT INTO project_retention VALUES('tenant','project',1,?,1,0,?,?,?)",
+                                  (evidence, now - 1, now - 2, now + 250))
+                for kind in ("security-audit", "knowledge-memory"):
+                    retention.execute("INSERT INTO project_owner_roster VALUES('tenant','project',1,'custodian','v1',?)",
+                                      (kind,))
+                retention.commit()
+                def eligibility():
+                    return call("admin.project.deletion_impact")["result"]["records"]["disposition"]
+                self.assertFalse(eligibility()["eligible"])
+                for kind, outcome in [("security-audit", "preserved-by-owner"), ("knowledge-memory", "erased")]:
+                    custodian.execute("""INSERT INTO project_data_disposition
+                        VALUES('tenant','project',1,?,?,?, ?,0,0,?,?,?)""",
+                        (kind, evidence, evidence, outcome, now - 1, now - 2, now + 250))
+                custodian.commit()
+                self.assertTrue(eligibility()["eligible"])
+                deletion = preview("admin.project.delete", 11, "retire")["result"]
+                attest(deletion)
+                erase = {"expected_revision": 11, "idempotency_key": "retire", "preview": False,
+                         "confirmation": deletion["preview_digest"], "typed_confirmation": "delete tenant/project"}
+                for field, changed, original in [("legal_hold", 1, 0), ("eligible_at", now + 90, now - 1), ("complete", 0, 1)]:
+                    retention.execute(f"UPDATE project_retention SET {field}=?", (changed,))
+                    retention.commit()
+                    self.assertFalse(eligibility()["eligible"])
+                    self.assertFalse(call("admin.project.delete", **erase)["ok"])
+                    retention.execute(f"UPDATE project_retention SET {field}=?", (original,))
+                    retention.commit()
+                for statement, restored in [
+                    ("UPDATE project_data_disposition SET open_reference=1", "UPDATE project_data_disposition SET open_reference=0"),
+                    ("UPDATE project_data_disposition SET held=1", "UPDATE project_data_disposition SET held=0"),
+                    ("UPDATE project_authority SET head=2", "UPDATE project_authority SET head=1"),
+                    ("UPDATE project_data_disposition SET outcome='erased' WHERE class='security-audit'",
+                     "UPDATE project_data_disposition SET outcome='preserved-by-owner' WHERE class='security-audit'"),
+                ]:
+                    custodian.execute(statement)
+                    custodian.commit()
+                    self.assertFalse(call("admin.project.delete", **erase)["ok"])
+                    custodian.execute(restored)
+                    custodian.commit()
+                self.assertFalse(call("admin.project.delete", **(erase | {"typed_confirmation": "wrong"}))["ok"])
+                receipt = call("admin.project.delete", **erase)
+                self.assertTrue(receipt["ok"], receipt)
+                self.assertEqual(call("admin.project.delete", **erase), receipt)
+                self.assertTrue(call("admin.project.inspect")["result"]["records"]["deleted"])
+                self.assertFalse(preview("admin.project.create", 12, "reuse", display_name="Reuse")["ok"])
+                self.assertEqual(len(call("admin.change.history", after=0)["result"]["records"]), 12)
+                self.assertIsNone(db.execute("SELECT 1 FROM scoped_grants WHERE project='project'").fetchone())
+                self.assertTrue(call("identity.credential", who=foreign, family="identity", scope="prior")["ok"])
+
+                # The installer has its own OS channel and read-only access to current role grants.
+                staged = root / "reviewed-hook.json"
+                if os.environ.get("WRIT_TEST_REVIEWED_HOOK"):
+                    hook = os.environ["WRIT_TEST_REVIEWED_HOOK"]
+                    payload = subprocess.check_output([hook, "--registration", hook, str(root)])
+                    self.assertEqual(set(json.loads(payload)["hooks"]), {"PreToolUse", "PermissionRequest"})
+                else:
+                    payload = b'{"hooks":{"PreToolUse":[]}}'
+                staged.write_bytes(payload)
+                selection = "sha256:" + hashlib.sha256(payload).hexdigest()
+                destination = root / "installed-settings.json"
+                config.execute("""INSERT INTO integration_binding VALUES
+                    (1,'site','generation','tenant','prior','claude','advisory-hook',?,'absent')""", (str(destination),))
+                config.execute("INSERT INTO integration_candidate VALUES(1,?,?,1)", (selection, str(staged)))
+                config.commit()
+                def integration(op, **fields):
+                    return call(op, who=foreign, scope="prior", family="integrations", name="claude", **fields)
+                self.assertFalse(integration("integration.inspect")["ok"])
+                commit("admin.role.grant", 0, "integrations", scope="prior", subject="foreign", role="integration-admin")
+                inspect = integration("integration.inspect")
+                self.assertEqual(inspect["result"]["candidates"], [selection], inspect)
+                self.assertFalse(call("integration.inspect", who=foreign, scope="project", family="integrations", name="claude")["ok"])
+                request = {"expected_revision": 0, "digest": selection, "idempotency_key": "setup"}
+                previewed = integration("integration.select", **request, preview=True)["result"]
+                apply = request | {"preview": False, "confirmation": previewed["preview_digest"]}
+                commit("admin.role.revoke", 1, "suspend", scope="prior", subject="foreign", role="integration-admin")
+                self.assertFalse(integration("integration.select", **apply)["ok"])
+                commit("admin.role.grant", 2, "resume", scope="prior", subject="foreign", role="integration-admin")
+                staged.write_bytes(b"changed at source")
+                self.assertFalse(integration("integration.select", **apply)["ok"])
+                self.assertFalse(destination.exists())
+                staged.write_bytes(payload)
+                destination.write_bytes(b"unrelated host settings")
+                self.assertFalse(integration("integration.select", **apply)["ok"])
+                self.assertEqual(destination.read_bytes(), b"unrelated host settings")
+                destination.unlink()
+                done = integration("integration.select", **apply)
+                self.assertTrue(done["ok"], done)
+                self.assertEqual(done, integration("integration.select", **apply))
+                self.assertEqual(destination.read_bytes(), payload)
+                observed = integration("integration.inspect")["result"]
+                self.assertEqual(observed["last_delivered"], [1, selection])
+                self.assertEqual(observed["observed"], "matches recorded delivery")
                 db.execute("UPDATE credentials SET revoked=1 WHERE subject='admin'")
                 db.commit()
                 self.assertFalse(call("admin.project.inspect")["ok"])
             finally:
+                installer.terminate()
+                installer.wait(timeout=5)
+                config.close()
                 proc.terminate()
                 proc.wait(timeout=5)
                 db.close()

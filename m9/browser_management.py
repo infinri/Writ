@@ -16,11 +16,13 @@ import time
 from urllib.parse import parse_qs, urlencode
 
 COOKIE = "__Host-writ-session"
-FAMILIES = {"administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
-ADMIN_READS = {"project-inspect":("admin.project.inspect",(),"Inspect project"),
+FAMILIES = {"integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+ADMIN_READS = {"project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),
+               "project-inspect":("admin.project.inspect",(),"Inspect project"),
                "account-inspect":("admin.account.inspect",("subject",),"Inspect local account"),
                "admin-history":("admin.change.history",("after",),"Administration change history")}
 ADMIN_CHANGES = {
+    "project-delete":("admin.project.delete",(),"Delete eligible archived project"),
     "project-create":("admin.project.create",("display_name",),"Create project"),
     "project-rename":("admin.project.rename",("display_name",),"Rename project"),
     "project-archive":("admin.project.archive",(),"Archive project"),
@@ -33,6 +35,8 @@ ADMIN_CHANGES = {
 }
 MAX_REQUEST = 40 * 1024
 FORMS = {
+    "integration-inspect": ("integrations", "integration.inspect", ("installation", "name"), "Inspect integration configuration"),
+    "integration-select": ("integrations", "integration.select", ("installation", "name", "digest", "expected_revision", "idempotency_key"), "Install reviewed configuration"),
     "approvals": ("approvals","approval.channel",(),"Open approval channel"),
     "metrics": ("operations", "control.metrics", ("window",), "Operational metrics"),
     "warnings": ("operations", "control.warnings", ("class","after","snapshot"), "Warnings and pending approvals"),
@@ -121,7 +125,7 @@ def snapshot(path, app):
         raise
 
 @contextmanager
-def session(config, cookie, now, identity_owner=False):
+def session(config, cookie, now, identity_owner=False, admin_home=False):
     require(re.fullmatch(r"[a-f0-9]{64}", cookie))
     with ExitStack() as stack:
         issuer = stack.enter_context(closing(snapshot(config.issuer_db, 1463964465)))
@@ -146,6 +150,12 @@ def session(config, cookie, now, identity_owner=False):
                                          (tenant,project,subject)).fetchone())
         # The issuing session stays pinned. The independent credential owner repeats the live
         # credential and role check in its own write transaction on this same identity catalog.
+        if admin_home:
+            require(identity.execute("""SELECT 1 FROM installation_admins a JOIN local_admin_installation i
+                ON (a.tenant,a.installation)=(i.tenant,i.installation)
+                WHERE a.subject=? AND a.tenant=? AND a.project=? AND NOT EXISTS(
+                    SELECT 1 FROM local_project_accounts l WHERE l.subject=a.subject AND l.tenant=a.tenant
+                    AND l.project=a.project AND l.active=0)""", (subject, tenant, project)).fetchone())
         if identity_owner:
             identity.close()
         csrf = hmac.new(bytes.fromhex(cookie), b"writ-browser-csrf/1", hashlib.sha256).hexdigest()
@@ -162,6 +172,7 @@ JSON_FIELDS = {"candidate","example","schema","successor","record","corpus","tag
 NUMBERS = {"depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
 TEXT_CURSORS = {"warnings","retrieval","browse","memory-list"}
 CHANGES = set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
+CHANGES.add("integration-select")
 SOURCE_CHANGES = {"delete","undo","purge"}
 # Schema/example validator submissions may contain private documents. Entity
 # and filtered observation URLs contain only their exact scoped selectors.
@@ -203,13 +214,15 @@ def control(field, name=None):
 def hidden(name,value):
     return f'<input type="hidden" name="{name}" value="{html.escape(value, quote=True)}">'
 
-def overview(scope,csrf):
+def overview(scope,csrf,admin_only=False):
     groups={}
     for name,(family,_,fields,title) in FORMS.items():
+        if admin_only and family != "administration":
+            continue
         action="Review" if name in CHANGES else "Open"
         groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
             +hidden("csrf",csrf)+"".join(control(field, name) for field in fields)+f'<button>{action}</button></form></details>')
-    titles={"administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
+    titles={"integrations":"Integrations","administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
             "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
     return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
                                                     for group,forms in groups.items()))
@@ -246,7 +259,7 @@ def review_signature(cookie,name,review):
 
 def review_page(name,body,form,result,scope,csrf,cookie,expires):
     reviewed=body|{"preview":False}
-    if name in ADMIN_CHANGES:
+    if name in ADMIN_CHANGES or name == "integration-select":
         reviewed["confirmation"]=result["preview_digest"]
     if name in MEMORY_CHANGES:
         reviewed.update({k:result[k] for k in ("expected_revision","head_revision","evidence_sha256")})
@@ -260,6 +273,9 @@ def review_page(name,body,form,result,scope,csrf,cookie,expires):
     title=FORMS[name][3]
     summary='<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre>'
     inputs=hidden("csrf",csrf)+hidden("review",review)+hidden("signature",review_signature(cookie,name,review))
+    if name == "project-delete":
+        target = html.escape("delete " + scope["tenant"] + "/" + scope["project"])
+        inputs += f'<label>Type {target} <input name="typed_confirmation" required></label>'
     if name in MEMORY_CHANGES or name in {"source-archive","source-restore"}:
         phrase=MEMORY_CHANGES[name][1]+" "+body["memory_id"] if name in MEMORY_CHANGES else result["confirmation"]
         inputs+=f'<label>Type {html.escape(phrase)} <input name="confirmation" required></label>'
@@ -313,10 +329,13 @@ class Management(BaseHTTPRequestHandler):
             data = self.rfile.read(int(length))
             require(len(data)==int(length))
         route = self.path.partition("?")[0]
-        identity_owner = (route == "/manage/v1/administration"
+        admin_home = self.command == "GET" and self.path == "/administration"
+        identity_owner = (admin_home or route == "/manage/v1/administration"
                           or route.removeprefix("/apply/") in ADMIN_CHANGES
                           or route.removeprefix("/view/") in ADMIN_CHANGES.keys() | ADMIN_READS.keys())
-        with session(config, cookie, int(time.time()), identity_owner) as (scope, fingerprint, csrf, expires):
+        with session(config, cookie, int(time.time()), identity_owner, admin_home) as (scope, fingerprint, csrf, expires):
+            if admin_home:
+                return self.respond(200, overview(scope, csrf, admin_only=True), "text/html; charset=utf-8", cookie)
             if self.command == "GET" and self.path=="/":
                 return self.respond(200,overview(scope,csrf),"text/html; charset=utf-8",cookie)
             name=None
@@ -344,6 +363,8 @@ class Management(BaseHTTPRequestHandler):
                     body=approved["body"]
                     require(body.get("scope")==scope and body.get("operation")==FORMS[name][1] and body.get("preview") is False)
                     extra={"confirmation","proof_id"} if name in {"delete","purge"} else {"confirmation"} if name in MEMORY_CHANGES or name in {"undo","source-archive","source-restore"} else set()
+                    if name == "project-delete":
+                        extra = {"typed_confirmation"}
                     require(set(form)==extra)
                     body.update(form)
                 else:

@@ -77,6 +77,7 @@ pub enum Role {
     SecurityAuditor,
     MemorySteward,
     KnowledgeCurator,
+    IntegrationAdmin,
     Operator,
 }
 
@@ -962,6 +963,20 @@ fn authorize_resource(
         }
         Operation::Evaluator(..) => publisher(principal, scope),
         Operation::Pack(
+            PackOperation::Verify
+            | PackOperation::Inspect
+            | PackOperation::History
+            | PackOperation::Preview,
+            _,
+        ) if principal.realm == Realm::Management
+            && principal
+                .grants
+                .iter()
+                .any(|grant| grant.scope == *scope && grant.role == Role::IntegrationAdmin) =>
+        {
+            Ok(())
+        }
+        Operation::Pack(
             PackOperation::Verify | PackOperation::Inspect | PackOperation::History,
             _,
         ) if principal.realm == Realm::Management => authorize(principal, scope, false),
@@ -1133,7 +1148,10 @@ fn authorize_viewer(principal: &Principal, scope: &Scope) -> Result<()> {
 fn authorize(principal: &Principal, scope: &Scope, author: bool) -> Result<()> {
     if principal.grants.iter().any(|grant| {
         grant.scope == *scope
-            && !matches!(grant.role, Role::MemorySteward | Role::KnowledgeCurator)
+            && !matches!(
+                grant.role,
+                Role::MemorySteward | Role::KnowledgeCurator | Role::IntegrationAdmin
+            )
             && (!author || grant.role == Role::PolicyAuthor)
     }) {
         Ok(())

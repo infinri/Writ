@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import socket
 import sqlite3
 import stat
@@ -14,14 +15,16 @@ import struct
 import sys
 import time
 
+assess_disposition = runpy.run_path(str(Path(__file__).with_name("project_disposition.py")))["assess"]
+
 LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 LIMIT = 40960
 ROLES = {"viewer": "scoped_grants", "policy-author": "scoped_grants",
          "publisher": "scoped_grants", "security-auditor": "scoped_grants", "waiver-operator": "scoped_grants",
          "operator": "knowledge_operators", "memory-steward": "memory_stewards",
-         "knowledge-curator": "knowledge_curators"}
-READ = {"admin.project.inspect", "admin.account.inspect", "admin.change.history"}
-PROJECT = {"admin.project.create", "admin.project.rename", "admin.project.archive"}
+         "knowledge-curator": "knowledge_curators", "integration-admin": "integration_admins"}
+READ = {"admin.project.deletion_impact", "admin.project.inspect", "admin.account.inspect", "admin.change.history"}
+PROJECT = {"admin.project.delete", "admin.project.create", "admin.project.rename", "admin.project.archive"}
 ACCOUNT = {"admin.account.create", "admin.account.add", "admin.account.disable", "admin.account.enable"}
 ASSIGN = {"admin.role.grant", "admin.role.revoke"}
 
@@ -74,6 +77,8 @@ def exact(request, fields):
 def role_names(db, tenant, project, subject):
     roles = []
     for role, table in ROLES.items():
+        if table == "integration_admins" and not has_table(db, table):
+            continue
         if table == "scoped_grants":
             present = db.execute("SELECT 1 FROM scoped_grants WHERE tenant=? AND project=? AND subject=? AND role=?",
                                  (tenant, project, subject, role)).fetchone()
@@ -95,9 +100,19 @@ def account(db, tenant, project, subject):
     return {"subject": subject, "active": bool(principal[0] and (local is None or local[0])), "roles": roles}
 
 
+def has_table(db, table):
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone() is not None
+
+
 def project_state(db, tenant, project):
     row = db.execute("SELECT display_name,archived FROM local_projects WHERE tenant=? AND project=?", (tenant, project)).fetchone()
-    return {"display_name": row[0], "archived": bool(row[1])} if row else None
+    if not row:
+        return None
+    state = {"display_name": row[0], "archived": bool(row[1])}
+    if row[1] and has_table(db, "local_deleted_projects"):
+        if db.execute("SELECT 1 FROM local_deleted_projects WHERE tenant=? AND project=?", (tenant, project)).fetchone():
+            state["deleted"] = True
+    return state
 
 
 def authorize(db, tenant, project, installation, generation, credential):
@@ -130,6 +145,10 @@ def set_role(db, tenant, project, subject, role, enabled):
 def proposed(db, tenant, project, op, request, actor):
     if op in PROJECT:
         before = project_state(db, tenant, project)
+        if op == "admin.project.delete":
+            check(has_table(db, "local_deleted_projects"), "UNAVAILABLE")
+            check(before and before["archived"] and not before.get("deleted"), "REVISION_CONFLICT")
+            return before, {"display_name": project, "archived": True, "deleted": True}
         if op == "admin.project.create":
             check(before is None, "REVISION_CONFLICT")
         else:
@@ -176,10 +195,16 @@ def proposed(db, tenant, project, op, request, actor):
 
 
 def apply(db, tenant, project, op, before, after):
+    if op == "admin.project.delete":
+        for table in set(ROLES.values()):
+            db.execute(f"DELETE FROM {table} WHERE tenant=? AND project=?", (tenant, project))
+        db.execute("DELETE FROM local_project_accounts WHERE tenant=? AND project=?", (tenant, project))
     if op in PROJECT:
         db.execute("""INSERT INTO local_projects VALUES(?,?,?,?) ON CONFLICT(tenant,project)
             DO UPDATE SET display_name=excluded.display_name, archived=excluded.archived""",
             (tenant, project, after["display_name"], int(after["archived"])))
+        if op == "admin.project.delete":
+            db.execute("INSERT INTO local_deleted_projects VALUES(?,?)", (tenant, project))
         return
     target = after["subject"]
     if op == "admin.account.create":
@@ -196,7 +221,7 @@ def apply(db, tenant, project, op, before, after):
 
 
 def required_evidence(operation):
-    if operation == "admin.project.archive":
+    if operation in ("admin.project.archive", "admin.project.delete"):
         return ("stepup", "archive")
     if operation in ASSIGN or operation in ("admin.account.disable", "admin.account.enable"):
         return ("stepup",)
@@ -238,7 +263,12 @@ def execute(db, req, credential, installation, generation, stack, authorities):
     actor, expires = authorize(db, tenant, project, installation, generation, credential)
     revision = db.execute("SELECT coalesce(max(revision),0) FROM local_admin_changes WHERE tenant=? AND project=?", (tenant, project)).fetchone()[0]
     if op in READ:
-        if op == "admin.account.inspect":
+        if op == "admin.project.deletion_impact":
+            exact(req, [])
+            state = project_state(db, tenant, project)
+            check(state, "NOT_FOUND")
+            result = {"project": state, "disposition": assess_disposition(stack, authorities, tenant, project)}
+        elif op == "admin.account.inspect":
             exact(req, ["subject"])
             result = account(db, tenant, project, label(req["subject"]))
             check(result, "NOT_FOUND")
@@ -267,11 +297,14 @@ def execute(db, req, credential, installation, generation, stack, authorities):
         fields.add("display_name")
     preview = req.get("preview")
     check(type(preview) is bool)
-    exact(req, fields | {"preview", "expected_revision", "idempotency_key"} | (set() if preview else {"confirmation"}))
+    apply_fields = {"confirmation", "typed_confirmation"} if op == "admin.project.delete" else {"confirmation"}
+    exact(req, fields | {"preview", "expected_revision", "idempotency_key"} | (set() if preview else apply_fields))
+    if op == "admin.project.delete" and not preview:
+        check(req["typed_confirmation"] == f"delete {tenant}/{project}")
     key = label(req["idempotency_key"])
     expected = req["expected_revision"]
     check(type(expected) is int and 0 <= expected < 2**53 - 1)
-    intent = {k: v for k, v in req.items() if k not in ("preview", "confirmation")}
+    intent = {k: v for k, v in req.items() if k not in ("preview", "confirmation", "typed_confirmation")}
     stored = db.execute("""SELECT intent,confirmation,digest,revision,after_state FROM local_admin_changes
                          WHERE subject=? AND request_key=?""", (actor, key)).fetchone()
     if stored:
@@ -283,6 +316,11 @@ def execute(db, req, credential, installation, generation, stack, authorities):
     check(before != after, "REVISION_CONFLICT")
     plan = {"contract": "writ-local-admin/1", "installation": installation, "generation": generation,
           "actor": actor, "credential": digest(credential), "intent": intent, "before": before, "after": after}
+    if op == "admin.project.delete":
+        disposition = assess_disposition(stack, authorities, tenant, project)
+        check(disposition["eligible"], "DISPOSITION_REQUIRED")
+        plan["disposition"] = disposition
+        expires = min(expires, disposition["valid_until"])
     confirmed = digest(canonical(plan).encode())
     if preview:
         return {
@@ -291,7 +329,7 @@ def execute(db, req, credential, installation, generation, stack, authorities):
             "statement": plan,
         }
     check(isinstance(req["confirmation"], str) and hmac.compare_digest(req["confirmation"], confirmed), "REVISION_CONFLICT")
-    evidence = []
+    evidence = [plan["disposition"]] if op == "admin.project.delete" else []
     for kind in required_evidence(op):
         item, deadline = pin_evidence(stack, authorities, kind, confirmed)
         evidence.append(item)
@@ -353,7 +391,7 @@ def peer_uid(peer):
     raise Refusal("UNAVAILABLE")
 
 
-def serve(path, channel, installation, generation, client_uid, client_group, authorities):
+def serve(path, channel, installation, generation, client_uid, client_group, handler):
     check(channel.is_absolute() and not channel.exists() and not channel.is_symlink(), "UNAVAILABLE")
     parent = channel.parent.stat()
     check(parent.st_uid == os.geteuid() and stat.S_IMODE(parent.st_mode) & 0o022 == 0, "UNAVAILABLE")
@@ -382,10 +420,10 @@ def serve(path, channel, installation, generation, client_uid, client_group, aut
                         token = read_exact(peer, size)
                         size = struct.unpack(">I", read_exact(peer, 4))[0]
                         check(1 <= size <= LIMIT)
-                        reply = transact(path, installation, generation, parse(read_exact(peer, size)), token, authorities)
+                        reply = handler(path, installation, generation, parse(read_exact(peer, size)), token)
                     except Refusal as e:
                         reply = failure(str(e))
-                    except(sqlite3.Error, OSError, TypeError, ValueError, KeyError, RecursionError, OverflowError):
+                    except (sqlite3.Error, OSError, TypeError, ValueError, KeyError, RecursionError, OverflowError):
                         reply = failure("UNAVAILABLE")
                     try:
                         payload = canonical(reply).encode()
@@ -404,10 +442,27 @@ if __name__ == "__main__":
     parser.add_argument("--generation", required=True)
     parser.add_argument("--client-uid", type=int, action="append", required=True)
     parser.add_argument("--client-group", type=int)
-    for kind in ("stepup", "archive"):
+    for kind in ("stepup", "archive", "retention"):
         parser.add_argument("--" + kind, nargs=3, metavar=("OWNER_DB", "IDENTITY", "GENERATION"))
+    parser.add_argument("--disposition", nargs=3, action="append", default=[], metavar=("OWNER_DB", "IDENTITY", "GENERATION"))
+    parser.add_argument("--integration-catalog", type=Path,
+                        help="serve only the separate installation configuration owner with read-only identity access")
     options = parser.parse_args()
-    authorities = {kind: getattr(options, kind) for kind in ("stepup", "archive") if getattr(options, kind)}
+    authorities = {kind: getattr(options, kind) for kind in ("stepup", "archive", "retention") if getattr(options, kind)}
+    for config in options.disposition:
+        key = ("disposition", label(config[1]))
+        check(key not in authorities)
+        authorities[key] = config
+    if options.integration_catalog:
+        check(not authorities)
+        configure = runpy.run_path(str(Path(__file__).with_name("integration_configuration.py")))["transact"]
+        def handler(path, installation, generation, request, token):
+            return configure(path, installation, generation, request, token, options.integration_catalog,
+                             (check, version, exact, label, digest, canonical))
+    else:
+        def handler(path, installation, generation, request, token):
+            return transact(path, installation, generation, request, token, authorities)
+
     serve(options.identity_db, options.socket,
           label(options.installation), label(options.generation),
-          options.client_uid, options.client_group, authorities)
+          options.client_uid, options.client_group, handler)

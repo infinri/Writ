@@ -775,9 +775,66 @@ records the digest at its current head, and orders revocation and rebinding
 against active readers. Step-up evidence expires within five minutes of actual
 authentication. The credential owner pins each configured source through the
 audit and state commit. Absent evidence refuses the change. Choosing or deploying
-those authorities is an installation responsibility. Physical deletion remains
-subject to cross-owner retention, legal-hold and erasure authority. Integration
-administrator permissions require an admitted adapter or pack owner.
+those authorities is an installation responsibility. The **Projects and accounts** form at `/administration` remains available to a
+current project installation admin after archive. A disabled credential or
+scoped account loses that access.
+
+Apply `m6/management/src/project_dispositions.sql` on the credential owner.
+The installation admin can review the policy owner's complete project roster,
+each data owner's current disposition, legal holds, references and eligibility
+dates with `admin.project.deletion_impact`. Configure the private retention
+database using `--retention OWNER_DB IDENTITY GENERATION` and repeat
+`--disposition OWNER_DB IDENTITY GENERATION` for each independent data owner.
+Each owner uses `m9/project_disposition.sql` in its own rollback-journal
+database. The policy owner vouches for the completeness of the actual
+installation's roster. A data owner publishes only its own verified result
+under that scoped policy digest and head. The archive owner must maintain the
+runtime fence across all governed uses and the step-up owner must verify the
+exact deletion statement. Check live retention policy, scoped coverages and
+actual receipts before supplying any of these admissions.
+
+`admin.project.delete` previews an archived project after all required owners
+clear it. Enter `delete TENANT/PROJECT` at confirmation. A missing owner, hold,
+open reference, pending retention, unverified erasure or missing surviving audit
+refuses deletion. The credential owner retires the directory entry, removes
+ordinary scoped grants and accounts and retains a permanent tombstone and
+decision audit. Global identities, other projects and independently retained
+security audit survive. Knowledge, memory and backup/media disposition must
+already be confirmed by their actual owners.
+
+### Scoped integration configuration
+
+The credential owner grants `integration-admin` through the step-up role-change
+flow. Use a separate installer OS identity and socket to serve configuration.
+Run `installation_admin.py` with its usual identity, socket, installation,
+generation and client UID arguments and `--integration-catalog CONFIG_DB`.
+It reads the credential database and writes the installer's own private catalog.
+The installer initializes that catalog with `m9/integration_configuration.sql`
+and binds each named integration, scope, destination and expected initial
+SHA-256 digest (or `absent`). Only the installer admits digest-addressed
+candidates and source paths. Use the complete reviewed Claude Code settings
+file (including the generated advisory registration and all existing required
+settings), a release-reviewed generic host command with its compiled J-2
+binding, or a pack envelope destined for Publisher staging. Bind the staging
+directory separately from any live pack selection. Codex and other host
+profiles require their own admitted adapter and registration.
+
+Configure `WRIT_INTEGRATION_OWNER_SOCKET` and `WRIT_INTEGRATION_OWNER_UID` in
+both management clients. Open **Integrations**, or use
+`writ-manage-local integrations MANAGEMENT_DB CREDENTIAL_FILE`. Inspect
+`integration.inspect` with the installation and integration name to select an
+admitted digest. Preview `integration.select` with that digest, expected
+revision and idempotency key, then apply the reviewed confirmation. The owner
+appends the selection before delivery, verifies the artifact and destination,
+atomically installs the bytes, syncs the directory and records delivery. Retry
+the exact change after an interruption. Inspection distinguishes the selected
+revision, latest durable delivery and current file observation. An unexpected
+destination change or altered candidate blocks delivery.
+
+Pack verification, inspection, history and intent preview use the scoped D-059
+owner. Live install, enable, disable and upgrade still require the existing
+Publisher grant, signed pack envelope and fresh lifecycle-specific human
+presentation. Staging a pack configuration never grants capabilities or activates it.
 
 ### Measurement windows and current warnings
 

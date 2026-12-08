@@ -67,7 +67,7 @@ class BrowserTest(unittest.TestCase):
             root=Path(tmp)
             db=sqlite3.connect(root/"identity")
             sql=DELIVERY/"m6/management/src"
-            for name in ["identity","installation_admins","memory_stewards","knowledge_curators","identity_audit_order","knowledge_operators","local_administration"]:
+            for name in ["identity","installation_admins","memory_stewards","knowledge_curators","identity_audit_order","knowledge_operators","local_administration","project_dispositions"]:
                 db.executescript((sql/(name+".sql")).read_text())
             expires=int(time.time())+600
             token=secrets.token_bytes(48)
@@ -90,6 +90,26 @@ class BrowserTest(unittest.TestCase):
                     break
                 self.assertIsNone(process.poll())
                 time.sleep(.01)
+            integration_db = root / "integration-owner"
+            installer_db = sqlite3.connect(integration_db)
+            installer_db.executescript((DELIVERY / "m9/integration_configuration.sql").read_text())
+            staged = root / "registration.json"
+            staged.write_bytes(b'{"hooks":{"PreToolUse":[]}}')
+            selected = browser.digest(staged.read_bytes())
+            target = root / "settings.json"
+            installer_db.execute("""INSERT INTO integration_binding VALUES
+                (1,'site','selected','tenant','project','claude','advisory-hook',?,'absent')""", (str(target),))
+            installer_db.execute("INSERT INTO integration_candidate VALUES(1,?,?,1)", (selected, str(staged)))
+            installer_db.commit()
+            installer_db.close()
+            installer_socket = root / "integrations.sock"
+            integration_owner = subprocess.Popen([
+                sys.executable, "-I", DELIVERY/"m9/installation_admin.py", "--identity-db", root/"identity",
+                "--socket", installer_socket, "--installation", "site", "--generation", "selected",
+                "--client-uid", str(os.geteuid()), "--integration-catalog", integration_db,
+            ])
+            self.addCleanup(integration_owner.wait, 5)
+            self.addCleanup(integration_owner.terminate)
             credential=root/fp[7:]
             credential.write_bytes(token)
             credential.chmod(0o600)
@@ -132,6 +152,7 @@ class BrowserTest(unittest.TestCase):
             settings={"WRIT_OPERATIONS_DB":str(root/"observations"),"WRIT_OPERATIONS_OWNER":"monitor",
                       "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner",
                       "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
+            settings.update(WRIT_INTEGRATION_OWNER_SOCKET=str(installer_socket), WRIT_INTEGRATION_OWNER_UID=str(os.geteuid()))
             settings.update(WRIT_ADMIN_OWNER_SOCKET=str(channel), WRIT_ADMIN_OWNER_UID=str(os.geteuid()))
             modules=DELIVERY/"m8"
             subprocess.run([sys.executable,"-I","-B","-c", """
@@ -296,6 +317,31 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertEqual(code, 200, applied)
                     self.assertIn(b"Reviewed project", applied)
                     self.assertEqual(submit("/apply/project-rename", confirmation)[2], applied)
+                    self.assertEqual(request("GET", "/administration")[0], 200)
+                    self.assertEqual(submit("/view/project-deletion-impact", {"installation":"site"})[0], 200)
+                    setup = {"installation":"site", "name":"claude", "digest":selected, "expected_revision":"0",
+                             "idempotency_key":"configure"}
+                    self.assertEqual(submit("/view/integration-select", setup)[0], 400)
+                    db.execute("INSERT INTO integration_admins VALUES('reader','tenant','project')")
+                    db.commit()
+                    code, _, preview = submit("/view/integration-select", setup)
+                    self.assertEqual(code, 200, preview)
+                    confirmation = {"review":retained("review"), "signature":retained("signature")}
+                    self.assertFalse(target.exists())
+                    code, _, reply = submit("/apply/integration-select", confirmation)
+                    self.assertEqual(code, 200, reply)
+                    self.assertEqual(target.read_bytes(), staged.read_bytes())
+                    # An archived project can still be managed with an active scoped installation grant.
+                    db.execute("UPDATE local_projects SET archived=1 WHERE project='project'")
+                    db.commit()
+                    self.assertEqual(request("GET","/")[0],403)
+                    code, _, limited = request("GET", "/administration")
+                    self.assertEqual(code, 200, limited)
+                    self.assertIn(b"project-delete", limited)
+                    self.assertNotIn(b"integration-select", limited)
+                    self.assertEqual(submit("/apply/integration-select", confirmation)[0], 403)
+                    db.execute("UPDATE local_projects SET archived=0 WHERE project='project'")
+                    db.commit()
                     # A scoped disable issued independently also fences the installed browser.
                     db.execute("INSERT INTO local_project_accounts VALUES('tenant','project','reader',0)")
                     db.commit()

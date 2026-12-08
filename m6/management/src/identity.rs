@@ -104,7 +104,23 @@ impl PinnedPrincipal for Session {
             Some(move || start.elapsed() >= std::time::Duration::from_secs(1)),
         )
         .map_err(|_| Error::Unavailable)?;
-        let mut query=db.prepare("SELECT DISTINCT p.subject FROM principals p JOIN (SELECT subject FROM scoped_grants WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM installation_admins WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM memory_stewards WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM knowledge_curators WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM knowledge_operators WHERE tenant=?1 AND project=?2) g USING(subject) WHERE p.active=1 AND p.realm='management' AND instr(lower(p.subject),lower(?3))>0 ORDER BY p.subject LIMIT ?4").map_err(|_|Error::Unavailable)?;
+        let has_integrations: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='integration_admins' AND type='table')",
+            [], |r| r.get(0)).map_err(|_|Error::Unavailable)?;
+        let additional = if has_integrations {
+            " UNION SELECT subject FROM integration_admins WHERE tenant=?1 AND project=?2"
+        } else {
+            ""
+        };
+        let search = format!("SELECT DISTINCT p.subject FROM principals p JOIN (
+            SELECT subject FROM scoped_grants WHERE tenant=?1 AND project=?2
+            UNION SELECT subject FROM installation_admins WHERE tenant=?1 AND project=?2
+            UNION SELECT subject FROM memory_stewards WHERE tenant=?1 AND project=?2
+            UNION SELECT subject FROM knowledge_curators WHERE tenant=?1 AND project=?2
+            UNION SELECT subject FROM knowledge_operators WHERE tenant=?1 AND project=?2 {additional}
+            ) g USING(subject) WHERE p.active=1 AND p.realm='management' AND instr(lower(p.subject),lower(?3))>0
+            ORDER BY p.subject LIMIT ?4");
+        let mut query = db.prepare(&search).map_err(|_| Error::Unavailable)?;
         let rows = query
             .query_map(
                 rusqlite::params![scope.tenant, scope.project, term, limit],
@@ -313,6 +329,7 @@ impl CatalogAuthority {
                 ("memory_stewards", "memory-steward"),
                 ("knowledge_curators", "knowledge-curator"),
                 ("knowledge_operators", "operator"),
+                ("integration_admins", "integration-admin"),
             ] {
                 let exists: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=? AND type='table')",
@@ -353,6 +370,7 @@ impl CatalogAuthority {
                     "memory-steward" if extension => Role::MemorySteward,
                     "knowledge-curator" if extension => Role::KnowledgeCurator,
                     "operator" if extension => Role::Operator,
+                    "integration-admin" if extension => Role::IntegrationAdmin,
                     _ => return None,
                 };
                 if scoped_state && !row.get::<_, bool>(4).ok()? {

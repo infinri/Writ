@@ -36,9 +36,23 @@ fn trusted_socket(path: &Path, owner: u32) -> Result<()> {
     Ok(())
 }
 
-pub fn invoke(catalog: &Path, token: &[u8], raw: &[u8], html: bool) -> Result<(Vec<u8>, bool)> {
-    let path = PathBuf::from(env::var_os("WRIT_ADMIN_OWNER_SOCKET").ok_or(Error::Unavailable)?);
-    let owner = env::var("WRIT_ADMIN_OWNER_UID")
+pub fn invoke(
+    integrations: bool,
+    catalog: &Path,
+    token: &[u8],
+    raw: &[u8],
+    html: bool,
+) -> Result<(Vec<u8>, bool)> {
+    let (channel, uid) = if integrations {
+        (
+            "WRIT_INTEGRATION_OWNER_SOCKET",
+            "WRIT_INTEGRATION_OWNER_UID",
+        )
+    } else {
+        ("WRIT_ADMIN_OWNER_SOCKET", "WRIT_ADMIN_OWNER_UID")
+    };
+    let path = PathBuf::from(env::var_os(channel).ok_or(Error::Unavailable)?);
+    let owner = env::var(uid)
         .map_err(|_| Error::Unavailable)?
         .parse::<u32>()
         .map_err(|_| Error::Unavailable)?;

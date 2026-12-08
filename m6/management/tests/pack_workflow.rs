@@ -581,6 +581,7 @@ fn complete_pack_lifecycle() {
     ];
     let preview = lab.pack_preview("install", "1.0.0", 0, Some(envelope1.clone()));
     result(&lab.api(PUBLISHER, &preview));
+    result(&lab.api("fixture-integration-admin", &preview));
     assert_eq!(
         snapshots,
         [
@@ -597,6 +598,7 @@ fn complete_pack_lifecycle() {
         let verify = request("packs.verify", &target(version));
         let response = lab.cli(VIEWER, &verify);
         assert_eq!(lab.api(VIEWER, &verify), response);
+        assert_eq!(lab.api("fixture-integration-admin", &verify), response);
         assert_eq!(
             result(&response).get("envelope_digest").unwrap().as_str(),
             Some(json::digest(&envelope).unwrap().as_str())
@@ -612,6 +614,10 @@ fn complete_pack_lifecycle() {
         &lab.pack_preview("enable", "1.0.0", 2, None),
         "enable",
         "enable-first",
+    );
+    assert_eq!(
+        code(&lab.api("fixture-integration-admin", &enable)),
+        Some("NOT_FOUND")
     );
     receipts.push(lab.cli(PUBLISHER, &enable));
     assert_eq!(lab.api(PUBLISHER, &enable), receipts[2]);

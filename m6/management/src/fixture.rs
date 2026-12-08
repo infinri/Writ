@@ -62,6 +62,11 @@ impl Authenticator for FixtureAuthority {
                 "fixture-waiver-operator",
                 &[WaiverOperator],
             ),
+            b"fixture-integration-admin" => (
+                Realm::Management,
+                "fixture-integration-admin",
+                &[Role::IntegrationAdmin],
+            ),
             b"fixture-author" => (Realm::Management, "fixture-author", &[PolicyAuthor]),
             b"fixture-viewer" => (Realm::Management, "fixture-viewer", &[Viewer]),
             b"fixture-publisher" => (Realm::Management, "fixture-publisher", &[Publisher]),
