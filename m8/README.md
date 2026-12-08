@@ -561,3 +561,25 @@ The first visibility transition changes the inner Recall image to use
 `memories` and refuse such an image. Updated Python and Rust writers preserve
 the image and its receipt commitments. Governed deployment, eligible deletion,
 authenticated correction and the graph management route remain open.
+
+For removal, the steward previews and commits `memory.delete` to exclude a
+memory from retrieval and all projected relationships immediately. The
+committed operation starts the seven-day grace window. `memory.undo_delete`
+restores its prior visibility while consent, retention and the grace window
+allow it. `memory.finalize_delete` removes the lineage's payloads, consent
+bindings and incident edges after the grace deadline, leaving the original
+receipt history, removal audit and reimport tombstones. Their confirmations
+are `delete ID`, `undo delete ID` and `permanently delete ID`, respectively.
+The same role, scope, head, evidence, revision and idempotency controls used
+for archive apply to each phase. Expiry sweeps can still erase expired content
+during the grace window. Pending removal blocks new versions and the ordinary
+single-phase cleanup route. The managed removal image uses `lifecycle_records`
+so readers that only understand archive cannot return a pending deletion.
+
+Neo4j publication contains identifiers, intervals and topology. The normal
+`Neo4jGraphPort::read` checks a fresh SQLite authority revision and visible
+heads and edges after reading the projection. A projection published before
+removal consequently cannot supply the removed content. The removal tests
+exercise the authority and scoped management command. Physical reconciliation
+of a deployed Neo4j generation and erasure from replicas and backup media still
+require their recorded integration and observation.

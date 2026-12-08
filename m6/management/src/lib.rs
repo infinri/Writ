@@ -549,6 +549,14 @@ impl<'a> Service<'a> {
                     reauthorize,
                 )?)
             }
+            Operation::MemoryRemoval(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.memory_lifecycle
+                        .ok_or(Error::Unavailable)?
+                        .removal(&scope, guard, request)?,
+                )
+            }
             Operation::MemoryVisibility(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -721,7 +729,7 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::MemoryVisibility(_) => {
+        Operation::MemoryVisibility(_) | Operation::MemoryRemoval(_) => {
             if principal.realm == Realm::Management
                 && principal
                     .grants

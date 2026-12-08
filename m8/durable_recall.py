@@ -12,6 +12,7 @@ import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
+from manage_removal import pending_removals
 from management_fixture import (
     CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan, validate_cleanup_plan,
 )
@@ -137,8 +138,12 @@ def _encode(management, scope):
         "purged_through": graph._purged_through.get(scope, 0),
         "receipts": [asdict(receipt) for receipt in management._receipts.values()],
     }
-    if management._visibility_history:
+    if management._removal_history:
+        state["lifecycle_records"] = state.pop("memories")
+        state["removal_history"] = management._removal_history
+    elif management._visibility_history:
         state["managed_records"] = state.pop("memories")
+    if management._visibility_history:
         state["visibility_history"] = management._visibility_history
     return json.dumps(state, sort_keys=True, separators=(",", ":"))
 
@@ -149,6 +154,15 @@ def _decode(binding, raw):
     management._revision = binding.revision
     graph = management._graph
     state = json.loads(raw)
+    if "removal_history" in state or "lifecycle_records" in state:
+        if "managed_records" in state or "memories" in state or not state["removal_history"]:
+            raise ValueError("invalid Recall removal image")
+        graph._pending_removal.update((scope, memory_id) for memory_id in
+                                      pending_removals(state["removal_history"], binding.revision))
+        management._removal_history = state["removal_history"]
+        records = state["lifecycle_records"]
+    else:
+        records = state["managed_records"] if "managed_records" in state else state["memories"]
     if "managed_records" in state or "visibility_history" in state:
         if "memories" in state or not state["visibility_history"]:
             raise ValueError("invalid managed Recall image")
@@ -178,9 +192,6 @@ def _decode(binding, raw):
                 archived.remove(memory_id)
         graph._archived.update((scope, memory_id) for memory_id in archived)
         management._visibility_history = state["visibility_history"]
-        records = state["managed_records"]
-    else:
-        records = state["memories"]
     for row in records:
         consent = _consent(scope, row["consent"])
         memory = Memory(consent, row["text"], row["retained_until"])

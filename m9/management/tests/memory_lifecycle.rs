@@ -176,6 +176,37 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
                 .get("memory"),
             Some(metadata)
         );
+        let scheduled = call("project", &commit("delete", 3, "pending"));
+        assert_eq!(
+            scheduled.get("result").unwrap().get("committed_revision"),
+            Some(&Value::Int(4))
+        );
+        assert_eq!(
+            call("project", inspect)
+                .get("result")
+                .unwrap()
+                .get("memory"),
+            Some(&Value::Null)
+        );
+        let early = commit("finalize_delete", 4, "early")
+            .replace("finalize_delete memory", "permanently delete memory");
+        assert_eq!(call("project", &early).get("ok"), Some(&Value::Bool(false)));
+        let undo =
+            commit("undo_delete", 4, "undo").replace("undo_delete memory", "undo delete memory");
+        assert_eq!(
+            call("project", &undo)
+                .get("result")
+                .unwrap()
+                .get("committed_revision"),
+            Some(&Value::Int(5))
+        );
+        assert_eq!(
+            call("project", inspect)
+                .get("result")
+                .unwrap()
+                .get("memory"),
+            Some(metadata)
+        );
         db.execute("DELETE FROM memory_stewards", []).unwrap();
         assert_eq!(
             call("project", &archive).get("ok"),

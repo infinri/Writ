@@ -15,6 +15,11 @@ use super::{
 use crate::graph::{digest_valid, identifier};
 use crate::{Binding, GraphError, Scope};
 
+#[path = "sqlite_removal.rs"]
+mod removal;
+pub(super) use removal::{pending_removals, RemovalEvent};
+pub use removal::{RemovalRequest, RemovalStep};
+
 /// Durable operation identity retained in the existing SQLiteRecall journal.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqliteOperationReceipt {
@@ -270,12 +275,20 @@ impl SqliteAuthorityWriter {
                     // Legacy readers require "memories". The first visibility change
                     // switches the wire shape so they refuse instead of showing archived content.
                     let managed = !state.visibility_history.is_empty();
+                    let removal = !state.removal_history.is_empty();
                     let mut value =
                         serde_json::to_value(state).map_err(|_| GraphError::Contract)?;
-                    if managed {
+                    if managed || removal {
                         let object = value.as_object_mut().ok_or(GraphError::Contract)?;
                         let records = object.remove("memories").ok_or(GraphError::Contract)?;
-                        object.insert("managed_records".into(), records);
+                        object.insert(
+                            if removal {
+                                "lifecycle_records".into()
+                            } else {
+                                "managed_records".into()
+                            },
+                            records,
+                        );
                     }
                     let raw = canonical(value)?;
                     if raw.len() as u64 > authority.max_state_bytes as u64 {
@@ -432,6 +445,9 @@ fn eligible_head<'a>(
     archived: bool,
     now: i64,
 ) -> Result<(&'a ImportMemory, i64), GraphError> {
+    if pending_removals(&state.removal_history, i64::MAX)?.contains_key(id) {
+        return Err(GraphError::Contract);
+    }
     let old = state
         .visibility_history
         .iter()
@@ -530,6 +546,7 @@ impl SqliteAuthorityWriter {
             None,
             |binding, state| {
                 require_revision(binding, expected_revision)?;
+                let pending = pending_removals(&state.removal_history, binding.revision)?;
                 let old_count = state.memories.len();
                 let mut present: HashMap<_, _> = state
                     .memories
@@ -553,6 +570,9 @@ impl SqliteAuthorityWriter {
                             return Err(GraphError::Contract);
                         }
                     } else {
+                        if pending.contains_key(c.memory_id.as_str()) {
+                            return Err(GraphError::Contract);
+                        }
                         present.insert((c.memory_id.clone(), c.revision), state.memories.len());
                         state.memories.push(memory);
                     }
@@ -672,7 +692,14 @@ impl SqliteAuthorityWriter {
                             return Err(GraphError::Contract);
                         }
                     }
-                    CleanupPlan::Deletion { memory_id, .. } => delete_lineage(state, memory_id)?,
+                    CleanupPlan::Deletion { memory_id, .. } => {
+                        if pending_removals(&state.removal_history, binding.revision)?
+                            .contains_key(memory_id.as_str())
+                        {
+                            return Err(GraphError::Contract);
+                        }
+                        delete_lineage(state, memory_id)?;
+                    }
                 }
                 state.receipts.push(CleanupReceipt {
                     plan: plan.0.clone(),

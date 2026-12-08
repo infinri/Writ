@@ -82,6 +82,7 @@ class RecallManagement:
         self._revision = 0
         self._receipts = {}
         self._visibility_history = []
+        self._removal_history = []
 
     @property
     def revision(self):
@@ -153,6 +154,8 @@ class RecallManagement:
                     raise ValueError("retention impact differs from the preview")
                 self._graph.purge_expired(self._scope, plan.at)
             else:
+                if (self._scope, plan.memory_id) in self._graph._pending_removal:
+                    raise ValueError("memory has a pending managed removal")
                 self._graph.delete(self._scope, plan.memory_id)
             self._revision += 1
             result = CleanupReceipt(plan, self._revision)

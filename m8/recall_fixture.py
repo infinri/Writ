@@ -230,6 +230,7 @@ class RecallFixture:
         self._memories = {}
         self._heads = {}
         self._archived = set()
+        self._pending_removal = set()
         self._consents = {}
         self._revocations = {}
         self._deleted = set()
@@ -258,6 +259,8 @@ class RecallFixture:
                 if records[memory.key] != memory:
                     raise ValueError("conflicting memory revision")
                 continue
+            if lineage in self._pending_removal:
+                raise ValueError("memory has a pending removal")
             previous = heads.get(lineage)
             consent_key = scope, memory.consent.consent_id
             if consent_key in consents or consent_key in self._deleted_consents:
@@ -371,7 +374,8 @@ class RecallFixture:
     def _current_visibility(self, memory):
         consent = memory.consent
         starts, ends = visible_interval(memory)
-        if (memory.consent.scope, memory.consent.memory_id) in self._archived:
+        lineage = (memory.consent.scope, memory.consent.memory_id)
+        if lineage in self._archived or lineage in self._pending_removal:
             return starts, starts
         return starts, min(ends, self._revocations.get((consent.scope, consent.consent_id), ends))
 

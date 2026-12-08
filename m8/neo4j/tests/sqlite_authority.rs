@@ -983,3 +983,88 @@ fn visibility_refusal_at_commit_rolls_back_head_and_receipt_and_archive_fences_e
         .expect("head")
         .is_none());
 }
+
+#[test]
+fn removal_hides_immediately_preserves_unrelated_receipts_and_purges_after_grace() {
+    use writ_neo4j::{RemovalRequest, RemovalStep};
+    let store = Store::new();
+    let writer = SqliteAuthorityWriter::new(
+        &store.path,
+        store.scope.clone(),
+        "restart-store".into(),
+        65536,
+    )
+    .expect("writer");
+    let evidence = format!("sha256:{}", "a".repeat(64));
+    let request = |step, expected_revision| RemovalRequest {
+        step,
+        expected_revision,
+        memory_id: "memory-0",
+        head_revision: 1,
+        evidence_sha256: &evidence,
+    };
+    let before = store
+        .reader()
+        .read_operation_receipt("initial-import")
+        .expect("initial receipt");
+    let apply = |step, revision, key, at| {
+        writer.remove_memory(&request(step, revision), "steward", key, &|| Ok(at))
+    };
+    let scheduled = apply(RemovalStep::Schedule, 1, "schedule", 3).expect("soft deletion");
+    assert_eq!(scheduled.binding.revision, 2);
+    let view = store
+        .reader()
+        .read_view(&store.scope, 3)
+        .expect("new authority");
+    assert!(view.visible_memory("memory-0").expect("head").is_none());
+    assert!(!view.contains_visible_edge(&first_edge()).expect("edge"));
+    assert!(writer.preview_visibility("memory-0", true, 3).is_err());
+    let cleanup = writer
+        .preview_deletion("memory-0")
+        .expect("private cleanup preview");
+    assert!(writer.apply_cleanup(&cleanup, "early-cleanup").is_err());
+    assert!(apply(RemovalStep::Finalize, 2, "early", 4).is_err());
+    assert!(apply(RemovalStep::Undo, 2, "expired-undo", 20).is_err());
+    store.write("revoke-after-archive");
+    let due = 3 + 7 * 86400;
+    let preview = writer
+        .preview_removal("memory-0", RemovalStep::Finalize, due)
+        .expect("deletion preview");
+    assert_eq!(preview["incident_edges"], 1);
+    assert_eq!(preview["expected_revision"], 3);
+    assert_eq!(
+        apply(RemovalStep::Finalize, 2, "finish", due),
+        Err(GraphError::RevisionConflict)
+    );
+    let completed = apply(RemovalStep::Finalize, 3, "finish", due).expect("finalized");
+    assert_eq!(completed.binding.revision, 4);
+    assert_eq!(
+        apply(RemovalStep::Finalize, 3, "finish", due + 1).expect("reply recovery"),
+        completed
+    );
+    assert_eq!(
+        store
+            .reader()
+            .read_operation_receipt("initial-import")
+            .expect("preserved receipt"),
+        before
+    );
+    let db = rusqlite::Connection::open(&store.path).expect("inspection");
+    let raw: String = db
+        .query_row("SELECT state FROM recall_state", [], |r| r.get(0))
+        .expect("state");
+    let image: serde_json::Value = serde_json::from_str(&raw).expect("image");
+    assert!(image["lifecycle_records"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .all(|m| m["consent"]["memory_id"] != "memory-0"));
+    assert!(image["edges"]
+        .as_array()
+        .expect("edges")
+        .iter()
+        .all(|edge| edge["origin"] != "memory-0" && edge["target"] != "memory-0"));
+    assert_eq!(image["deleted"][0], "memory-0");
+    assert_eq!(image["removal_history"][1]["operation_id"], "finish");
+    assert_eq!(image["removal_history"][1]["evidence_sha256"], evidence);
+}

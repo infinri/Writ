@@ -12,8 +12,8 @@ pub use rustls::RootCertStore;
 pub use sqlite_authority::SqliteAuthorityView;
 #[cfg(feature = "sqlite-authority")]
 pub use sqlite_authority::{
-    SqliteAuthority, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt,
-    SqliteRestoreCheckpoint, VisibilityRequest,
+    RemovalRequest, RemovalStep, SqliteAuthority, SqliteAuthorityWriter, SqliteCleanupPlan,
+    SqliteOperationReceipt, SqliteRestoreCheckpoint, VisibilityRequest,
 };
 pub use transport::QueryApi;
 

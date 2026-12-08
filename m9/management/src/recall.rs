@@ -13,18 +13,18 @@ pub struct RecallLifecycle {
     pub max_state_bytes: usize,
 }
 
-impl MemoryLifecycle for RecallLifecycle {
-    fn visibility(
-        &self,
-        scope: &Scope,
-        guard: &dyn PinnedPrincipal,
-        request: Visibility,
-    ) -> Result<Value> {
-        use writ_neo4j::{GraphError, SqliteAuthorityWriter, VisibilityRequest};
+use writ_neo4j::{
+    GraphError, RemovalRequest, RemovalStep, SqliteAuthorityWriter, SqliteOperationReceipt,
+    VisibilityRequest,
+};
+use writ_policy_management_lab::memory::{Removal, RemovalPhase};
+
+impl RecallLifecycle {
+    fn writer(&self, scope: &Scope) -> Result<SqliteAuthorityWriter> {
         if scope != &self.scope {
             return Err(Error::NotFound);
         }
-        let writer = SqliteAuthorityWriter::new(
+        SqliteAuthorityWriter::new(
             &self.database,
             writ_neo4j::Scope {
                 tenant: scope.tenant.clone(),
@@ -33,26 +33,49 @@ impl MemoryLifecycle for RecallLifecycle {
             self.generation.clone(),
             self.max_state_bytes,
         )
-        .map_err(|_| Error::Unavailable)?;
-        let current_time = || {
-            if !guard.still_valid() {
-                return Err(GraphError::Unauthorized);
-            }
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()
-                .and_then(|value| i64::try_from(value.as_secs()).ok())
-                .ok_or(GraphError::Unavailable)
-        };
-        let map = |error| match error {
-            GraphError::Unauthorized => Error::Unauthorized,
-            GraphError::RevisionConflict => Error::RevisionConflict,
-            GraphError::IdempotencyConflict => Error::IdempotencyConflict,
-            GraphError::Unavailable => Error::Unavailable,
-            GraphError::Contract => Error::InvalidRequest,
-        };
+        .map_err(map)
+    }
+}
+
+fn now(guard: &dyn PinnedPrincipal) -> std::result::Result<i64, GraphError> {
+    if !guard.still_valid() {
+        return Err(GraphError::Unauthorized);
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|value| i64::try_from(value.as_secs()).ok())
+        .ok_or(GraphError::Unavailable)
+}
+
+fn map(error: GraphError) -> Error {
+    match error {
+        GraphError::Unauthorized => Error::Unauthorized,
+        GraphError::RevisionConflict => Error::RevisionConflict,
+        GraphError::IdempotencyConflict => Error::IdempotencyConflict,
+        GraphError::Unavailable => Error::Unavailable,
+        GraphError::Contract => Error::InvalidRequest,
+    }
+}
+
+fn receipt(committed: SqliteOperationReceipt) -> Value {
+    json::obj([
+        ("operation_id", json::s(&committed.operation_id)),
+        ("committed_revision", Value::Int(committed.binding.revision)),
+        ("fingerprint", json::s(&committed.fingerprint)),
+    ])
+}
+
+impl MemoryLifecycle for RecallLifecycle {
+    fn visibility(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: Visibility,
+    ) -> Result<Value> {
+        let writer = self.writer(scope)?;
         if let Some(commit) = request.commit {
-            let committed = writer
+            writer
                 .set_visibility(
                     &VisibilityRequest {
                         memory_id: &request.memory_id,
@@ -63,21 +86,53 @@ impl MemoryLifecycle for RecallLifecycle {
                     },
                     &guard.principal().subject,
                     &commit.operation_id,
-                    &current_time,
+                    &|| now(guard),
                 )
-                .map_err(map)?;
-            Ok(json::obj([
-                ("operation_id", json::s(&committed.operation_id)),
-                ("committed_revision", Value::Int(committed.binding.revision)),
-                ("fingerprint", json::s(&committed.fingerprint)),
-            ]))
+                .map(receipt)
+                .map_err(map)
         } else {
             let preview = writer
                 .preview_visibility(
                     &request.memory_id,
                     request.archived,
-                    current_time().map_err(map)?,
+                    now(guard).map_err(map)?,
                 )
+                .map_err(map)?;
+            json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
+        }
+    }
+
+    fn removal(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: Removal,
+    ) -> Result<Value> {
+        let writer = self.writer(scope)?;
+        let phase = match request.phase {
+            RemovalPhase::Schedule => RemovalStep::Schedule,
+            RemovalPhase::Undo => RemovalStep::Undo,
+            RemovalPhase::Finalize => RemovalStep::Finalize,
+        };
+        if let Some(commit) = request.commit {
+            writer
+                .remove_memory(
+                    &RemovalRequest {
+                        step: phase,
+                        memory_id: &request.memory_id,
+                        expected_revision: commit.expected_revision,
+                        head_revision: commit.head_revision,
+                        evidence_sha256: &commit.evidence_sha256,
+                    },
+                    &guard.principal().subject,
+                    &commit.operation_id,
+                    &|| now(guard),
+                )
+                .map(receipt)
+                .map_err(map)
+        } else {
+            let preview = writer
+                .preview_removal(&request.memory_id, phase, now(guard).map_err(map)?)
                 .map_err(map)?;
             json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
         }

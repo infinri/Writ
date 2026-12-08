@@ -139,9 +139,30 @@ pub struct VisibilityCommit {
     pub operation_id: String,
 }
 
+pub enum RemovalPhase {
+    Schedule,
+    Undo,
+    Finalize,
+}
+
+pub struct Removal {
+    pub phase: RemovalPhase,
+    pub memory_id: String,
+    pub commit: Option<VisibilityCommit>,
+}
+
 /// The configured Recall owner applies a visibility change inside its own transaction.
 /// The caller retains the scoped credential and grant snapshot through the entire call.
 pub trait MemoryLifecycle {
+    fn removal(
+        &self,
+        _scope: &Scope,
+        _guard: &dyn crate::PinnedPrincipal,
+        _request: Removal,
+    ) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     fn visibility(
         &self,
         scope: &Scope,

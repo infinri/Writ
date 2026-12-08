@@ -29,6 +29,7 @@ pub(crate) enum Operation {
     },
     Memory(crate::memory::MemoryRead),
     MemoryVisibility(crate::memory::Visibility),
+    MemoryRemoval(crate::memory::Removal),
     Publication(PublicationRequest),
     Evaluator(EvaluatorOperation, Map),
     Contract(ContractOperation, Map),
@@ -103,6 +104,7 @@ impl RequestV1 {
     pub(crate) fn is_observation(&self) -> bool {
         match &self.operation {
             Operation::MemoryVisibility(request) => request.commit.is_none(),
+            Operation::MemoryRemoval(request) => request.commit.is_none(),
             Operation::Mutation(change) => change.preview,
             Operation::Publication(op) => !matches!(
                 op,
@@ -151,7 +153,7 @@ impl RequestV1 {
     pub fn reads_memory(&self) -> bool {
         matches!(
             self.operation,
-            Operation::Memory(_) | Operation::MemoryVisibility(_)
+            Operation::Memory(_) | Operation::MemoryVisibility(_) | Operation::MemoryRemoval(_)
         )
     }
 
@@ -290,8 +292,23 @@ impl RequestV1 {
             "contracts.recover" => contract_operation(ContractOperation::Recover, &mut fields)?,
             "packs.install" => pack_operation(PackOperation::Install, &mut fields)?,
             "packs.verify" => pack_operation(PackOperation::Verify, &mut fields)?,
-            "memory.archive" | "memory.restore" => {
-                let archived = operation == "memory.archive";
+            "memory.archive"
+            | "memory.restore"
+            | "memory.delete"
+            | "memory.undo_delete"
+            | "memory.finalize_delete" => {
+                let (verb, removal) = match operation.as_str() {
+                    "memory.delete" => ("delete", Some(crate::memory::RemovalPhase::Schedule)),
+                    "memory.undo_delete" => {
+                        ("undo delete", Some(crate::memory::RemovalPhase::Undo))
+                    }
+                    "memory.finalize_delete" => (
+                        "permanently delete",
+                        Some(crate::memory::RemovalPhase::Finalize),
+                    ),
+                    "memory.archive" => ("archive", None),
+                    _ => ("restore", None),
+                };
                 let memory_id = memory_identifier(&mut fields, "memory_id", "/memory_id")?;
                 let preview = take(&mut fields, "preview", "/preview")?
                     .as_bool()
@@ -299,7 +316,6 @@ impl RequestV1 {
                 let commit = if preview {
                     None
                 } else {
-                    let verb = if archived { "archive" } else { "restore" };
                     if take(&mut fields, "confirmation", "/confirmation")?
                         != json::s(&format!("{verb} {memory_id}"))
                     {
@@ -333,11 +349,19 @@ impl RequestV1 {
                         )?,
                     })
                 };
-                Operation::MemoryVisibility(crate::memory::Visibility {
-                    memory_id,
-                    archived,
-                    commit,
-                })
+                if let Some(phase) = removal {
+                    Operation::MemoryRemoval(crate::memory::Removal {
+                        memory_id,
+                        phase,
+                        commit,
+                    })
+                } else {
+                    Operation::MemoryVisibility(crate::memory::Visibility {
+                        memory_id,
+                        archived: verb == "archive",
+                        commit,
+                    })
+                }
             }
             "memory.inspect" => Operation::Memory(crate::memory::MemoryRead::Inspect(
                 memory_identifier(&mut fields, "memory_id", "/memory_id")?,
