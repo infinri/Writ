@@ -310,7 +310,7 @@ impl RequestV1 {
     }
 
     pub fn reads_source_deletion_impact(&self) -> bool {
-        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if matches!(req.operation.as_str(), "knowledge.source.delete_impact" | "knowledge.source.schedule_delete" | "knowledge.source.erasure_readback"))
+        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if matches!(req.operation.as_str(), "knowledge.source.delete_impact" | "knowledge.source.purge" | "knowledge.source.schedule_delete" | "knowledge.source.erasure_readback"))
     }
 
     pub fn manages_knowledge_lifecycle(&self) -> bool {
@@ -745,6 +745,7 @@ impl RequestV1 {
             | "knowledge.source.delete_impact"
             | "knowledge.source.deletion_audit"
             | "knowledge.source.erasure_readback"
+            | "knowledge.source.purge"
             | "knowledge.source.schedule_delete"
             | "knowledge.source.undo_delete"
             | "knowledge.source.archive"

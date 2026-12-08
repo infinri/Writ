@@ -8,7 +8,7 @@ use std::{
 use writ_neo4j::{Neo4jGraphPort, SqliteAuthority};
 
 const MAX_SLOTS: usize = 32;
-const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct ImpactGraph {
     pub scope: writ_neo4j::Scope,
@@ -89,6 +89,13 @@ pub(super) fn membership_digest(
         }
     }
     stamp
+}
+
+pub(super) struct ErasurePlan {
+    pub report: Value,
+    pub members: BTreeMap<String, BTreeSet<String>>,
+    pub exclusive: BTreeSet<String>,
+    pub origins: BTreeSet<String>,
 }
 
 impl LifecycleOwner {
@@ -318,6 +325,20 @@ impl LifecycleOwner {
         source: &str,
         pin: &Publication,
     ) -> Result<Value> {
+        Ok(self
+            .erasure_plan(tx, scope, guard, kind, source, pin)?
+            .report)
+    }
+
+    pub(super) fn erasure_plan(
+        &self,
+        tx: &Transaction<'_>,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        kind: &str,
+        source: &str,
+        pin: &Publication,
+    ) -> Result<ErasurePlan> {
         let graph = self.impact_graph.as_ref().ok_or(Error::Unavailable)?;
         if graph.scope.tenant != scope.tenant || graph.scope.project != scope.project {
             return Err(Error::NotFound);
@@ -364,6 +385,9 @@ impl LifecycleOwner {
             generation: pin.generation.try_into().map_err(|_| Error::Unavailable)?,
         };
         let mut slots = BTreeMap::from([(live.clone(), selected)]);
+        let schema_version: i64 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(database)?;
         let mut query=tx.prepare("SELECT job,result FROM knowledge_import_jobs WHERE tenant=?1 AND project=?2 AND state='indexed'
             UNION ALL SELECT job,result FROM knowledge_reindex_jobs WHERE tenant=?1 AND project=?2 AND state='indexed'").map_err(database)?;
         for (index, row) in query
@@ -378,7 +402,12 @@ impl LifecycleOwner {
                 return Err(Error::LimitExceeded);
             }
             let (job, result) = row.map_err(database)?;
-            let slot = Slot::from_result(&job, &result)?;
+            let mut slot = Slot::from_result(&job, &result)?;
+            if schema_version >= 5 {
+                if let Some(overlay)=tx.query_row("SELECT revision,digest,generation FROM knowledge_erasure_slots WHERE tenant=? AND project=? AND slot=?",params![scope.tenant,scope.project,&job[7..]],|r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).optional().map_err(database)? {
+                    slot=Slot{revision:overlay.0.try_into().map_err(|_|Error::Unavailable)?,digest:overlay.1,generation:overlay.2.try_into().map_err(|_|Error::Unavailable)?};
+                }
+            }
             let root = self.stages.as_deref().ok_or(Error::Unavailable)?;
             private_directory(root)?;
             let path = root.join(&job[7..]);
@@ -414,7 +443,7 @@ impl LifecycleOwner {
                 .source_members(catalog_scope, &origins)
                 .map_err(|_| Error::Unavailable)?;
             let prepared = image
-                .prepare_source_erasure(catalog_scope, &origins)
+                .prepare_erasure_checkpoint(catalog_scope, &origins, *path == live)
                 .map_err(|_| Error::Unavailable)?;
             let after = if let Some((_, digest)) = prepared {
                 replacements.push(json::obj([
@@ -436,6 +465,10 @@ impl LifecycleOwner {
                 name.into(),
                 json::obj([
                     ("original", json::s(&pin.digest)),
+                    (
+                        "generation",
+                        Value::Int(pin.generation.try_into().map_err(|_| Error::Unavailable)?),
+                    ),
                     (
                         "revision",
                         Value::Int(pin.revision.try_into().map_err(|_| Error::Unavailable)?),
@@ -492,7 +525,7 @@ impl LifecycleOwner {
         if !guard.still_valid() {
             return Err(Error::Unauthorized);
         }
-        Ok(json::obj([
+        let report = json::obj([
             ("advisory", Value::Bool(true)),
             ("scope", scope_value(scope)),
             ("source", json::s(source)),
@@ -519,6 +552,12 @@ impl LifecycleOwner {
                 "recall",
                 json::parse(affected.to_string().as_bytes()).map_err(|_| Error::Unavailable)?,
             ),
-        ]))
+        ]);
+        Ok(ErasurePlan {
+            report,
+            members,
+            exclusive,
+            origins,
+        })
     }
 }

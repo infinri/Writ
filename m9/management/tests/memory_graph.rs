@@ -324,7 +324,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         if html {
             command.arg("--html");
         }
-        for role in ["hold", "task", "approval", "stepup"] {
+        for role in ["hold", "task", "approval", "stepup", "media"] {
             let prefix = format!("WRIT_SOURCE_{}", role.to_ascii_uppercase());
             command
                 .env(format!("{prefix}_DB"), root.join(role))
@@ -439,7 +439,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         "operation":"knowledge.source.schedule_delete","source_ref":"source","expected_deletion_revision":0,"preview":true,"idempotency_key":"delete-source"});
     assert!(!lifecycle(schedule.clone(), false).status.success());
     let mut owners = Vec::new();
-    for role in ["hold", "task", "approval", "stepup"] {
+    for role in ["hold", "task", "approval", "stepup", "media"] {
         let owner = Connection::open(root.join(role)).unwrap();
         owner
             .execute_batch(include_str!("../src/source_deletion_authority.sql"))
@@ -626,7 +626,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             Ok(1)
         },
     };
-    for role in ["hold", "task", "approval", "stepup"] {
+    for role in ["hold", "task", "approval", "stepup", "media"] {
         let prefix = format!("WRIT_SOURCE_{}", role.to_ascii_uppercase());
         std::env::set_var(format!("{prefix}_DB"), root.join(role));
         std::env::set_var(format!("{prefix}_OWNER"), role);
@@ -659,31 +659,90 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
     let historical_receipt = run_historic(&historic_request);
     let deadline = historical_receipt["result"]["undo_until"].as_i64().unwrap();
     assert_eq!(deadline, 604801);
-    let output_pin = &proposed["result"]["review"]["impact"]["catalog_slots"];
-    let digest_for = |label: &str| output_pin[label]["expected"].as_str().unwrap().to_owned();
-    let origins = ["source".to_owned()].into();
-    let slot_id = uploaded["job"]["result"]["slot"].as_str().unwrap();
-    for (path, label) in [(&knowledge, "selected"), (&staged, slot_id)] {
-        let owner = evidence_catalog::DurableCatalog::open(path).unwrap();
-        let image = owner.snapshot().unwrap();
-        let prior = evidence_catalog::ReadPin {
-            checkpoint_revision: image.revision(),
-            checkpoint_digest: image.checkpoint_digest().as_str(),
-            scope: kscope,
-            generation: image.catalog().active_revision(kscope).unwrap().unwrap(),
-        };
-        let target = digest_for(label);
-        assert!(owner
-            .apply_source_erasure(prior, &Digest::of_bytes(b"other").to_string(), &origins)
-            .is_err());
-        owner
-            .apply_source_erasure(prior, &target, &origins)
-            .unwrap();
-        owner
-            .apply_source_erasure(prior, &target, &origins)
-            .unwrap();
-    }
+    let mut purge = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},"operation":"knowledge.source.purge",
+        "source":"source","source_kind":"legacy","deletion_revision":1,"receipt_digest":historical_receipt["result"]["receipt_digest"],"purge_id":"issued","preview":true});
+    assert!(service
+        .execute(
+            token,
+            RequestV1::parse(purge.to_string().as_bytes()).unwrap()
+        )
+        .is_err());
+    let purge_owner = LifecycleOwner {
+        source_time: |guard| {
+            if guard.still_valid() {
+                Ok(604801)
+            } else {
+                Err(writ_policy_management_lab::Error::Unauthorized)
+            }
+        },
+        ..historic_owner
+    };
+    let post_grace = Service::new(&store, Some(&auth)).with_knowledge_lifecycle(&purge_owner);
+    let run_purge = |req: &Value| {
+        post_grace
+            .execute(token, RequestV1::parse(req.to_string().as_bytes()).unwrap())
+            .map(|r| serde_json::from_slice::<Value>(&r.encode()).unwrap())
+    };
+    let proposed_purge = run_purge(&purge).unwrap();
+    purge["statement"] = proposed_purge["result"]["statement"].clone();
+    purge["confirmation"] = proposed_purge["result"]["confirmation"].clone();
+    purge["preview"] = json!(false);
+    let proof = Digest::of_bytes(b"fresh authenticated post-grace challenge");
+    purge["proof_id"] = json!(proof.as_str());
+    assert!(run_purge(&purge).is_err());
+    owners[3]
+        .execute(
+            "INSERT INTO source_stepup VALUES(?,?,1,604801,605101,0)",
+            rusqlite::params![proof.as_str(), purge["statement"].as_str().unwrap()],
+        )
+        .unwrap();
+    assert!(run_purge(&purge).is_err());
+    owners[4]
+        .execute(
+            "INSERT INTO source_media_approval VALUES(?,1,?,1,0,604801,605101)",
+            rusqlite::params![
+                proposed_purge["result"]["plan_digest"].as_str().unwrap(),
+                Digest::of_bytes(b"disposable media custodian inspection").as_str()
+            ],
+        )
+        .unwrap();
     let historical_db = Connection::open(&historic).unwrap();
+    // Simulate interruption after the durable prepare using an actual busy catalog.
+    let busy = std::fs::File::open(knowledge.join("catalog.lock")).unwrap();
+    busy.lock_shared().unwrap();
+    assert!(run_purge(&purge).is_err());
+    assert_eq!(
+        historical_db
+            .query_row("SELECT COUNT(*) FROM knowledge_erasure_jobs", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(busy);
+    owners[0]
+        .execute("UPDATE source_eligibility SET blocked=1", [])
+        .unwrap();
+    assert!(run_purge(&purge).is_err());
+    owners[0]
+        .execute("UPDATE source_eligibility SET blocked=0", [])
+        .unwrap();
+    assert_eq!(
+        run_purge(&purge).unwrap()["result"]["state"],
+        "awaiting_publication"
+    );
+    assert_eq!(
+        run_purge(&purge).unwrap()["result"]["state"],
+        "awaiting_publication"
+    );
+    assert_eq!(
+        historical_db
+            .query_row("SELECT COUNT(*) FROM knowledge_purge_receipts", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
+    );
     let current_pin = catalog.snapshot().unwrap();
     let current_generation = current_pin
         .catalog()
@@ -692,16 +751,19 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         .unwrap();
     historical_db.execute("UPDATE knowledge_publications SET checkpoint_revision=?,checkpoint_digest=?,generation=? WHERE tenant='tenant' AND project=?",
         rusqlite::params![current_pin.revision() as i64,current_pin.checkpoint_digest().as_str(),current_generation as i64,project]).unwrap();
-    historical_db.execute("INSERT INTO knowledge_purge_receipts VALUES('tenant',?,'issued','legacy','source',?,?,?,?,?,?)",
-        rusqlite::params![project,rev as i64,pin.checkpoint_digest().as_str(),current_pin.revision() as i64,current_pin.checkpoint_digest().as_str(),current_generation as i64,deadline]).unwrap();
-    for (digest, exclusive) in [(evidence.as_str(), true), (shared.as_str(), false)] {
-        historical_db
-            .execute(
-                "INSERT INTO knowledge_purge_members VALUES('tenant',?,'issued','source',?,?)",
-                rusqlite::params![project, digest, exclusive],
-            )
-            .unwrap();
-    }
+    assert_eq!(
+        run_purge(&purge).unwrap()["result"]["state"],
+        "awaiting_media"
+    );
+    owners[4]
+        .execute(
+            "UPDATE source_media_approval SET external_copies_resolved=1",
+            [],
+        )
+        .unwrap();
+    let finished = run_purge(&purge).unwrap();
+    assert_eq!(finished["result"]["state"], "committed");
+    assert_eq!(finished, run_purge(&purge).unwrap());
     // Subsequent worker executions point at the independently selected successor.
     let source_db = historic.clone();
     let result = Command::new(&python)
@@ -796,7 +858,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         "source_kind":"legacy","purge_id":"issued","deletion_revision":1,"receipt_digest":historical_receipt["result"]["receipt_digest"]});
     let owner = LifecycleOwner {
         source_time: writ_local_management::source_lifecycle::local_time,
-        ..historic_owner
+        ..purge_owner
     };
     let service = Service::new(&store, Some(&auth)).with_knowledge_lifecycle(&owner);
     let readback = service

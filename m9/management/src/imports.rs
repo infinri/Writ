@@ -679,7 +679,7 @@ impl ImportBoundary for ImportOwner {
             )
             .map_err(database)?;
         if app != 1464553521
-            || !matches!(version, 2..=4)
+            || !matches!(version, 2..=5)
             || !matches!(mode.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -690,7 +690,7 @@ impl ImportBoundary for ImportOwner {
             ("project", json::s(&scope.project)),
         ]);
         let mut fields = request.fields;
-        if refresh && !matches!(version, 3 | 4) {
+        if refresh && !matches!(version, 3..=5) {
             return Err(Error::Unavailable);
         }
         let purpose = |job: &str| -> Result<()> {

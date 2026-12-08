@@ -21,6 +21,8 @@ use writ_policy_management_lab::{
 
 #[path = "source_deletion.rs"]
 mod source_deletion;
+#[path = "source_purge.rs"]
+mod source_purge;
 
 #[path = "source_impact.rs"]
 mod source_impact;
@@ -200,7 +202,7 @@ impl LifecycleOwner {
             )
             .map_err(database)?;
         if app != 1464553521
-            || !matches!(version, 3 | 4)
+            || !matches!(version, 3..=5)
             || !matches!(mode.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -473,6 +475,7 @@ impl LifecycleBoundary for LifecycleOwner {
             | "knowledge.reindex.run"
             | "knowledge.reindex.cancel" => role == Role::Operator,
             "knowledge.source.delete_impact"
+            | "knowledge.source.purge"
             | "knowledge.source.schedule_delete"
             | "knowledge.source.undo_delete"
             | "knowledge.source.archive"
@@ -487,6 +490,9 @@ impl LifecycleBoundary for LifecycleOwner {
                 .any(|g| g.scope == *scope && role(g.role))
         {
             return Err(Error::Unauthorized);
+        }
+        if request.operation == "knowledge.source.purge" {
+            return self.purge(scope, guard, request);
         }
         if request.operation == "knowledge.source.erasure_readback" {
             return self.erasure_readback(scope, guard, request.fields);
@@ -562,7 +568,7 @@ impl LifecycleBoundary for LifecycleOwner {
             let version: i64 = tx
                 .pragma_query_value(None, "user_version", |r| r.get(0))
                 .map_err(database)?;
-            if version == 4 {
+            if version >= 4 {
                 if let Some((revision, action, _, until)) =
                     source_deletion::latest(&tx, scope, &kind, &source)?
                 {

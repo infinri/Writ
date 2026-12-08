@@ -22,7 +22,9 @@ pub const POLICY_SCHEMA: &str = concat!(
     "\n",
     include_str!("source_lifecycle.sql"),
     "\n",
-    include_str!("source_deletion.sql")
+    include_str!("source_deletion.sql"),
+    "\n",
+    include_str!("source_purge.sql")
 );
 
 pub struct KnowledgeReader {
@@ -87,7 +89,7 @@ impl KnowledgeReader {
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::Unavailable)?;
         // Rollback journaling orders the result against policy replacement or revocation.
         if metadata.0 != 1464553521
-            || !matches!(metadata.1, 1..=4)
+            || !matches!(metadata.1, 1..=5)
             || !matches!(metadata.2.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);

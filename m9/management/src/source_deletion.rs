@@ -17,15 +17,15 @@ pub(super) fn latest(
         |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(database)
 }
 
-struct Authority {
-    db: Connection,
-    head: i64,
+pub(super) struct Authority {
+    pub(super) db: Connection,
+    pub(super) head: i64,
     identity: String,
     generation: String,
 }
 
 impl Authority {
-    fn open(role: &str) -> Result<Self> {
+    pub(super) fn open(role: &str) -> Result<Self> {
         let prefix = format!("WRIT_SOURCE_{}", role.to_uppercase());
         let setting =
             |suffix| env::var(format!("{prefix}_{suffix}")).map_err(|_| Error::Unavailable);
@@ -63,7 +63,7 @@ impl Authority {
         })
     }
 
-    fn binding(&self, role: &str) -> Value {
+    pub(super) fn binding(&self, role: &str) -> Value {
         json::obj([
             ("role", json::s(role)),
             ("owner", json::s(&self.identity)),
@@ -72,7 +72,7 @@ impl Authority {
         ])
     }
 
-    fn eligible(
+    pub(super) fn eligible(
         &self,
         scope: &Scope,
         kind: &str,
@@ -86,7 +86,7 @@ impl Authority {
             .optional().map_err(database)?.ok_or(Error::Unavailable)
     }
 
-    fn proof_expiry(&self, proof: &str, statement: &str, now: i64) -> Result<i64> {
+    pub(super) fn proof_expiry(&self, proof: &str, statement: &str, now: i64) -> Result<i64> {
         self.db.query_row("SELECT min(expires,authenticated_at+?1) FROM source_stepup
             WHERE proof_id=?2 AND statement=?3 AND head=?4 AND revoked=0 AND authenticated_at<=?5 AND ?5<min(expires,authenticated_at+?1)",
             params![FRESH_SECONDS,proof,statement,self.head,now],|r|r.get(0))

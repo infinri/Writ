@@ -558,6 +558,34 @@ source membership commitment, absence of exclusive content and provenance,
 the current authenticated graph, and review flags on all currently referring
 Recall revisions. The response identifies the verified surfaces and decision
 digest. It cannot attest replicas, backups, media or decisions outside those
-owners. This is a read operation. The separate destructive owner issues
-purge receipts and coordinates publication, media withdrawal and any
-deployment-specific authorization.
+owners. The independent custodian supplies the external media disposition.
+
+The policy owner installs `source_purge.sql` after version 4. After the exact
+seven-day deadline the scoped curator requests `knowledge.source.purge`
+through `curate` with `source`, `source_kind`, the original deletion revision
+and receipt digest, a unique `purge_id` and `preview:true`. The preview binds
+the source, member digest, registered catalog identities, actor, original
+decision, and custodian to a plan digest. The current hold, open task and
+approval owners must authorize the original scoped pin at the time of use.
+
+The designated custodian's separate rollback-journal store uses
+`source_deletion_authority.sql` with role `media` and explicit
+`WRIT_SOURCE_MEDIA_DB`, `_OWNER` and `_GENERATION` settings. Its
+`source_media_approval` identifies the exact plan, current head, time interval
+and retained evidence digest. It authorizes storage replacement and reports
+disposition of copies and backups under its authority. Recheck actual coverage
+before marking exterior copies resolved. The configuration has no default
+authorization. The independent step-up issuer binds a fresh presentation to
+the previewed statement. Submit the same fields with `preview:false`,
+`statement`, `confirmation` and `proof_id`.
+
+The job stores its reviewed plan and original membership before replacing a
+checkpoint. Interrupted work resumes under current authorization. New imports
+and reindexes in the scope wait for the job, and existing unfinished ones
+must resolve before the job starts. A busy catalog lock refuses promptly.
+The publisher independently admits the exact verified successor. A response
+of `awaiting_publication` or `awaiting_media` keeps the job open. Only a
+verified selection and a current full media disposition release the scoped
+purge receipt to Recall. After the Recall and graph owners consume the
+receipt, an auditor can run the readback above. A later retry with a renewed
+session or changed eligibility head requires a new preview and fresh proof.

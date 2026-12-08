@@ -72,43 +72,53 @@ impl Snapshot {
     /// Build the replacement bytes for this exact, already verified checkpoint.
     /// The caller owns any later installation. No published slot is touched.
     pub fn prepare_source_erasure(
+        self,
+        scope: Scope<'_>,
+        origins: &std::collections::BTreeSet<String>,
+    ) -> Result<Option<(Vec<u8>, Digest)>, DurableError> {
+        self.prepare_erasure_checkpoint(scope, origins, false)
+    }
+
+    /// The selected publication needs an ordered successor even when all the
+    /// identified content lives in staged catalogs. Keep the same active
+    /// membership in that case and advance its generation exactly once.
+    pub fn prepare_erasure_checkpoint(
         mut self,
         scope: Scope<'_>,
         origins: &std::collections::BTreeSet<String>,
+        advance_selected: bool,
     ) -> Result<Option<(Vec<u8>, Digest)>, DurableError> {
         if origins.is_empty() || !scope.is_valid() {
             return Err(DurableError::InvalidCheckpoint);
         }
         let catalog = &mut self.catalog;
-        let Some(projects) = catalog.tenants.get_mut(scope.tenant) else {
-            return Ok(None);
-        };
-        let Some(records) = projects.get_mut(scope.project) else {
-            return Ok(None);
-        };
         let mut changed = false;
         let mut removed = std::collections::BTreeSet::new();
-        records.retain(|id, record| {
-            let count = record.observations.len();
-            record
-                .observations
-                .retain(|obs| !origins.contains(&obs.source_ref));
-            changed |= count != record.observations.len();
-            if record.observations.is_empty() {
-                removed.insert(id.clone());
-                false
-            } else {
-                true
+        if let Some(projects) = catalog.tenants.get_mut(scope.tenant) {
+            if let Some(records) = projects.get_mut(scope.project) {
+                records.retain(|id, record| {
+                    let count = record.observations.len();
+                    record
+                        .observations
+                        .retain(|obs| !origins.contains(&obs.source_ref));
+                    changed |= count != record.observations.len();
+                    if record.observations.is_empty() {
+                        removed.insert(id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if records.is_empty() {
+                    projects.remove(scope.project);
+                }
             }
-        });
-        if !changed {
-            return Ok(None);
-        }
-        if records.is_empty() {
-            projects.remove(scope.project);
             if projects.is_empty() {
                 catalog.tenants.remove(scope.tenant);
             }
+        }
+        if !changed && !advance_selected {
+            return Ok(None);
         }
         let history = catalog
             .generations
@@ -558,6 +568,8 @@ impl DurableCatalog {
         before: ReadPin<'_, &str>,
         after: &str,
         origins: &std::collections::BTreeSet<String>,
+        advance_selected: bool,
+        authorized: impl Fn() -> bool,
     ) -> Result<(), DurableError> {
         if origins.is_empty()
             || before.checkpoint_digest == after
@@ -566,7 +578,8 @@ impl DurableCatalog {
         {
             return Err(DurableError::InvalidCheckpoint);
         }
-        let _lock = self.lock()?;
+        let _lock = File::open(self.directory.join(LOCK))?;
+        _lock.try_lock().map_err(io::Error::from)?;
         let image = self.snapshot()?;
         let next = before
             .checkpoint_revision
@@ -612,12 +625,12 @@ impl DurableCatalog {
             });
         }
         let (bytes, digest) = image
-            .prepare_source_erasure(before.scope, origins)?
+            .prepare_erasure_checkpoint(before.scope, origins, advance_selected)?
             .ok_or(DurableError::InvalidCheckpoint)?;
         if digest.as_str() != after {
             return Err(DurableError::CheckpointMismatch { revision: next });
         }
-        self.publish_bytes(next, &bytes, &digest)
+        self.publish_bytes(next, &bytes, &digest, authorized)
     }
 
     /// Expire unpinned records from one scope in a single checkpoint revision.
@@ -677,7 +690,7 @@ impl DurableCatalog {
     // file left by a writer that stopped before publication.
     fn publish(&self, revision: u64, catalog: &Catalog) -> Result<(), DurableError> {
         let (bytes, checkpoint_digest) = codec::encode(revision, catalog)?;
-        self.publish_bytes(revision, &bytes, &checkpoint_digest)
+        self.publish_bytes(revision, &bytes, &checkpoint_digest, || true)
     }
 
     fn publish_bytes(
@@ -685,6 +698,7 @@ impl DurableCatalog {
         revision: u64,
         bytes: &[u8],
         checkpoint_digest: &Digest,
+        authorized: impl Fn() -> bool,
     ) -> Result<(), DurableError> {
         let directory = File::open(&self.directory)?;
         let staging = self.directory.join(STAGING);
@@ -700,6 +714,10 @@ impl DurableCatalog {
             .open(&staging)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        if !authorized() {
+            fs::remove_file(staging)?;
+            return Err(DurableError::InvalidCheckpoint);
+        }
         fs::rename(staging, self.directory.join(CHECKPOINT))?;
         Self::sync_checkpoint_directory(&directory, revision, checkpoint_digest)
     }

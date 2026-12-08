@@ -682,6 +682,17 @@ fn source_erasure_candidate_preserves_shared_content_other_scopes_and_clean_roll
     assert_eq!(c.manifest(SCOPE, 1).unwrap(), &[ids[1].to_string()]);
     assert!(c.manifest(SCOPE, 2).is_err());
     assert_eq!(c.manifest(SCOPE, 3).unwrap(), &[ids[1].to_string()]);
+    let (resealed, _) = codec::decode(&bytes)
+        .unwrap()
+        .prepare_erasure_checkpoint(SCOPE, &origins, true)
+        .unwrap()
+        .unwrap();
+    let resealed = codec::decode(&resealed).unwrap();
+    assert_eq!(resealed.catalog().active_revision(SCOPE).unwrap(), Some(4));
+    assert_eq!(
+        resealed.catalog().manifest(SCOPE, 4).unwrap(),
+        &[ids[1].to_string()]
+    );
     assert!(image
         .prepare_source_erasure(SCOPE, &origins)
         .unwrap()
