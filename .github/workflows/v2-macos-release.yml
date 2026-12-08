@@ -50,7 +50,22 @@ jobs:
           python --version
           # Use a physical path so staged paths compare exactly on macOS.
           export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
-          python -B -m unittest discover -v -s m12/migration-fixtures
+          native_log="$RUNNER_TEMP/writ-native-migration.log"
+          python -B -m unittest discover -v -s m12/migration-fixtures > "$native_log" 2>&1 || {
+            status=$?
+            cat "$native_log"
+            python - "$native_log" <<'PYTHON'
+          import re
+          import sys
+          from pathlib import Path
+
+          log = Path(sys.argv[1]).read_text(errors="replace")
+          cases = re.findall(r"^(?:ERROR|FAIL): (test_[A-Za-z0-9_]{1,160}) ", log, re.MULTILINE)
+          print("::error title=Native migration suite::" + (", ".join(cases[:8]) or "Unittest failed before case summary"))
+          PYTHON
+            exit "$status"
+          }
+          cat "$native_log"
       - name: Install the native Rust policy compiler and verify its output
         shell: bash
         run: |
