@@ -17,7 +17,7 @@
   },
   "m12/migration-fixtures/stage_legacy_collision.py": {
     "mode": "0644",
-    "sha256": "fcd1be40995d78a972a8d4025d5f3ecd25762da5a77ffd64e6fbeba83966c9ae"
+    "sha256": "bdc864117f2a22aa325b9addf5b48338d77530ce8d83340a651fee9b63737129"
   },
   "persistence/sqlite/src/schema.sql": {
     "mode": "0644",

@@ -288,7 +288,10 @@ def prepare_review(archive, destination, expected_rows, tenant, project, request
             before = inspect_source(original)
             shutil.copyfile(original, native)
             schema = Path(__file__).resolve().parents[2] / "persistence" / "sqlite" / "src"
-            with closing(sqlite3.connect(native)) as db:
+            # ATTACH inherits URI handling from this connection. Enable it
+            # explicitly so the read-only original is opened with its flags
+            # on builds where SQLite URI filenames default to disabled.
+            with closing(sqlite3.connect(native.as_uri() + "?mode=rw", uri=True)) as db:
                 reference = collision(db, *scope)
                 old_context, = db.execute("SELECT context FROM approval_requests WHERE request_id=?", (request_id,)).fetchone()
                 if fresh == json.loads(old_context)["request_fingerprint"]:
