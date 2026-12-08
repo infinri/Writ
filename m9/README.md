@@ -289,3 +289,12 @@ is available at `/api/overview` and from the installed hybrid command with
 1 indicates an unavailable configured check. The readback is scoped to the
 configured offline files. Authenticated live service health, ledger audit
 continuity and protected restore activation retain their own requirements.
+
+Use `stage_restore.py --verify-stores` with the same archive, binding and
+destination arguments for a read-only database check. The installed hybrid
+server accepts the same flag alongside its fixed staging configuration.
+After confirming the destination and exact staged member bytes, it runs
+SQLite integrity and foreign-key checks on both database images. CLI, API
+and native HTML report the result. A failed database check makes the
+operations overview unavailable. Cross-store consistency, audit continuity
+and restore activation retain their separate review requirements.

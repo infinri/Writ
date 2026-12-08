@@ -73,6 +73,10 @@ class BackupCheckTests(unittest.TestCase):
                 self.assertNotIn(b"private-", staged.stdout)
             verified = subprocess.run(check_stage, check=True, capture_output=True, timeout=5)
             self.assertEqual(verified.stdout, staged.stdout)
+            store_check = subprocess.run([*command, "--verify-stores"], check=True, capture_output=True, timeout=5)
+            physical = json.loads(store_check.stdout)
+            self.assertEqual(physical["checks"]["SQLite integrity and foreign keys"], "Passed")
+            self.assertEqual(physical["checks"]["Audit continuity"], "Pending")
             wrong_target = check_stage.copy()
             wrong_target[wrong_target.index("--target") + 1] = "different"
             refused_check = subprocess.run(wrong_target, capture_output=True, timeout=5)
@@ -80,7 +84,7 @@ class BackupCheckTests(unittest.TestCase):
             self.assertEqual(refused_check.stdout, missing.stdout)
             backup_check = BackupCheck.load(archive, binding)
             destination = Destination((identity.tenant, identity.project), "offline", 1)
-            read_stage = partial(check_staging, backup_check, destination, stage)
+            read_stage = partial(check_staging, backup_check, destination, stage, verify_stores=True)
             handler = partial(Handler, mode="hybrid", staging_check=read_stage)
             with HTTPServer(("127.0.0.1", 0), handler) as server:
                 thread = Thread(target=server.serve_forever)
@@ -88,7 +92,7 @@ class BackupCheckTests(unittest.TestCase):
                 try:
                     with closing(HTTPConnection(*server.server_address, timeout=3)) as connection:
                         connection.request("GET", "/api/staging?target=other")
-                        self.assertEqual(connection.getresponse().read(), verified.stdout)
+                        self.assertEqual(connection.getresponse().read(), store_check.stdout)
                         connection.request("GET", "/staging?state=recheck")
                         self.assertIn(b"Backup staged", connection.getresponse().read())
                         connection.request("GET", "/api/staging", headers={"Host": "other.example"})

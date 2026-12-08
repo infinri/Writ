@@ -10,7 +10,7 @@ from durable_backup import recover_backup
 from durable_restore import recover_staged_restore, stage_backup
 from install_fixture import canonical
 from restore_preview import project_restore_preview
-from restore_workflow import Destination, preview_restore
+from restore_workflow import Destination, preview_restore, verify_staged_sqlite
 
 
 def _private_parent(path):
@@ -21,7 +21,7 @@ def _private_parent(path):
     return directory
 
 
-def stage(check, destination, path, *, verify_only=False):
+def stage(check, destination, path, *, verify_only=False, verify_stores=False):
     identity = check.identity
     if (destination.scope != (identity.tenant, identity.project)
             or destination.schema_epoch != check.target_schema_epoch):
@@ -37,7 +37,7 @@ def stage(check, destination, path, *, verify_only=False):
                               expected_manifest_sha256=check.manifest_sha256, destination=destination)
     if not os.path.samestat(parent, _private_parent(path)):
         raise ValueError("private staging directory changed before publication")
-    if verify_only:
+    if verify_only or verify_stores:
         progress = recover_staged_restore(path, preview)
         if progress is None:
             return project_restore_preview()
@@ -45,12 +45,20 @@ def stage(check, destination, path, *, verify_only=False):
         progress = stage_backup(path, preview, archive.manifest, archive.files)
     if not os.path.samestat(parent, _private_parent(path)):
         raise ValueError("private staging directory changed during publication")
-    return project_restore_preview(progress, current_state=(progress.binding, progress.phase))
+    result = project_restore_preview(progress, current_state=(progress.binding, progress.phase))
+    if verify_stores:
+        # Stage readback already established byte equality with the pinned archive.
+        valid = verify_staged_sqlite(progress, observed_destination=destination,
+                                     raw=archive.manifest, files=archive.files)
+        result["checks"]["SQLite integrity and foreign keys"] = "Passed" if valid else "Failed"
+        if not valid:
+            result["status"] = "Staged database integrity check failed"
+    return result
 
 
-def check_staging(check, destination, path):
+def check_staging(check, destination, path, *, verify_stores=False):
     try:
-        return stage(check, destination, path, verify_only=True)
+        return stage(check, destination, path, verify_only=True, verify_stores=verify_stores)
     except (ValueError, OSError):
         return project_restore_preview()
 
@@ -61,6 +69,7 @@ def main():
     parser.add_argument("binding", type=Path)
     parser.add_argument("stage", type=Path)
     parser.add_argument("--verify-only", action="store_true", help="Check an existing stage without publishing")
+    parser.add_argument("--verify-stores", action="store_true", help="Check both SQLite images in an existing bound stage")
     parser.add_argument("--tenant", required=True)
     parser.add_argument("--project", required=True)
     parser.add_argument("--target", required=True)
@@ -69,13 +78,13 @@ def main():
     destination = Destination((args.tenant, args.project), args.target, args.schema_epoch)
     try:
         check = BackupCheck.load(args.archive, args.binding)
-        result = stage(check, destination, args.stage, verify_only=args.verify_only)
+        result = stage(check, destination, args.stage, verify_only=args.verify_only, verify_stores=args.verify_stores)
     except (ValueError, OSError):
-        if not args.verify_only:
+        if not (args.verify_only or args.verify_stores):
             parser.exit(1, "Restore staging could not be verified\n")
         result = project_restore_preview()
     print(canonical(result).decode("ascii"), end="")
-    return int(result["status"] == "Restore status unavailable")
+    return int(result["status"] != "Backup staged")
 
 
 if __name__ == "__main__":

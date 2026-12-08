@@ -113,7 +113,7 @@ def main():
         config, backup, binding, staging, destination = operational_inputs(root)
         command = [sys.executable, "-B", str(root / "installed/ui_comparison.py"), "hybrid",
                    "--config", str(config), "--backup", str(backup), str(binding),
-                   "--staging", str(staging), *destination.scope, destination.restore_target]
+                   "--staging", str(staging), *destination.scope, destination.restore_target, "--verify-stores"]
         with (start_process(command, "--port={}") as (_, port),
               start_process([args.driver], "--port={}") as (_, driver_port)):
             browser = Browser(driver_port, args.binary, str(root / "profile"))

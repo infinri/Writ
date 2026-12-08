@@ -246,7 +246,10 @@ def main():
     parser.add_argument("--json", action="store_true", help="Print the shared CLI and API projection")
     parser.add_argument("--page", choices=(*PAGES, OVERVIEW), default="install")
     parser.add_argument("--state", default="current")
+    parser.add_argument("--verify-stores", action="store_true", help="Verify both bound staged SQLite images")
     arguments = parser.parse_args()
+    if arguments.verify_stores and not arguments.staging:
+        parser.error("--verify-stores requires --staging")
     overview = arguments.page == OVERVIEW
     if overview and (arguments.mode != "hybrid" or not (arguments.config or arguments.backup)):
         parser.error("overview requires hybrid mode and configured checks")
@@ -277,7 +280,7 @@ def main():
 
         path, tenant, project, target = arguments.staging
         destination = Destination((tenant, project), target, backup_check.target_schema_epoch)
-        staging_check = partial(check_staging, backup_check, destination, Path(path))
+        staging_check = partial(check_staging, backup_check, destination, Path(path), verify_stores=arguments.verify_stores)
     if arguments.json:
         report = operations_overview(arguments.config, backup_check, staging_check)
         print(canonical(report).decode("ascii"), end="")

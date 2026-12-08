@@ -1,7 +1,7 @@
 {
   "browser": "156.0.8078.79",
   "archive_integrity": "sha512-ilYanEU8vxxBexpJd8cWM4ElSQq4QctCLKih0TSfjIfCQTeyH/6zVrmIJfLPrKTKJRbiG+cfnZbQIjAlJmF1jQ==",
-  "installed_package_sha256": "ee55cb4748c070efa5dca46110a0b2f703d308e75242b960ec9ec61a5e8d02c3",
+  "installed_package_sha256": "d1e84d9d1c0c363b875045c38e8a811b52660435f9a436a1deaa01e8b42ea877",
   "pages": {
     "/install?state=current": {
       "light": {
