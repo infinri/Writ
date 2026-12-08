@@ -731,6 +731,7 @@ async fn route(state: &State, req: Request<Incoming>) -> Response<Full> {
             // LOW-1: every other page uses a session; it is served only to a navigation
             // from this origin or a direct one (address bar, bookmark).
             _ if !page_fetch_site(&parts.headers) => refused(StatusCode::FORBIDDEN, "fetch site"),
+            "/inbox" => inbox(state, token, String::new()),
             "/revoke" => form(state, token, page::FormKind::Revoke),
             "/role" => form(state, token, page::FormKind::Role),
             "/enroll" => form(state, token, page::FormKind::Enroll),
@@ -740,7 +741,17 @@ async fn route(state: &State, req: Request<Incoming>) -> Response<Full> {
             "/view" if !same_origin(&parts.headers) => refused(StatusCode::FORBIDDEN, "fetch site"),
             "/view" => shown_view(state, token),
             _ => {
-                if let Some(id) = path.strip_prefix("/request/") {
+                if let Some(raw) = path.strip_prefix("/inbox/page/") {
+                    match page::inbox_id(raw) {
+                        Some(after) => inbox(state, token, after),
+                        None => not_found(),
+                    }
+                } else if let Some(raw) = path.strip_prefix("/inbox/request/") {
+                    match page::inbox_id(raw) {
+                        Some(id) => view_id(state, token, id),
+                        None => not_found(),
+                    }
+                } else if let Some(id) = path.strip_prefix("/request/") {
                     view(state, token, id)
                 } else if let Some(id) = path.strip_prefix("/signoff/") {
                     signoff_view(state, token, id)
@@ -1450,15 +1461,39 @@ fn login_finish<'a>(
     )
 }
 
+/// The inbox uses the same single, live session/credential/role read as the decision page.
+fn inbox(state: &State, token: Option<&str>, after: String) -> Response<Full> {
+    let Some((read, _)) = authed_get(state, token) else {
+        return not_found();
+    };
+    match state
+        .backend
+        .read(&read, &ReadTarget::ApprovalInbox { after })
+    {
+        Ok(Ok(RecordView::ApprovalInbox { requests, next })) => {
+            html(StatusCode::OK, page::inbox(&requests, next.as_deref()))
+        }
+        Ok(_) => not_found(),
+        Err(Unavailable) => unavailable(),
+    }
+}
+
 /// GET `/request/<id>`: the stored, fingerprint-covered context of an approval request the
 /// session's subject may decide (Z3: the ledger's protected read), displayed in the
 /// session.
 fn view(state: &State, token: Option<&str>, raw_id: &str) -> Response<Full> {
-    let Some((read, csrf)) = authed_get(state, token) else {
+    if authed_get(state, token).is_none() {
         return not_found();
-    };
+    }
     let Some(id) = page::path_segment(raw_id) else {
         return refused(StatusCode::BAD_REQUEST, "request id");
+    };
+    view_id(state, token, id)
+}
+
+fn view_id(state: &State, token: Option<&str>, id: String) -> Response<Full> {
+    let Some((read, csrf)) = authed_get(state, token) else {
+        return not_found();
     };
     let target = ReadTarget::ApprovalRequest {
         request_id: id.clone(),
@@ -1728,7 +1763,7 @@ fn begin<'a>(
             context.binding.context_fingerprint.as_str().to_string()
         }
         // Z3, L1: one generic refusal.
-        Ok(Err(_) | Ok(RecordView::Permitted)) => {
+        Ok(Err(_) | Ok(RecordView::Permitted | RecordView::ApprovalInbox { .. })) => {
             return release(refused(StatusCode::FORBIDDEN, "refused"))
         }
         Err(Unavailable) => return release(unavailable()),

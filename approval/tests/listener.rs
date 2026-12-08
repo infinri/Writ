@@ -466,6 +466,10 @@ impl Backend for Fake {
             return Ok(Err(ReadRefused));
         }
         Ok(match target {
+            ReadTarget::ApprovalInbox { .. } => Ok(RecordView::ApprovalInbox {
+                requests: Vec::new(),
+                next: None,
+            }),
             ReadTarget::ApprovalRequest { request_id } => match self.request(request_id)? {
                 Some((request, status)) => Ok(RecordView::ApprovalRequest {
                     request: Box::new(request),

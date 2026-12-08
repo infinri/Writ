@@ -4267,6 +4267,53 @@ fn read_in(
             .optional()
     };
     match read.target {
+        ReadTarget::ApprovalInbox { after } => {
+            if !holds_somewhere(Permission::Approver) {
+                return refused();
+            }
+            let scopes = Value::Arr(
+                rows.assignments
+                    .iter()
+                    .filter(|a| {
+                        a.kind == PrincipalKind::Human
+                            && a.permission == Permission::Approver
+                            && a.active_at(now)
+                    })
+                    .map(|a| Value::Arr(vec![json::s(&a.tenant_id), json::s(&a.project_id)]))
+                    .collect(),
+            )
+            .to_json_text();
+            // Apply scope containment before the page bound. Re-authorize the actual stored context below.
+            let mut stmt = conn.prepare("SELECT r.request_id FROM approval_requests r
+                WHERE r.status='pending' AND r.request_id>?1 AND EXISTS (
+                    SELECT 1 FROM json_each(?2) s WHERE
+                      (s.value->>0='*' AND s.value->>1='*')
+                      OR (s.value->>0=r.tenant_id AND (s.value->>1=r.project_id OR (s.value->>1='*' AND s.value->>0<>'*'))))
+                ORDER BY r.request_id LIMIT 51")?;
+            let mut ids = stmt
+                .query_map(rusqlite::params![after, scopes], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let next = if ids.len() == 51 {
+                ids.pop();
+                ids.last().cloned()
+            } else {
+                None
+            };
+            let mut requests = Vec::new();
+            for id in ids {
+                let (request, status) = load_request(conn, &id)?.ok_or(BodyError::Integrity)?;
+                let fields = request.fields();
+                if status != ApprovalStatus::Pending
+                    || !holds(Permission::Approver, &fields.tenant_id, &fields.project_id)
+                {
+                    return Err(BodyError::Integrity);
+                }
+                if fields.created_at <= now && now < fields.expires_at {
+                    requests.push(request);
+                }
+            }
+            Ok(Ok(RecordView::ApprovalInbox { requests, next }))
+        }
         ReadTarget::Form { permission } => {
             if !holds_somewhere(*permission) {
                 return refused();

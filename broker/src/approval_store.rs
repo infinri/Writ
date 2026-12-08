@@ -612,6 +612,11 @@ impl ReadSession {
 /// What a protected read asks for (D-044 Z3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadTarget {
+    /// The next bounded page of pending requests for the subject's active approver scopes.
+    ApprovalInbox {
+        /// Last examined request ID from the preceding page, or empty for the first.
+        after: String,
+    },
     /// A stored approval request (needs `approver` over a scope containing
     /// the request's).
     ApprovalRequest {
@@ -643,6 +648,13 @@ pub enum ReadTarget {
 /// The result of a protected read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordView {
+    /// Current, scoped pending requests and the continuation, if a subsequent page exists.
+    ApprovalInbox {
+        /// Stored requests reloaded and fingerprint-checked in the session's read transaction.
+        requests: Vec<ApprovalRequest>,
+        /// Last examined ID, including expired rows skipped during this page.
+        next: Option<String>,
+    },
     /// A stored approval request and its status.
     ApprovalRequest {
         /// The request.

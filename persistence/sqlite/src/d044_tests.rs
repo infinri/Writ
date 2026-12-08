@@ -292,6 +292,39 @@ fn z3_reads_are_scoped_to_the_permission_of_the_target() {
         (id.as_str(), ApprovalStatus::Pending)
     );
     assert!(read(&m, &tess, req(&id)).is_ok());
+    let inbox = |after: &str| ReadTarget::ApprovalInbox {
+        after: after.to_owned(),
+    };
+    for reader in [&alice, &tess] {
+        let Ok(RecordView::ApprovalInbox {
+            requests,
+            next: None,
+        }) = read(&m, reader, inbox(""))
+        else {
+            panic!("scope-bound approver inbox unavailable");
+        };
+        assert_eq!(
+            requests.iter().map(|r| r.request_id()).collect::<Vec<_>>(),
+            [id.as_str()]
+        );
+        assert_eq!(
+            read(&m, reader, inbox(&id)),
+            Ok(RecordView::ApprovalInbox {
+                requests: Vec::new(),
+                next: None
+            })
+        );
+    }
+    assert_eq!(
+        read(&m, &pat, inbox("")),
+        Ok(RecordView::ApprovalInbox {
+            requests: Vec::new(),
+            next: None
+        })
+    );
+    for reader in [&admin, &carol] {
+        assert_eq!(read(&m, reader, inbox("")), Err(ReadRefused));
+    }
     // Another project, an operator, a revoker: the one refusal.
     for s in [&pat, &admin, &carol] {
         assert_eq!(read(&m, s, req(&id)), Err(ReadRefused));

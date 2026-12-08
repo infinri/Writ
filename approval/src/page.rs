@@ -167,6 +167,66 @@ fn head(title: &str) -> String {
     )
 }
 
+// Hex encodes arbitrarily shaped stored request IDs without allowing them to alter path, query or fragment.
+fn id_segment(id: &str) -> String {
+    id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn inbox_id(raw: &str) -> Option<String> {
+    if raw.is_empty() || !raw.len().is_multiple_of(2) || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = (0..raw.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Render a bounded, ledger-authorized inbox and links to the original decision ceremony.
+pub(crate) fn inbox(
+    requests: &[writ_broker::approval::ApprovalRequest],
+    next: Option<&str>,
+) -> String {
+    let mut body = head("Approval inbox");
+    body.push_str("<main><h1>Approval inbox</h1>");
+    if requests.is_empty() {
+        body.push_str("<p>No current requests on this page.</p>");
+    }
+    for request in requests {
+        let f = request.fields();
+        body.push_str(&format!(
+            "<article><h2><a href=\"/inbox/request/{}\">{}</a></h2>\
+            <dl><dt>Requester</dt><dd>{} / {}</dd><dt>Scope</dt><dd>{} / {}</dd>\
+            <dt>Action</dt><dd>{}</dd><dt>Canonical target</dt><dd>{}</dd>\
+            <dt>Operation digest</dt><dd>{}</dd><dt>Policy bundle</dt><dd>{}</dd>\
+            <dt>Requested capabilities</dt><dd>{}</dd><dt>Risk notes (requester supplied)</dt><dd>{}</dd><dt>Expires</dt><dd>{}</dd></dl></article>",
+            id_segment(request.request_id()),
+            escape(request.request_id()),
+            escape(&f.requester.issuer),
+            escape(&f.requester.subject),
+            escape(&f.tenant_id),
+            escape(&f.project_id),
+            escape(&f.action_kind),
+            escape(&f.canonical_resource_id),
+            escape(&f.action_digest),
+            escape(&f.policy_bundle_sha),
+            escape(&f.capabilities.join(", ")),
+            f.action.get("attributes").and_then(|a| a.get("risk_notes")).map(render_value).unwrap_or_else(||"None recorded".into()),
+            escape(&f.expires_at.to_string())
+        ));
+    }
+    if let Some(id) = next {
+        body.push_str(&format!(
+            "<a href=\"/inbox/page/{}\">Next page</a>",
+            id_segment(id)
+        ));
+    }
+    body.push_str("<p><a href=\"/revoke\">Revoke a grant</a></p></main></body></html>");
+    body
+}
+
 /// The landing page (D-044 Z4): the login form only. It shows no record, no record
 /// existence and no session data; signing in opens an authenticated read session.
 pub fn landing_page() -> String {
@@ -426,6 +486,21 @@ pub const SCRIPT: &str = r#""use strict";
         });
         if (done.csrf) { page.dataset.csrf = done.csrf; }
         out.textContent = done.result || done.error || "refused";
+        if (done.csrf && done.result === "signed in") {
+          const inbox = document.createElement("a");
+          inbox.href = "/inbox";
+          inbox.textContent = "Approval inbox";
+          const revoke = document.createElement("a");
+          revoke.href = "/revoke";
+          revoke.textContent = "Revoke a grant";
+          let navigation = document.getElementById("approval-navigation");
+          if (!navigation) {
+            navigation = document.createElement("nav");
+            navigation.id = "approval-navigation";
+            out.after(navigation);
+          }
+          navigation.replaceChildren(inbox, " · ", revoke);
+        }
       } catch (e) {
         out.textContent = "The authenticator did not complete the sign-in.";
       }
