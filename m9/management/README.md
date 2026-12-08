@@ -62,6 +62,22 @@ sequence. A null `next_after` marks the end. Retaining these pages and their
 SHA-256 commitments independently permits later comparison with the owner
 catalog. The accountable reviewer records the review decision separately.
 
+A reviewer can export the complete range as one owner-private JSONL file,
+then verify it offline against the SHA-256 printed by the exporting process.
+The exporter reauthorizes every page and publishes the archive only after the
+last change at the chosen high-water mark. Retain the digest independently
+of the archive. The exported stream contains grant changes for one scope.
+
+```sh
+python3 m9/access_review.py export "$private/grants.jsonl" --tenant "$tenant" --project "$project" \
+  --management-db "$management_db" --credential "$credential_file"
+python3 m9/access_review.py verify "$private/grants.jsonl" --tenant "$tenant" --project "$project" \
+  --sha256 "$retained_digest"
+```
+
+The verifier returns the final sequence and event count. Pass that sequence
+as `--through` when repeating an export after subsequent grant changes.
+
 ## Authorized Control Center read views
 
 Append `--html` to a local `writ-manage-local memory` or `knowledge`
@@ -74,6 +90,14 @@ page. Native disclosures show source, revisions, consent, confidence and
 retention. A missing score displays as “Unreported”. Retrieval inspection
 displays the catalog and policy bindings, eligible candidates, allowed source
 windows and abstention when provided. All source content is escaped.
+
+The six steward operations also accept `--html` with `preview: true`.
+Archive, restore, correction, schedule deletion, undo and final deletion
+show the actual head and evidence bindings, the planned effect, and the
+exact typed confirmation required by the normal management command.
+Removal previews show the grace deadline, number of stored revisions and
+number of incident relationships. Correction previews show the independently
+admitted successor and renewed consent. A preview never commits the action.
 
 The CLI writes HTML to standard output after a successful read. Refusals
 return the existing error document and an unsuccessful exit status. An HTML

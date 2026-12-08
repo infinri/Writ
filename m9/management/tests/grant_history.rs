@@ -101,6 +101,74 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
     assert_eq!(events[1].get("role"), Some(&json::s("memory-steward")));
     assert_eq!(page.get("next_after"), Some(&Value::Null));
     assert_eq!(tail, call("one", &cursor));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = root.join("review");
+        fs::create_dir(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let archive = directory.join("history.jsonl");
+        let review = |verb: &str| {
+            let mut cmd = Command::new("python3");
+            cmd.arg("-B")
+                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../access_review.py"))
+                .arg(verb)
+                .arg(&archive)
+                .args(["--tenant", "tenant", "--project", "one"])
+                .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity);
+            cmd
+        };
+        let write = || {
+            review("export")
+                .args([
+                    "--manage",
+                    env!("CARGO_BIN_EXE_writ-manage-local"),
+                    "--management-db",
+                ])
+                .arg(&store)
+                .arg("--credential")
+                .arg(&credential)
+                .arg("--through")
+                .arg(end.to_string())
+                .output()
+                .unwrap()
+        };
+        let written = write();
+        assert!(
+            written.status.success(),
+            "{}",
+            String::from_utf8_lossy(&written.stderr)
+        );
+        assert_eq!(written.stdout, write().stdout);
+        let digest = std::str::from_utf8(&written.stdout).unwrap().trim();
+        let check = || {
+            review("verify")
+                .args(["--sha256", digest])
+                .output()
+                .unwrap()
+        };
+        let verified = check();
+        assert!(
+            verified.status.success(),
+            "{}",
+            String::from_utf8_lossy(&verified.stderr)
+        );
+        assert_eq!(
+            json::parse(&verified.stdout).unwrap().get("events"),
+            Some(&Value::Int(102))
+        );
+        let bytes = fs::read_to_string(&archive).unwrap();
+        let (first, last) = bytes.split_once('\n').unwrap();
+        for altered in [
+            last.to_owned(),
+            format!("{last}{first}\n"),
+            bytes.replace("reader", "other"),
+        ] {
+            fs::write(&archive, altered).unwrap();
+            assert!(!check().status.success());
+            assert!(!write().status.success());
+        }
+    }
     db.execute(
         "DELETE FROM scoped_grants WHERE subject='reviewer' AND role='security-auditor'",
         [],
