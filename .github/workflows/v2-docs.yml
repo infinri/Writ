@@ -135,11 +135,25 @@ jobs:
         run: |
           model_manifest=m5/model-contracts/Cargo.toml
           model_target="$RUNNER_TEMP/writ-adapter-check/model"
-          cargo fmt --manifest-path "$model_manifest" --all --check
-          cargo fetch --manifest-path "$model_manifest" --locked
-          cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings
-          cargo test --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
-          cargo build --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
+          set -o pipefail
+          log_dir=$(mktemp -d "$RUNNER_TEMP/writ-model-check.XXXXXXXX")
+          run_model_check() {
+            local stage=$1
+            shift
+            local log="$log_dir/$stage.log"
+            if "$@" 2>&1 | tee "$log"; then
+              echo "Model adapter $stage passed"
+            else
+              local status=$?
+              python3 -B m5/model-contracts/report_ci_failure.py "$stage" "$status" "$log"
+              return "$status"
+            fi
+          }
+          run_model_check fmt cargo fmt --manifest-path "$model_manifest" --all --check
+          run_model_check fetch cargo fetch --manifest-path "$model_manifest" --locked
+          run_model_check clippy cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings
+          run_model_check test cargo test --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
+          run_model_check build cargo build --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --locked --offline
       - name: Host normalizers, scoped lifecycle and kernel model boundary
         run: |
           check_dir="$RUNNER_TEMP/writ-adapter-check"
