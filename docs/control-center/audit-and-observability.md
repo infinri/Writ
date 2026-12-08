@@ -1,6 +1,7 @@
 # Control Center: audit and observability model
 
-**Status: PLANNED.** Extends [observability](../architecture/observability.md). Nothing here is implemented.
+The audit model extends the [observability contract](../architecture/observability.md).
+Current read and retention boundaries are recorded below.
 
 ## Four data classes
 
@@ -51,3 +52,44 @@ Constraints: no model call is required to produce an explanation; model-generate
 ## Bounded operational data
 
 All audit and log queries are paginated and time-bounded (CC-G02). Exports run as jobs. Dashboards read pre-aggregated metrics, never raw audit scans.
+
+## Retention implementation boundary for CO-M4X-03 and ENT-03
+
+The audit owner needs a closed segment whose scope,
+record range, chain commitment and last event time can be revalidated at
+expiry. It also needs the current retention policy and legal-hold state
+for that range, and a separately authorized tombstone signature bound to
+the same segment. A change to a hold must serialize with the expiry
+decision. The surviving tombstone and chain anchor must support readback
+after a lost commit response. The one-year local minimum expresses an
+age rule. It confers no signing authority. [Audit data model](../architecture/data-model.md)
+
+- The SQLite approval ledger keeps challenge and ordering references for
+  decisions, grants, revocations and signoffs. The PostgreSQL ledger
+  appends scoped refusal and clock events under the current writer epoch.
+  Refusal events can lack an event timestamp. Neither ledger emits sealed
+  expirable audit segments. [SQLite references](../../persistence/sqlite/src/schema_v6.sql) ·
+  [PostgreSQL audit writer](../../m10/postgres/ledger_foundation.sql)
+- The management audit reader exposes a read-only replica or a projection
+  of draft mutations. The publication registry replays its complete
+  hash-linked audit to recover its head. The scoped access-review export
+  can be verified against an independently retained digest. Each serves
+  its own read or recovery purpose. [Audit reader](../../m6/management/src/audit.rs) ·
+  [Registry recovery](../../m6/publication/src/store.rs) ·
+  [Access review](../../m9/access_review.py)
+- The broker key registry assigns ingress, permit, acceptance record
+  and runner attestation keys. None signs an audit expiry.
+  The Security auditor may create an export. The Installation admin has
+  no authority to delete security audit records. Recall retention governs
+  memory content and the backup retention planner selects recovery
+  generations. [Key purposes](../../broker/src/keys/source.rs) ·
+  [Role contract](trust-and-authorization.md) ·
+  [Backup retention](../../m9/backup_retention.py)
+
+Closing the retention transaction requires the audit segment owner, the
+authority that places and releases holds, and the issuer and verification
+policy for tombstone signatures. ENT-01 supplies the deployment-specific
+responsibilities and retention. D-063 reserves changes to authorization
+and protected key provisioning for the owner. Both implementation rows
+remain open. [Named scope](../implementation/TASKS.md) ·
+[D-063](../implementation/DECISION-LOG.md#d-063-autonomous-ordinary-engineering-for-the-full-writ-v2-architecture-owner-2026-12-03)
