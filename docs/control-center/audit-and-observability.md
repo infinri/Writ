@@ -68,8 +68,9 @@ age rule. It confers no signing authority. [Audit data model](../architecture/da
   decisions, grants, revocations and signoffs. The PostgreSQL ledger
   appends scoped refusal and clock events under the current writer epoch.
   The PostgreSQL segment owner can close and export scoped ranges of
-  this stream. Historical rows can lack an observation time. The local
-  SQLite history still needs an eligible segment producer. [SQLite references](../../persistence/sqlite/src/schema_v6.sql) ·
+  this stream. Historical rows can lack an observation time. The stopped
+  local SQLite ledger owner can close and reverify the approval-event
+  segments described below. [SQLite references](../../persistence/sqlite/src/schema_v6.sql) ·
   [PostgreSQL audit writer](../../m10/postgres/ledger_foundation.sql) ·
   [Segment publication](../../m10/postgres/audit_segments.sql)
 - The management audit reader exposes a read-only replica or a projection
@@ -95,3 +96,41 @@ responsibilities and retention. D-063 reserves changes to authorization
 and protected key provisioning for the owner. Both implementation rows
 remain open. [Named scope](../implementation/TASKS.md) ·
 [D-063](../implementation/DECISION-LOG.md#d-063-autonomous-ordinary-engineering-for-the-full-writ-v2-architecture-owner-2026-12-03)
+
+
+### Local approval-audit segment maintenance
+
+Run the shipped `m12/migration-fixtures/local_audit_segment.py` as the stopped
+ledger's OS owner. Supply the independently identified ledger ID, exact tenant
+and project, and one retained approval event sequence in that scope. Use a
+private archive directory owned by the same account. The command acquires
+the broker's canonical ownership lock and checks the production v6 or v7
+schema. It reads committed WAL when present and leaves a clean stopped
+ledger image and its owner epoch untouched.
+
+```sh
+python3 -E -B m12/migration-fixtures/local_audit_segment.py close \
+  --source "$ledger" --archive-dir "$archive" --ledger-id "$ledger_id" \
+  --tenant "$tenant" --project "$project" --scope-event "$reference_event" \
+  --after 0 --through "$last_sequence"
+```
+
+Keep the returned SHA-256 commitment independently. The first range starts
+at zero. Each subsequent range starts at the preceding `through` sequence
+and takes the previous range's start and retained digest in `--previous-after`
+and `--previous-sha256`. A range spans at most 256 source sequence numbers
+and 4 MiB of canonical bytes. A range containing only other scopes closes
+with zero events. `verify` takes the same arguments plus the retained
+`--sha256` and reads the exact range again. Retrying `close` either recovers
+identical bytes or refuses. Extending the chain rechecks the preceding
+segment against the source. Earlier segments can be reverified individually.
+
+The private archive binds every column of each scoped `approval_events` row,
+the digest of its exact referenced `ledger_sequence` row when present, the
+latest recorded event time and the preceding archive digest. Global ordering
+reference text stays in the ledger. A segment is an owner-maintained copy.
+The original decision, grant, signoff, revocation and ordering evidence stays
+in place. User-facing exports require the existing scoped Security auditor
+authorization. Source expiry still requires a current retention policy,
+serialized hold checks and a separately authorized signed tombstone.
+[Owner command](../../m12/migration-fixtures/local_audit_segment.py)

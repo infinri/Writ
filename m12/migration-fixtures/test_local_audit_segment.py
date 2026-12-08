@@ -1,0 +1,148 @@
+"""Exercise bounded stopped-ledger closure, replay, scope and chain verification."""
+
+from contextlib import closing
+import fcntl
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+
+from local_audit_segment import archive_path, run, ZERO
+from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES
+
+
+class LocalAuditSegmentTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.source = self.root / "approval #1.sqlite"
+        self.lock = Path(str(self.source) + ".owner")
+        self.lock.touch(mode=0o600)
+        self.scope = ("e" * 32, "tenant", "project")
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            for path in SCHEMA_FILES:
+                db.executescript((SCHEMA_DIR / path).read_text())
+            db.execute("INSERT INTO meta VALUES ('ledger_id',?)", self.scope[:1])
+            db.execute("INSERT INTO ledger_sequence(kind,reference) VALUES ('decision','order-canary')")
+            for seq, tenant, project, target in [(1, "tenant", "project", "one"), (2, "tenant", "other", "private"),
+                                                  (3, "tenant", "project", "three"), (4, "foreign", "project", "foreign")]:
+                db.execute("""INSERT INTO approval_events(seq,kind,target_id,tenant_id,project_id,at,
+                    provenance_version,ledger_seq) VALUES (?,'approved',?,?,?,?, 'writ-provenance-2',1)""",
+                    (seq, target, tenant, project, f"2026-12-08T00:00:00.{seq}Z"))
+            db.commit()
+
+    def call(self, **changes):
+        ledger_id, tenant, project = self.scope
+        fields = dict(mode="close", source=self.source, archive_dir=self.root, ledger_id=ledger_id,
+                      tenant=tenant, project=project, after=0, through=2, scope_event=1,
+                      previous_after=None, previous_sha256=ZERO)
+        return run(SimpleNamespace(**(fields | changes)))
+
+    def test_private_chained_closure_and_exact_retry_survive_upgrade(self):
+        original = self.source.read_bytes()
+        first = self.call()
+        self.assertEqual(first, self.call())
+        self.assertEqual(self.source.read_bytes(), original)
+        self.assertFalse(Path(str(self.source) + "-wal").exists())
+        self.assertFalse(Path(str(self.source) + "-shm").exists())
+        path = archive_path(self.root, *self.scope, 0)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        raw = path.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), first["sha256"])
+        self.assertNotIn(b"private", raw)
+        self.assertNotIn(b"order-canary", raw)
+        self.assertEqual([e["target_id"] for e in json.loads(raw)["events"]], ["one"])
+        self.assertEqual(json.loads(raw)["latest_event_at"], "2026-12-08T00:00:00.1Z")
+        chain = dict(after=2, through=4, previous_after=0, previous_sha256=first["sha256"])
+        second = self.call(**chain)
+        self.assertEqual(self.call(**chain, mode="verify", sha256=second["sha256"]), second)
+        with closing(sqlite3.connect(self.source)) as db:
+            db.executescript((SCHEMA_DIR / "schema_delegation.sql").read_text())
+            db.execute("UPDATE meta SET value='writ-ledger-7' WHERE key='schema_version'")
+            db.commit()
+        self.assertEqual(self.call(**chain), second)
+        with self.assertRaises((ValueError, OSError)):
+            self.call(**(chain | {"project": "other", "scope_event": 2}))
+
+    def test_wrong_scope_range_owner_or_history_is_refused(self):
+        first = self.call()
+        for changes in [dict(project="other"), dict(ledger_id="b" * 32), dict(through=5),
+                        dict(through=257), dict(through=1), dict(after=1, through=2), dict(tenant="*"),
+                        dict(previous_sha256="a"*64), dict(mode="verify", sha256="b"*64)]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.call(**changes)
+        with self.lock.open("rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                self.call()
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("UPDATE ledger_sequence SET reference='replaced'")
+            db.commit()
+        with self.assertRaises(ValueError):
+            self.call(mode="verify", sha256=first["sha256"])
+        with self.assertRaises(ValueError):
+            self.call(after=2, through=3, previous_after=0, previous_sha256=first["sha256"])
+        self.assertFalse(archive_path(self.root, *self.scope, 2).exists())
+
+    def test_installed_owner_command_closes_and_verifies(self):
+        from assemble_distribution import assemble
+
+        root = Path(__file__).resolve().parents[2]
+        manifest = Path(__file__).with_name("legacy-approval-operator-files.json")
+        package, installed = self.root / "operators.tar", self.root / "installed"
+        assemble(root, manifest.read_bytes(), package)
+        installed.mkdir()
+        with tarfile.open(package, "r:") as archive:
+            archive.extractall(installed, filter="data")
+        program = [sys.executable, "-E", "-B", installed / "m12/migration-fixtures/local_audit_segment.py"]
+        args = ["--source", self.source, "--archive-dir", self.root, "--ledger-id", self.scope[0],
+                "--tenant", "tenant", "--project", "project", "--scope-event", "1", "--after", "0", "--through", "2"]
+        first = json.loads(subprocess.check_output(program + ["close", *args], cwd=installed))
+        self.assertEqual(json.loads(subprocess.check_output(
+            program + ["verify", *args, "--sha256", first["sha256"]], cwd=installed)), first)
+        refused = subprocess.run(program + ["verify", *args, "--sha256", ZERO], cwd=installed,
+                                 capture_output=True)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertEqual(refused.stdout, b"")
+        self.assertEqual(refused.stderr.decode().strip(), "private approval segment unavailable")
+
+    def test_committed_wal_and_changed_archive_are_detected(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            db.execute("UPDATE approval_events SET target_id='committed-in-wal' WHERE seq=1")
+            db.commit()
+            first = self.call()
+            path = archive_path(self.root, *self.scope, 0)
+            self.assertIn(b"committed-in-wal", path.read_bytes())
+        path.write_bytes(b"tampered\n")
+        with self.assertRaises(ValueError):
+            self.call(mode="verify", sha256=first["sha256"])
+        with self.assertRaises(ValueError):
+            self.call()
+
+    def test_complete_bounded_range_excludes_foreign_events_and_supports_empty_window(self):
+        with closing(sqlite3.connect(self.source)) as db:
+            db.executemany("""INSERT INTO approval_events(seq,kind,target_id,tenant_id,project_id,at,
+                provenance_version) VALUES (?,'request_created','later','tenant','project',
+                '2026-12-08T00:00:01Z','writ-provenance-2')""", [(i,) for i in range(5, 261)])
+            db.commit()
+        first = self.call(through=256)
+        path = archive_path(self.root, *self.scope, 0)
+        payload = json.loads(path.read_bytes())
+        self.assertEqual(len(payload["events"]), 254)
+        self.assertEqual(payload["latest_event_at"], "2026-12-08T00:00:01Z")
+        self.assertEqual(self.call(mode="verify", through=256, sha256=first["sha256"]), first)
+        self.call(tenant="foreign", scope_event=4, through=3)
+        foreign = json.loads(archive_path(self.root, self.scope[0], "foreign", "project", 0).read_bytes())
+        self.assertEqual(foreign["events"], [])
+        self.assertIsNone(foreign["latest_event_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

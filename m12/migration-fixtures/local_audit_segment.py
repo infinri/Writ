@@ -1,0 +1,216 @@
+"""Close or reverify a private, scoped approval-audit segment on a stopped Writ ledger."""
+
+import argparse
+from contextlib import closing
+from datetime import date
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import sys
+
+from stage_legacy_collision import stopped_writer
+from sqlite_copy_archive import publish_private_archive
+from sqlite_preflight import expected_schema, json_bytes, schema_objects
+
+CONTRACT = "writ-local-approval-audit/1"
+MAX_SEQUENCE = 2**63 - 1
+WINDOW = 256
+MAX_BYTES = 4 * 1024 * 1024
+ZERO = "0" * 64
+FIELDS = ("seq", "kind", "target_id", "tenant_id", "project_id", "actor_issuer", "actor_subject",
+          "credential_id", "channel", "at", "challenge_id", "request_fingerprint", "policy_bundle_sha",
+          "provenance_version", "ledger_seq")
+TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z")
+
+
+def ordered_time(value):
+    match = TIME.fullmatch(value)
+    if not match:
+        raise ValueError("unsupported audit event time")
+    year, month, day, hour, minute, second = map(int, match.groups()[:6])
+    # Writ uses a proleptic Gregorian calendar, including leap year 0000.
+    date(year or 400, month, day)
+    if hour >= 24 or minute >= 60 or second >= 60:
+        raise ValueError("invalid audit event time")
+    return year, month, day, hour, minute, second, int((match[7] or "").ljust(9, "0"))
+
+
+def archive_path(directory, ledger_id, tenant, project, after):
+    scope = hashlib.sha256(json_bytes([CONTRACT, ledger_id, tenant, project])).hexdigest()
+    return directory / f"{scope}-{after}.json"
+
+
+def owned_path(path, private=False):
+    metadata = path.stat(follow_symlinks=False)
+    if metadata.st_uid != os.geteuid() or metadata.st_mode & (0o077 if private else 0o022):
+        raise ValueError("insecure owner path")
+    return metadata
+
+
+def read_archive(path, pin):
+    if not re.fullmatch(r"[0-9a-f]{64}", pin):
+        raise ValueError("invalid retained segment commitment")
+    directory = owned_path(path.parent, private=True)
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as archive:
+        info = os.fstat(archive.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or info.st_mode & 0o077 or info.st_size > MAX_BYTES):
+            raise ValueError("invalid private segment")
+        raw = archive.read(MAX_BYTES + 1)
+        if (len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != pin
+                or not os.path.samestat(info, path.lstat())
+                or not os.path.samestat(directory, path.parent.lstat())):
+            raise ValueError("segment differs from retained commitment")
+    return raw, json.loads(raw)
+
+
+def materialize(db, ledger_id, tenant, project, after, through, previous):
+    if (type(after) is not int or type(through) is not int or not 0 <= after < through <= MAX_SEQUENCE
+            or through - after > WINDOW or not re.fullmatch(r"[0-9a-f]{64}", previous)):
+        raise ValueError("invalid closed approval event range")
+    high = db.execute("SELECT max(seq) FROM approval_events").fetchone()[0]
+    if high is None or through > high:
+        raise ValueError("requested range exceeds durable approval history")
+    # The integer-primary-key interval bounds work even when almost every
+    # event in this database belongs to another tenant. No foreign payload is read.
+    columns = ",".join("e." + name for name in FIELDS)
+    rows = db.execute(f"""SELECT {columns}, s.kind, s.reference FROM approval_events e
+        LEFT JOIN ledger_sequence s ON e.ledger_seq=s.seq
+        WHERE e.seq>? AND e.seq<=? AND e.tenant_id=? AND e.project_id=? ORDER BY e.seq""",
+        (after, through, tenant, project))
+    events = []
+    latest = None
+    used = 0
+    for row in rows:
+        event = dict(zip(FIELDS, row[:-2], strict=True))
+        order = event["ledger_seq"]
+        if order is not None and (row[-2] is None or row[-1] is None):
+            raise ValueError("approval history has a missing ordering reference")
+        # The global ordering record has no tenant column. Bind the exact
+        # record without copying its potentially cross-scope reference text.
+        event["ordering_sha256"] = None if order is None else hashlib.sha256(
+            json_bytes([order, row[-2], row[-1]])).hexdigest()
+        instant = ordered_time(event["at"])
+        if latest is None or instant > latest[0]:
+            latest = instant, event["at"]
+        used += len(json_bytes(event))
+        if used > MAX_BYTES:
+            raise ValueError("approval segment exceeds byte limit")
+        events.append(event)
+    value = {"contract": CONTRACT, "ledger_id": ledger_id, "tenant": tenant, "project": project,
+             "after": after, "through": through, "previous_sha256": previous,
+             "latest_event_at": latest[1] if latest else None, "events": events}
+    raw = json_bytes(value) + b"\n"
+    if len(raw) > MAX_BYTES:
+        raise ValueError("approval segment exceeds byte limit")
+    return raw
+
+
+def check_prior(db, directory, ledger_id, tenant, project, after, prior_after, pin):
+    if after == 0:
+        if prior_after is not None or pin != ZERO:
+            raise ValueError("invalid genesis predecessor")
+        return
+    if type(prior_after) is not int or not 0 <= prior_after < after:
+        raise ValueError("missing prior approval segment")
+    path = archive_path(directory, ledger_id, tenant, project, prior_after)
+    raw, prior = read_archive(path, pin)
+    if raw != materialize(db, ledger_id, tenant, project, prior_after, after, prior["previous_sha256"]):
+        raise ValueError("predecessor no longer matches the approved ledger scope and history")
+
+
+def source_view(source):
+    # Do not make an empty WAL/SHM on a clean stopped store. As with the native
+    # stopped-ledger lookup, never use immutable mode when committed WAL may exist.
+    journals = []
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            info = owned_path(Path(str(source) + suffix))
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("ambiguous ledger sidecar")
+        journals.append(suffix)
+    with source.open("rb") as stream:
+        header = stream.read(20)
+    if header[:16] != b"SQLite format 3\x00" or header[18:] != b"\x02\x02":
+        raise ValueError("expected a WAL ledger")
+    return ("?mode=ro", "wal") if journals else ("?immutable=1&mode=ro", "delete")
+
+
+def run(args):
+    if (not re.fullmatch(r"[0-9a-f]{32}", args.ledger_id) or any(
+            not scope or scope == "*" or len(scope.encode("utf-8")) > 1024
+            for scope in (args.tenant, args.project))):
+        raise ValueError("invalid ledger identity or project")
+    directory = args.archive_dir
+    if not stat.S_ISDIR(owned_path(directory, private=True).st_mode):
+        raise ValueError("private owner archive directory required")
+    with stopped_writer(args.source) as (source, verify_source):
+        for path in (source.parent, source, Path(str(source) + ".owner")):
+            owned_path(path)
+        suffix, journal_mode = source_view(source)
+        with closing(sqlite3.connect(source.as_uri() + suffix, uri=True, timeout=1)) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_BYTES)
+            db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+            db.execute("BEGIN")
+            version = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            epoch = db.execute("SELECT value FROM meta WHERE key='owner_epoch'").fetchone()
+            if (epoch is None or not re.fullmatch(r"[0-9]{1,20}", epoch[0]) or int(epoch[0]) >= 1 << 64):
+                raise ValueError("invalid ledger owner epoch")
+            if (version is None or version[0] not in ("writ-ledger-6", "writ-ledger-7")
+                    or schema_objects(db) != expected_schema(version[0])
+                    or db.execute("SELECT value FROM meta WHERE key='ledger_id'").fetchone() != (args.ledger_id,)
+                    or db.execute("PRAGMA journal_mode").fetchone() != (journal_mode,)):
+                raise ValueError("ledger schema, identity or journal mode differs")
+            if (not 0 < args.scope_event <= MAX_SEQUENCE or db.execute(
+                    "SELECT 1 FROM approval_events WHERE seq=? AND tenant_id=? AND project_id=?",
+                    (args.scope_event, args.tenant, args.project)).fetchone() != (1,)):
+                raise ValueError("scope does not match retained approval event")
+            check_prior(db, directory, args.ledger_id, args.tenant, args.project,
+                        args.after, args.previous_after, args.previous_sha256)
+            raw = materialize(db, args.ledger_id, args.tenant, args.project, args.after, args.through,
+                              args.previous_sha256)
+            path = archive_path(directory, args.ledger_id, args.tenant, args.project, args.after)
+            verify_source()
+            if args.mode == "verify":
+                archived, _ = read_archive(path, args.sha256)
+                if archived != raw:
+                    raise ValueError("closed approval segment differs from its source")
+                digest = args.sha256
+            else:
+                digest = publish_private_archive(path, lambda stream: stream.write(raw))
+            verify_source()
+            return {"ledger_id": args.ledger_id, "tenant": args.tenant, "project": args.project,
+                    "after": args.after, "through": args.through, "sha256": digest}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parsers = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("close", "verify"):
+        command = parsers.add_parser(mode)
+        for arg in ("source", "archive-dir"):
+            command.add_argument("--" + arg, required=True, type=Path)
+        for arg in ("ledger-id", "tenant", "project"):
+            command.add_argument("--" + arg, required=True)
+        for arg in ("after", "through", "scope-event"):
+            command.add_argument("--" + arg, required=True, type=int)
+        command.add_argument("--previous-after", type=int)
+        command.add_argument("--previous-sha256", default=ZERO)
+        if mode == "verify":
+            command.add_argument("--sha256", required=True)
+    try:
+        print(json.dumps(run(parser.parse_args()), sort_keys=True))
+    except (ValueError, OSError, KeyError, TypeError, sqlite3.Error, OverflowError, RecursionError):
+        sys.exit("private approval segment unavailable")
+
+
+if __name__ == "__main__":
+    main()
