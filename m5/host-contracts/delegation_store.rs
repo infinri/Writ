@@ -85,7 +85,33 @@ pub fn append(
     transition: Transition<'_>,
 ) -> Result<u64, StoreError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let log = load(&tx, scope)?;
+    let revision = append_checked(&tx, scope, expected_revision, transition)?;
+    tx.commit().map_err(StoreError::Commit)?;
+    Ok(revision)
+}
+
+/// Stage the same checked transition inside the caller's workflow transaction.
+/// The caller authenticates the writer and commits the enclosing transaction.
+/// A refused transition rolls back its partial changes to a local savepoint.
+pub fn append_in_transaction(
+    tx: &mut rusqlite::Transaction<'_>,
+    scope: SessionScope<'_>,
+    expected_revision: u64,
+    transition: Transition<'_>,
+) -> Result<u64, StoreError> {
+    let savepoint = tx.savepoint()?;
+    let revision = append_checked(&savepoint, scope, expected_revision, transition)?;
+    savepoint.commit()?;
+    Ok(revision)
+}
+
+fn append_checked(
+    db: &Connection,
+    scope: SessionScope<'_>,
+    expected_revision: u64,
+    transition: Transition<'_>,
+) -> Result<u64, StoreError> {
+    let log = load(db, scope)?;
     if log.through != expected_revision {
         return Err(StoreError::RevisionConflict {
             current: log.through,
@@ -103,10 +129,9 @@ pub fn append(
         MAX_REVISIONS,
         log.rows(scope).chain([next]),
     )?;
-    insert_event(&tx, scope, revision, transition)?;
-    set_revision(&tx, scope, revision)?;
-    verify_retained(&tx, scope, revision, log.rows(scope).chain([next]))?;
-    tx.commit().map_err(StoreError::Commit)?;
+    insert_event(db, scope, revision, transition)?;
+    set_revision(db, scope, revision)?;
+    verify_retained(db, scope, revision, log.rows(scope).chain([next]))?;
     Ok(revision)
 }
 

@@ -111,6 +111,53 @@ fn invalid_transition_and_partial_writes_leave_no_new_revision() {
 }
 
 #[test]
+fn lifecycle_write_and_workflow_fact_share_the_outer_commit() {
+    let mut db = Connection::open_in_memory().unwrap();
+    initialize(&mut db).unwrap();
+    db.execute("CREATE TABLE workflow (revision INTEGER PRIMARY KEY)", [])
+        .unwrap();
+    let root = binding("root", 1);
+    for commit in [false, true] {
+        let mut tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let revision = append_in_transaction(&mut tx, SCOPE, 0, open(root, None)).unwrap();
+        tx.execute(
+            "INSERT INTO workflow VALUES (?1)",
+            [u32::try_from(revision).unwrap()],
+        )
+        .unwrap();
+        if commit {
+            tx.commit().unwrap();
+        } else {
+            tx.rollback().unwrap();
+        }
+        let count: u32 = db
+            .query_row("SELECT count(*) FROM workflow", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, u32::from(commit));
+        assert_eq!(
+            inspect(&mut db, SCOPE, |through, _| through).unwrap(),
+            u64::from(count)
+        );
+    }
+
+    db.execute_batch(
+        "CREATE TEMP TRIGGER refuse_mark BEFORE UPDATE ON delegation_scopes
+                      BEGIN SELECT RAISE(ABORT, 'fixture refusal'); END;",
+    )
+    .unwrap();
+    let mut tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(append_in_transaction(&mut tx, SCOPE, 1, Transition::Close(root.session)).is_err());
+    tx.commit().unwrap();
+    assert!(inspect(&mut db, SCOPE, |revision, snapshot| revision == 1
+        && snapshot.lookup("root").unwrap().active)
+    .unwrap());
+}
+
+#[test]
 fn concurrent_connections_cannot_append_at_the_same_revision() {
     use std::sync::{Arc, Barrier};
     use std::thread;

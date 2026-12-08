@@ -69,7 +69,8 @@ def system_path(path, remaining_links=32):
 def run_tool(arguments, directory):
     result = subprocess.run(
         arguments, env=ENVIRONMENT, cwd=directory,
-        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+        check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, timeout=10,
     )
     if result.stderr:
         raise ValueError(f"{arguments[0]} reported a diagnostic")
@@ -126,12 +127,15 @@ def static_closure(binary, reviewed=None):
     return libraries
 
 
+def loader_command(libraries):
+    return [libraries["interpreter"]["path"], "--inhibit-cache", "--library-path",
+            str(LIBRARIES), "--glibc-hwcaps-mask", ""]
+
+
 def trace_verified_closure(binary, libraries):
     require_no_preload()
-    loader = libraries["interpreter"]["path"]
     observed = run_tool(
-        [loader, "--inhibit-cache", "--library-path", LIBRARIES, "--glibc-hwcaps-mask", "",
-         "--list", binary],
+        [*loader_command(libraries), "--list", binary],
         binary.parent,
     )
     traced = {}
@@ -214,6 +218,7 @@ def verify(bundle, profile, profile_digest):
     if raw != encode(actual):
         raise ValueError("curl runtime closure differs from the reviewed profile")
     trace_verified_closure(bundle / "curl", actual["libraries"])
+    return [*loader_command(actual["libraries"]), str(bundle / "curl")]
 
 
 def main():
@@ -226,11 +231,17 @@ def main():
     check = mode.add_parser("verify", help="compare installed inputs with an independently reviewed profile")
     check.add_argument("profile", type=Path)
     check.add_argument("--profile-sha256", required=True)
+    launch = mode.add_parser("launch", help="verify the installed profile and execute the reviewed curl")
+    launch.add_argument("profile_sha256")
+    launch.add_argument("curl_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
         if args.mode == "observe":
             bundle = trusted_bundle(args.bundle)
             print(encode(inspect(bundle, args.curl_sha256, args.ca_sha256)).decode(), end="")
+        elif args.mode == "launch":
+            command = verify(args.bundle, args.bundle / "runtime-profile.json", args.profile_sha256)
+            os.execve(command[0], [*command, *args.curl_args], {})
         else:
             verify(args.bundle, args.profile, args.profile_sha256)
     except (OSError, ValueError, subprocess.SubprocessError) as error:

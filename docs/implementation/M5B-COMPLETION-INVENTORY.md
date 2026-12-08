@@ -29,6 +29,24 @@ that exact commit. This is historical CI for the recovered baseline.
 
 ## Conventional verification
 
+- On Linux amd64, the staged profile launcher checked the executable, CA
+  and reviewed ELF closure before executing the tested curl with the reviewed
+  interpreter and search settings. The installed hosted client passed the
+  loopback outage and fallback rehearsal with independent meter readback.
+  Two local staged certificates exercised rotation, refusal of the other
+  generation and rollback. The managed workspace passed 72 tests, pinned
+  formatting and strict Clippy. Target image provenance and the provider's
+  attested model, framing, count and final usage contracts remain open.
+  [Production input decision](../../m5/model-contracts/PRODUCTION-DECISIONS.md)
+- Thirteen SQLite/meter boundary tests passed, including discovery of
+  outstanding requests under the durable namespace after restart.
+  Eighteen scoped lifecycle tests passed, including atomic commit or rollback
+  of a workflow fact and its checked transition, and refusal after a partial
+  write. Installation still needs the admitted writers, proof verification
+  and relying-party bindings in M5b-03 and M5a-05.
+  [Recovery](../../m5/model-contracts/README.md#durable-requesting-side-reservations) ·
+  [Lifecycle transaction contract](../../m5/host-contracts/DURABLE-DELEGATION.md)
+
 - Version 2 runtime settings and the requesting SQLite store bind requests to
   a durable meter namespace before dispatch. The runtime refuses mismatched
   settings before reserving. Restart readback refuses a different namespace

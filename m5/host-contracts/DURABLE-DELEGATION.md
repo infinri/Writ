@@ -9,6 +9,13 @@ before exposing a borrowed view. A stale generation cannot replace an
 ancestor. A failed commit must be reconciled against the scoped log before
 another write attempt.
 
+An admitted writer can stage a transition with `append_in_transaction` inside
+its own SQLite workflow transaction. The store verifies the complete history,
+new event and revision under a savepoint. The enclosing commit can publish
+its workflow facts and the lifecycle event atomically. After a refused event,
+the savepoint rolls back its partial writes. The service must still bind the
+writer, scope, proof and facts at the protected entry point.
+
 The isolated migration entry point accepts an ordered, caller-verified scope
 history. Replay validates the source high-water mark and every generation
 before writing. The destination imports the whole history and high-water mark

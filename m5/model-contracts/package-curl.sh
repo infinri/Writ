@@ -34,6 +34,7 @@ stage=$(mktemp -d -- "$(dirname -- "$bundle")/.writ-curl.XXXXXXXX")
 cleanup() {
     if [[ -d $stage ]]; then
         rm -f -- "$stage/curl" "$stage/ca.pem" "$stage/SHA256SUMS" "$stage/runtime-profile.json"
+        rm -f -- "$stage/curl-verified" "$stage/curl-runtime.py"
         if [[ -d $stage/empty-ca-directory ]]; then
             rmdir -- "$stage/empty-ca-directory"
         fi
@@ -50,6 +51,15 @@ if [[ $# -eq 5 ]]; then
     printf '%s  ca.pem\n' "$5" >> "$stage/SHA256SUMS"
 fi
 if [[ -n $profile ]]; then
+    install -m 0644 -- "$(dirname -- "${BASH_SOURCE[0]}")/curl-runtime.py" "$stage/curl-runtime.py"
+    cat > "$stage/curl-verified" <<'LAUNCHER'
+#!/bin/sh
+set -eu
+bundle=${0%/*}
+LAUNCHER
+    printf 'exec /usr/bin/python3 -IB "$bundle/curl-runtime.py" --bundle "$bundle" launch %s "$@"\n' "$profile_sha256" >> "$stage/curl-verified"
+    chmod 0755 "$stage/curl-verified"
+    (cd -- "$stage" && sha256sum curl-runtime.py curl-verified) >> "$stage/SHA256SUMS"
     install -m 0644 -- "$profile" "$stage/runtime-profile.json"
     printf '%s  runtime-profile.json\n' "$profile_sha256" >> "$stage/SHA256SUMS"
 fi

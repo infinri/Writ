@@ -339,6 +339,15 @@ m5/model-contracts/package-curl.sh --runtime-profile "$reviewed_runtime_profile"
   "$new_bundle" "$reviewed_ca" "$reviewed_ca_sha256"
 ```
 
+For this profile, set the hosted installation’s `curl` path to the absolute
+`curl-verified` launcher inside the published bundle and select its `ca.pem` and
+`empty-ca-directory`. The launcher needs the target’s trusted /bin/sh, Python
+3.11+ and GNU readelf. Before each invocation it verifies the profile digest
+pinned during packaging, the executable, certificate bundle and load-time
+libraries. It executes curl with the verified interpreter and the same library
+search settings used for the trace. Curl receives the hosted transport’s
+arguments and standard input. The verification tools receive no request data.
+
 Repeat the readback with the independently retained profile after a system
 package update and before selecting a rollback bundle.
 

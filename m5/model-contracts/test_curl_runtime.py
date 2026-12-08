@@ -1,12 +1,16 @@
 """Exercise the reviewed runtime profile through the curl packaging entry point."""
 
+from contextlib import contextmanager, ExitStack
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
 import runpy
+import ssl
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 
@@ -16,7 +20,70 @@ CURL = Path("/usr/bin/curl")
 CA = Path("/etc/ssl/certs/ca-certificates.crt")
 
 
+@contextmanager
+def installed_peer(root, generation):
+    directory = root / generation
+    directory.mkdir()
+    cert, key = directory / "tls.pem", directory / "tls.key"
+    subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", key, "-out", cert], check=True, capture_output=True)
+    curl_digest = hashlib.sha256(CURL.read_bytes()).hexdigest()
+    ca_digest = hashlib.sha256(cert.read_bytes()).hexdigest()
+    packager = HERE / "package-curl.sh"
+    candidate, installed = directory / "candidate", directory / "installed"
+    subprocess.run([packager, CURL, curl_digest, candidate, cert, ca_digest], check=True)
+    raw = subprocess.check_output([sys.executable, "-B", HERE / "curl-runtime.py", "--bundle", candidate,
+                                   "observe", "--curl-sha256", curl_digest, "--ca-sha256", ca_digest])
+    profile = directory / "profile.json"
+    profile.write_bytes(raw)
+    subprocess.run([packager, "--runtime-profile", profile, hashlib.sha256(raw).hexdigest(),
+                    CURL, curl_digest, installed, cert, ca_digest], check=True)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = generation.encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield installed, f"https://127.0.0.1:{server.server_port}/"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 class RuntimeProfileTests(unittest.TestCase):
+    def test_rotated_profile_requires_its_own_trust_and_previous_bundle_reopens(self):
+        with TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            old, old_url = stack.enter_context(installed_peer(root, "old"))
+            new, new_url = stack.enter_context(installed_peer(root, "new"))
+            for bundle, url, expected in [(old, old_url, b"old"), (new, old_url, None),
+                                          (new, new_url, b"new"), (old, new_url, None),
+                                          (old, old_url, b"old")]:
+                result = subprocess.run([bundle / "curl-verified", "--disable", "--silent", "--show-error",
+                                         "--proxy", "", "--cacert", bundle / "ca.pem",
+                                         "--capath", bundle / "empty-ca-directory", url],
+                                        capture_output=True, env={}, timeout=15)
+                if expected is None:
+                    self.assertEqual(result.returncode, 60)
+                    self.assertEqual(result.stdout, b"")
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, expected)
+
     def test_verified_closure_is_published_and_changed_inputs_are_refused(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -39,6 +106,10 @@ class RuntimeProfileTests(unittest.TestCase):
             verify = [*reader, str(target), "verify", str(reviewed), "--profile-sha256", checksum]
             subprocess.run(verify, check=True)
             self.assertEqual((target / "runtime-profile.json").read_bytes(), raw)
+
+            launcher = target / "curl-verified"
+            launched = subprocess.check_output([launcher, "--disable", "--version"], env={})
+            self.assertEqual(launched, subprocess.check_output([CURL, "--disable", "--version"], env={}))
 
             # Observe and failed readbacks must never reach the loader trace.
             functions = runpy.run_path(str(HERE / "curl-runtime.py"))
@@ -97,6 +168,10 @@ class RuntimeProfileTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("expected the packaged empty CA directory", result.stderr)
+            refused = subprocess.run([launcher, "--version"], capture_output=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertEqual(refused.stdout, b"")
+            self.assertIn(b"expected the packaged empty CA directory", refused.stderr)
 
 
 if __name__ == "__main__":

@@ -181,3 +181,18 @@ verifier processes after three warmups measured 107.199 ms median and
 The timing includes process startup, ELF inspection and digest readback.
 Target package versions, modules loaded after startup, and actual service
 resolution on the target image remain open.
+
+
+The opt-in `curl-verified` transfer path runs the installation-controlled
+`/bin/sh` and `/usr/bin/python3 -IB`, Python 3.11+ standard library, GNU
+`/usr/bin/readelf`, the exact reviewed glibc interpreter, curl, its load-time
+libraries, the selected CA bundle and the empty certificate directory.
+The verifier supplies an empty stdin to readelf and the loader trace,
+and execs curl with an empty environment. Installation administrators
+retain control over package files, ancestor directories, system tools and
+library updates throughout verification and transfer. Python, shell,
+readelf, modules loaded after startup and target package provenance require
+coverage in the shipped platform inventory. The local Debian glibc rehearsal
+rotates two independently staged test trust bundles, verifies that each
+rejects the other peer and reopens the retained prior bundle. Target-image
+package and trust qualification remains open.

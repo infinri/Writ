@@ -432,8 +432,6 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     let expensive = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     expensive.set_nonblocking(true).unwrap();
     dir.issue_cert("model.example");
-    let (outage_port, mut outage, _) = dir.provider("unavailable");
-    let (healthy_port, mut healthy, _) = dir.provider("healthy");
     let ca_bundle = dir.cert();
     let count = Count(3);
     let bundle = dir.0.join("reviewed-curl");
@@ -465,6 +463,52 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     assert!(!bundle.exists());
     assert!(package(&curl_digest, &ca_digest).success());
     assert!(!package(&curl_digest, &ca_digest).success());
+    // The glibc amd64 package can use its reviewed interpreter in production.
+    // Other supported builds retain the platform curl entry point.
+    #[cfg(all(target_arch = "x86_64", target_env = "gnu"))]
+    let installed = {
+        let observed = Command::new("/usr/bin/python3")
+            .arg("-B")
+            .arg(packager.with_file_name("curl-runtime.py"))
+            .arg("--bundle")
+            .arg(&bundle)
+            .args([
+                "observe",
+                "--curl-sha256",
+                &curl_digest,
+                "--ca-sha256",
+                &ca_digest,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            observed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&observed.stderr)
+        );
+        let profile = dir.0.join("runtime-profile.json");
+        fs::write(&profile, observed.stdout).unwrap();
+        let verified = dir.0.join("profiled-curl");
+        let staged = Command::new(&packager)
+            .arg("--runtime-profile")
+            .arg(&profile)
+            .args([digest(&profile).as_str(), CURL, &curl_digest])
+            .arg(&verified)
+            .arg(&ca_bundle)
+            .arg(&ca_digest)
+            .output()
+            .unwrap();
+        assert!(
+            staged.status.success(),
+            "{}",
+            String::from_utf8_lossy(&staged.stderr)
+        );
+        (verified.clone(), verified.join("curl-verified"))
+    };
+    #[cfg(not(all(target_arch = "x86_64", target_env = "gnu")))]
+    let installed = (bundle.clone(), bundle.join("curl"));
+    let (outage_port, mut outage, _) = dir.provider("unavailable");
+    let (healthy_port, mut healthy, _) = dir.provider("healthy");
     let expensive_port = expensive.local_addr().unwrap().port();
     let reference = input_reference(3, Capability::Text);
     let expensive_reference = input_reference(8, Capability::Text);
@@ -479,9 +523,9 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
           {{"id":"healthy","model":"fixture","capabilities":["text"],"residency":"hosted_eu",
             "hostname":"model.example","address":"127.0.0.1:{healthy_port}","ca_bundle":"{ca}","ca_directory":"{capath}",
             "input_references":[{reference}]}}]}}"#,
-        curl = bundle.join("curl").display(),
-        ca = bundle.join("ca.pem").display(),
-        capath = bundle.join("empty-ca-directory").display(),
+        curl = installed.1.display(),
+        ca = installed.0.join("ca.pem").display(),
+        capath = installed.0.join("empty-ca-directory").display(),
     );
     let installation = Installation::load(settings.as_bytes()).unwrap();
     assert_eq!(
