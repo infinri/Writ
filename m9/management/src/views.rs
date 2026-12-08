@@ -533,6 +533,36 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     }
     let mut details = String::new();
     let title = match operation {
+        "admin.logging" => {
+            details.push_str("<dl>");
+            item(&mut details, "Installation", &value(&data, "installation")?);
+            item(&mut details, "Component", &value(&data, "component")?);
+            let current = field(&data, "configuration")?;
+            for (name, key) in [
+                ("Current level", "level"),
+                ("Current sink", "sink"),
+                ("Revision", "revision"),
+            ] {
+                item(&mut details, name, &value(current, key)?);
+            }
+            if preview {
+                let proposed = field(&data, "proposed")?;
+                item(&mut details, "Proposed level", &value(proposed, "level")?);
+                item(&mut details, "Proposed sink", &value(proposed, "sink")?);
+                item(
+                    &mut details,
+                    "Preview digest",
+                    &value(&data, "preview_digest")?,
+                );
+            }
+            item(
+                &mut details,
+                "Security audit",
+                &value(&data, "security_audit")?,
+            );
+            details.push_str("</dl>");
+            "Component logging"
+        }
         "memory.list" => {
             memory_list(&mut details, &data, false)?;
             "Memories"

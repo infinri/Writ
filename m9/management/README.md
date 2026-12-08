@@ -286,3 +286,46 @@ continues to serve its configured workflows. Mounting the authorized views in
 the human-facing service requires its admitted human management session
 issuer, protected cookies, CSRF and Origin/Host enforcement from the
 [management API contract](../../docs/control-center/management-api.md).
+
+### Installation component logging
+
+The credential owner provisions an explicit human installation-admin grant in
+`installation_admins` for the exact installation, tenant and project.
+New catalogs include this empty table. For an existing catalog the credential
+owner applies `m6/management/src/installation_admins.sql` in a transaction.
+Grant changes enter the scoped credential audit and retain the installation
+identity at the corresponding audit sequence.
+
+The installer creates the private SQLite settings file using
+`src/installation_logging.sql` and provisions its one `logging_installation`
+row with the installation ID, store generation, tenant and project. Set
+`WRIT_INSTALLATION_SETTINGS_DB` to its absolute path and pin
+`WRIT_INSTALLATION_ID` and `WRIT_INSTALLATION_SETTINGS_GENERATION` in the
+service launcher. Settings requests use the same management credential file
+and identity catalog as the other local management operations.
+
+Pass requests on stdin to
+`writ-manage-local settings <management.sqlite> <credential-file>`. This
+request previews a change to the access-review component.
+
+```json
+{"version":"/manage/v1","scope":{"tenant":"tenant","project":"project"},"operation":"admin.logging.configure","installation":"site","component":"access-review","level":"info","sink":"local-journal","expected_revision":0,"preview":true}
+```
+
+Use `admin.logging.inspect` with the same scope, installation and component
+to read the current version and security-audit head. The preview returns the
+current and proposed settings and a digest bound to the reviewing subject,
+scope, installation, generation and revision. Reads and previews support
+`--html`. Apply with `preview:false`, the returned `preview_digest` and an
+`idempotency_key`. Retry the original request to recover its exact receipt
+after a restart. A later setting supersedes the prior version. The committed
+versions, actors, timestamps and receipts form an immutable hash-linked
+audit in the same transaction, independent of operational log level or sink.
+
+The installed local command applies separate configuration to its knowledge,
+Recall, access-review and settings components. `error` records refusals and
+`info` additionally records completed commands. The service-owned sinks are
+`stderr` and `local-journal`. Every event contains a fixed component, severity
+and outcome. On append the local journal rotates at 1,024 records and drops
+records older than 14 days. An operational sink failure preserves the
+command result. A settings audit failure refuses the change.

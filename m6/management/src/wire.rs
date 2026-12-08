@@ -24,6 +24,7 @@ pub struct RequestV1 {
 
 pub(crate) enum Operation {
     KnowledgeLifecycle(crate::knowledge::SourceRequest),
+    InstallationLogging(crate::settings::LoggingRequest),
     KnowledgeHealth(crate::knowledge::SourceRequest),
     KnowledgeProvenance(crate::knowledge::ProvenancePage),
     KnowledgeImport(crate::knowledge::ImportRequest),
@@ -121,6 +122,10 @@ impl RequestV1 {
                         "knowledge.source.inspect" | "knowledge.reindex.status"
                     )
             }
+            Operation::InstallationLogging(request) => request
+                .change
+                .as_ref()
+                .is_none_or(|change| change.confirmation.is_none()),
             Operation::KnowledgeHealth(request) => {
                 request.preview || request.operation == "knowledge.health"
             }
@@ -180,6 +185,9 @@ impl RequestV1 {
         )
     }
 
+    pub fn manages_installation_logging(&self) -> bool {
+        matches!(self.operation, Operation::InstallationLogging(_))
+    }
     pub fn reads_grant_history(&self) -> bool {
         matches!(self.operation, Operation::GrantHistory { .. })
     }
@@ -194,6 +202,14 @@ impl RequestV1 {
                 "knowledge.reindex.status"
             }
             Operation::KnowledgeLifecycle(op) if op.preview => "knowledge.source.preview",
+            Operation::InstallationLogging(request)
+                if request
+                    .change
+                    .as_ref()
+                    .is_none_or(|change| change.confirmation.is_none()) =>
+            {
+                "admin.logging"
+            }
             Operation::KnowledgeHealth(op) if op.operation == "knowledge.health" => {
                 "knowledge.health"
             }
@@ -338,6 +354,63 @@ impl RequestV1 {
             Vec::new()
         };
         let operation = match operation.as_str() {
+            "admin.logging.inspect" | "admin.logging.configure" => {
+                let installation = label(&mut fields, "installation", "/installation")?;
+                let component = label(&mut fields, "component", "/component")?;
+                if !matches!(
+                    component.as_str(),
+                    "knowledge" | "recall" | "access-review" | "settings"
+                ) {
+                    return Err(invalid("/component"));
+                }
+                let change = if operation == "admin.logging.configure" {
+                    let level = label(&mut fields, "level", "/level")?;
+                    let sink = label(&mut fields, "sink", "/sink")?;
+                    if !matches!(level.as_str(), "error" | "info") {
+                        return Err(invalid("/level"));
+                    }
+                    if !matches!(sink.as_str(), "stderr" | "local-journal") {
+                        return Err(invalid("/sink"));
+                    }
+                    let expected_revision = integer(
+                        &mut fields,
+                        "expected_revision",
+                        "/expected_revision",
+                        0,
+                        json::MAX_SAFE_INTEGER,
+                    )?;
+                    let preview = take(&mut fields, "preview", "/preview")?
+                        .as_bool()
+                        .ok_or_else(|| invalid("/preview"))?;
+                    let confirmation = if preview {
+                        None
+                    } else {
+                        let value = take(&mut fields, "preview_digest", "/preview_digest")?;
+                        let digest = value
+                            .as_str()
+                            .filter(|s| writ_kernel::ids::is_digest(s))
+                            .ok_or_else(|| invalid("/preview_digest"))?
+                            .to_owned();
+                        Some((
+                            digest,
+                            label(&mut fields, "idempotency_key", "/idempotency_key")?,
+                        ))
+                    };
+                    Some(crate::settings::LoggingChange {
+                        level,
+                        sink,
+                        expected_revision,
+                        confirmation,
+                    })
+                } else {
+                    None
+                };
+                Operation::InstallationLogging(crate::settings::LoggingRequest {
+                    installation,
+                    component,
+                    change,
+                })
+            }
             "create" | "edit" | "clone" => decode_mutation(&mut fields, &operation)?,
             "get" => Operation::Get(reference(&mut fields, "draft", "/draft")?),
             "history" => Operation::History {
@@ -1361,6 +1434,14 @@ pub fn preflight_v1(
 ) -> std::result::Result<RequestV1, Vec<u8>> {
     let principal = crate::authenticate(Some(authority), credential).map_err(error_response)?;
     let request = RequestV1::decode(request).map_err(encode_error)?;
+    if let Operation::InstallationLogging(settings) = &request.operation {
+        let guard = authority
+            .pin(credential)
+            .ok_or_else(|| error_response(Error::Unauthorized))?;
+        if !guard.installation_admin(&request.scope, &settings.installation) {
+            return Err(error_response(Error::NotFound));
+        }
+    }
     if policy_inspection_only && !request.reads_policy_lifecycle() {
         return Err(error_response(Error::InvalidRequest));
     }

@@ -10,8 +10,11 @@ pub const KNOWLEDGE_CURATOR_SCHEMA: &str = include_str!("knowledge_curators.sql"
 /// Additive ordering guards for the existing credential audit stream.
 pub const AUDIT_ORDER_SCHEMA: &str = include_str!("identity_audit_order.sql");
 pub const OPERATOR_SCHEMA: &str = include_str!("knowledge_operators.sql");
+pub const INSTALLATION_ADMIN_SCHEMA: &str = include_str!("installation_admins.sql");
 pub const CATALOG_SCHEMA: &str = concat!(
     include_str!("identity.sql"),
+    "\n",
+    include_str!("installation_admins.sql"),
     "\n",
     include_str!("memory_stewards.sql"),
     "\n",
@@ -35,6 +38,13 @@ struct Session {
 impl PinnedPrincipal for Session {
     fn principal(&self) -> &Principal {
         &self.principal
+    }
+
+    fn installation_admin(&self, scope: &Scope, installation: &str) -> bool {
+        self.principal.realm == Realm::Management && self.still_valid() && self.transaction.try_borrow().ok()
+            .and_then(|db| db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.installation_admins WHERE subject=? AND tenant=? AND project=? AND installation=?)",
+                (&self.principal.subject, &scope.tenant, &scope.project, installation), |r| r.get(0)).ok()).unwrap_or(false)
     }
 
     fn grant_history(

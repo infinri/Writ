@@ -87,7 +87,8 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination.write_bytes(raw)
         for path in (*RECALL_FILES, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py",
-                     "m6/management/src/identity_audit_order.sql", "m9/management/README.md"):
+                     "m6/management/src/identity_audit_order.sql", "m6/management/src/installation_admins.sql",
+                     "m9/management/src/installation_logging.sql", "m9/management/README.md"):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             with (stage / path).open("xb") as item:

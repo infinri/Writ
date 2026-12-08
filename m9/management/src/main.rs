@@ -63,6 +63,15 @@ fn output(service: Service<'_>, token: &[u8], request: RequestV1, html: bool) ->
     Ok(service.execute(token, request)?.encode())
 }
 
+fn logging_owner() -> Result<writ_local_management::installation_logging::LoggingOwner> {
+    Ok(writ_local_management::installation_logging::LoggingOwner {
+        path: configured_path("WRIT_INSTALLATION_SETTINGS_DB")?,
+        installation: env::var("WRIT_INSTALLATION_ID").map_err(|_| Error::Unavailable)?,
+        generation: env::var("WRIT_INSTALLATION_SETTINGS_GENERATION")
+            .map_err(|_| Error::Unavailable)?,
+    })
+}
+
 fn run() -> Result<(Vec<u8>, bool)> {
     let arguments: Vec<_> = env::args_os().skip(1).take(5).collect();
     let (command, store, credential, html) = match arguments.as_slice() {
@@ -70,7 +79,12 @@ fn run() -> Result<(Vec<u8>, bool)> {
         [cmd, db, token, format] if format == "--html" => (cmd, db, token, true),
         _ => return Err(Error::InvalidRequest),
     };
-    if command != "memory" && command != "knowledge" && command != "audit" && command != "curate" {
+    if command != "settings"
+        && command != "memory"
+        && command != "knowledge"
+        && command != "audit"
+        && command != "curate"
+    {
         return Err(Error::InvalidRequest);
     }
     let token = input(credential_file(Path::new(credential))?, MAX_CREDENTIAL)?;
@@ -80,7 +94,8 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Ok(req) => req,
         Err(report) => return Ok((report, false)),
     };
-    if !(command == "knowledge" && request.reads_knowledge()
+    if !(command == "settings" && request.manages_installation_logging()
+        || command == "knowledge" && request.reads_knowledge()
         || command == "curate"
             && (request.manages_source_metadata()
                 || request.manages_import()
@@ -96,7 +111,15 @@ fn run() -> Result<(Vec<u8>, bool)> {
     }
     let store = Store::open_without_recovery(Path::new(store))?;
     let service = Service::new(&store, Some(&identity));
-    let response = if command == "audit" {
+    let response = if command == "settings" {
+        let owner = logging_owner()?;
+        output(
+            service.with_installation_logging(&owner),
+            &token,
+            request,
+            html,
+        )?
+    } else if command == "audit" {
         output(service, &token, request, html)?
     } else if command == "curate" && request.manages_knowledge_lifecycle() {
         let owner = writ_local_management::source_lifecycle::LifecycleOwner {
@@ -200,6 +223,17 @@ fn run() -> Result<(Vec<u8>, bool)> {
 
 fn main() -> ExitCode {
     let (report, ok) = run().unwrap_or_else(|error| (error_response(error), false));
+    let component = match env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
+        Some("settings") => Some("settings"),
+        Some("memory") => Some("recall"),
+        Some("knowledge" | "curate") => Some("knowledge"),
+        Some("audit") => Some("access-review"),
+        _ => None,
+    };
+    if let (Some(component), Ok(owner)) = (component, logging_owner()) {
+        // Operational telemetry never changes the committed outcome; mutation owners enforce their own audit.
+        let _ = owner.emit(component, ok, &mut io::stderr().lock());
+    }
     let mut output = io::stdout().lock();
     if output
         .write_all(&report)

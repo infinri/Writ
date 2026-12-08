@@ -30,6 +30,8 @@ mod wire;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 
+pub mod settings;
+
 pub use boundary::PublicationBoundary;
 pub use contracts::{ContractBoundary, ContractOperation};
 pub use lifecycle::{
@@ -112,6 +114,10 @@ pub trait Authenticator {
 
 pub trait PinnedPrincipal {
     fn principal(&self) -> &Principal;
+
+    fn installation_admin(&self, _scope: &Scope, _installation: &str) -> bool {
+        false
+    }
 
     /// Read an immutable page of scoped role changes from this credential snapshot.
     fn grant_history(&self, _scope: &Scope, _after: i64, _through: Option<i64>) -> Result<Value> {
@@ -225,6 +231,7 @@ pub struct Service<'a> {
     publication: Option<&'a dyn PublicationBoundary>,
     records: Option<&'a comparison::RecordedTransitions>,
     audit: Option<&'a audit::AuditReader>,
+    logging: Option<&'a dyn settings::LoggingBoundary>,
     knowledge: Option<&'a dyn knowledge::KnowledgeBoundary>,
     source_metadata: Option<&'a dyn knowledge::MetadataBoundary>,
     imports: Option<&'a dyn knowledge::ImportBoundary>,
@@ -248,6 +255,7 @@ impl<'a> Service<'a> {
             publication: None,
             records: None,
             audit: None,
+            logging: None,
             knowledge: None,
             source_metadata: None,
             imports: None,
@@ -280,6 +288,11 @@ impl<'a> Service<'a> {
 
     pub fn with_knowledge_lifecycle(mut self, owner: &'a dyn knowledge::LifecycleBoundary) -> Self {
         self.knowledge_lifecycle = Some(owner);
+        self
+    }
+
+    pub fn with_installation_logging(mut self, owner: &'a dyn settings::LoggingBoundary) -> Self {
+        self.logging = Some(owner);
         self
     }
 
@@ -658,6 +671,17 @@ impl<'a> Service<'a> {
                         .visibility(&scope, guard, request)?,
                 )
             }
+            Operation::InstallationLogging(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                if !guard.installation_admin(&scope, &request.installation) {
+                    return Err(Error::NotFound);
+                }
+                ResponseV1::Metadata(
+                    self.logging
+                        .ok_or(Error::Unavailable)?
+                        .execute(&scope, guard, request)?,
+                )
+            }
             Operation::GrantHistory { after, through } => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
@@ -964,6 +988,13 @@ fn authorize_resource(
                     grant.scope == *scope && matches!(grant.role, Role::Viewer | Role::Operator)
                 })
             {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
+        Operation::InstallationLogging(_) => {
+            if principal.realm == Realm::Management {
                 Ok(())
             } else {
                 Err(Error::NotFound)
