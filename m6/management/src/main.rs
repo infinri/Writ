@@ -77,7 +77,8 @@ fn run() -> Result<Vec<u8>, Error> {
                 || (command == "v1-evaluator" && extra.len() == 1)
                 || (command == "v1-waiver" && extra.len() == 2)
                 || (command == "v1-packs" && extra.len() == 2)
-                || (command == "v1-policy" && extra.len() == 2) =>
+                || (command == "v1-policy" && extra.len() == 2)
+                || (authenticated && command == "v1-memory" && extra.is_empty()) =>
         {
             let path = Path::new(credential_file);
             if !path.metadata().is_ok_and(|metadata| metadata.is_file()) {
@@ -118,6 +119,9 @@ fn run() -> Result<Vec<u8>, Error> {
             } else {
                 None
             };
+            if request.reads_knowledge() || request.reads_memory() != (command == "v1-memory") {
+                return Ok(error_response(Error::InvalidRequest));
+            }
             let read_draft = command == "v1" && request.reads_draft_metadata();
             let execute = |service: &Service<'_>| {
                 service
@@ -125,7 +129,8 @@ fn run() -> Result<Vec<u8>, Error> {
                     .map(|response| response.encode())
                     .unwrap_or_else(error_response)
             };
-            let store = if read_draft
+            let store = if command == "v1-memory"
+                || read_draft
                 || read_lifecycle
                 || command == "v1-contracts"
                 || command == "v1-packs"
@@ -159,6 +164,23 @@ fn run() -> Result<Vec<u8>, Error> {
             } else {
                 service
             };
+            if command == "v1-memory" {
+                let setting = |key| env::var(key).map_err(|_| Error::Unavailable);
+                let reader = writ_policy_management_lab::memory::MemoryReader {
+                    python: setting("WRIT_RECALL_PYTHON")?.into(),
+                    modules: setting("WRIT_RECALL_MODULES")?.into(),
+                    database: setting("WRIT_RECALL_DB")?.into(),
+                    scope: writ_policy_management_lab::Scope {
+                        tenant: setting("WRIT_RECALL_TENANT")?,
+                        project: setting("WRIT_RECALL_PROJECT")?,
+                    },
+                    generation: setting("WRIT_RECALL_GENERATION")?,
+                    max_state_bytes: setting("WRIT_RECALL_MAX_STATE_BYTES")?
+                        .parse()
+                        .map_err(|_| Error::Unavailable)?,
+                };
+                return Ok(execute(&service.with_memory(&reader)));
+            }
             match extra {
                 [registry] if command == "v1-contracts" => {
                     let registry = contract_fixture::open(Path::new(registry))?;

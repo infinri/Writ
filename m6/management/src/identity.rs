@@ -5,7 +5,12 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use writ_kernel::json::Digest;
 
-pub const CATALOG_SCHEMA: &str = include_str!("identity.sql");
+pub const MEMORY_STEWARD_SCHEMA: &str = include_str!("memory_stewards.sql");
+pub const CATALOG_SCHEMA: &str = concat!(
+    include_str!("identity.sql"),
+    "\n",
+    include_str!("memory_stewards.sql")
+);
 
 pub struct CatalogAuthority(pub PathBuf);
 
@@ -77,9 +82,17 @@ impl CatalogAuthority {
         };
         let mut grants = Vec::new();
         {
-            let mut query = db
-                .prepare("SELECT tenant,project,role FROM scoped_grants WHERE subject=? LIMIT 129")
-                .ok()?;
+            let has_memory_grants: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='memory_stewards' AND type='table')",
+                [], |row| row.get(0),
+            ).ok()?;
+            let query = if has_memory_grants {
+                "SELECT tenant,project,role FROM scoped_grants WHERE subject=?1
+                 UNION ALL SELECT tenant,project,'memory-steward' FROM memory_stewards WHERE subject=?1 LIMIT 129"
+            } else {
+                "SELECT tenant,project,role FROM scoped_grants WHERE subject=?1 LIMIT 129"
+            };
+            let mut query = db.prepare(query).ok()?;
             let mut rows = query.query([&subject]).ok()?;
             while let Some(row) = rows.next().ok()? {
                 let scope = Scope {
@@ -98,6 +111,7 @@ impl CatalogAuthority {
                     "publisher" => Role::Publisher,
                     "waiver-operator" => Role::WaiverOperator,
                     "security-auditor" => Role::SecurityAuditor,
+                    "memory-steward" if has_memory_grants => Role::MemorySteward,
                     _ => return None,
                 };
                 grants.push(Grant { scope, role });

@@ -506,12 +506,58 @@ commitment and a compatibility path for existing stores.
 
 ### Inspect a current memory
 
-For CC-M02, a local operator with read access to the selected SQLite authority can inspect one current memory's recorded source, evidence digest, consent and retention deadline.
+For CC-M01 and CC-M02, a local operator with read access to the selected SQLite authority can list current memories and inspect their source, confidence, evidence digest, consent and retention deadline.
 
 ```sh
 python3 -B m8/inspect_memory.py /path/to/recall.sqlite TENANT PROJECT STORE_GENERATION MAX_STATE_BYTES MEMORY_ID
+python3 -B m8/inspect_memory.py /path/to/recall.sqlite TENANT PROJECT STORE_GENERATION MAX_STATE_BYTES --list 25
 ```
 
-The command uses the local clock in Unix seconds and reads a single verified snapshot within the supplied byte budget. A missing, expired, revoked or otherwise invisible head returns the same empty result. Visible results carry the authority revision, observation time and advisory classification. The version-one store has no recorded confidence value, represented as JSON null. The command omits the memory text.
+The command uses the local clock in Unix seconds and reads a single verified snapshot within the supplied byte budget. A missing, expired, revoked or otherwise invisible head returns the same empty result. Visible results carry the authority revision, observation time and advisory classification. An optional integer `confidence_basis_points` on imported consent records binds a source's reported confidence (0–10,000) to that revision and its named evidence. An omitted value remains JSON null on inspection. Records without a score preserve their original serialized form and operation fingerprint. The command omits the memory text. A list returns up to 200 current heads in identifier order. Continue using `--after NEXT_AFTER --expected-revision REVISION` from the prior response. If the revision changes, restart the query. Each page checks the current time for expiration.
 
-For service integration, call `SQLiteRecall.inspect_memory` after authorizing the reader. The service fixes the database, scope, generation, byte budget and trusted effective time. Only the memory identifier comes from the request. Governed identity, catalog freshness and trusted clock binding remain integration gates.
+For service integration, call `SQLiteRecall.inspect_memory` or `SQLiteRecall.list_memories` after authorizing the reader. The service fixes the database, scope, generation, byte budget and trusted effective time. Only the memory identifier comes from the request. Governed identity, catalog freshness and trusted clock binding remain integration gates.
+
+### Authenticated management metadata
+
+The management service accepts `memory.inspect` and `memory.list` in its
+`/manage/v1` request envelope. Configure the host-owned identity catalog with
+`WRIT_MANAGEMENT_IDENTITY_DB`. Configure the absolute interpreter,
+installed M8 module directory and authority database with `WRIT_RECALL_PYTHON`,
+`WRIT_RECALL_MODULES` and `WRIT_RECALL_DB`. The service selects
+`WRIT_RECALL_TENANT`, `WRIT_RECALL_PROJECT`, `WRIT_RECALL_GENERATION` and
+`WRIT_RECALL_MAX_STATE_BYTES` from its own configuration. The executable and
+module directory belong to the service installation.
+
+```sh
+writ-manage-local memory MANAGEMENT_DB CREDENTIAL_FILE <<'JSON'
+{"version":"/manage/v1","scope":{"tenant":"team","project":"project"},"operation":"memory.list","limit":25}
+JSON
+```
+
+Inspect an individual revision's current head using `memory.inspect` and
+`memory_id`. Continue a list using both `after` and `expected_revision`.
+A scoped human Viewer grant is required. The service pins the grant through
+the read and checks expiration before returning. The isolated interpreter
+closes inherited descriptors before loading the reader, receives no credential
+and reads within a two-second deadline. An unavailable authority produces a
+refusal. The current installed catalog and local clock retain their existing
+qualification boundary. The separately scoped Memory steward can preview and commit `memory.archive`
+and `memory.restore`. These operations take `memory_id` and `preview: true`
+for preview. Commit with `preview: false`, the returned `expected_revision`,
+`head_revision` and `evidence_sha256`, a unique `idempotency_key`, and a
+confirmation such as `archive memory-a`. The native store commits the actor,
+operation, visibility transition and receipt together. Archived content and
+incident relationships disappear from advisory reads. Restore checks current
+consent, retention and evidence. A stale preview and conflicting replay refuse.
+
+New catalogs include the `memory_stewards` scoped grant table. The catalog
+owner can install the same additive schema in an existing catalog using
+`m6/management/src/memory_stewards.sql` inside a transaction. Existing Viewer
+grants continue to work without the extension. Grant changes append records
+to the existing catalog audit. Membership does not grant policy reads.
+
+The first visibility transition changes the inner Recall image to use
+`managed_records` with ordered visibility history. Legacy readers require
+`memories` and refuse such an image. Updated Python and Rust writers preserve
+the image and its receipt commitments. Governed deployment, eligible deletion,
+authenticated correction and the graph management route remain open.

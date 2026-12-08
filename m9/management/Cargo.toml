@@ -1,0 +1,24 @@
+[package]
+name = "writ-local-management"
+version = "0.1.0"
+description = "Scoped local knowledge and Recall management"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "writ-manage-local"
+path = "src/main.rs"
+
+[dependencies]
+writ-policy-management-lab = { path = "../../m6/management" }
+writ-evidence-catalog = { path = "../../m7/evidence-catalog" }
+writ-neo4j = { path = "../../m8/neo4j", features = ["sqlite-authority"] }
+writ-kernel = { path = "../../kernel" }
+rusqlite = { version = "=0.41.1", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

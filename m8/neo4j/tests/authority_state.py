@@ -29,12 +29,14 @@ elif action == "empty-batch":
 elif action in ("replace", "replacement-batch"):
     text = "Second observation λ"
     consent = replace(memories[0].consent, content_sha256=sha256(text.encode()).hexdigest(),
-                      revision=2, consent_id="replacement-consent", granted_at=4)
+                      revision=2, consent_id="replacement-consent", granted_at=4, confidence_basis_points=8750)
     replacement = replace(memories[0], text=text, consent=consent, retained_until=6)
     if action == "replace":
         store.reconcile(1, [replacement], operation_id="new-revision")
     else:
         Path(path).with_suffix(".batch").write_text(json.dumps({"memories": [asdict(replacement)], "edges": []}))
+elif action == "revoke-after-archive":
+    store.revoke(2, memories[1].consent.consent_id, 7, operation_id="revoke-neighbor")
 elif action == "revoke":
     store.revoke(2, memories[1].consent.consent_id, 7, operation_id="end-consent")
 elif action == "retain":

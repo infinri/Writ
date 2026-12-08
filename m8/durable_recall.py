@@ -4,9 +4,11 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 import errno
 from hashlib import sha256
+from heapq import nsmallest
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from tempfile import TemporaryDirectory
 
@@ -104,6 +106,14 @@ def _consent(scope, row):
     return Consent(**{**row, "scope": scope, "evidence": Provenance(**row["evidence"])})
 
 
+def _consent_record(consent):
+    record = asdict(consent)
+    # Retain the original bytes of imported consents and replay fingerprints.
+    if consent.confidence_basis_points is None:
+        del record["confidence_basis_points"]
+    return record
+
+
 def _plan(scope, store_id, row):
     _check_scope(scope, row)
     if row["store_id"] != store_id:
@@ -117,8 +127,9 @@ def _plan(scope, store_id, row):
 def _encode(management, scope):
     graph = management._graph
     state = {
-        "memories": [asdict(memory) for memory in graph._memories.values()],
-        "expired": [[asdict(consent), expiry] for consent, expiry in graph._expired_revisions.values()],
+        "memories": [{"consent": _consent_record(memory.consent), "text": memory.text,
+                      "retained_until": memory.retained_until} for memory in graph._memories.values()],
+        "expired": [[_consent_record(consent), expiry] for consent, expiry in graph._expired_revisions.values()],
         "edges": [asdict(edge) for edges in graph._outgoing.values() for edge in edges],
         "revoked": [[key[1], at] for key, at in graph._revocations.items()],
         "deleted": sorted(key[1] for key in graph._deleted),
@@ -126,6 +137,9 @@ def _encode(management, scope):
         "purged_through": graph._purged_through.get(scope, 0),
         "receipts": [asdict(receipt) for receipt in management._receipts.values()],
     }
+    if management._visibility_history:
+        state["managed_records"] = state.pop("memories")
+        state["visibility_history"] = management._visibility_history
     return json.dumps(state, sort_keys=True, separators=(",", ":"))
 
 
@@ -135,7 +149,39 @@ def _decode(binding, raw):
     management._revision = binding.revision
     graph = management._graph
     state = json.loads(raw)
-    for row in state["memories"]:
+    if "managed_records" in state or "visibility_history" in state:
+        if "memories" in state or not state["visibility_history"]:
+            raise ValueError("invalid managed Recall image")
+        archived = set()
+        operations = set()
+        previous = 0
+        for event in state["visibility_history"]:
+            if set(event) != {"memory_id", "head_revision", "archived", "actor", "at",
+                              "committed_revision", "operation_id"}:
+                raise ValueError("invalid Recall visibility event")
+            memory_id, operation = event["memory_id"], event["operation_id"]
+            identifier(memory_id)
+            identifier(operation)
+            timestamp(event["head_revision"])
+            timestamp(event["committed_revision"])
+            timestamp(event["at"])
+            if (type(event["actor"]) is not str or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", event["actor"])
+                    or type(event["archived"]) is not bool or (memory_id in archived) == event["archived"]
+                    or event["head_revision"] == 0 or operation in operations
+                    or not previous < event["committed_revision"] <= binding.revision):
+                raise ValueError("invalid Recall visibility history")
+            previous = event["committed_revision"]
+            operations.add(operation)
+            if event["archived"]:
+                archived.add(memory_id)
+            else:
+                archived.remove(memory_id)
+        graph._archived.update((scope, memory_id) for memory_id in archived)
+        management._visibility_history = state["visibility_history"]
+        records = state["managed_records"]
+    else:
+        records = state["memories"]
+    for row in records:
         consent = _consent(scope, row["consent"])
         memory = Memory(consent, row["text"], row["retained_until"])
         graph._memories[memory.key] = memory
@@ -448,33 +494,62 @@ class SQLiteRecall:
         }, sort_keys=True, separators=(",", ":"))
         return sha256(raw.encode()).hexdigest()
 
-    def inspect_memory(self, scope, memory_id, at, *, max_state_bytes):
-        """Return visible advisory metadata for one memory at an authorized scope and time."""
-        identifier(memory_id)
+    @contextmanager
+    def _inspection(self, scope, at, max_state_bytes):
         timestamp(at)
         if scope != self._binding.scope or type(max_state_bytes) is not int or max_state_bytes <= 0:
             raise ValueError("invalid Recall inspection scope or byte limit")
         try:
             with self._connection(write=False) as sql:
                 state, _ = self._load_with_digest(sql, max_state_bytes=max_state_bytes)
-                memory = state.get(memory_id, at)
-                result = {
-                    "contract": "writ-recall-memory-inspection/1", "advisory": True,
+                yield state, {
+                    "advisory": True,
                     "binding": asdict(ViewBinding(scope, self._binding.store_id, state.revision)),
-                    "observed_at": at, "memory": None,
+                    "observed_at": at,
                 }
-                if memory is not None:
-                    consent = memory.consent
-                    result["memory"] = {
-                        "id": consent.memory_id, "revision": consent.revision,
-                        "provenance": asdict(consent.evidence), "confidence": None,
-                        "consent": {"id": consent.consent_id, "status": "active",
-                                    "granted_at": consent.granted_at, "expires_at": consent.expires_at},
-                        "retained_until": memory.retained_until,
-                    }
-                return result
         except sqlite3.Error as error:
             raise GraphUnavailable("Recall inspection unavailable") from error
+
+    @staticmethod
+    def _metadata(memory):
+        consent = memory.consent
+        return {
+            "id": consent.memory_id, "revision": consent.revision,
+            "provenance": asdict(consent.evidence),
+            "confidence": (None if consent.confidence_basis_points is None else
+                           {"basis_points": consent.confidence_basis_points,
+                            "source": asdict(consent.evidence)}),
+            "consent": {"id": consent.consent_id, "status": "active",
+                        "granted_at": consent.granted_at, "expires_at": consent.expires_at},
+            "retained_until": memory.retained_until,
+        }
+
+    def inspect_memory(self, scope, memory_id, at, *, max_state_bytes):
+        """Return visible advisory metadata for one memory at an authorized scope and time."""
+        identifier(memory_id)
+        with self._inspection(scope, at, max_state_bytes) as (state, report):
+            memory = state.get(memory_id, at)
+            return {**report, "contract": "writ-recall-memory-inspection/1",
+                    "memory": self._metadata(memory) if memory else None}
+
+    def list_memories(self, scope, at, *, limit, max_state_bytes, after=None, expected_revision=None):
+        """Page visible heads in identifier order, applying current visibility on each request."""
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("Recall page limit must be between 1 and 200")
+        if after is not None:
+            identifier(after)
+            timestamp(expected_revision)
+        elif expected_revision is not None:
+            timestamp(expected_revision)
+        with self._inspection(scope, at, max_state_bytes) as (state, report):
+            if expected_revision is not None and state.revision != expected_revision:
+                raise GraphUnavailable("Recall list revision changed")
+            visible = (memory_id for (owner, memory_id) in state._graph._heads if owner == scope
+                       and (after is None or memory_id > after) and state.get(memory_id, at) is not None)
+            ids = nsmallest(limit + 1, visible)
+            page = [self._metadata(state.get(memory_id, at)) for memory_id in ids[:limit]]
+            return {**report, "contract": "writ-recall-memory-list/1", "memories": page,
+                    "next_after": ids[limit - 1] if len(ids) > limit else None}
 
     def read_view(self, scope, at):
         if scope != self._binding.scope:
@@ -498,7 +573,7 @@ class SQLiteRecall:
                     type(edge) is not Edge for edge in edges):
                 raise ValueError("expected Recall memory and edge records")
             fingerprint = self._fingerprint(operation_id, "reconcile", expected_revision, {
-                "memories": [{"consent": asdict(row.consent), "retained_until": row.retained_until}
+                "memories": [{"consent": _consent_record(row.consent), "retained_until": row.retained_until}
                              for row in memories],
                 "edges": [asdict(row) for row in edges],
             })

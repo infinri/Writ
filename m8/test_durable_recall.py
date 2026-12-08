@@ -72,10 +72,47 @@ class SQLiteRecallTests(unittest.TestCase):
         with self.assertRaises(GraphUnavailable):
             self.store.inspect_memory(SCOPE, "first", 5, max_state_bytes=1)
 
+    def test_confidence_is_immutable_and_bound_to_replay_and_source(self):
+        item = memory()
+        receipt = self.store.reconcile(0, [item], operation_id="import")
+        with sqlite3.connect(self.path) as db:
+            raw, = db.execute("SELECT state FROM recall_state").fetchone()
+        self.assertNotIn("confidence", raw)
+        self.assertEqual(receipt, self.reopen().reconcile(0, [item], operation_id="import"))
+        changed = replace(item, consent=replace(item.consent, confidence_basis_points=10000))
+        with self.assertRaises(ValueError):
+            self.store.reconcile(0, [changed], operation_id="import")
+        with self.assertRaises(ValueError):
+            self.store.reconcile(1, [changed])
+        for invalid in (-1, 10001, True, 0.5):
+            with self.assertRaises(ValueError):
+                replace(item.consent, confidence_basis_points=invalid)
+
+    def test_list_is_bounded_continues_at_current_visibility_and_refuses_stale_revisions(self):
+        self.store.reconcile(0, [memory("delta"), memory("alpha"), memory("bravo", until=3),
+                                 memory("charlie"), memory("bravo", revision=2, until=4)])
+        def page(at, **kwargs):
+            return self.reopen().list_memories(SCOPE, at, max_state_bytes=32768, limit=1, **kwargs)
+        first = page(3)
+        self.assertEqual([row["id"] for row in first["memories"]], ["alpha"])
+        second = page(4, after=first["next_after"], expected_revision=first["binding"]["revision"])
+        self.assertEqual(second["memories"][0]["id"], "charlie")
+        self.assertEqual(page(4, after=second["next_after"], expected_revision=1)["next_after"], None)
+        with self.assertRaises(ValueError):
+            page(4, after="alpha")
+        self.store.revoke(1, "charlie-1", 5)
+        with self.assertRaises(GraphUnavailable):
+            page(5, after="alpha", expected_revision=1)
+        with self.assertRaises(GraphUnavailable):
+            self.store.list_memories(SCOPE, 5, limit=1, max_state_bytes=1)
+        for invalid in (0, 201, True):
+            with self.assertRaises(ValueError):
+                self.store.list_memories(SCOPE, 5, limit=invalid, max_state_bytes=32768)
+
     def test_local_inspection_command_readback_and_scope_refusal(self):
         now = int(time.time())
         item = memory(until=now + 600)
-        item = replace(item, consent=replace(item.consent, expires_at=now + 600))
+        item = replace(item, consent=replace(item.consent, expires_at=now + 600, confidence_basis_points=0))
         self.store.reconcile(0, [item])
         command = [sys.executable, "-B", str(Path(__file__).with_name("inspect_memory.py")), str(self.path),
                    SCOPE.tenant, SCOPE.project, STORE, "32768", "first"]
@@ -84,7 +121,12 @@ class SQLiteRecallTests(unittest.TestCase):
         result = run(command)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["memory"]["id"], "first")
+        report = json.loads(result.stdout)["memory"]
+        self.assertEqual(report["confidence"], {"basis_points": 0, "source": report["provenance"]})
         self.assertNotIn(item.text, result.stdout)
+        listed = run(command[:-1] + ["--list", "200"])
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(json.loads(listed.stdout)["memories"], [report])
         self.store.revoke(1, "first-1", now)
         self.assertIsNone(json.loads(run(command).stdout)["memory"])
         command[5] = "unrelated"

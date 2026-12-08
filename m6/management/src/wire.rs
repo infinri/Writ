@@ -23,6 +23,12 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    Knowledge {
+        query: String,
+        inspect: bool,
+    },
+    Memory(crate::memory::MemoryRead),
+    MemoryVisibility(crate::memory::Visibility),
     Publication(PublicationRequest),
     Evaluator(EvaluatorOperation, Map),
     Contract(ContractOperation, Map),
@@ -96,6 +102,7 @@ impl RequestV1 {
 
     pub(crate) fn is_observation(&self) -> bool {
         match &self.operation {
+            Operation::MemoryVisibility(request) => request.commit.is_none(),
             Operation::Mutation(change) => change.preview,
             Operation::Publication(op) => !matches!(
                 op,
@@ -134,6 +141,17 @@ impl RequestV1 {
         matches!(
             self.operation,
             Operation::CompareActive(..) | Operation::CompareRecorded(..)
+        )
+    }
+
+    pub fn reads_knowledge(&self) -> bool {
+        matches!(self.operation, Operation::Knowledge { .. })
+    }
+
+    pub fn reads_memory(&self) -> bool {
+        matches!(
+            self.operation,
+            Operation::Memory(_) | Operation::MemoryVisibility(_)
         )
     }
 
@@ -272,6 +290,88 @@ impl RequestV1 {
             "contracts.recover" => contract_operation(ContractOperation::Recover, &mut fields)?,
             "packs.install" => pack_operation(PackOperation::Install, &mut fields)?,
             "packs.verify" => pack_operation(PackOperation::Verify, &mut fields)?,
+            "memory.archive" | "memory.restore" => {
+                let archived = operation == "memory.archive";
+                let memory_id = memory_identifier(&mut fields, "memory_id", "/memory_id")?;
+                let preview = take(&mut fields, "preview", "/preview")?
+                    .as_bool()
+                    .ok_or_else(|| invalid("/preview"))?;
+                let commit = if preview {
+                    None
+                } else {
+                    let verb = if archived { "archive" } else { "restore" };
+                    if take(&mut fields, "confirmation", "/confirmation")?
+                        != json::s(&format!("{verb} {memory_id}"))
+                    {
+                        return Err(invalid("/confirmation"));
+                    }
+                    let evidence = take(&mut fields, "evidence_sha256", "/evidence_sha256")?;
+                    let digest = evidence
+                        .as_str()
+                        .filter(|s| is_digest(s))
+                        .ok_or_else(|| invalid("/evidence_sha256"))?;
+                    Some(crate::memory::VisibilityCommit {
+                        expected_revision: integer(
+                            &mut fields,
+                            "expected_revision",
+                            "/expected_revision",
+                            0,
+                            json::MAX_SAFE_INTEGER,
+                        )?,
+                        head_revision: integer(
+                            &mut fields,
+                            "head_revision",
+                            "/head_revision",
+                            1,
+                            json::MAX_SAFE_INTEGER,
+                        )?,
+                        evidence_sha256: digest.to_owned(),
+                        operation_id: memory_identifier(
+                            &mut fields,
+                            "idempotency_key",
+                            "/idempotency_key",
+                        )?,
+                    })
+                };
+                Operation::MemoryVisibility(crate::memory::Visibility {
+                    memory_id,
+                    archived,
+                    commit,
+                })
+            }
+            "memory.inspect" => Operation::Memory(crate::memory::MemoryRead::Inspect(
+                memory_identifier(&mut fields, "memory_id", "/memory_id")?,
+            )),
+            "memory.list" => {
+                let limit = integer(&mut fields, "limit", "/limit", 1, 200)?;
+                let cursor = if fields.contains_key("after") {
+                    Some((
+                        memory_identifier(&mut fields, "after", "/after")?,
+                        integer(
+                            &mut fields,
+                            "expected_revision",
+                            "/expected_revision",
+                            0,
+                            json::MAX_SAFE_INTEGER,
+                        )?,
+                    ))
+                } else {
+                    None
+                };
+                Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
+            }
+            "knowledge.search" | "knowledge.inspect" => {
+                let Value::Str(query) = take(&mut fields, "query", "/query")? else {
+                    return Err(invalid("/query"));
+                };
+                if query.len() > 256 {
+                    return Err(invalid("/query"));
+                }
+                Operation::Knowledge {
+                    query,
+                    inspect: operation == "knowledge.inspect",
+                }
+            }
             "identity.credential" => Operation::CredentialMetadata,
             "audit.search" => Operation::Audit(
                 crate::audit::AuditOperation::Search,
@@ -777,6 +877,21 @@ fn empty(fields: &Map, pointer: &'static str) -> DecodeResult<()> {
         Ok(())
     } else {
         Err(invalid(pointer))
+    }
+}
+
+fn memory_identifier(fields: &mut Map, field: &str, pointer: &'static str) -> DecodeResult<String> {
+    match take(fields, field, pointer)? {
+        Value::Str(id)
+            if id.len() <= 96
+                && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && id.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+                }) =>
+        {
+            Ok(id)
+        }
+        _ => Err(invalid(pointer)),
     }
 }
 

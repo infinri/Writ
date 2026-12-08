@@ -12,9 +12,11 @@ mod evaluation;
 #[cfg(feature = "fixtures")]
 pub mod evaluator_fixture;
 pub mod identity;
+pub mod knowledge;
 mod lifecycle;
 pub mod managed_evaluator;
 pub mod managed_waiver;
+pub mod memory;
 #[cfg(feature = "fixtures")]
 pub mod pack_fixture;
 pub mod pack_registry;
@@ -69,6 +71,7 @@ pub enum Role {
     Publisher,
     WaiverOperator,
     SecurityAuditor,
+    MemorySteward,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +213,9 @@ pub struct Service<'a> {
     publication: Option<&'a dyn PublicationBoundary>,
     records: Option<&'a comparison::RecordedTransitions>,
     audit: Option<&'a audit::AuditReader>,
+    knowledge: Option<&'a dyn knowledge::KnowledgeBoundary>,
+    memory: Option<&'a memory::MemoryReader>,
+    memory_lifecycle: Option<&'a dyn memory::MemoryLifecycle>,
     evaluator: Option<&'a dyn EvaluatorBoundary>,
     contracts: Option<&'a dyn ContractBoundary>,
     packs: Option<&'a dyn PackBoundary>,
@@ -225,6 +231,9 @@ impl<'a> Service<'a> {
             publication: None,
             records: None,
             audit: None,
+            knowledge: None,
+            memory: None,
+            memory_lifecycle: None,
             evaluator: None,
             contracts: None,
             packs: None,
@@ -244,6 +253,21 @@ impl<'a> Service<'a> {
         records: &'a comparison::RecordedTransitions,
     ) -> Self {
         self.records = Some(records);
+        self
+    }
+
+    pub fn with_knowledge(mut self, knowledge: &'a dyn knowledge::KnowledgeBoundary) -> Self {
+        self.knowledge = Some(knowledge);
+        self
+    }
+
+    pub fn with_memory_lifecycle(mut self, owner: &'a dyn memory::MemoryLifecycle) -> Self {
+        self.memory_lifecycle = Some(owner);
+        self
+    }
+
+    pub fn with_memory(mut self, memory: &'a memory::MemoryReader) -> Self {
+        self.memory = Some(memory);
         self
     }
 
@@ -305,7 +329,8 @@ impl<'a> Service<'a> {
             None
         };
         let read_only = request.is_observation();
-        let response = self.dispatch_pinned(credential, principal, request)?;
+        let response =
+            self.dispatch_pinned(credential, principal, request, identity_guard.as_deref())?;
         if read_only && identity_guard.is_some_and(|guard| !guard.still_valid()) {
             return Err(Error::Unauthorized);
         }
@@ -317,6 +342,7 @@ impl<'a> Service<'a> {
         credential: &[u8],
         principal: Principal,
         request: RequestV1,
+        _identity_guard: Option<&dyn PinnedPrincipal>,
     ) -> Result<ResponseV1> {
         use wire::Operation;
         let RequestV1 {
@@ -523,6 +549,30 @@ impl<'a> Service<'a> {
                     reauthorize,
                 )?)
             }
+            Operation::MemoryVisibility(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.memory_lifecycle
+                        .ok_or(Error::Unavailable)?
+                        .visibility(&scope, guard, request)?,
+                )
+            }
+            Operation::Knowledge { query, inspect } => {
+                if !self.authority.is_some_and(|owner| owner.pin_requests()) {
+                    return Err(Error::Unauthorized);
+                }
+                ResponseV1::Metadata(
+                    self.knowledge
+                        .ok_or(Error::Unavailable)?
+                        .read(&scope, &query, inspect)?,
+                )
+            }
+            Operation::Memory(query) => {
+                if !self.authority.is_some_and(|owner| owner.pin_requests()) {
+                    return Err(Error::Unauthorized);
+                }
+                ResponseV1::Metadata(self.memory.ok_or(Error::Unavailable)?.read(&scope, query)?)
+            }
             Operation::Get(draft) => {
                 ResponseV1::Version(self.store.get(&scope, &draft)?.try_into()?)
             }
@@ -671,6 +721,30 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
+        Operation::MemoryVisibility(_) => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|grant| grant.scope == *scope && grant.role == Role::MemorySteward)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
+        Operation::Knowledge { .. } | Operation::Memory(_) => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|grant| grant.scope == *scope && grant.role == Role::Viewer)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
         Operation::CredentialMetadata => policy_reader(principal, scope),
         Operation::Audit(..) => authorize_audit(principal, scope),
         Operation::Get(_) | Operation::History { .. } => authorize(principal, scope, false),
@@ -684,11 +758,11 @@ fn authorize_resource(
 }
 
 fn authorize(principal: &Principal, scope: &Scope, author: bool) -> Result<()> {
-    if principal
-        .grants
-        .iter()
-        .any(|grant| grant.scope == *scope && (!author || grant.role == Role::PolicyAuthor))
-    {
+    if principal.grants.iter().any(|grant| {
+        grant.scope == *scope
+            && grant.role != Role::MemorySteward
+            && (!author || grant.role == Role::PolicyAuthor)
+    }) {
         Ok(())
     } else {
         Err(Error::NotFound)

@@ -19,7 +19,9 @@ use crate::{
 
 #[path = "sqlite_writer.rs"]
 mod writer;
-pub use writer::{SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt};
+pub use writer::{
+    SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt, VisibilityRequest,
+};
 
 /// Existing SQLite authority file for one caller-pinned scope and store generation.
 /// The service owns the file and its directory and supplies authenticated scope and time.
@@ -583,6 +585,8 @@ struct Consent {
     content_sha256: String,
     granted_at: i64,
     expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confidence_basis_points: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -611,7 +615,10 @@ type State<'a> = StateImage<StoredMemory<'a>>;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StateImage<M> {
+    #[serde(alias = "managed_records")]
     memories: Vec<M>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    visibility_history: Vec<VisibilityChange>,
     expired: Vec<(Consent, i64)>,
     edges: Vec<StoredEdge>,
     revoked: Vec<(String, i64)>,
@@ -619,6 +626,56 @@ struct StateImage<M> {
     deleted_consents: Vec<String>,
     purged_through: i64,
     receipts: Vec<CleanupReceipt>,
+}
+
+/// An immutable visibility transition recorded with the corresponding receipt.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct VisibilityChange {
+    memory_id: String,
+    head_revision: i64,
+    archived: bool,
+    actor: String,
+    at: i64,
+    committed_revision: i64,
+    operation_id: String,
+}
+
+fn valid_actor(actor: &str) -> bool {
+    !actor.is_empty()
+        && actor.len() <= 64
+        && actor
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn archived_ids(events: &[VisibilityChange], revision: i64) -> Result<HashSet<&str>, GraphError> {
+    let mut archived = HashSet::new();
+    let mut operations = HashSet::new();
+    let mut previous = 0;
+    for event in events {
+        if !identifier(&event.memory_id)
+            || !identifier(&event.operation_id)
+            || !valid_actor(&event.actor)
+            || event.at < 0
+            || event.head_revision < 1
+            || event.committed_revision <= previous
+            || event.committed_revision > revision
+            || !operations.insert(&event.operation_id)
+        {
+            return Err(GraphError::Unavailable);
+        }
+        previous = event.committed_revision;
+        let changed = if event.archived {
+            archived.insert(event.memory_id.as_str())
+        } else {
+            archived.remove(event.memory_id.as_str())
+        };
+        if !changed {
+            return Err(GraphError::Unavailable);
+        }
+    }
+    Ok(archived)
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -701,6 +758,17 @@ impl State<'_> {
         if self.purged_through < 0 {
             return Err(invalid);
         }
+        // A visibility history always uses the managed shape. A legacy
+        // reader cannot recognize it and must never see an inactive head.
+        #[derive(Deserialize)]
+        struct WireShape {
+            managed_records: Option<serde::de::IgnoredAny>,
+        }
+        let shape: WireShape = serde_json::from_str(raw).map_err(|_| invalid)?;
+        if shape.managed_records.is_some() == self.visibility_history.is_empty() {
+            return Err(invalid);
+        }
+        let archived = archived_ids(&self.visibility_history, binding.revision)?;
         let deleted = unique_ids(self.deleted)?;
         let deleted_consents = unique_ids(self.deleted_consents)?;
         let mut committed_cleanups = HashSet::new();
@@ -737,6 +805,8 @@ impl State<'_> {
             let c = &item.consent;
             if c.scope != binding.scope
                 || !c.evidence.valid()
+                || c.confidence_basis_points
+                    .is_some_and(|score| score > 10_000)
                 || !identifier(&c.memory_id)
                 || !identifier(&c.subject_id)
                 || !identifier(&c.consent_id)
@@ -797,7 +867,7 @@ impl State<'_> {
                     .min(last.retained_until)
                     .min(revocations.get(&c.consent_id).copied().unwrap_or(i64::MAX)),
             };
-            if head.visible_from < head.visible_until {
+            if head.visible_from < head.visible_until && !archived.contains(id.as_str()) {
                 if let Some(text) = last.text {
                     let text = raw.substr_range(text.get()).ok_or(invalid)?.into();
                     let slot = memories.len();

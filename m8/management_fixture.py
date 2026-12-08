@@ -81,6 +81,7 @@ class RecallManagement:
         self._lock = RLock()
         self._revision = 0
         self._receipts = {}
+        self._visibility_history = []
 
     @property
     def revision(self):

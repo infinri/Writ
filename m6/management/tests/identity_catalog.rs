@@ -63,3 +63,55 @@ fn credential_rotation_revocation_expiry_scope_and_pin_order() {
     drop(db);
     std::fs::remove_dir_all(lab).unwrap();
 }
+
+#[test]
+fn existing_catalog_reads_survive_additive_steward_grant_installation() {
+    use writ_policy_management_lab::{identity::MEMORY_STEWARD_SCHEMA, Role};
+    let root = std::env::temp_dir().join(format!("writ-legacy-steward-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("identity.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(include_str!("../src/identity.sql"))
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO principals VALUES('alice','management',1);
+        INSERT INTO scoped_grants VALUES('alice','a','p','viewer');",
+    )
+    .unwrap();
+    let token = b"unique-credential-for-legacy-steward";
+    db.execute(
+        "INSERT INTO credentials VALUES(?,'alice',0,4102444800,0)",
+        [Digest::of_bytes(token).as_str()],
+    )
+    .unwrap();
+    let authority = CatalogAuthority(path);
+    let old = authority.authenticate(token).unwrap();
+    assert_eq!(old.grants.len(), 1);
+    assert_eq!(old.grants[0].role, Role::Viewer);
+    db.execute_batch(MEMORY_STEWARD_SCHEMA).unwrap();
+    assert_eq!(authority.authenticate(token).unwrap(), old);
+    db.execute("INSERT INTO memory_stewards VALUES('alice','a','p')", [])
+        .unwrap();
+    let guard = authority.pin(token).unwrap();
+    assert!(guard
+        .principal()
+        .grants
+        .iter()
+        .any(|grant| grant.role == Role::MemorySteward));
+    db.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert!(db.execute("DELETE FROM memory_stewards", []).is_err());
+    drop(guard);
+    db.execute("DELETE FROM memory_stewards", []).unwrap();
+    assert_eq!(authority.authenticate(token).unwrap(), old);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM credential_audit WHERE role='memory-steward'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}

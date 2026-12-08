@@ -57,6 +57,7 @@ class Consent:
     content_sha256: str
     granted_at: int
     expires_at: int
+    confidence_basis_points: int | None = None
 
     def __post_init__(self):
         for value in (self.consent_id, self.subject_id, self.memory_id):
@@ -65,6 +66,9 @@ class Consent:
         timestamp(self.granted_at)
         timestamp(self.expires_at)
         digest(self.content_sha256)
+        if self.confidence_basis_points is not None and (type(self.confidence_basis_points) is not int
+                or not 0 <= self.confidence_basis_points <= 10_000):
+            raise ValueError("expected a source-reported confidence in basis points")
         if (type(self.scope) is not Scope or type(self.evidence) is not Provenance
                 or self.revision == 0 or self.granted_at >= self.expires_at):
             raise ValueError("invalid consent binding or lifetime")
@@ -225,6 +229,7 @@ class RecallFixture:
     def __init__(self):
         self._memories = {}
         self._heads = {}
+        self._archived = set()
         self._consents = {}
         self._revocations = {}
         self._deleted = set()
@@ -366,6 +371,8 @@ class RecallFixture:
     def _current_visibility(self, memory):
         consent = memory.consent
         starts, ends = visible_interval(memory)
+        if (memory.consent.scope, memory.consent.memory_id) in self._archived:
+            return starts, starts
         return starts, min(ends, self._revocations.get((consent.scope, consent.consent_id), ends))
 
     def has_visible_edge(self, edge, at):

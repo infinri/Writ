@@ -13,7 +13,7 @@ pub use sqlite_authority::SqliteAuthorityView;
 #[cfg(feature = "sqlite-authority")]
 pub use sqlite_authority::{
     SqliteAuthority, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt,
-    SqliteRestoreCheckpoint,
+    SqliteRestoreCheckpoint, VisibilityRequest,
 };
 pub use transport::QueryApi;
 
@@ -26,6 +26,10 @@ pub enum GraphError {
     Unavailable,
     /// The session has no current admission for the requested scope.
     Unauthorized,
+    /// A steward mutation named an obsolete authority or head revision.
+    RevisionConflict,
+    /// A steward request reused an operation identifier with a different binding.
+    IdempotencyConflict,
 }
 
 impl std::fmt::Display for GraphError {
@@ -34,6 +38,8 @@ impl std::fmt::Display for GraphError {
             Self::Contract => "invalid Recall graph binding",
             Self::Unavailable => "Recall graph unavailable",
             Self::Unauthorized => "Recall graph access denied",
+            Self::RevisionConflict => "Recall revision conflict",
+            Self::IdempotencyConflict => "Recall operation conflicts with its durable receipt",
         })
     }
 }

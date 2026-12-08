@@ -164,6 +164,7 @@ impl SqliteAuthorityWriter {
             expected_revision,
             operation_id,
             json!({"at":at,"consent_id":consent_id}),
+            None,
             |binding, state| {
                 require_revision(binding, expected_revision)?;
                 let consent = state
@@ -194,6 +195,7 @@ impl SqliteAuthorityWriter {
         expected_revision: i64,
         operation_id: &str,
         payload: Value,
+        before_commit: Option<&dyn Fn() -> Result<(), GraphError>>,
         apply: impl FnOnce(&Binding, &mut Image) -> Result<Change, GraphError>,
     ) -> Result<SqliteOperationReceipt, GraphError> {
         if expected_revision < 0 || !identifier(operation_id) {
@@ -220,9 +222,14 @@ impl SqliteAuthorityWriter {
             .map_err(unavailable)?;
         db.pragma_update(None, "secure_delete", true)
             .map_err(unavailable)?;
-        let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(unavailable)?;
+        let lock = if before_commit.is_some() {
+            db.busy_timeout(std::time::Duration::from_millis(200))
+                .map_err(unavailable)?;
+            TransactionBehavior::Exclusive
+        } else {
+            TransactionBehavior::Immediate
+        };
+        let tx = db.transaction_with_behavior(lock).map_err(unavailable)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS main.recall_operation (
             id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
@@ -260,8 +267,17 @@ impl SqliteAuthorityWriter {
                         .ok_or(GraphError::Unavailable)?;
                     state.deleted.sort_unstable();
                     state.deleted_consents.sort_unstable();
-                    let raw =
-                        canonical(serde_json::to_value(state).map_err(|_| GraphError::Contract)?)?;
+                    // Legacy readers require "memories". The first visibility change
+                    // switches the wire shape so they refuse instead of showing archived content.
+                    let managed = !state.visibility_history.is_empty();
+                    let mut value =
+                        serde_json::to_value(state).map_err(|_| GraphError::Contract)?;
+                    if managed {
+                        let object = value.as_object_mut().ok_or(GraphError::Contract)?;
+                        let records = object.remove("memories").ok_or(GraphError::Contract)?;
+                        object.insert("managed_records".into(), records);
+                    }
+                    let raw = canonical(value)?;
                     if raw.len() as u64 > authority.max_state_bytes as u64 {
                         return Err(GraphError::Unavailable);
                     }
@@ -304,6 +320,9 @@ impl SqliteAuthorityWriter {
                 return Err(GraphError::Unavailable);
             }
         }
+        if let Some(authorize) = before_commit {
+            authorize()?;
+        }
         tx.commit().map_err(unavailable)?;
         Ok(SqliteOperationReceipt {
             binding,
@@ -311,6 +330,143 @@ impl SqliteAuthorityWriter {
             operation_id: operation_id.into(),
         })
     }
+}
+
+/// A service-authorized archive or restore of an exact authoritative head.
+pub struct VisibilityRequest<'a> {
+    /// Scoped memory lineage identifier.
+    pub memory_id: &'a str,
+    /// Revision of the authority used for the preview.
+    pub expected_revision: i64,
+    /// Head revision the operator inspected.
+    pub head_revision: i64,
+    /// Evidence binding shown in the preview.
+    pub evidence_sha256: &'a str,
+    /// True to archive, false to restore.
+    pub archived: bool,
+}
+
+impl SqliteAuthorityWriter {
+    /// Returns source and consent information for an exact visibility transition.
+    pub fn preview_visibility(
+        &self,
+        id: &str,
+        archived: bool,
+        now: i64,
+    ) -> Result<Value, GraphError> {
+        if !identifier(id) {
+            return Err(GraphError::Contract);
+        }
+        self.authority.with_verified_state(&self.authority.scope, now, |_, index, raw, _| {
+            let state: Image = serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?;
+            let (head, _) = eligible_head(&state, id, archived, now)?;
+            Ok(json!({"memory_id": id, "expected_revision": index.binding.revision,
+                "head_revision": head.consent.revision, "evidence_sha256": head.consent.evidence.evidence_sha256,
+                "source_id": head.consent.evidence.source_id, "archived": archived,
+                "consent_id": head.consent.consent_id, "retained_until": head.retained_until}))
+        })
+    }
+
+    /// Commit one visibility change with the service's pinned identity/clock guard.
+    /// The caller retains the guard until this method returns. The closure must
+    /// return the current authenticated time or refuse a no-longer-valid session.
+    pub fn set_visibility(
+        &self,
+        request: &VisibilityRequest<'_>,
+        actor: &str,
+        operation_id: &str,
+        current_time: &dyn Fn() -> Result<i64, GraphError>,
+    ) -> Result<SqliteOperationReceipt, GraphError> {
+        if !identifier(request.memory_id)
+            || !super::valid_actor(actor)
+            || request.head_revision <= 0
+            || !request
+                .evidence_sha256
+                .strip_prefix("sha256:")
+                .is_some_and(digest_valid)
+        {
+            return Err(GraphError::Contract);
+        }
+        let interval = std::cell::Cell::new(None);
+        let check = || {
+            let at = current_time()?;
+            if at < 0
+                || interval
+                    .get()
+                    .is_some_and(|(start, end)| at < start || at >= end)
+            {
+                return Err(GraphError::Unauthorized);
+            }
+            Ok(())
+        };
+        let kind = if request.archived {
+            "archive"
+        } else {
+            "restore_visibility"
+        };
+        self.mutate(kind, request.expected_revision, operation_id,
+            json!({"actor":actor,"memory_id":request.memory_id,"head_revision":request.head_revision,
+                   "evidence_sha256":request.evidence_sha256}), Some(&check), |binding, state| {
+            if binding.revision != request.expected_revision { return Err(GraphError::RevisionConflict); }
+            let at = current_time()?;
+            let (head, end) = eligible_head(state, request.memory_id, request.archived, at)?;
+            if head.consent.revision != request.head_revision
+                || head.consent.evidence.evidence_sha256 != request.evidence_sha256 {
+                return Err(GraphError::RevisionConflict);
+            }
+            interval.set(Some((at, end)));
+            state.visibility_history.push(super::VisibilityChange {
+                memory_id: request.memory_id.to_owned(), head_revision: request.head_revision,
+                archived: request.archived, actor: actor.to_owned(), at,
+                committed_revision: binding.revision.checked_add(1).ok_or(GraphError::Unavailable)?,
+                operation_id: operation_id.to_owned(),
+            });
+            Ok(Change::Update)
+        })
+    }
+}
+
+fn eligible_head<'a>(
+    state: &'a Image,
+    id: &str,
+    archived: bool,
+    now: i64,
+) -> Result<(&'a ImportMemory, i64), GraphError> {
+    let old = state
+        .visibility_history
+        .iter()
+        .rev()
+        .find(|change| change.memory_id == id);
+    if old.is_some_and(|change| change.archived) == archived {
+        return Err(GraphError::Contract);
+    }
+    let head = state
+        .memories
+        .iter()
+        .filter(|m| m.consent.memory_id == id)
+        .max_by_key(|m| m.consent.revision)
+        .ok_or(GraphError::Unavailable)?;
+    let consent = &head.consent;
+    if state
+        .expired
+        .iter()
+        .any(|(c, _)| c.memory_id == id && c.revision >= consent.revision)
+    {
+        return Err(GraphError::Unavailable);
+    }
+    let start = consent.granted_at.max(consent.evidence.observed_at);
+    let end = state
+        .revoked
+        .iter()
+        .find(|(key, _)| key == &consent.consent_id)
+        .map(|(_, at)| *at)
+        .unwrap_or(i64::MAX)
+        .min(consent.expires_at)
+        .min(head.retained_until);
+    if !(start..end).contains(&now) {
+        return Err(GraphError::Unavailable);
+    }
+    Ok((head, end))
 }
 
 fn require_revision(binding: &Binding, expected: i64) -> Result<(), GraphError> {
@@ -371,6 +527,7 @@ impl SqliteAuthorityWriter {
             expected_revision,
             operation_id,
             payload,
+            None,
             |binding, state| {
                 require_revision(binding, expected_revision)?;
                 let old_count = state.memories.len();
@@ -503,6 +660,7 @@ impl SqliteAuthorityWriter {
             revision,
             operation_id,
             json!(plan),
+            None,
             |binding, state| {
                 if let Some(prior) = state.receipts.iter().find(|receipt| receipt.plan == plan.0) {
                     return Ok(Change::Retain(prior.committed_revision));

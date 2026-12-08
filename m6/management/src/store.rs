@@ -139,7 +139,7 @@ impl Store {
         Ok(store)
     }
 
-    #[cfg(feature = "fixtures")]
+    /// Open read-only and leave recovery to the store owner.
     pub fn open_without_recovery(path: &Path) -> Result<Self> {
         if !sqlite_header_matches(path, APPLICATION_ID, SCHEMA_VERSION)? {
             return Err(Error::Unavailable);

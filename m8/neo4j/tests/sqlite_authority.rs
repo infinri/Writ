@@ -923,3 +923,63 @@ fn measure_durable_authority_chain() {
     let p95 = durations[(durations.len() * 95).div_ceil(100) - 1];
     println!("durable_sqlite_nodes={nodes} workers={workers} samples={} p95_ms={:.3} reads_per_second={:.3} sqlite_bytes={}",durations.len(),p95.as_secs_f64()*1000.,durations.len() as f64/elapsed.as_secs_f64(),std::fs::metadata(&store.path).expect("database").len());
 }
+
+#[test]
+fn visibility_refusal_at_commit_rolls_back_head_and_receipt_and_archive_fences_edges() {
+    use writ_neo4j::VisibilityRequest;
+    let store = Store::new();
+    let writer = SqliteAuthorityWriter::new(
+        &store.path,
+        store.scope.clone(),
+        "restart-store".into(),
+        65536,
+    )
+    .expect("configured writer");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let archive = VisibilityRequest {
+        memory_id: "memory-0",
+        expected_revision: 1,
+        head_revision: 1,
+        evidence_sha256: &digest,
+        archived: true,
+    };
+    let calls = std::cell::Cell::new(0);
+    let expire = || {
+        calls.set(calls.get() + 1);
+        Ok(if calls.get() == 1 { 3 } else { 20 })
+    };
+    let baseline = store.reader().restore_checkpoint().expect("initial");
+    assert_eq!(
+        writer.set_visibility(&archive, "steward", "archive", &expire),
+        Err(GraphError::Unauthorized)
+    );
+    assert_eq!(
+        store.reader().restore_checkpoint().expect("rolled back"),
+        baseline
+    );
+    assert!(store
+        .reader()
+        .read_operation_receipt("archive")
+        .expect("lookup")
+        .is_none());
+    assert_eq!(
+        writer
+            .set_visibility(&archive, "steward", "archive", &|| Ok(3))
+            .expect("archived")
+            .binding
+            .revision,
+        2
+    );
+    let view = store.reader().read_view(&store.scope, 3).expect("current");
+    assert!(view.visible_memory("memory-0").expect("head").is_none());
+    assert!(!view.contains_visible_edge(&first_edge()).expect("edge"));
+    // A second writer changing unrelated authority data must preserve archived state.
+    store.write("revoke-after-archive");
+    assert!(store
+        .reader()
+        .read_view(&store.scope, 3)
+        .expect("after Python writer")
+        .visible_memory("memory-0")
+        .expect("head")
+        .is_none());
+}
