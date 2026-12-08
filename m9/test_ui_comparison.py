@@ -14,10 +14,19 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from operations_fixture import CONFIG_CONTRACT
-from ui_comparison import Handler, MODES, document, projection
+from ui_comparison import Handler, MODES, document, operations_overview, projection
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_overview_keeps_partial_failures_and_omits_unconfigured_checks(self):
+        with TemporaryDirectory() as temporary:
+            missing = Path(temporary) / "private-config"
+            report = operations_overview(missing, None, lambda: {"status": "Backup staged"})
+            self.assertEqual(report["status"], "Some configured checks are unavailable")
+            self.assertEqual(report["checks"], {"Configuration": "unavailable", "Restore staging": "Backup staged"})
+            with self.assertRaisesRegex(ValueError, "configured check"):
+                operations_overview(None, None, None)
+
     def test_install_and_rollback(self):
         self.assertEqual(projection("install", "current")[1]["rows"],
                          [["Active", "Prior release"], ["Staged", "Candidate release"]])

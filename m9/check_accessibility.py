@@ -8,6 +8,7 @@ import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import subprocess
 import sqlite3
 import sys
 import tarfile
@@ -129,7 +130,14 @@ def main():
                         staging.unlink()
                         backup.unlink()
                     staged_status = "Backup staged" if status == "verified" else "Restore status unavailable"
-                    for page, expected in (("configuration", f"Configuration {status}"),
+                    overview = subprocess.run([*command, "--json", "--page", "overview"], capture_output=True, timeout=5)
+                    if overview.returncode != int(status == "unavailable"):
+                        raise RuntimeError("installed operations overview returned an unexpected exit status")
+                    overview_doc = json.loads(overview.stdout)
+                    browser.navigate(f"http://127.0.0.1:{port}/api/overview")
+                    if json.loads(browser.script("return document.body.innerText")) != overview_doc:
+                        raise RuntimeError("installed operations overview differs between CLI and API")
+                    for page, expected in (("overview", overview_doc["status"]), ("configuration", f"Configuration {status}"),
                                            ("backup", f"Backup {status}"), ("staging", staged_status)):
                         browser.navigate(f"http://127.0.0.1:{port}/{page}")
                         observed = browser.script("return document.querySelector('[role=status]').textContent")

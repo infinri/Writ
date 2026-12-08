@@ -18,10 +18,11 @@ from restore_workflow import Destination, preview_restore
 
 MODES = ("server", "client", "hybrid")
 PAGES = ("install", "audit", "restore")
+OVERVIEW = "overview"
 CONFIGURATION = "configuration"
 BACKUP = "backup"
 STAGING = "staging"
-LINKS = {"install": "Install and update", "audit": "Operations audit", "restore": "Restore preview",
+LINKS = {OVERVIEW: "Operations overview", "install": "Install and update", "audit": "Operations audit", "restore": "Restore preview",
          CONFIGURATION: "Configuration", BACKUP: "Verify backup", STAGING: "Verify restore staging"}
 ASSETS = Path(__file__).parent / "ui_assets"
 
@@ -138,6 +139,22 @@ def document(mode, page, view, *, operational_pages=()):
             f'<div id="result-details">{content}</div></section></main></body></html>')
 
 
+def operations_overview(config_path, backup_check, staging_check):
+    checks = {}
+    if config_path is not None:
+        checks["Configuration"] = check_config(config_path)["status"]
+    if backup_check is not None:
+        checks["Backup"] = backup_check.check()["status"]
+    if staging_check is not None:
+        checks["Restore staging"] = staging_check()["status"]
+    if not checks:
+        raise ValueError("operations overview requires at least one configured check")
+    passed = all(value in ("verified", "Backup staged") for value in checks.values())
+    return {"contract": "writ-m9-offline-operations-overview/1",
+            "status": "Configured checks passed" if passed else "Some configured checks are unavailable",
+            "checks": checks}
+
+
 class Handler(BaseHTTPRequestHandler):
     def __init__(self, *args, mode, config_path=None, backup_check=None, staging_check=None, **kwargs):
         self.mode = mode
@@ -150,6 +167,8 @@ class Handler(BaseHTTPRequestHandler):
                 (STAGING, self.staging_check is not None),
             ) if enabled
         }
+        if self.operational_pages:
+            self.operational_pages.add(OVERVIEW)
         super().__init__(*args, **kwargs)
 
     def log_message(self, format, *args):
@@ -163,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
                                 (ASSETS / name).read_bytes())
         route = url.path.strip("/").split("/")
         api = len(route) == 2 and route[0] == "api"
-        page = route[-1] or "install"
+        page = route[-1] or (OVERVIEW if self.operational_pages else "install")
         if (len(route) == 1 or api) and page in self.operational_pages:
             host, port = self.server.server_address
             allowed_hosts = {f"{host}:{port}"}
@@ -173,10 +192,11 @@ class Handler(BaseHTTPRequestHandler):
             if (url.scheme or url.netloc or len(supplied_hosts) != 1
                     or supplied_hosts[0] not in allowed_hosts):
                 return self.respond(400, "text/plain", f"Invalid {page} request authority".encode())
-            if page == STAGING:
-                report = self.staging_check()
+            if page in (OVERVIEW, STAGING):
+                report = (operations_overview(self.config_path, self.backup_check, self.staging_check)
+                          if page == OVERVIEW else self.staging_check())
                 view = {"status": report["status"], "rows": list(report["checks"].items()),
-                        "next": ["Recheck staging", "recheck"]}
+                        "next": [f"Recheck {page}", "recheck"]}
             else:
                 if page == CONFIGURATION:
                     report = check_config(self.config_path)
@@ -224,18 +244,21 @@ def main():
     parser.add_argument("--staging", nargs=4, metavar=("FILE", "TENANT", "PROJECT", "TARGET"),
                         help="Verify this existing stage against --backup and an exact destination")
     parser.add_argument("--json", action="store_true", help="Print the shared CLI and API projection")
-    parser.add_argument("--page", choices=PAGES, default="install")
+    parser.add_argument("--page", choices=(*PAGES, OVERVIEW), default="install")
     parser.add_argument("--state", default="current")
     arguments = parser.parse_args()
-    if arguments.config is not None and arguments.json:
+    overview = arguments.page == OVERVIEW
+    if overview and (arguments.mode != "hybrid" or not (arguments.config or arguments.backup)):
+        parser.error("overview requires hybrid mode and configured checks")
+    if arguments.config is not None and arguments.json and not overview:
         parser.error("--config cannot be combined with --json; use check_config.py")
     if arguments.config is not None and arguments.mode != "hybrid":
         parser.error("--config requires hybrid mode")
-    if arguments.backup and arguments.json:
+    if arguments.backup and arguments.json and not overview:
         parser.error("--backup cannot be combined with --json; use check_backup.py")
     if arguments.staging and not arguments.backup:
         parser.error("--staging requires --backup")
-    if arguments.json:
+    if arguments.json and not overview:
         print(json.dumps(projection(arguments.page, arguments.state)[1], ensure_ascii=False))
         return
     staging_check = None
@@ -255,6 +278,10 @@ def main():
         path, tenant, project, target = arguments.staging
         destination = Destination((tenant, project), target, backup_check.target_schema_epoch)
         staging_check = partial(check_staging, backup_check, destination, Path(path))
+    if arguments.json:
+        report = operations_overview(arguments.config, backup_check, staging_check)
+        print(canonical(report).decode("ascii"), end="")
+        return int(report["status"] != "Configured checks passed")
     handler = partial(Handler, mode=arguments.mode, config_path=arguments.config,
                       backup_check=backup_check, staging_check=staging_check)
     with HTTPServer(("127.0.0.1", arguments.port), handler) as server:
@@ -262,4 +289,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

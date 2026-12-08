@@ -232,8 +232,8 @@ Run the installed hybrid pages against the authenticated npm axe-core 4.11.0
 archive with `python3 -B m9/check_accessibility.py axe-core-4.11.0.tgz
 --integrity <independently-retained-dist.integrity>` (one command). The audit
 records the exact installed package, browser, passed rules, incomplete rules
-and violation targets for twelve states across install, audit, restore, configuration,
-backup and restore staging in both light and dark themes. A detected
+and violation targets for fourteen states across install, audit, restore, configuration,
+backup, restore staging and the operations overview in both light and dark themes. A detected
 violation exits nonzero. Incomplete rules need manual evaluation. The audit
 runner is development tooling and adds no asset to the installed UI.
 
@@ -242,7 +242,9 @@ in all ten dark-theme states. After the dark palette change, Chromium
 156.0.8078.79 and axe-core 4.11.0 reported 27–30 passing rules per scan,
 zero violations and zero incomplete rules across all twenty scans. A later run with
 the installed staging check enabled passed all twenty-four scans, including
-the verified and unavailable staging states. The install, audit and restore
+the verified and unavailable staging states. Adding the operations overview
+brought the count to 28 scans, all with zero violations and incomplete rules.
+The install, audit and restore
 screens use the local comparison projections.
 The configuration and backup screens read real disposable files, first
 valid and then removed. The human guided-workflow gate and authenticated
@@ -278,3 +280,12 @@ binding. It emits the same redacted status as the installed hybrid shell's
 conflicting evidence returns an unavailable status. Checking never creates
 a missing stage. A staged result leaves store consistency and audit continuity
 pending for independent review.
+
+The hybrid shell opens the operations overview at `/` when the operator
+has bound local checks. Each read checks the configured inputs afresh and
+reports which checks passed or became unavailable. The same redacted report
+is available at `/api/overview` and from the installed hybrid command with
+`--json --page overview` plus the same fixed input arguments. CLI exit code
+1 indicates an unavailable configured check. The readback is scoped to the
+configured offline files. Authenticated live service health, ledger audit
+continuity and protected restore activation retain their own requirements.
