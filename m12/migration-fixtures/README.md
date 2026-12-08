@@ -530,7 +530,7 @@ select the complete staged software tree. Start with generation 0 and
 staged tree. The selection file advances atomically. An interrupted identical
 request can be retried. A stale request after rollback refuses even if its
 expected binary digest has become current again. The command returns the
-selected directory. Installed commands and their colocated resources can
+selected directory. Native Linux packages include the receiver at `m12/migration-fixtures/distribution_provenance.py`. Bootstrap verification uses a separately trusted copy. For a later patch or rollback the operator can run the receiver from the previously verified installation with the current, independently admitted public keyring and release inputs. Installed commands and their colocated resources can
 then be exercised there. Deployment approval, compatible live schema and
 service cutover are separate operations controlled by the release owner.
 

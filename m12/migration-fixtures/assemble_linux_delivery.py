@@ -17,7 +17,7 @@ from assemble_distribution import read_members
 from assemble_postgres_schema import stage_enterprise_products
 from assemble_profile import INVENTORY as PROFILE_INVENTORY, add_product_bom, assemble_profile
 from migration_plan import unique_fields
-from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, PYTHON, RECALL_FILES, RESTORE_FILES
+from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, PYTHON, RECALL_FILES, RECEIVER_FILES, RESTORE_FILES
 from python_stdlib import INVENTORY_LIMIT, MEMBER as PYTHON_INVENTORY
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
@@ -35,6 +35,14 @@ MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
     "source_lifecycle.sql", "source_deletion.sql", "source_deletion_authority.sql", "source_purge.sql",
     "browser_session.sql", "installation_logging.sql", "operations_catalog.sql",
 ))
+
+# Product controls and operating procedures shipped to self-hosted recipients.
+OPERATING_GUIDES = (
+    "docs/operations/deployment.md", "docs/operations/incident-and-recovery.md",
+    "docs/security/ENTERPRISE-READINESS.md", "docs/security/threat-model.md",
+    "docs/control-center/trust-and-authorization.md", "docs/control-center/audit-and-observability.md",
+    "m12/migration-fixtures/README.md",
+)
 
 
 def distribution_licences(repo, commit):
@@ -185,7 +193,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
             destination = stage / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
-        for path in (*distribution_licences(repo, commit), *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md", "requirements-v2-docs.txt", "m12/migration-fixtures/install_policy_compiler.py",
+        for path in (*distribution_licences(repo, commit), *RECALL_FILES, *RESTORE_FILES, *RECEIVER_FILES, *MANAGEMENT_SCHEMAS, *OPERATING_GUIDES, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md", "requirements-v2-docs.txt", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/browser_management.py", "m9/knowledge_import.py",
                      "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css"):
             raw = source(path)

@@ -7,9 +7,9 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
-from assemble_linux_delivery import MANAGEMENT_SCHEMAS, assemble_native
+from assemble_linux_delivery import MANAGEMENT_SCHEMAS, OPERATING_GUIDES, assemble_native
 from release_evidence import sha256
-from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, RECALL_FILES, RESTORE_FILES
+from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, RECALL_FILES, RECEIVER_FILES, RESTORE_FILES
 from python_stdlib import MEMBER as PYTHON_INVENTORY
 
 
@@ -28,7 +28,8 @@ class NativeDelivery(unittest.TestCase):
             (repo / "m9/ui_assets").mkdir(parents=True)
             (repo / "m6/management/src").mkdir(parents=True)
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
-            for name in (*COMMANDS, *ENTERPRISE_COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "requirements-v2-docs.txt", "THIRD-PARTY-NOTICES.md"):
+            for name in (*COMMANDS, *ENTERPRISE_COMMANDS, *RECALL_FILES, *RESTORE_FILES, *RECEIVER_FILES, *MANAGEMENT_SCHEMAS, *OPERATING_GUIDES, "m9/access_review.py", "m9/knowledge_import.py", "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "requirements-v2-docs.txt", "THIRD-PARTY-NOTICES.md"):
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
                 (repo / name).write_text(name)
             terms = "third-party-licenses/MPL-2.0.txt"
             (repo / terms).parent.mkdir()

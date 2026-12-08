@@ -19,6 +19,14 @@ RESTORE_FILES = tuple("m9/" + name for name in (
     "backup_fixture.py", "check_backup.py", "check_config.py", "durable_backup.py", "durable_restore.py",
     "install_fixture.py", "operations_fixture.py", "restore_preview.py", "restore_workflow.py", "stage_restore.py",
 ))
+# Shared migration_plan.py and install_inputs.py already ship with the stopped-store
+# operators and compiler. Include the rest of the installed release receiver.
+RECEIVER_FILES = tuple("m12/migration-fixtures/" + name for name in (
+    "assemble_distribution.py", "assemble_profile.py", "distribution_provenance.py",
+    "installed_release.py", "native_distribution_stage.py", "native_image.py", "release_bom.py",
+    "release_evidence.py", "release_review.py", "runtime_bom.py", "service_cargo_bom.py",
+    "service_distribution_bom.py", "service_runtime_bom.py", "staged_bom.py",
+))
 ENTERPRISE_COMMANDS = tuple("m10/postgres/" + name for name in (
     "load_sqlite_archive.py", "controlled_history.py", "convert_receipts.py",
     "verify_audit_tombstone.py", "native_recovery.py",
@@ -27,6 +35,7 @@ COMMANDS = (
     "m8/inspect_memory.py",
     "m8/reconcile_source.py",
     "m12/migration-fixtures/install_policy_compiler.py",
+    "m12/migration-fixtures/distribution_provenance.py",
     "m12/migration-fixtures/local_audit_segment.py",
     "m12/migration-fixtures/compact_local_ceremonies.py",
     "m12/migration-fixtures/recover_local_stores.py",
@@ -74,7 +83,7 @@ def installed_inputs(repo, commit, target):
         return subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo)
 
     stopped = read_members(source("m12/migration-fixtures/legacy-approval-operator-files.json"))
-    sources = set(COMMANDS + ENTERPRISE_COMMANDS) | set(RECALL_FILES) | set(RESTORE_FILES) | {"m12/migration-fixtures/install_inputs.py"}
+    sources = set(COMMANDS + ENTERPRISE_COMMANDS) | set(RECALL_FILES + RESTORE_FILES + RECEIVER_FILES) | {"m12/migration-fixtures/install_inputs.py"}
     sources.update(name for name in stopped if name.endswith(".py"))
     files = {}
     commands = {}

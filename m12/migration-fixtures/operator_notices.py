@@ -201,16 +201,17 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                                    "build_sha256": sha256(raw), "runtime_sha256": sha256(encoded(runtime))}
             # Recovery uses the distribution's openssl CMS executable as a
             # separate process with the built-in default provider and no config.
-            openssl = Path("/usr/bin/openssl")
-            crypto = runtime_inventory(openssl, target.split("-", 1)[0], commit,
-                                       binary_digest(openssl), binary_name="openssl")
-            exe = component(str(openssl), openssl)
-            include_elf_notices(out, {"components": [exe, *crypto["components"]]},
-                                platform["distribution"]["elf_inputs"], runtime_files, distribution_packages, emitted)
-            raw = encoded(crypto)
-            add(out, "runtime/openssl.cdx.json", raw)
-            recovery_crypto = {"executable": str(openssl), "sha256": exe["hashes"][0]["content"],
-                               "provider": "default", "config": "/dev/null", "inventory_sha256": sha256(raw)}
+            verification_tools = {}
+            for name in ("openssl", "gpg"):
+                executable = Path("/usr/bin") / name
+                digest = binary_digest(executable)
+                runtime = runtime_inventory(executable, target.split("-", 1)[0], commit, digest, binary_name=name)
+                include_elf_notices(out, {"components": [component(str(executable), executable), *runtime["components"]]},
+                                    platform["distribution"]["elf_inputs"], runtime_files, distribution_packages, emitted)
+                raw = encoded(runtime)
+                add(out, "runtime/" + name + ".cdx.json", raw)
+                verification_tools[name] = {"executable": str(executable), "sha256": digest, "inventory_sha256": sha256(raw)}
+            recovery_crypto = {**verification_tools["openssl"], "provider": "default", "config": "/dev/null"}
             python, supplied, python_files = installed_inputs(repo, commit, target)
             files, owners = distribution_notices({"components": [
                 {"bom-ref": path, "name": path, "hashes": [{"alg": "SHA-256", "content": digest}]}
@@ -232,7 +233,7 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                           packages=owners["packages"], supplied={"path": PYTHON_INVENTORY, "sha256": sha256(raw)})
             add(out, "index.json", encoded({"source_commit": commit, "target": target,
                 "service_notices_sha256": notices_pin, "operators": reports, "packages": packages,
-                "system_python": python, "recovery_crypto": recovery_crypto, "additional_system_link": {"elf_inputs": link_files, "packages": link_packages},
+                "system_python": python, "recovery_crypto": recovery_crypto, "release_verifier": verification_tools["gpg"], "additional_system_link": {"elf_inputs": link_files, "packages": link_packages},
                 "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))
         staged.flush()
         os.fsync(staged.fileno())

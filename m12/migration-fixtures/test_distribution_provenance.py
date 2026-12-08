@@ -184,6 +184,9 @@ def exercise_native(args):
             inputs = ["--signature", str(sig), "--signer", signer, "--keyring", str(ring),
                       "--keyring-sha256", hashlib.sha256(ring.read_bytes()).hexdigest(), "--stage-root", str(args.stage_root)]
             installed = subprocess.check_output([*command, "stage", *inputs])
+            receiver = Path(installed.decode().strip()) / "m12/migration-fixtures/distribution_provenance.py"
+            if args.target in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"):
+                command = ["/usr/bin/python3", "-E", "-s", "-S", "-B", str(receiver), *command[3:]]
             readback = subprocess.check_output([*command, "verify-stage", *inputs])
             if installed != readback:
                 raise ValueError("native signed readback returned a different staging location")

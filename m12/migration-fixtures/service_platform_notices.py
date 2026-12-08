@@ -207,7 +207,10 @@ def distribution_notices(runtime, *, batch=False):
             for ref in re.findall(rb"/usr/share/common-licenses/([A-Za-z0-9+_.-]+)", content):
                 ref = ref.decode("ascii").rstrip(".")
                 root = Path("/usr/share/common-licenses")
-                license_file = (root / ref).resolve(strict=True)
+                # The GnuPG Debian copyright uses the version spelling GPL-2.0.
+                # Debian ships the full version-2 text as common-licenses/GPL-2.
+                filename = "GPL-2" if ref == "GPL-2.0" and not (root / ref).exists() else ref
+                license_file = (root / filename).resolve(strict=True)
                 if license_file.parent != root:
                     raise ValueError("unexpected common licence target")
                 target = "platform/debian/common-licenses/" + ref

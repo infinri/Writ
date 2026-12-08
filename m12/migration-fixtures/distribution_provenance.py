@@ -64,8 +64,9 @@ def verify_signature(payload, signature, keyring, *, expected_keyring_sha256, si
         sig = root / "provenance.sig"
         ring.write_bytes(keyring)
         sig.write_bytes(signature)
+        verifier = "/usr/bin/gpg" if sys.platform == "linux" else "gpg"
         result = subprocess.run(
-            ["gpg", "--no-options", "--batch", "--no-tty", "--homedir", directory,
+            [verifier, "--no-options", "--batch", "--no-tty", "--homedir", directory,
              "--no-default-keyring", "--keyring", str(ring), "--no-auto-key-retrieve",
              "--disable-dirmngr", "--status-fd", "1", "--verify", str(sig), "-"],
             input=payload, capture_output=True, timeout=30, check=False,
