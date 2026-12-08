@@ -4,7 +4,7 @@ mod common;
 use rusqlite::Connection;
 use std::{
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 use writ_kernel::json::{self, Digest, Value};
@@ -14,11 +14,21 @@ use writ_policy_management_lab::identity::CATALOG_SCHEMA;
 fn scoped_steward_archives_and_restores_with_current_evidence_and_idempotent_receipts() {
     let root = std::env::temp_dir().join(format!("writ-memory-reader-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
-    let modules = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../m8")
-        .canonicalize()
-        .unwrap();
-    let mut python = Command::new("python3");
+    let delivery = std::env::var_os("WRIT_TEST_NATIVE_DELIVERY").map(PathBuf::from);
+    let (modules, program, interpreter_path) = match &delivery {
+        Some(root) => (
+            root.join("m8"),
+            root.join("bin/writ-manage-local"),
+            "/usr/bin/python3",
+        ),
+        None => (
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../m8"),
+            PathBuf::from(env!("CARGO_BIN_EXE_writ-manage-local")),
+            "python3",
+        ),
+    };
+    let modules = modules.canonicalize().unwrap();
+    let mut python = Command::new(interpreter_path);
     let interpreter = python
         .args(["-c", "import sys; print(sys.executable)"])
         .output()
@@ -39,7 +49,6 @@ consent = Consent(scope, 'consent', 'subject', 'memory', 1, origin, sha256(b'sen
 SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(consent, 'sensitive', 4102444800)])
 "#]).arg(&modules).arg(&database).status().unwrap();
     assert!(seed.success());
-    let program = env!("CARGO_BIN_EXE_writ-manage-local");
     let store = root.join("management.db");
     writ_policy_management_lab::Store::create(&store).unwrap();
     let identity = root.join("identity.db");
@@ -66,7 +75,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         let request = format!(
             r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"{project}"}},{fields}}}"#
         );
-        let mut child = Command::new(program)
+        let mut child = Command::new(&program)
             .arg("memory")
             .arg(&store)
             .arg(&credential)

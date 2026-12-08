@@ -7,7 +7,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 
-from assemble_linux_delivery import assemble_native
+from assemble_linux_delivery import MANAGEMENT_SCHEMAS, assemble_native
 from release_evidence import sha256
 from python_operator_runtime import COMMANDS, RECALL_FILES
 
@@ -24,8 +24,7 @@ class NativeDelivery(unittest.TestCase):
             (repo / "m8").mkdir()
             (repo / "m6/management/src").mkdir(parents=True)
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
-            for name in (*RECALL_FILES, "m6/management/src/identity_audit_order.sql", "m6/management/src/installation_admins.sql",
-                         "m9/management/src/installation_logging.sql", "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+            for name in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
             for name in ("local_audit_segment.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
                 (source / name).write_text(name)

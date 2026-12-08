@@ -11,6 +11,10 @@ file owned by the invoking user and private to that user (for example, mode
 0600). The command opens it without following a final symlink. The binary has no fixture identity
 fallback. The M6 publication and management labs keep their existing locks.
 
+The native Linux archive supplies these store and grant schema files at the
+relative paths used below. The respective store owners control their
+installation and retain responsibility for credential and grant provisioning.
+
 Set `WRIT_MANAGEMENT_IDENTITY_DB` to the absolute path of the current
 management identity catalog. Knowledge and memory reads require a human
 management Viewer in the requested tenant and project. The service holds

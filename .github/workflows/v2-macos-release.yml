@@ -385,22 +385,10 @@ jobs:
           grep -Fx 'review successor unavailable' "$RUNNER_TEMP/lookup.err"
           /usr/bin/python3 -E -s -S -B "$install/m9/access_review.py" export --help >/dev/null
           /usr/bin/python3 -E -s -S -B "$install/m9/knowledge_import.py" --help >/dev/null
-          /usr/bin/python3 -I -S -B - "$install/m8" "$RUNNER_TEMP/delivery-recall.db" <<'PYTHON'
-          import json
-          import subprocess
-          import sys
-          sys.path.insert(0, sys.argv[1])
-          from durable_recall import SQLiteRecall
-          from recall_fixture import Scope
-          SQLiteRecall.create(sys.argv[2], Scope("tenant", "project"), "delivery")
-          page = json.loads(subprocess.check_output([
-              sys.executable, "-I", "-S", "-B", "-c",
-              "import sys; sys.path.insert(0,sys.argv.pop(1)); from inspect_memory import main; sys.exit(main())",
-              sys.argv[1], sys.argv[2], "tenant", "project", "delivery", "65536", "--list", "1",
-          ]))
-          assert page["contract"] == "writ-recall-memory-list/1" and page["memories"] == []
-          assert page["binding"]["scope"] == {"tenant": "tenant", "project": "project"}
-          PYTHON
+          sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
+          export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
+          WRIT_TEST_NATIVE_DELIVERY="$install" CARGO_TARGET_DIR="$RUNNER_TEMP/writ-linux" RUSTUP_TOOLCHAIN=1.99.1 \
+            cargo test --locked --manifest-path m9/management/Cargo.toml --test memory_lifecycle
           status=0
           "$install/bin/writ-manage-local" audit "$install/absent-management" "$install/absent-credential" \
             </dev/null > "$RUNNER_TEMP/management.out" || status=$?

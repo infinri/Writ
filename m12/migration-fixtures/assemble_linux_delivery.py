@@ -20,6 +20,17 @@ from service_cargo_bom import TRIPLES
 from service_distribution_bom import unpack
 
 
+# Keep the original relative paths used by the installed management procedures.
+# These are definitions for the trusted store owners, with no deployment grants.
+MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
+    "store.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
+    "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
+)) + tuple("m9/management/src/" + name for name in (
+    "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
+    "source_lifecycle.sql", "installation_logging.sql",
+))
+
+
 def copy_input(path, target, *, elf_machine=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
@@ -85,10 +96,9 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination = stage / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
-        for path in (*RECALL_FILES, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
+        for path in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py",
-                     "m6/management/src/identity_audit_order.sql", "m6/management/src/installation_admins.sql",
-                     "m9/management/src/installation_logging.sql", "m9/management/README.md"):
+                     "m9/management/README.md"):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             with (stage / path).open("xb") as item:
