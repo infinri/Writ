@@ -93,13 +93,14 @@ pub fn run(purge: &str) -> Result<Vec<u8>> {
     // The configured source/Recall worker reads the committed scoped purge,
     // computes the cited revisions and edge fences, and replays its exact receipt.
     const WORKER: &str = concat!(
-        "import runpy, sys\n",
+        "import os, runpy, sys\n",
+        "os.closerange(3, 2147483647)\n",
         "sys.path.insert(0, sys.argv.pop(1))\n",
         "runpy.run_module('reconcile_source', run_name='__main__')",
     );
     let child = Command::new(configured_path("WRIT_RECALL_PYTHON")?)
         .env_clear()
-        .args(["-I", "-B", "-c", WORKER])
+        .args(["-I", "-S", "-B", "-c", WORKER])
         .arg(configured_path("WRIT_RECALL_MODULES")?)
         .arg(configured_path("WRIT_KNOWLEDGE_POLICY")?)
         .arg(&database)
