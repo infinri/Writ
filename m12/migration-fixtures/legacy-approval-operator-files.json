@@ -13,7 +13,7 @@
   },
   "m12/migration-fixtures/local_audit_segment.py": {
     "mode": "0644",
-    "sha256": "2e2aafece6bd6b1564f2bedd340a051680e9b49bca0e232f369a1a1ee1c0cdbf"
+    "sha256": "464939dcb3185dfe397d54ff2bd4277cd100f9894b69ea3ffb97b93dc2fadbc3"
   },
   "m12/migration-fixtures/migration_plan.py": {
     "mode": "0644",

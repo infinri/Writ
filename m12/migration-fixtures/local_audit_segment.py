@@ -1,4 +1,4 @@
-"""Close or reverify a private, scoped approval-audit segment on a stopped Writ ledger."""
+"""Close or reverify a private scoped audit segment on a stopped Writ ledger."""
 
 import argparse
 from contextlib import closing
@@ -24,6 +24,15 @@ ZERO = "0" * 64
 FIELDS = ("seq", "kind", "target_id", "tenant_id", "project_id", "actor_issuer", "actor_subject",
           "credential_id", "channel", "at", "challenge_id", "request_fingerprint", "policy_bundle_sha",
           "provenance_version", "ledger_seq")
+WORKFLOW_FIELDS = ("seq", "tenant_id", "project_id", "workflow_id", "cause", "from_state", "to_state",
+                   "revision", "receipt_id", "record_id")
+ADMIN_FIELDS = ("seq", "operation", "tenant_id", "project_id", "target", "operator_id", "operator_issuer",
+                "channel", "evidence_ref", "at")
+STREAMS = {
+    "approval": (CONTRACT, "approval_events", FIELDS),
+    "workflow": ("writ-local-workflow-audit/1", "workflow_events", WORKFLOW_FIELDS),
+    "administration": ("writ-local-administration-audit/1", "admin_events", ADMIN_FIELDS),
+}
 TIME = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z")
 
 
@@ -39,8 +48,8 @@ def ordered_time(value):
     return year, month, day, hour, minute, second, int((match[7] or "").ljust(9, "0"))
 
 
-def archive_path(directory, ledger_id, tenant, project, after):
-    scope = hashlib.sha256(json_bytes([CONTRACT, ledger_id, tenant, project])).hexdigest()
+def archive_path(directory, ledger_id, tenant, project, after, stream="approval"):
+    scope = hashlib.sha256(json_bytes([STREAMS[stream][0], ledger_id, tenant, project])).hexdigest()
     return directory / f"{scope}-{after}.json"
 
 
@@ -68,40 +77,98 @@ def read_archive(path, pin):
     return raw, json.loads(raw)
 
 
-def materialize(db, ledger_id, tenant, project, after, through, previous):
+def approval_links(db, event):
+    seq = event["ledger_seq"]
+    reference = None if seq is None else db.execute(
+        "SELECT kind,reference FROM ledger_sequence WHERE seq=?", (seq,)).fetchone()
+    if seq is not None and reference is None:
+        raise ValueError("approval history has a missing ordering reference")
+    event["ordering_sha256"] = None if reference is None else hashlib.sha256(
+        json_bytes([seq, *reference])).hexdigest()
+
+
+def workflow_links(db, event):
+    # Only a promotion receipt identifies the original request in the authoritative ledger.
+    # The event has no recorded time or ledger_sequence FK, including after an upgrade.
+    event.update(at=None, ledger_seq=None, promotion_receipt=None, consumed_record=None)
+    if event["cause"] != "promote":
+        if event["receipt_id"] is not None or event["record_id"] is not None:
+            raise ValueError("unexpected workflow event references")
+        return
+    if event["receipt_id"] is None:
+        if event["record_id"] is not None:
+            raise ValueError("consumed record without an identifiable promotion receipt")
+        return
+    receipt = db.execute("""SELECT idempotency_key,fingerprint FROM promotion_receipts
+        WHERE receipt_id=? AND tenant_id=? AND project_id=? AND workflow_id=? AND revision=?""",
+        tuple(event[k] for k in ("receipt_id", "tenant_id", "project_id", "workflow_id", "revision"))).fetchone()
+    if receipt is None or not re.fullmatch(r"sha256:[0-9a-f]{64}", receipt[1]):
+        raise ValueError("workflow promotion has no matching scoped receipt")
+    event["promotion_receipt"] = {"idempotency_key": receipt[0], "request_fingerprint": receipt[1]}
+    if event["record_id"] is not None:
+        if db.execute("""SELECT 1 FROM consumed_records
+            WHERE acceptance_record_id=? AND tenant_id=? AND idempotency_key=?""",
+            (event["record_id"], event["tenant_id"], receipt[0])).fetchone() != (1,):
+            raise ValueError("workflow promotion has no matching consumed record")
+        event["consumed_record"] = event["record_id"]
+
+
+def admin_links(db, event):
+    # Most admin rows have no global sequence. Managed evaluator publications can
+    # explicitly embed it in their owner-issued target (workflow.rs::registry_audit).
+    event.update(ledger_seq=None, ordering_sha256=None)
+    prefix = f"evaluator-publication:{event['tenant_id']}/{event['project_id']}/"
+    if (event["operation"] not in ("register_evaluator", "revoke_evaluator")
+            or not event["target"].startswith(prefix)):
+        return
+    parts = event["target"][len(prefix):].split("/")
+    if len(parts) != 6:
+        raise ValueError("malformed evaluator publication target")
+    if "~" not in parts[2]:
+        return
+    digest = r"sha256:[0-9a-f]{64}"
+    match = re.fullmatch(rf"({digest})~({digest})~([1-9][0-9]{{0,18}})", parts[2])
+    if (not match or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", parts[0])
+            or not re.fullmatch(r"[1-9][0-9]{0,18}", parts[1])
+            or any(not re.fullmatch(digest, part) for part in parts[3:])):
+        raise ValueError("invalid managed evaluator publication reference")
+    seq = int(match[3])
+    if seq > MAX_SEQUENCE or db.execute(
+            "SELECT 1 FROM ledger_sequence WHERE seq=? AND kind='administration' AND reference=?",
+            (seq, event["target"])).fetchone() != (1,):
+        raise ValueError("missing managed evaluator ordering reference")
+    event.update(ledger_seq=seq, ordering_sha256=hashlib.sha256(
+        json_bytes([seq, "administration", event["target"]])).hexdigest())
+
+
+def materialize(db, ledger_id, tenant, project, after, through, previous, stream="approval"):
     if (type(after) is not int or type(through) is not int or not 0 <= after < through <= MAX_SEQUENCE
             or through - after > WINDOW or not re.fullmatch(r"[0-9a-f]{64}", previous)):
-        raise ValueError("invalid closed approval event range")
-    high = db.execute("SELECT max(seq) FROM approval_events").fetchone()[0]
+        raise ValueError("invalid closed event range")
+    contract, table, fields = STREAMS[stream]
+    high = db.execute(f"SELECT max(seq) FROM {table}").fetchone()[0]
     if high is None or through > high:
-        raise ValueError("requested range exceeds durable approval history")
-    # The integer-primary-key interval bounds work even when almost every
-    # event in this database belongs to another tenant. No foreign payload is read.
-    columns = ",".join("e." + name for name in FIELDS)
-    rows = db.execute(f"""SELECT {columns}, s.kind, s.reference FROM approval_events e
-        LEFT JOIN ledger_sequence s ON e.ledger_seq=s.seq
-        WHERE e.seq>? AND e.seq<=? AND e.tenant_id=? AND e.project_id=? ORDER BY e.seq""",
+        raise ValueError("requested range exceeds durable history")
+    # Both the interval and the scoped selection apply before reading event content.
+    rows = db.execute(f"""SELECT {','.join(fields)} FROM {table}
+        WHERE seq>? AND seq<=? AND tenant_id=? AND project_id=? ORDER BY seq""",
         (after, through, tenant, project))
+    links = {"approval": approval_links, "workflow": workflow_links, "administration": admin_links}[stream]
     events = []
     latest = None
     used = 0
     for row in rows:
-        event = dict(zip(FIELDS, row[:-2], strict=True))
-        order = event["ledger_seq"]
-        if order is not None and (row[-2] is None or row[-1] is None):
-            raise ValueError("approval history has a missing ordering reference")
-        # The global ordering record has no tenant column. Bind the exact
-        # record without copying its potentially cross-scope reference text.
-        event["ordering_sha256"] = None if order is None else hashlib.sha256(
-            json_bytes([order, row[-2], row[-1]])).hexdigest()
-        instant = ordered_time(event["at"])
-        if latest is None or instant > latest[0]:
-            latest = instant, event["at"]
+        event = dict(zip(fields, row, strict=True))
+        links(db, event)
+        if event["at"] is not None:
+            instant = ordered_time(event["at"])
+            if latest is None or instant > latest[0]:
+                latest = instant, event["at"]
         used += len(json_bytes(event))
         if used > MAX_BYTES:
             raise ValueError("approval segment exceeds byte limit")
         events.append(event)
-    value = {"contract": CONTRACT, "ledger_id": ledger_id, "tenant": tenant, "project": project,
+    value = {"contract": contract, "ledger_id": ledger_id, "tenant": tenant, "project": project,
              "after": after, "through": through, "previous_sha256": previous,
              "latest_event_at": latest[1] if latest else None, "events": events}
     raw = json_bytes(value) + b"\n"
@@ -110,16 +177,16 @@ def materialize(db, ledger_id, tenant, project, after, through, previous):
     return raw
 
 
-def check_prior(db, directory, ledger_id, tenant, project, after, prior_after, pin):
+def check_prior(db, directory, ledger_id, tenant, project, after, prior_after, pin, stream="approval"):
     if after == 0:
         if prior_after is not None or pin != ZERO:
             raise ValueError("invalid genesis predecessor")
         return
     if type(prior_after) is not int or not 0 <= prior_after < after:
         raise ValueError("missing prior approval segment")
-    path = archive_path(directory, ledger_id, tenant, project, prior_after)
+    path = archive_path(directory, ledger_id, tenant, project, prior_after, stream)
     raw, prior = read_archive(path, pin)
-    if raw != materialize(db, ledger_id, tenant, project, prior_after, after, prior["previous_sha256"]):
+    if raw != materialize(db, ledger_id, tenant, project, prior_after, after, prior["previous_sha256"], stream):
         raise ValueError("predecessor no longer matches the approved ledger scope and history")
 
 
@@ -143,6 +210,8 @@ def source_view(source):
 
 
 def run(args):
+    stream = getattr(args, "stream", "approval")
+    table = STREAMS[stream][1]
     if (not re.fullmatch(r"[0-9a-f]{32}", args.ledger_id) or any(
             not scope or scope == "*" or len(scope.encode("utf-8")) > 1024
             for scope in (args.tenant, args.project))):
@@ -170,14 +239,14 @@ def run(args):
                     or db.execute("PRAGMA journal_mode").fetchone() != (journal_mode,)):
                 raise ValueError("ledger schema, identity or journal mode differs")
             if (not 0 < args.scope_event <= MAX_SEQUENCE or db.execute(
-                    "SELECT 1 FROM approval_events WHERE seq=? AND tenant_id=? AND project_id=?",
+                    f"SELECT 1 FROM {table} WHERE seq=? AND tenant_id=? AND project_id=?",
                     (args.scope_event, args.tenant, args.project)).fetchone() != (1,)):
-                raise ValueError("scope does not match retained approval event")
+                raise ValueError("scope does not match retained stream event")
             check_prior(db, directory, args.ledger_id, args.tenant, args.project,
-                        args.after, args.previous_after, args.previous_sha256)
+                        args.after, args.previous_after, args.previous_sha256, stream)
             raw = materialize(db, args.ledger_id, args.tenant, args.project, args.after, args.through,
-                              args.previous_sha256)
-            path = archive_path(directory, args.ledger_id, args.tenant, args.project, args.after)
+                              args.previous_sha256, stream)
+            path = archive_path(directory, args.ledger_id, args.tenant, args.project, args.after, stream)
             verify_source()
             if args.mode == "verify":
                 archived, _ = read_archive(path, args.sha256)
@@ -187,7 +256,7 @@ def run(args):
             else:
                 digest = publish_private_archive(path, lambda stream: stream.write(raw))
             verify_source()
-            return {"ledger_id": args.ledger_id, "tenant": args.tenant, "project": args.project,
+            return {**({"stream": stream} if stream != "approval" else {}), "ledger_id": args.ledger_id, "tenant": args.tenant, "project": args.project,
                     "after": args.after, "through": args.through, "sha256": digest}
 
 
@@ -196,6 +265,7 @@ def main():
     parsers = parser.add_subparsers(dest="mode", required=True)
     for mode in ("close", "verify"):
         command = parsers.add_parser(mode)
+        command.add_argument("--stream", choices=STREAMS, default="approval")
         for arg in ("source", "archive-dir"):
             command.add_argument("--" + arg, required=True, type=Path)
         for arg in ("ledger-id", "tenant", "project"):
@@ -206,10 +276,11 @@ def main():
         command.add_argument("--previous-sha256", default=ZERO)
         if mode == "verify":
             command.add_argument("--sha256", required=True)
+    args = parser.parse_args()
     try:
-        print(json.dumps(run(parser.parse_args()), sort_keys=True))
+        print(json.dumps(run(args), sort_keys=True))
     except (ValueError, OSError, KeyError, TypeError, sqlite3.Error, OverflowError, RecursionError):
-        sys.exit("private approval segment unavailable")
+        sys.exit(f"private {args.stream} segment unavailable")
 
 
 if __name__ == "__main__":

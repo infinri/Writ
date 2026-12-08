@@ -126,6 +126,68 @@ class LocalAuditSegmentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call()
 
+    def test_workflow_receipt_scope_consumption_and_stream_specific_chain(self):
+        fp = "sha256:" + "c" * 64
+        with closing(sqlite3.connect(self.source)) as db:
+            db.executemany("INSERT INTO workflow_events VALUES (?,?,?,?,?,?,?,?,?,?)", [
+                (1, "tenant", "project", "work", "create", None, "planning", 0, None, None),
+                (2, "tenant", "other", "foreign", "create", None, "hidden", 0, None, None),
+                (3, "tenant", "project", "work", "promote", "verifying", "accepted", 2, "promotion:work:2", "rec"),
+            ])
+            db.execute("INSERT INTO promotion_receipts VALUES ('tenant','key',?,'promotion:work:2','project','work',2)", (fp,))
+            db.execute("INSERT INTO consumed_records VALUES ('rec','tenant','key')")
+            db.commit()
+        first = self.call(stream="workflow")
+        self.assertNotEqual(first["sha256"], self.call()["sha256"])
+        path = archive_path(self.root, *self.scope, 0, "workflow")
+        head = json.loads(path.read_bytes())
+        self.assertNotIn(b"hidden", path.read_bytes())
+        self.assertIsNone(head["latest_event_at"])
+        self.assertIsNone(head["events"][0]["at"])
+        tail = dict(stream="workflow", after=2, through=3, previous_after=0, previous_sha256=first["sha256"])
+        closed = self.call(**tail)
+        self.assertEqual(self.call(mode="verify", sha256=closed["sha256"], **tail), closed)
+        last = json.loads(archive_path(self.root, *self.scope, 2, "workflow").read_bytes())["events"][0]
+        self.assertEqual(last["promotion_receipt"], {"idempotency_key":"key", "request_fingerprint":fp})
+        self.assertEqual(last["consumed_record"], "rec")
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("UPDATE promotion_receipts SET project_id='other'")
+            db.commit()
+        with self.assertRaises(ValueError):
+            self.call(mode="verify", sha256=closed["sha256"], **tail)
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("UPDATE promotion_receipts SET project_id='project'")
+            db.execute("UPDATE consumed_records SET idempotency_key='different'")
+            db.commit()
+        with self.assertRaises(ValueError):
+            self.call(**tail)
+
+    def test_admin_segments_preserve_scoped_provenance_and_only_explicit_ordering(self):
+        dig = "sha256:" + "a" * 64
+        target = f"evaluator-publication:tenant/project/check/1/{dig}~{dig}~4/{dig}/{dig}/{dig}"
+        with closing(sqlite3.connect(self.source)) as db:
+            for index, owner, ref in [(1,"project","wf"), (2,"other","foreign-operator"),
+                                      (3,"project","wf"), (4,"project",target)]:
+                db.execute("INSERT INTO admin_events VALUES (?,?,?,?,?,?,?,?,?,?)",
+                           (index, "register_evaluator" if index==4 else "update_artifact","tenant",owner,ref,
+                            "operator","issuer","local","source-approval",f"2026-12-08T00:00:0{index}Z"))
+            db.execute("INSERT INTO ledger_sequence(seq,kind,reference) VALUES(4,'administration',?)", (target,))
+            db.commit()
+        params=dict(stream="administration",through=4)
+        closed=self.call(**params)
+        self.assertEqual(self.call(mode="verify",sha256=closed["sha256"],**params),closed)
+        path=archive_path(self.root,*self.scope,0,"administration")
+        archive=json.loads(path.read_bytes())
+        self.assertNotIn(b"foreign-operator",path.read_bytes())
+        self.assertEqual(archive["latest_event_at"],"2026-12-08T00:00:04Z")
+        self.assertEqual([event["ledger_seq"] for event in archive["events"]],[None,None,4])
+        self.assertEqual(archive["events"][2]["evidence_ref"],"source-approval")
+        with closing(sqlite3.connect(self.source)) as db:
+            db.execute("UPDATE ledger_sequence SET reference='foreign' WHERE seq=4")
+            db.commit()
+        with self.assertRaises(ValueError):
+            self.call(mode="verify",sha256=closed["sha256"],**params)
+
     def test_complete_bounded_range_excludes_foreign_events_and_supports_empty_window(self):
         with closing(sqlite3.connect(self.source)) as db:
             db.executemany("""INSERT INTO approval_events(seq,kind,target_id,tenant_id,project_id,at,

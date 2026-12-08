@@ -134,3 +134,26 @@ in place. User-facing exports require the existing scoped Security auditor
 authorization. Source expiry still requires a current retention policy,
 serialized hold checks and a separately authorized signed tombstone.
 [Owner command](../../m12/migration-fixtures/local_audit_segment.py)
+
+The same stopped-owner command closes workflow and administration histories
+with `--stream workflow` or `--stream administration`. Select the retained
+`--scope-event` and the bounded interval from that stream's own sequence.
+Each stream has a separate scope-bound archive name, contract and predecessor
+chain. The default approval archive and its historical commitments are
+unchanged.
+
+Workflow archives preserve every scoped transition row, including its state
+and revision. For each recorded promotion receipt the closer reads the
+matching tenant, project, workflow, revision, idempotency key and request
+fingerprint. A recorded acceptance ID must join its corresponding consumption
+to that same request. Workflow rows have no recorded event time or global
+sequence number. Those fields remain null. A transition with no recorded
+acceptance ID retains that absence.
+
+Administration archives preserve each scoped operation, operator, issuer,
+channel, original evidence reference and recorded time. A managed evaluator
+publication that embeds a global sequence must match the authoritative
+ordering row at that sequence. Ordinary repeated operations can share
+identical target text and have no global sequence link in the source row.
+Their global order remains unknown. Neither stream establishes a relationship
+to an advisory source or Recall record from a coincident digest.
