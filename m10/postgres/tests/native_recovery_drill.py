@@ -1,7 +1,8 @@
 """Exercise native, independently encrypted common-cut backup and verified isolated restore."""
 import os, sys, subprocess, tempfile, json, hashlib, contextlib, time
 from pathlib import Path
-sys.path.insert(0,str(Path('m10/postgres').resolve()))
+product = Path(os.environ.get('WRIT_TEST_PG_SCHEMA_DIR', Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(product))
 from native_recovery import identity, pg_commitment, store_commitment
 pg=Path(os.environ['WRIT_M10_TEST_PGBIN'])
 admin=Path(os.environ["WRIT_TEST_NEO4J_ADMIN"]).resolve(strict=True)
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
     service=r/'services';service.write_text(''.join(f"[{name}]\nhost={socketdir}\nport={port}\nuser={user}\ndbname={name}\n" for name in ('ledger','sink','restored_ledger','restored_sink')))
     os.environ['PGSERVICEFILE']=str(service)
     for db,files in [('ledger',('writer_admission','ledger_foundation','enterprise_accounting')),('sink',('effect_sink',))]:
-        for f in files: cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d',db,'-f',f'm10/postgres/{f}.sql'])
+        for f in files: cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d',db,'-f',product / (f + '.sql')])
     fp='sha256:'+'f'*64
     cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d','ledger','-c',f"""insert into writ_migration.writer_admission values('tenant','project',repeat('a',64),repeat('b',64),1,1);
        insert into writ_ledger.tenant_quota values ('tenant',100,0);
@@ -55,7 +56,7 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
        'graph_name':'neo4j','graph_store_sha256':store_commitment(data/'databases/neo4j'),
        'graph_transaction':int(info['lastCommittedTransaction'])}))
     common=['--profile',profile,'--profile-sha256',hashlib.sha256(profile.read_bytes()).hexdigest(),'--recipient',cert,'--scratch',r]
-    prog=[sys.executable,'-B','m10/postgres/native_recovery.py']
+    prog=[sys.executable,'-B',product / 'native_recovery.py']
     point=time.monotonic_ns()
     hdr=json.loads(cmd(prog+['capture',*common,'--ledger-service','ledger','--sink-service','sink','--neo4j-admin',admin,
                               '--graph-data',data,'--graph-transactions',tx,'--destination',archive]))

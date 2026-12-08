@@ -41,6 +41,7 @@ def assemble_schema(repo, commit, destination):
         "stopped-ledger-operators": sorted(stopped),
         "enterprise-operators": ["m10/postgres/" + name for name in (
             "load_sqlite_archive.py", "controlled_history.py", "convert_receipts.py", "verify_audit_tombstone.py",
+            "native_recovery.py",
         )],
     }
     components = {}
