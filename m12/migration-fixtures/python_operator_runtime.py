@@ -32,12 +32,12 @@ COMMANDS = (
 # the measured imports to come from the installed source files. Built-in and
 # frozen modules are covered by the interpreter and its mapped ELF objects.
 PROBE = """
-import contextlib, io, json, os, runpy, sys
+import contextlib, json, os, runpy, sys
 entry = sys.argv[1]
 search = list(sys.path)
 sys.path.insert(0, os.path.dirname(entry))
 sys.argv = [entry, '--help']
-with contextlib.redirect_stdout(io.StringIO()):
+with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink):
     try:
         runpy.run_path(entry, run_name='__main__')
     except SystemExit as ex:
