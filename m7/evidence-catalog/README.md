@@ -115,3 +115,9 @@ list. Invalid pins, an unavailable generation or a query above 256 bytes
 refuse with a nonzero exit. The reader checks a serialized pin against the
 decoded checkpoint before serving. The integrating launcher owns caller
 authentication and selection of the permitted scope and budgets.
+
+Append `--lines` to the command for a pinned session. Each LF-delimited UTF-8
+query gets one flushed canonical JSON response and the same per-query byte
+and match limits. An unterminated final line is also a query. The process
+builds the index once for the session. Close it and reopen with a fresh pin
+when the launcher requires a newer generation or its authority changes.
