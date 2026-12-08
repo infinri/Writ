@@ -15,8 +15,12 @@ use super::{
 use crate::graph::{digest_valid, identifier};
 use crate::{Binding, GraphError, Scope};
 
+#[path = "sqlite_correction.rs"]
+mod correction;
 #[path = "sqlite_removal.rs"]
 mod removal;
+pub(super) use correction::CorrectionEvent;
+pub use correction::{CorrectionEvidence, CorrectionRequest};
 pub(super) use removal::{pending_removals, RemovalEvent};
 pub use removal::{RemovalRequest, RemovalStep};
 
@@ -170,7 +174,7 @@ impl SqliteAuthorityWriter {
             operation_id,
             json!({"at":at,"consent_id":consent_id}),
             None,
-            |binding, state| {
+            |_, binding, state| {
                 require_revision(binding, expected_revision)?;
                 let consent = state
                     .memories
@@ -201,18 +205,20 @@ impl SqliteAuthorityWriter {
         operation_id: &str,
         payload: Value,
         before_commit: Option<&dyn Fn() -> Result<(), GraphError>>,
-        apply: impl FnOnce(&Binding, &mut Image) -> Result<Change, GraphError>,
+        apply: impl FnOnce(&Connection, &Binding, &mut Image) -> Result<Change, GraphError>,
     ) -> Result<SqliteOperationReceipt, GraphError> {
         if expected_revision < 0 || !identifier(operation_id) {
             return Err(GraphError::Contract);
         }
         let authority = &self.authority;
-        let request = json!({
-            "contract": "writ-recall-mutation/1", "expected_revision": expected_revision,
-            "kind": kind, "operation_id": operation_id, "payload": payload,
-            "scope": authority.scope, "store_id": authority.store_id,
-        });
-        let fingerprint = hex_digest(&Sha256::digest(canonical(request)?.as_bytes()))?;
+        let fingerprint = request_fingerprint(
+            &authority.scope,
+            &authority.store_id,
+            kind,
+            expected_revision,
+            operation_id,
+            payload,
+        )?;
         let unavailable = |_| GraphError::Unavailable;
         let mut db = Connection::open_with_flags(
             &authority.path,
@@ -254,13 +260,17 @@ impl SqliteAuthorityWriter {
             let mut binding = index.binding.clone();
             if let Some(receipt) = load_receipt(tx, &binding, operation_id)? {
                 if receipt.fingerprint != fingerprint {
-                    return Err(GraphError::Unavailable);
+                    return Err(if before_commit.is_some() {
+                        GraphError::IdempotencyConflict
+                    } else {
+                        GraphError::Unavailable
+                    });
                 }
                 return Ok((receipt.binding, JournalUpdate::Replay));
             }
             let mut state: Image =
                 serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?;
-            let changed = match apply(&binding, &mut state)? {
+            let changed = match apply(tx, &binding, &mut state)? {
                 Change::Retain(revision) => {
                     binding.revision = revision;
                     JournalUpdate::ReceiptOnly
@@ -276,13 +286,16 @@ impl SqliteAuthorityWriter {
                     // switches the wire shape so they refuse instead of showing archived content.
                     let managed = !state.visibility_history.is_empty();
                     let removal = !state.removal_history.is_empty();
+                    let corrected = !state.correction_history.is_empty();
                     let mut value =
                         serde_json::to_value(state).map_err(|_| GraphError::Contract)?;
-                    if managed || removal {
+                    if managed || removal || corrected {
                         let object = value.as_object_mut().ok_or(GraphError::Contract)?;
                         let records = object.remove("memories").ok_or(GraphError::Contract)?;
                         object.insert(
-                            if removal {
+                            if corrected {
+                                "correction_records".into()
+                            } else if removal {
                                 "lifecycle_records".into()
                             } else {
                                 "managed_records".into()
@@ -343,6 +356,29 @@ impl SqliteAuthorityWriter {
             operation_id: operation_id.into(),
         })
     }
+}
+
+/// Authority and predecessor binding carried from a correction preview.
+pub struct HeadBinding<'a> {
+    /// Expected authority revision.
+    pub expected_revision: i64,
+    /// Expected predecessor revision.
+    pub head_revision: i64,
+    /// Expected predecessor evidence digest.
+    pub evidence_sha256: &'a str,
+}
+
+fn request_fingerprint(
+    scope: &Scope,
+    store_id: &str,
+    kind: &str,
+    expected_revision: i64,
+    operation_id: &str,
+    payload: Value,
+) -> Result<String, GraphError> {
+    let request = json!({"contract":"writ-recall-mutation/1","expected_revision":expected_revision,"kind":kind,
+                       "operation_id":operation_id,"payload":payload,"scope":scope,"store_id":store_id});
+    hex_digest(&Sha256::digest(canonical(request)?.as_bytes()))
 }
 
 /// A service-authorized archive or restore of an exact authoritative head.
@@ -419,7 +455,7 @@ impl SqliteAuthorityWriter {
         };
         self.mutate(kind, request.expected_revision, operation_id,
             json!({"actor":actor,"memory_id":request.memory_id,"head_revision":request.head_revision,
-                   "evidence_sha256":request.evidence_sha256}), Some(&check), |binding, state| {
+                   "evidence_sha256":request.evidence_sha256}), Some(&check), |_, binding, state| {
             if binding.revision != request.expected_revision { return Err(GraphError::RevisionConflict); }
             let at = current_time()?;
             let (head, end) = eligible_head(state, request.memory_id, request.archived, at)?;
@@ -544,7 +580,7 @@ impl SqliteAuthorityWriter {
             operation_id,
             payload,
             None,
-            |binding, state| {
+            |_, binding, state| {
                 require_revision(binding, expected_revision)?;
                 let pending = pending_removals(&state.removal_history, binding.revision)?;
                 let old_count = state.memories.len();
@@ -681,7 +717,7 @@ impl SqliteAuthorityWriter {
             operation_id,
             json!(plan),
             None,
-            |binding, state| {
+            |_, binding, state| {
                 if let Some(prior) = state.receipts.iter().find(|receipt| receipt.plan == plan.0) {
                     return Ok(Change::Retain(prior.committed_revision));
                 }

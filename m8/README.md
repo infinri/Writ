@@ -559,8 +559,9 @@ to the existing catalog audit. Membership does not grant policy reads.
 The first visibility transition changes the inner Recall image to use
 `managed_records` with ordered visibility history. Legacy readers require
 `memories` and refuse such an image. Updated Python and Rust writers preserve
-the image and its receipt commitments. Governed deployment, eligible deletion,
-authenticated correction and the graph management route remain open.
+the image and its receipt commitments. The removal and correction operations
+below use the same management boundary. Governed deployment and the graph
+management route remain open.
 
 For removal, the steward previews and commits `memory.delete` to exclude a
 memory from retrieval and all projected relationships immediately. The
@@ -583,3 +584,28 @@ removal consequently cannot supply the removed content. The removal tests
 exercise the authority and scoped management command. Physical reconciliation
 of a deployed Neo4j generation and erasure from replicas and backup media still
 require their recorded integration and observation.
+
+For a correction, the independent consent importer first uses
+`SqliteAuthorityWriter::admit_correction` with a newly authorized successor
+record. Admission stores an immutable operation fingerprint. It binds the
+scope, store generation, exact predecessor content and evidence, renewed
+consent, successor content digest and retention deadline. Admission does not
+publish the supplied text. Management has no route to issue that receipt.
+
+For `memory.correct`, send `memory_id`, `admission_id` and `successor`, the
+exact consent, text and retention object accepted by the existing Recall
+importer. Use `preview: true` to inspect the proposed successor and its
+evidence. Confirm using `correct ID` with the same successor, receipt and
+normal revision and idempotency fields. Configure the existing M7 catalog
+and independently retained promotion admission in `WRIT_RECALL_EVIDENCE_CATALOG`
+and `WRIT_RECALL_EVIDENCE_ADMISSION`. The service holds the current catalog,
+active generation and exact source observation through the native commit.
+The owner checks the steward grant, consent, withdrawal tombstones, pending
+removal, parent and successor lifetimes, and existing receipt in the committing
+transaction. The prior version is retained for provenance and inspection
+shows a supersedes link on the new visible head. The consent owner can
+withdraw before or after use with `withdraw_correction`. Before use this
+tombstones the new consent ID. After use the successor is revoked and the
+superseded content stays excluded. The inner image uses `correction_records`
+once a correction commits so incompatible readers refuse. The deployed
+consent importer still needs its independently admitted issuer.

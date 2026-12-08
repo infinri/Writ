@@ -81,7 +81,19 @@ fn run() -> Result<Vec<u8>> {
                 .parse()
                 .map_err(|_| Error::Unavailable)?,
         };
+        let evidence = if request.corrects_memory() {
+            Some(
+                evidence_catalog::PromotionCatalog::open(
+                    &configured_path("WRIT_RECALL_EVIDENCE_CATALOG")?,
+                    &configured_path("WRIT_RECALL_EVIDENCE_ADMISSION")?,
+                )
+                .map_err(|_| Error::Unavailable)?,
+            )
+        } else {
+            None
+        };
         let writer = RecallLifecycle {
+            evidence,
             database: reader.database.clone(),
             scope: reader.scope.clone(),
             generation: reader.generation.clone(),

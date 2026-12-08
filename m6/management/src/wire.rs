@@ -30,6 +30,7 @@ pub(crate) enum Operation {
     Memory(crate::memory::MemoryRead),
     MemoryVisibility(crate::memory::Visibility),
     MemoryRemoval(crate::memory::Removal),
+    MemoryCorrection(crate::memory::Correction),
     Publication(PublicationRequest),
     Evaluator(EvaluatorOperation, Map),
     Contract(ContractOperation, Map),
@@ -105,6 +106,7 @@ impl RequestV1 {
         match &self.operation {
             Operation::MemoryVisibility(request) => request.commit.is_none(),
             Operation::MemoryRemoval(request) => request.commit.is_none(),
+            Operation::MemoryCorrection(request) => request.commit.is_none(),
             Operation::Mutation(change) => change.preview,
             Operation::Publication(op) => !matches!(
                 op,
@@ -150,10 +152,17 @@ impl RequestV1 {
         matches!(self.operation, Operation::Knowledge { .. })
     }
 
+    pub fn corrects_memory(&self) -> bool {
+        matches!(self.operation, Operation::MemoryCorrection(_))
+    }
+
     pub fn reads_memory(&self) -> bool {
         matches!(
             self.operation,
-            Operation::Memory(_) | Operation::MemoryVisibility(_) | Operation::MemoryRemoval(_)
+            Operation::Memory(_)
+                | Operation::MemoryVisibility(_)
+                | Operation::MemoryRemoval(_)
+                | Operation::MemoryCorrection(_)
         )
     }
 
@@ -296,8 +305,10 @@ impl RequestV1 {
             | "memory.restore"
             | "memory.delete"
             | "memory.undo_delete"
-            | "memory.finalize_delete" => {
+            | "memory.finalize_delete"
+            | "memory.correct" => {
                 let (verb, removal) = match operation.as_str() {
+                    "memory.correct" => ("correct", None),
                     "memory.delete" => ("delete", Some(crate::memory::RemovalPhase::Schedule)),
                     "memory.undo_delete" => {
                         ("undo delete", Some(crate::memory::RemovalPhase::Undo))
@@ -349,7 +360,20 @@ impl RequestV1 {
                         )?,
                     })
                 };
-                if let Some(phase) = removal {
+                if operation == "memory.correct" {
+                    let admission_id =
+                        memory_identifier(&mut fields, "admission_id", "/admission_id")?;
+                    let candidate = take(&mut fields, "successor", "/successor")?;
+                    if candidate.as_obj().is_none() {
+                        return Err(invalid("/successor"));
+                    }
+                    Operation::MemoryCorrection(crate::memory::Correction {
+                        memory_id,
+                        admission_id,
+                        candidate: candidate.to_json_text(),
+                        commit,
+                    })
+                } else if let Some(phase) = removal {
                     Operation::MemoryRemoval(crate::memory::Removal {
                         memory_id,
                         phase,

@@ -112,10 +112,23 @@ impl PromotionCatalog {
         Ok(())
     }
 
+    /// Hold the admitted generation and exact source observation through a consumer transaction.
+    pub fn with_current_observation<T>(
+        &self,
+        scope: Scope<'_>,
+        digest: &str,
+        observation: &crate::Observation,
+        consume: impl FnOnce() -> T,
+    ) -> Result<T, SourceUnavailable> {
+        let _fence = self.resolve_current(scope, &[digest], Some(observation))?;
+        Ok(consume())
+    }
+
     fn resolve_current(
         &self,
         scope: Scope<'_>,
         digests: &[&str],
+        observation: Option<&crate::Observation>,
     ) -> Result<Fence, SourceUnavailable> {
         let directory = File::open(&self.admission).map_err(|_| SourceUnavailable)?;
         directory.try_lock_shared().map_err(|_| SourceUnavailable)?;
@@ -147,10 +160,15 @@ impl PromotionCatalog {
         }) {
             return Err(SourceUnavailable);
         }
-        snapshot
+        let evidence = snapshot
             .catalog()
             .resolve_all(scope, digests)
             .map_err(|_| SourceUnavailable)?;
+        if let Some(observation) = observation {
+            if !matches!(evidence.as_slice(), [item] if item.observations().contains(observation)) {
+                return Err(SourceUnavailable);
+            }
+        }
         // Confirm any prior uncertain directory sync before the broker relies on the pin.
         directory.sync_all().map_err(|_| SourceUnavailable)?;
         Ok(Fence {
@@ -167,8 +185,10 @@ impl EvidenceCatalog for PromotionCatalog {
         project: &str,
         digests: &[&str],
     ) -> Result<Box<dyn EvidenceFence + 'a>, SourceUnavailable> {
-        Ok(Box::new(
-            self.resolve_current(Scope { tenant, project }, digests)?,
-        ))
+        Ok(Box::new(self.resolve_current(
+            Scope { tenant, project },
+            digests,
+            None,
+        )?))
     }
 }

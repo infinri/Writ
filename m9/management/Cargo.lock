@@ -852,6 +852,7 @@ dependencies = [
 name = "writ-evidence-catalog"
 version = "0.1.0"
 dependencies = [
+ "writ-broker",
  "writ-kernel",
 ]
 

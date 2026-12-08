@@ -1068,3 +1068,82 @@ fn removal_hides_immediately_preserves_unrelated_receipts_and_purges_after_grace
     assert_eq!(image["removal_history"][1]["operation_id"], "finish");
     assert_eq!(image["removal_history"][1]["evidence_sha256"], evidence);
 }
+
+#[test]
+fn admitted_successor_withdrawal_and_expiry_prevent_stale_correction() {
+    use writ_neo4j::{CorrectionRequest, HeadBinding};
+    let store = Store::new();
+    // The existing Python producer supplies the exact renewed consent and text.
+    store.write("replacement-batch");
+    let batch: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(store.path.with_extension("batch")).expect("successor batch"),
+    )
+    .expect("valid batch");
+    let candidate = batch["memories"][0].to_string();
+    let request = CorrectionRequest {
+        memory_id: "memory-0",
+        admission_id: "reviewed-renewal",
+        candidate: &candidate,
+    };
+    let writer = SqliteAuthorityWriter::new(
+        &store.path,
+        store.scope.clone(),
+        "restart-store".into(),
+        65536,
+    )
+    .expect("writer");
+    let admission = writer
+        .admit_correction(1, &request, 5)
+        .expect("independent admission");
+    assert_eq!(admission.binding.revision, 1);
+    let before = store
+        .reader()
+        .restore_checkpoint()
+        .expect("after admission");
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let binding = HeadBinding {
+        expected_revision: 1,
+        head_revision: 1,
+        evidence_sha256: &digest,
+    };
+    let checks = std::cell::Cell::new(0);
+    let expires_before_commit = || {
+        checks.set(checks.get() + 1);
+        Ok(if checks.get() == 1 { 5 } else { 6 })
+    };
+    assert_eq!(
+        writer.correct_memory(
+            &request,
+            &binding,
+            "steward",
+            "apply",
+            &expires_before_commit
+        ),
+        Err(GraphError::Unauthorized)
+    );
+    assert_eq!(
+        store.reader().restore_checkpoint().expect("rollback"),
+        before
+    );
+    assert!(writer.preview_correction(&request, 6).is_err());
+    writer
+        .withdraw_correction(1, &request, "withdraw-before-use", 5)
+        .expect("withdraw staged consent");
+    assert!(writer.preview_correction(&request, 5).is_err());
+    let later = HeadBinding {
+        expected_revision: 2,
+        ..binding
+    };
+    assert!(writer
+        .correct_memory(&request, &later, "steward", "apply", &|| Ok(5))
+        .is_err());
+    assert!(store
+        .reader()
+        .read_operation_receipt("apply")
+        .expect("receipts")
+        .is_none());
+    // Even the prior import route refuses this withdrawn consent id.
+    assert!(writer
+        .reconcile(2, &batch.to_string(), "old-ingestion")
+        .is_err());
+}

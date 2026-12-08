@@ -11,6 +11,7 @@ pub struct RecallLifecycle {
     pub scope: Scope,
     pub generation: String,
     pub max_state_bytes: usize,
+    pub evidence: Option<evidence_catalog::PromotionCatalog>,
 }
 
 use writ_neo4j::{
@@ -100,6 +101,59 @@ impl MemoryLifecycle for RecallLifecycle {
                 .map_err(map)?;
             json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
         }
+    }
+
+    fn correction(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: writ_policy_management_lab::memory::Correction,
+    ) -> Result<Value> {
+        let writer = self.writer(scope)?;
+        let successor = writ_neo4j::CorrectionRequest {
+            memory_id: &request.memory_id,
+            admission_id: &request.admission_id,
+            candidate: &request.candidate,
+        };
+        let source = writer.correction_evidence(&successor).map_err(map)?;
+        self.evidence
+            .as_ref()
+            .ok_or(Error::Unavailable)?
+            .with_current_observation(
+                evidence_catalog::Scope {
+                    tenant: &scope.tenant,
+                    project: &scope.project,
+                },
+                &source.digest,
+                &evidence_catalog::Observation {
+                    source_ref: source.source_id,
+                    observed_at_unix_secs: source.observed_at,
+                },
+                || {
+                    if let Some(commit) = request.commit {
+                        writer
+                            .correct_memory(
+                                &successor,
+                                &writ_neo4j::HeadBinding {
+                                    expected_revision: commit.expected_revision,
+                                    head_revision: commit.head_revision,
+                                    evidence_sha256: &commit.evidence_sha256,
+                                },
+                                &guard.principal().subject,
+                                &commit.operation_id,
+                                &|| now(guard),
+                            )
+                            .map(receipt)
+                            .map_err(map)
+                    } else {
+                        let preview = writer
+                            .preview_correction(&successor, now(guard).map_err(map)?)
+                            .map_err(map)?;
+                        json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
+                    }
+                },
+            )
+            .map_err(|_| Error::Unavailable)?
     }
 
     fn removal(

@@ -232,7 +232,7 @@ impl SqliteAuthorityWriter {
             json!({"memory_id":request.memory_id,"head_revision":request.head_revision,
                    "evidence_sha256":request.evidence_sha256,"actor":actor,"phase":request.step}),
             Some(&check),
-            |binding, state| {
+            |_, binding, state| {
                 if binding.revision != request.expected_revision {
                     return Err(GraphError::RevisionConflict);
                 }

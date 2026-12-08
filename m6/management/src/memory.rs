@@ -145,6 +145,13 @@ pub enum RemovalPhase {
     Finalize,
 }
 
+pub struct Correction {
+    pub memory_id: String,
+    pub admission_id: String,
+    pub candidate: String,
+    pub commit: Option<VisibilityCommit>,
+}
+
 pub struct Removal {
     pub phase: RemovalPhase,
     pub memory_id: String,
@@ -154,6 +161,15 @@ pub struct Removal {
 /// The configured Recall owner applies a visibility change inside its own transaction.
 /// The caller retains the scoped credential and grant snapshot through the entire call.
 pub trait MemoryLifecycle {
+    fn correction(
+        &self,
+        _scope: &Scope,
+        _guard: &dyn crate::PinnedPrincipal,
+        _request: Correction,
+    ) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     fn removal(
         &self,
         _scope: &Scope,

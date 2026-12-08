@@ -73,6 +73,8 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             .env("WRIT_RECALL_PYTHON", python)
             .env("WRIT_RECALL_MODULES", &modules)
             .env("WRIT_RECALL_DB", &database)
+            .env("WRIT_RECALL_EVIDENCE_CATALOG", root.join("evidence"))
+            .env("WRIT_RECALL_EVIDENCE_ADMISSION", root.join("admission"))
             .env("WRIT_RECALL_TENANT", "tenant")
             .env("WRIT_RECALL_PROJECT", "project")
             .env("WRIT_RECALL_GENERATION", "generation")
@@ -206,6 +208,143 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
                 .unwrap()
                 .get("memory"),
             Some(metadata)
+        );
+        let evidence_bytes = b"independently observed source";
+        let evidence = Digest::of_bytes(evidence_bytes);
+        let catalog_dir = root.join("evidence");
+        let admission_dir = root.join("admission");
+        std::fs::create_dir(&catalog_dir).unwrap();
+        std::fs::create_dir(&admission_dir).unwrap();
+        let scope = evidence_catalog::Scope {
+            tenant: "tenant",
+            project: "project",
+        };
+        let catalog = evidence_catalog::DurableCatalog::create(&catalog_dir, 65536).unwrap();
+        let (_, generation) = catalog
+            .record_and_refresh(
+                0,
+                scope,
+                None,
+                vec![(
+                    evidence_bytes.to_vec(),
+                    evidence_catalog::Observation {
+                        source_ref: "source-b".into(),
+                        observed_at_unix_secs: 2,
+                    },
+                )],
+                &[evidence.as_str()],
+            )
+            .unwrap();
+        let snapshot = catalog.snapshot().unwrap();
+        let pin = evidence_catalog::ReadPin {
+            checkpoint_revision: snapshot.revision(),
+            checkpoint_digest: snapshot.checkpoint_digest(),
+            scope,
+            generation,
+        };
+        let catalog_authority =
+            evidence_catalog::PromotionCatalog::open(&catalog_dir, &admission_dir).unwrap();
+        catalog_authority.admit(None, pin).unwrap();
+        let replacement = "new accurate observation";
+        let content = Digest::of_bytes(replacement.as_bytes());
+        let successor = format!(
+            r#"{{"consent":{{"scope":{{"tenant":"tenant","project":"project"}},"consent_id":"renewed-consent","subject_id":"subject","memory_id":"memory","revision":2,"evidence":{{"source_id":"source-b","evidence_sha256":"{}","observed_at":2}},"content_sha256":"{}","granted_at":2,"expires_at":4102444800,"confidence_basis_points":8750}},"retained_until":4102444800,"text":"{replacement}"}}"#,
+            evidence.as_str(),
+            content.hex()
+        );
+        let input = writ_neo4j::CorrectionRequest {
+            memory_id: "memory",
+            admission_id: "admission-a",
+            candidate: &successor,
+        };
+        let preview = format!(
+            r#""operation":"memory.correct","preview":true,"memory_id":"memory","admission_id":"admission-a","successor":{successor}"#
+        );
+        let correction = format!(
+            r#"{}, "admission_id":"admission-a","successor":{successor}"#,
+            commit("correct", 5, "correct-a")
+        );
+        let importer = writ_neo4j::SqliteAuthorityWriter::new(
+            &database,
+            writ_neo4j::Scope {
+                tenant: "tenant".into(),
+                project: "project".into(),
+            },
+            "generation".into(),
+            65536,
+        )
+        .unwrap();
+        assert_eq!(
+            call("project", &preview).get("ok"),
+            Some(&Value::Bool(false))
+        );
+        importer.admit_correction(5, &input, 2).unwrap();
+        assert_eq!(
+            call("project", &preview.replace("8750", "9000")).get("ok"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(
+            call("project", &preview.replace("source-b", "source-c")).get("ok"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(
+            call("project", &preview)
+                .get("result")
+                .unwrap()
+                .get("successor_revision"),
+            Some(&Value::Int(2))
+        );
+        let corrected = call("project", &correction);
+        assert_eq!(
+            corrected.get("result").unwrap().get("committed_revision"),
+            Some(&Value::Int(6))
+        );
+        assert_eq!(call("project", &correction), corrected);
+        let visible = call("project", inspect);
+        let head = visible.get("result").unwrap().get("memory").unwrap();
+        assert_eq!(head.get("revision"), Some(&Value::Int(2)));
+        assert_eq!(
+            head.get("supersedes").unwrap().get("revision"),
+            Some(&Value::Int(1))
+        );
+        assert_eq!(
+            head.get("confidence").unwrap().get("basis_points"),
+            Some(&Value::Int(8750))
+        );
+        let rewrite = Command::new(python).args(["-I", "-B", "-c", r#"
+import sys
+sys.path.insert(0,sys.argv[1])
+from hashlib import sha256
+from durable_recall import SQLiteRecall
+from recall_fixture import Consent, Memory, Provenance, Scope
+scope = Scope('tenant','project')
+origin = Provenance('source', 'sha256:' + 'a' * 64, 1)
+consent = Consent(scope, 'separate-consent', 'subject', 'other', 1, origin, sha256(b'other').hexdigest(), 1, 4102444800)
+SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'other', 4102444800)])
+"#]).arg(&modules).arg(&database).status().unwrap();
+        assert!(rewrite.success());
+        let page = call("project", r#""operation":"memory.list","limit":1"#);
+        assert_eq!(
+            page.get("result").unwrap().get("memories"),
+            Some(&Value::Arr(vec![head.clone()]))
+        );
+        importer
+            .withdraw_correction(7, &input, "withdraw-published", 3)
+            .unwrap();
+        assert_eq!(
+            call("project", inspect)
+                .get("result")
+                .unwrap()
+                .get("memory"),
+            Some(&Value::Null)
+        );
+        // An unadmitted catalog revision cannot satisfy a use-time M7 evidence check, including on receipt discovery.
+        catalog
+            .refresh_generation(snapshot.revision(), scope, Some(generation), &[])
+            .unwrap();
+        assert_eq!(
+            call("project", &correction).get("ok"),
+            Some(&Value::Bool(false))
         );
         db.execute("DELETE FROM memory_stewards", []).unwrap();
         assert_eq!(

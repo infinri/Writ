@@ -20,8 +20,8 @@ use crate::{
 #[path = "sqlite_writer.rs"]
 mod writer;
 pub use writer::{
-    RemovalRequest, RemovalStep, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt,
-    VisibilityRequest,
+    CorrectionEvidence, CorrectionRequest, HeadBinding, RemovalRequest, RemovalStep,
+    SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt, VisibilityRequest,
 };
 
 /// Existing SQLite authority file for one caller-pinned scope and store generation.
@@ -616,12 +616,18 @@ type State<'a> = StateImage<StoredMemory<'a>>;
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StateImage<M> {
-    #[serde(alias = "managed_records", alias = "lifecycle_records")]
+    #[serde(
+        alias = "managed_records",
+        alias = "lifecycle_records",
+        alias = "correction_records"
+    )]
     memories: Vec<M>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     visibility_history: Vec<VisibilityChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removal_history: Vec<writer::RemovalEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    correction_history: Vec<writer::CorrectionEvent>,
     expired: Vec<(Consent, i64)>,
     edges: Vec<StoredEdge>,
     revoked: Vec<(String, i64)>,
@@ -767,13 +773,25 @@ impl State<'_> {
         struct WireShape {
             managed_records: Option<serde::de::IgnoredAny>,
             lifecycle_records: Option<serde::de::IgnoredAny>,
+            correction_records: Option<serde::de::IgnoredAny>,
         }
         let shape: WireShape = serde_json::from_str(raw).map_err(|_| invalid)?;
-        if shape.lifecycle_records.is_some() == self.removal_history.is_empty()
+        let corrected = !self.correction_history.is_empty();
+        if shape.correction_records.is_some() != corrected
+            || shape.lifecycle_records.is_some() != (!corrected && !self.removal_history.is_empty())
             || shape.managed_records.is_some()
-                != (self.removal_history.is_empty() && !self.visibility_history.is_empty())
+                != (!corrected
+                    && self.removal_history.is_empty()
+                    && !self.visibility_history.is_empty())
         {
             return Err(invalid);
+        }
+        let mut prior_correction = 0;
+        for event in &self.correction_history {
+            if !event.valid(prior_correction, binding.revision) {
+                return Err(invalid);
+            }
+            prior_correction = event.committed_revision;
         }
         let mut archived = archived_ids(&self.visibility_history, binding.revision)?;
         archived

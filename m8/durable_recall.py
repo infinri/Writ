@@ -138,11 +138,15 @@ def _encode(management, scope):
         "purged_through": graph._purged_through.get(scope, 0),
         "receipts": [asdict(receipt) for receipt in management._receipts.values()],
     }
-    if management._removal_history:
+    if management._correction_history:
+        state["correction_records"] = state.pop("memories")
+        state["correction_history"] = management._correction_history
+    elif management._removal_history:
         state["lifecycle_records"] = state.pop("memories")
-        state["removal_history"] = management._removal_history
     elif management._visibility_history:
         state["managed_records"] = state.pop("memories")
+    if management._removal_history:
+        state["removal_history"] = management._removal_history
     if management._visibility_history:
         state["visibility_history"] = management._visibility_history
     return json.dumps(state, sort_keys=True, separators=(",", ":"))
@@ -154,15 +158,40 @@ def _decode(binding, raw):
     management._revision = binding.revision
     graph = management._graph
     state = json.loads(raw)
-    if "removal_history" in state or "lifecycle_records" in state:
-        if "managed_records" in state or "memories" in state or not state["removal_history"]:
-            raise ValueError("invalid Recall removal image")
+    shape = ("correction_records" if state.get("correction_history") else
+             "lifecycle_records" if state.get("removal_history") else
+             "managed_records" if state.get("visibility_history") else "memories")
+    shapes = {"memories", "managed_records", "lifecycle_records", "correction_records"}
+    if state.keys() & shapes != {shape}:
+        raise ValueError("invalid Recall authority image version")
+    records = state[shape]
+    if "removal_history" in state:
+        if not state["removal_history"]:
+            raise ValueError("empty Recall removal history")
         graph._pending_removal.update((scope, memory_id) for memory_id in
                                       pending_removals(state["removal_history"], binding.revision))
         management._removal_history = state["removal_history"]
-        records = state["lifecycle_records"]
-    else:
-        records = state["managed_records"] if "managed_records" in state else state["memories"]
+    if "correction_history" in state:
+        previous = 0
+        for event in state["correction_history"]:
+            if set(event) != {"memory_id", "predecessor_revision", "successor_revision", "parent_evidence",
+                              "successor_evidence", "actor", "at", "admission_id", "operation_id", "committed_revision"}:
+                raise ValueError("invalid correction fields")
+            for name in ("memory_id", "admission_id", "operation_id"):
+                identifier(event[name])
+            for name in ("predecessor_revision", "successor_revision", "at", "committed_revision"):
+                timestamp(event[name])
+            for name in ("parent_evidence", "successor_evidence"):
+                if type(event[name]) is not str or not re.fullmatch(r"sha256:[a-f0-9]{64}", event[name]):
+                    raise ValueError("invalid correction evidence")
+            if (type(event["actor"]) is not str or not re.fullmatch(r"[a-zA-Z0-9._-]{1,64}", event["actor"])
+                    or not 0 < event["predecessor_revision"] == event["successor_revision"] - 1
+                    or not previous < event["committed_revision"] <= binding.revision):
+                raise ValueError("invalid correction lineage")
+            previous = event["committed_revision"]
+        if not previous:
+            raise ValueError("empty correction history")
+        management._correction_history = state["correction_history"]
     if "managed_records" in state or "visibility_history" in state:
         if "memories" in state or not state["visibility_history"]:
             raise ValueError("invalid managed Recall image")
@@ -522,9 +551,9 @@ class SQLiteRecall:
             raise GraphUnavailable("Recall inspection unavailable") from error
 
     @staticmethod
-    def _metadata(memory):
+    def _metadata(memory, corrections):
         consent = memory.consent
-        return {
+        metadata = {
             "id": consent.memory_id, "revision": consent.revision,
             "provenance": asdict(consent.evidence),
             "confidence": (None if consent.confidence_basis_points is None else
@@ -535,13 +564,23 @@ class SQLiteRecall:
             "retained_until": memory.retained_until,
         }
 
+        event = corrections.get((consent.memory_id, consent.revision))
+        if event:
+            metadata["supersedes"] = {"memory_id": consent.memory_id, "revision": event["predecessor_revision"],
+                                      "evidence_sha256": event["parent_evidence"]}
+        return metadata
+
+    @staticmethod
+    def _corrections(state):
+        return {(row["memory_id"], row["successor_revision"]): row for row in state._correction_history}
+
     def inspect_memory(self, scope, memory_id, at, *, max_state_bytes):
         """Return visible advisory metadata for one memory at an authorized scope and time."""
         identifier(memory_id)
         with self._inspection(scope, at, max_state_bytes) as (state, report):
             memory = state.get(memory_id, at)
-            return {**report, "contract": "writ-recall-memory-inspection/1",
-                    "memory": self._metadata(memory) if memory else None}
+            metadata = self._metadata(memory, self._corrections(state)) if memory else None
+            return {**report, "contract": "writ-recall-memory-inspection/1", "memory": metadata}
 
     def list_memories(self, scope, at, *, limit, max_state_bytes, after=None, expected_revision=None):
         """Page visible heads in identifier order, applying current visibility on each request."""
@@ -558,7 +597,8 @@ class SQLiteRecall:
             visible = (memory_id for (owner, memory_id) in state._graph._heads if owner == scope
                        and (after is None or memory_id > after) and state.get(memory_id, at) is not None)
             ids = nsmallest(limit + 1, visible)
-            page = [self._metadata(state.get(memory_id, at)) for memory_id in ids[:limit]]
+            corrections = self._corrections(state)
+            page = [self._metadata(state.get(memory_id, at), corrections) for memory_id in ids[:limit]]
             return {**report, "contract": "writ-recall-memory-list/1", "memories": page,
                     "next_after": ids[limit - 1] if len(ids) > limit else None}
 
