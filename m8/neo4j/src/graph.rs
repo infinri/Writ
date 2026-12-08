@@ -357,6 +357,11 @@ impl Neo4jGraphPort {
         Ok(Self { query, limits })
     }
 
+    #[cfg(feature = "sqlite-authority")]
+    pub(crate) fn limits(&self) -> Limits {
+        self.limits
+    }
+
     /// Applies the scoped constraint and memory lookup index using the migration account.
     pub async fn initialize_schema(&self) -> Result<(), GraphError> {
         for statement in [

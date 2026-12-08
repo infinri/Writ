@@ -5,16 +5,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
-use sha2::{Digest, Sha256};
+use sha2::{digest::Output, Digest, Sha256};
 use std::fmt::Write;
 
 use crate::graph::{digest_valid, identifier};
 use crate::{
-    AuthorityReadPort, AuthorityView, Binding, Edge, GraphError, Limits, Memory, Node, Relation,
-    Scope, Snapshot,
+    AuthorityReadPort, AuthorityView, Binding, Checkpoint, Edge, GraphError, Limits, Memory,
+    Neo4jGraphPort, Node, Relation, Scope, Snapshot,
 };
+
+#[path = "sqlite_writer.rs"]
+mod writer;
+pub use writer::{SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt};
 
 /// Existing SQLite authority file for one caller-pinned scope and store generation.
 /// The service owns the file and its directory and supplies authenticated scope and time.
@@ -51,6 +55,28 @@ impl SqliteAuthority {
                 .try_into()
                 .map_err(|_| GraphError::Contract)?,
         })
+    }
+}
+
+impl Neo4jGraphPort {
+    /// Delivers one revision from the current SQLite authority to the fenced graph.
+    /// The service supplies the authorized scope, generation, revision and trusted
+    /// observation time. Queued work carries these identifiers and no memory content.
+    /// Repeat with the same binding, time and predecessor after a lost response.
+    pub async fn publish_authority_revision(
+        &self,
+        authority: &SqliteAuthority,
+        expected: &Binding,
+        at: i64,
+        previous: Option<&Checkpoint>,
+    ) -> Result<Checkpoint, GraphError> {
+        let snapshot = authority.with_verified_state(&expected.scope, at, |_, index, _, _| {
+            if &index.binding != expected {
+                return Err(GraphError::Unavailable);
+            }
+            index.projection_snapshot(at, self.limits())
+        })?;
+        self.publish(snapshot, previous).await
     }
 }
 
@@ -109,6 +135,16 @@ impl SqliteAuthority {
         db.pragma_update(None, "trusted_schema", false)
             .map_err(unavailable)?;
         let tx = db.transaction().map_err(unavailable)?;
+        self.verified_row(&tx, finish)
+    }
+
+    fn verified_row<T>(
+        &self,
+        tx: &Connection,
+        finish: impl FnOnce(&Connection, Arc<ValidatedIndex>, &str, String) -> Result<T, GraphError>,
+    ) -> Result<T, GraphError> {
+        let scope = &self.scope;
+        let unavailable = |_| GraphError::Unavailable;
         let mut statement = tx.prepare(
             "SELECT revision, state, state_sha256 FROM main.recall_state
              WHERE row_id=1 AND schema_version=1 AND tenant=?1 AND project=?2 AND store_id=?3
@@ -139,19 +175,11 @@ impl SqliteAuthority {
             store_id: self.store_id.clone(),
             revision,
         };
-        let header =
-            serde_json::to_vec(&(1, &scope.tenant, &scope.project, &self.store_id, revision))
-                .map_err(|_| GraphError::Contract)?;
-        let actual = Sha256::new()
-            .chain_update(header)
-            .chain_update([0])
-            .chain_update(raw.as_bytes())
-            .finalize();
-        if !matches_digest(&actual, &digest) {
+        if !matches_digest(&state_digest(&binding, raw)?, &digest) {
             return Err(GraphError::Unavailable);
         }
         let index = self.validated_index(binding, &digest, raw)?;
-        let result = finish(&tx, index, raw, digest)?;
+        let result = finish(tx, index, raw, digest)?;
         if rows.next().map_err(unavailable)?.is_some() {
             return Err(GraphError::Unavailable);
         }
@@ -213,25 +241,30 @@ impl AuthorityReadPort for SqliteAuthority {
     }
 }
 
+fn journal_present(db: &Connection) -> Result<bool, GraphError> {
+    let table: Option<String> = db
+        .query_one(
+            "SELECT type FROM main.sqlite_schema WHERE name='recall_operation'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| GraphError::Unavailable)?;
+    match table.as_deref() {
+        None => Ok(false),
+        Some("table") => Ok(true),
+        Some(_) => Err(GraphError::Unavailable),
+    }
+}
+
 fn restore_checkpoint(
     db: &Connection,
     binding: Binding,
     state_sha256: String,
 ) -> Result<SqliteRestoreCheckpoint, GraphError> {
     let unavailable = |_| GraphError::Unavailable;
-    let table: Option<String> = db
-        .query_one(
-            "SELECT type FROM main.sqlite_schema WHERE name='recall_operation'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(unavailable)?;
     let mut digest = Sha256::new().chain_update(b"writ-recall-restore-operations/1\0");
-    if let Some(kind) = table {
-        if kind != "table" {
-            return Err(GraphError::Unavailable);
-        }
+    if journal_present(db)? {
         let mut statement = db.prepare("SELECT id, fingerprint, committed_revision FROM main.recall_operation ORDER BY id COLLATE BINARY").map_err(unavailable)?;
         let mut rows = statement.query([]).map_err(unavailable)?;
         let mut previous = String::new();
@@ -253,10 +286,7 @@ fn restore_checkpoint(
             previous = id;
         }
     }
-    let mut operations_sha256 = String::with_capacity(64);
-    for byte in digest.finalize() {
-        write!(operations_sha256, "{byte:02x}").map_err(|_| GraphError::Contract)?;
-    }
+    let operations_sha256 = hex_digest(&digest.finalize())?;
     Ok(SqliteRestoreCheckpoint {
         binding,
         state_sha256,
@@ -410,7 +440,7 @@ impl AuthorityView for SqliteAuthorityView<'_> {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Evidence {
     source_id: String,
@@ -429,7 +459,7 @@ impl Evidence {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Consent {
     scope: Scope,
@@ -452,7 +482,7 @@ struct StoredMemory<'a> {
     retained_until: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct StoredEdge {
     scope: Scope,
@@ -464,11 +494,12 @@ struct StoredEdge {
     evidence: Evidence,
 }
 
-#[derive(Deserialize)]
+type State<'a> = StateImage<StoredMemory<'a>>;
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct State<'a> {
-    #[serde(borrow)]
-    memories: Vec<StoredMemory<'a>>,
+struct StateImage<M> {
+    memories: Vec<M>,
     expired: Vec<(Consent, i64)>,
     edges: Vec<StoredEdge>,
     revoked: Vec<(String, i64)>,
@@ -478,14 +509,14 @@ struct State<'a> {
     receipts: Vec<CleanupReceipt>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct CleanupReceipt {
     plan: CleanupPlan,
     committed_revision: i64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
 enum CleanupPlan {
     Deletion {
@@ -503,7 +534,7 @@ enum CleanupPlan {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RetentionReport {
     removed_revisions: u64,
@@ -714,6 +745,30 @@ impl State<'_> {
             edges,
         })
     }
+}
+
+fn state_digest(binding: &Binding, raw: &str) -> Result<Output<Sha256>, GraphError> {
+    let header = serde_json::to_vec(&(
+        1,
+        &binding.scope.tenant,
+        &binding.scope.project,
+        &binding.store_id,
+        binding.revision,
+    ))
+    .map_err(|_| GraphError::Contract)?;
+    Ok(Sha256::new()
+        .chain_update(header)
+        .chain_update([0])
+        .chain_update(raw.as_bytes())
+        .finalize())
+}
+
+fn hex_digest(bytes: &Output<Sha256>) -> Result<String, GraphError> {
+    let mut encoded = String::with_capacity(64);
+    for byte in bytes {
+        write!(encoded, "{byte:02x}").map_err(|_| GraphError::Contract)?;
+    }
+    Ok(encoded)
 }
 
 fn matches_digest(actual: &[u8], expected: &str) -> bool {

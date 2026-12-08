@@ -1,6 +1,6 @@
 """Write disposable version-one Recall stores using the existing SQLite authority."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 import sqlite3
@@ -21,12 +21,20 @@ store = SQLiteRecall(Path(path), scope, store_id)
 if action == "seed":
     store = SQLiteRecall.create(Path(path), scope, store_id)
     store.reconcile(0, memories, edges, operation_id="initial-import")
-elif action == "replace":
+elif action == "empty-batch":
+    SQLiteRecall.create(Path(path), scope, store_id)
+    Path(path).with_suffix(".batch").write_text(json.dumps({
+        "memories": [asdict(m) for m in memories], "edges": [asdict(e) for e in edges],
+    }))
+elif action in ("replace", "replacement-batch"):
     text = "Second observation λ"
     consent = replace(memories[0].consent, content_sha256=sha256(text.encode()).hexdigest(),
                       revision=2, consent_id="replacement-consent", granted_at=4)
-    store.reconcile(1, [replace(memories[0], text=text, consent=consent, retained_until=6)],
-                    operation_id="new-revision")
+    replacement = replace(memories[0], text=text, consent=consent, retained_until=6)
+    if action == "replace":
+        store.reconcile(1, [replacement], operation_id="new-revision")
+    else:
+        Path(path).with_suffix(".batch").write_text(json.dumps({"memories": [asdict(replacement)], "edges": []}))
 elif action == "revoke":
     store.revoke(2, memories[1].consent.consent_id, 7, operation_id="end-consent")
 elif action == "retain":

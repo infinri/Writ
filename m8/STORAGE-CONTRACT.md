@@ -181,3 +181,33 @@ state image from the current SQLite row and validate its scope, store and
 revision. Detached authority views continue to retain the visible payloads
 from their pinned read. The version-one single-row format still incurs
 linear hashing cost per fresh read.
+
+The Rust SQLite writer can revoke an existing consent at a supplied
+effective time. It locks the scoped authority for writing, validates its
+current state and checks the expected revision. The state update and the
+version-one mutation receipt commit together. Retrying an operation ID
+with its original arguments returns the original receipt even after a
+later revision. An additional operation recording the same effective
+revocation time can produce a journal-only commit. A replacement time
+for an already revoked consent is refused.
+
+For projection delivery, the Rust graph writer takes the authorized scope,
+store generation, revision, observation time and predecessor checkpoint.
+It opens the current SQLite authority before publishing the payload-free
+topology. Superseded queued revisions fail before a graph write. A source
+change racing graph publication remains subject to the fresh authority
+check on every read. The deployment supplies the authorized management
+identity, trusted time and fenced delivery process.
+
+The Rust writer also reconciles scoped version-one memory and edge batches,
+previews retention and deletion, and applies their exact revision-bound plans.
+Reconciliation fingerprints bind consent, content commitments and ordered
+input records. Reimport checks retained and expired revisions. Prospective
+images pass the same content, lineage, tombstone, consent and provenance
+checks as fresh authority reads before the transaction commits. Retention
+moves expired revisions to payload-free history, advances the watermark
+and removes affected edges. Deletion removes all revisions, incident edges
+and revocations for the lineage and preserves memory and consent tombstones.
+The writer checks the recorded retention impact before committing a cleanup
+receipt. The local state transition requires separate physical-erasure
+qualification for storage media, projections, replicas and backups.

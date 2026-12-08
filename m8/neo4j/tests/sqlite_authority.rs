@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use writ_neo4j::{
     Admission, AuthorityReadPort, AuthorityView, Budget, Edge, GraphError, Limits, Neo4jGraphPort,
     QueryApi, ReadAuthorization, ReadRequest, Relation, Scope, SqliteAuthority,
+    SqliteAuthorityWriter,
 };
 
 struct Store {
@@ -40,10 +41,13 @@ impl Store {
         store
     }
     fn write(&self, operation: &str) {
+        self.write_at(&self.path, operation)
+    }
+    fn write_at(&self, path: &Path, operation: &str) {
         let status = Command::new("python3")
             .arg("-B")
             .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/authority_state.py"))
-            .arg(&self.path)
+            .arg(path)
             .arg(&self.scope.project)
             .arg(operation)
             .arg(self.nodes.to_string())
@@ -79,6 +83,206 @@ fn first_edge() -> Edge {
         evidence_sha256: format!("sha256:{}", "a".repeat(64)),
         observed_at: 1,
     }
+}
+
+#[test]
+fn durable_writer_matches_python_consent_transition_and_replays_across_revisions() {
+    let store = Store::new();
+    store.write("replace");
+    let alternate = store.path.with_extension("comparison");
+    std::fs::copy(&store.path, &alternate).expect("quiescent comparison ledger");
+    let writer = SqliteAuthorityWriter::new(
+        &alternate,
+        store.scope.clone(),
+        "restart-store".into(),
+        131072,
+    )
+    .expect("writer");
+    let reader = SqliteAuthority::new(
+        &alternate,
+        store.scope.clone(),
+        "restart-store".into(),
+        131072,
+    )
+    .expect("reader");
+    let operation = || writer.revoke_consent(2, "consent-memory-1", 7, "end-consent");
+    let receipt = std::thread::scope(|s| {
+        let competing = s.spawn(operation);
+        let first = operation().expect("committed receipt");
+        assert_eq!(competing.join().expect("joined"), Ok(first.clone()));
+        first
+    });
+    store.write("revoke");
+    assert_eq!(
+        reader.restore_checkpoint().expect("Rust state and journal"),
+        store
+            .reader()
+            .restore_checkpoint()
+            .expect("reference state and journal")
+    );
+    assert_eq!(receipt.binding.revision, 3);
+    assert!(reader
+        .read_view(&store.scope, 6)
+        .expect("before")
+        .visible_memory("memory-1")
+        .expect("visibility")
+        .is_some());
+    assert!(reader
+        .read_view(&store.scope, 7)
+        .expect("after")
+        .visible_memory("memory-1")
+        .expect("visibility")
+        .is_none());
+    assert!(writer
+        .revoke_consent(2, "consent-memory-1", 8, "end-consent")
+        .is_err());
+    assert!(writer
+        .revoke_consent(2, "consent-memory-2", 8, "stale")
+        .is_err());
+    assert!(writer
+        .revoke_consent(3, "consent-memory-2", 0, "too-early")
+        .is_err());
+    assert!(writer.revoke_consent(3, "absent", 7, "unknown").is_err());
+    assert_eq!(
+        reader.restore_checkpoint().expect("unchanged"),
+        store.reader().restore_checkpoint().expect("reference")
+    );
+    // The operation insert follows the state update. A real constraint failure
+    // must roll both back before the next transaction can see a revocation.
+    rusqlite::Connection::open(&alternate)
+        .expect("disposable store")
+        .execute_batch(
+            "CREATE UNIQUE INDEX fixture_receipt_conflict ON recall_operation ((1))
+                        WHERE id IN ('initial-import','blocked')",
+        )
+        .expect("rollback fixture");
+    assert!(writer
+        .revoke_consent(3, "consent-memory-2", 8, "blocked")
+        .is_err());
+    assert_eq!(
+        reader.restore_checkpoint().expect("rollback"),
+        store.reader().restore_checkpoint().expect("reference")
+    );
+    assert_eq!(
+        writer
+            .revoke_consent(3, "consent-memory-1", 7, "same-time")
+            .expect("journal-only")
+            .binding
+            .revision,
+        3
+    );
+    assert_eq!(
+        writer
+            .revoke_consent(3, "consent-memory-2", 8, "next")
+            .expect("new revision")
+            .binding
+            .revision,
+        4
+    );
+    assert_eq!(
+        reader
+            .read_operation_receipt("end-consent")
+            .expect("read-only discovery"),
+        Some(receipt.clone())
+    );
+    assert_eq!(
+        reader
+            .read_operation_receipt("blocked")
+            .expect("rolled back"),
+        None
+    );
+    assert_eq!(operation(), Ok(receipt));
+}
+
+#[test]
+fn lifecycle_writer_matches_exact_reference_import_cleanup_and_tombstones() {
+    let reference = Store::new();
+    let path = reference.path.with_extension("other");
+    reference.write_at(&path, "empty-batch");
+    let initial = std::fs::read_to_string(path.with_extension("batch")).expect("initial batch");
+    let writer = SqliteAuthorityWriter::new(
+        &path,
+        reference.scope.clone(),
+        "restart-store".into(),
+        131072,
+    )
+    .expect("writer");
+    let reader = SqliteAuthority::new(
+        &path,
+        reference.scope.clone(),
+        "restart-store".into(),
+        131072,
+    )
+    .expect("reader");
+    let compare = || {
+        assert_eq!(
+            reader.restore_checkpoint().expect("Rust state and journal"),
+            reference
+                .reader()
+                .restore_checkpoint()
+                .expect("Python reference")
+        )
+    };
+    writer
+        .reconcile(0, &initial, "initial-import")
+        .expect("first import");
+    compare();
+
+    let mut corrupt: serde_json::Value = serde_json::from_str(&initial).expect("batch");
+    corrupt["memories"][0]["text"] = serde_json::json!("different");
+    // Reject inconsistent content even on replay of an existing fingerprint.
+    assert!(writer
+        .reconcile(0, &corrupt.to_string(), "initial-import")
+        .is_err());
+    let mut invalid_edges: serde_json::Value = serde_json::from_str(&initial).expect("batch");
+    invalid_edges["edges"][0]["target_revision"] = serde_json::json!(99);
+    assert!(writer
+        .reconcile(1, &invalid_edges.to_string(), "invalid-edge")
+        .is_err());
+    let before = writer.preview_deletion("memory-1").expect("preview");
+    reference.write_at(&path, "replacement-batch");
+    let replacement =
+        std::fs::read_to_string(path.with_extension("batch")).expect("replacement batch");
+    writer
+        .reconcile(1, &replacement, "new-revision")
+        .expect("Unicode content");
+    reference.write("replace");
+    compare();
+
+    assert!(writer.apply_cleanup(&before, "stale").is_err());
+    writer
+        .revoke_consent(2, "consent-memory-1", 7, "end-consent")
+        .expect("revocation");
+    reference.write("revoke");
+    compare();
+    let retention = writer.preview_retention(6).expect("impact");
+    let mut forged = serde_json::to_value(&retention).expect("plan");
+    forged["report"]["removed_edges"] = serde_json::json!(91);
+    assert!(writer
+        .apply_cleanup(
+            &serde_json::from_value(forged).expect("shape"),
+            "wrong-impact"
+        )
+        .is_err());
+    writer
+        .apply_cleanup(&retention, "sweep")
+        .expect("retention");
+    reference.write("retain");
+    compare();
+    assert!(writer.preview_retention(5).is_err());
+    let deletion = writer.preview_deletion("memory-1").expect("delete plan");
+    let receipt = writer.apply_cleanup(&deletion, "delete").expect("delete");
+    reference.write("delete");
+    compare();
+    assert_eq!(writer.apply_cleanup(&deletion, "delete"), Ok(receipt));
+    assert!(writer.reconcile(5, &initial, "reimport-deleted").is_err());
+    compare();
+    assert!(reader
+        .read_view(&reference.scope, 3)
+        .expect("after delete")
+        .visible_memory("memory-1")
+        .expect("visible memory")
+        .is_none());
 }
 
 #[test]
@@ -431,9 +635,15 @@ fn neo4j_read_uses_a_fresh_sqlite_authority_after_restart() {
             .restore_projection_snapshot(&pinned, 3, Limits { nodes: 3, edges: 2 })
             .expect("transactional export");
         let checkpoint = graph
-            .publish(export.clone(), None)
+            .publish_authority_revision(&authority, &pinned.binding, 3, None)
             .await
             .expect("durable publication");
+        assert_eq!(
+            graph
+                .publish_authority_revision(&authority, &pinned.binding, 3, None)
+                .await,
+            Ok(checkpoint.clone())
+        );
         let expected: [String; 3] = serde_json::from_slice(
             &std::fs::read(store.path.with_extension("json")).expect("reference checkpoint"),
         )
@@ -462,13 +672,55 @@ fn neo4j_read_uses_a_fresh_sqlite_authority_after_restart() {
             "Synthetic Recall observation for memory-1"
         );
         assert_eq!(outcome.edges[0], first_edge());
-        store.write("replace");
+        store.write("replacement-batch");
+        let writer = SqliteAuthorityWriter::new(
+            &store.path,
+            store.scope.clone(),
+            "restart-store".into(),
+            131072,
+        )
+        .expect("writer");
+        writer
+            .reconcile(
+                1,
+                &std::fs::read_to_string(store.path.with_extension("batch")).expect("batch"),
+                "new-revision",
+            )
+            .expect("commit successor authority");
         assert!(matches!(
             graph
                 .read(&Session, &store.reader(), "test-session", &request)
                 .await,
             Err(GraphError::Unavailable)
         ));
+        assert_eq!(
+            graph
+                .publish_authority_revision(&authority, &pinned.binding, 3, None)
+                .await,
+            Err(GraphError::Unavailable)
+        );
+        graph
+            .verify_restore_candidate(&checkpoint)
+            .await
+            .expect("old graph remains fenced");
+        let next = authority
+            .restore_checkpoint()
+            .expect("new authority revision");
+        let advanced = graph
+            .publish_authority_revision(&authority, &next.binding, 5, Some(&checkpoint))
+            .await
+            .expect("successor publication");
+        assert_eq!(advanced.binding.revision, 2);
+        assert_eq!(
+            graph
+                .publish_authority_revision(&authority, &next.binding, 5, Some(&checkpoint))
+                .await,
+            Ok(advanced.clone())
+        );
+        graph
+            .verify_restore_candidate(&advanced)
+            .await
+            .expect("exact replay");
     });
 }
 
