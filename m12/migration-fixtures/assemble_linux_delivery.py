@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -30,6 +31,24 @@ MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
     "source_lifecycle.sql", "installation_logging.sql",
 ))
+
+
+def distribution_licences(repo, commit):
+    """Ship the reviewed notice directory from the same Git tree as the binaries."""
+    directory = "third-party-licenses/"
+    tree = subprocess.check_output(["git", "ls-tree", "-z", "-r", commit, "--", directory], cwd=repo)
+    paths = []
+    for row in tree.split(b"\0"):
+        if not row:
+            continue
+        entry, path = row.decode("ascii").split("\t", 1)
+        if (entry.split()[:2] != ["100644", "blob"]
+                or not re.fullmatch(r"third-party-licenses/[a-zA-Z0-9._+-]+\.txt", path)):
+            raise ValueError("unexpected third-party licence entry")
+        paths.append(path)
+    if not paths:
+        raise ValueError("missing third-party licence texts")
+    return paths
 
 
 def copy_input(path, target, *, elf_machine=None):
@@ -160,7 +179,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination = stage / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
-        for path in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
+        for path in (*distribution_licences(repo, commit), *RECALL_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py",
                      "m9/management/README.md", "m9/ui_assets/common.css"):
             raw = source(path)

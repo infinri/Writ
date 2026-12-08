@@ -28,6 +28,9 @@ class NativeDelivery(unittest.TestCase):
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
             for name in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "m9/ui_assets/common.css", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
+            terms = "third-party-licenses/MPL-2.0.txt"
+            (repo / terms).parent.mkdir()
+            (repo / terms).write_bytes(b"committed terms")
             for name in ("local_audit_segment.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
                 (source / name).write_text(name)
             for name in ("install_policy_compiler.py", "install_inputs.py"):
@@ -44,6 +47,7 @@ class NativeDelivery(unittest.TestCase):
             commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
             target = "x86_64-unknown-linux-gnu"
             (repo / static).write_text("uncommitted content")
+            (repo / terms).write_bytes(b"uncommitted terms")
             for name in ("writ-serviced", "writ-policy-compile", "writ-legacy-approval-lookup", "writ-manage-local"):
                 (root / name).write_bytes(b"\x7fELF\x02\x01\x01" + bytes(11) + bytes([62, 0]) + name.encode())
             service = sha256((root / "writ-serviced").read_bytes())
@@ -106,6 +110,7 @@ class NativeDelivery(unittest.TestCase):
             manifest = json.loads(assemble_native(repo, commit, target, root, root, pins, payload))
             with tarfile.open(payload) as archive:
                 self.assertEqual(set(archive.getnames()), set(manifest))
+                self.assertEqual(archive.extractfile(terms).read(), b"committed terms")
                 self.assertEqual(archive.extractfile(static).read(), b"stage_legacy_collision.py")
                 for item in archive.getmembers():
                     self.assertEqual(sha256(archive.extractfile(item).read()), manifest[item.name]["sha256"])

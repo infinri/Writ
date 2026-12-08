@@ -576,6 +576,11 @@ The unsigned archive installs four executables under `bin/`:
 The archive includes the Python stopped-ledger staging and lookup prerequisites
 at their reviewed relative paths, the compiler installer, scoped access-review
 exporter, the two operator procedures, project licence and third-party notices.
+The recipient can open the accompanying `third-party-licenses/` texts directly
+from the archive, including the MPL terms referenced by the corresponding-source
+offer. The native job generates `native-delivery.cdx.json` from the signed,
+read-back stage. Its root digest identifies the complete delivery tar and its
+file components cover each shipped member, including the licence texts.
 The service's existing distribution SBOM and corresponding source and platform
 notice archive are installed under `share/writ/`. The adjacent
 `operator-notices.tar` binds each of the other three executables to its own

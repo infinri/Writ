@@ -374,6 +374,18 @@ jobs:
             --files "$delivery/files.json" --archive "$archive" --statement "$delivery/assembly.intoto.json" \
             --stage-root "$signed_stage" --sha256 "$digest" --source-commit "$GITHUB_SHA" \
             --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT")"
+          run_checked "Native delivery file SBOM" python3 -B m12/migration-fixtures/assemble_distribution.py \
+            --root "$install" --files "$delivery/files.json" --inventory-for "$digest" \
+            --created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$delivery/native-delivery.cdx.json"
+          /usr/bin/python3 - "$delivery/native-delivery.cdx.json" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          import jsonschema
+
+          schema = Path("m12/migration-fixtures/schemas/cyclonedx-1.6/bom-1.6.schema.json")
+          jsonschema.Draft7Validator(json.loads(schema.read_bytes())).validate(json.loads(Path(sys.argv[1]).read_bytes()))
+          PYTHON
           prefix="$RUNNER_TEMP/delivery-compiler-prefix"
           mkdir -m 700 "$prefix"
           /usr/bin/python3 -E -s -S -B "$install/m12/migration-fixtures/install_policy_compiler.py" \
