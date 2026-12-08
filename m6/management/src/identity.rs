@@ -7,12 +7,16 @@ use writ_kernel::json::Digest;
 
 pub const MEMORY_STEWARD_SCHEMA: &str = include_str!("memory_stewards.sql");
 pub const KNOWLEDGE_CURATOR_SCHEMA: &str = include_str!("knowledge_curators.sql");
+/// Additive ordering guards for the existing credential audit stream.
+pub const AUDIT_ORDER_SCHEMA: &str = include_str!("identity_audit_order.sql");
 pub const CATALOG_SCHEMA: &str = concat!(
     include_str!("identity.sql"),
     "\n",
     include_str!("memory_stewards.sql"),
     "\n",
-    include_str!("knowledge_curators.sql")
+    include_str!("knowledge_curators.sql"),
+    "\n",
+    include_str!("identity_audit_order.sql")
 );
 
 pub struct CatalogAuthority(pub PathBuf);

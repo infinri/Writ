@@ -115,3 +115,51 @@ fn existing_catalog_reads_survive_additive_steward_grant_installation() {
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn retained_access_review_head_survives_owner_retry_and_catalog_upgrade() {
+    use writ_policy_management_lab::identity::AUDIT_ORDER_SCHEMA;
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!("../src/identity.sql"))
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO principals VALUES ('reviewer','management',1);
+        INSERT INTO credential_audit(seq,happened,change,subject,tenant,project,role)
+        VALUES(4,100,'grant.added','reviewer','a','p','viewer')",
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch(AUDIT_ORDER_SCHEMA).unwrap();
+    tx.commit().unwrap();
+
+    for sequence in [4_i64, 2, 0, -1] {
+        assert!(db
+            .execute(
+                "INSERT OR REPLACE INTO credential_audit(seq,happened,change,subject)
+             VALUES(?1,200,'principal.status','other')",
+                [sequence],
+            )
+            .is_err());
+    }
+    db.execute(
+        "INSERT INTO scoped_grants VALUES ('reviewer','a','p','security-auditor')",
+        [],
+    )
+    .unwrap();
+    let mut query = db
+        .prepare("SELECT seq,change FROM credential_audit ORDER BY seq")
+        .unwrap();
+    let rows: Vec<(i64, String)> = query
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (1, "principal.created".into()),
+            (4, "grant.added".into()),
+            (5, "grant.added".into())
+        ]
+    );
+}

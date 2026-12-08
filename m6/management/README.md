@@ -238,3 +238,10 @@ python3 m6/management/lifecycle-ui.py MANAGEMENT_DB PUBLICATION_DB --contract-db
 ```
 
 The UI prints its ephemeral loopback address. Use an unsigned policy candidate or an object containing both `authorization` and `acceptance` for an immutable draft revision. Validate the draft, compare it against the verified selection or named recorded transitions, and preview the exact signed pair. Obtain the human presentation from the separate authorization owner and submit the displayed intent digest with it. Contract inspection shows active dependents and pack inspection includes exact contract and rubric dependencies. Governed deployment, enterprise accounts and legacy imports retain their separate gates.
+
+The identity catalog owner installs the additive
+[`identity_audit_order.sql`](src/identity_audit_order.sql)
+inside a single write transaction on existing catalogs. Newly initialized catalogs
+include it. It preserves all prior rows and makes the scoped export high-water
+mark stable against a replacement or an insertion into an earlier sequence gap.
+Historical archive integrity uses the independently retained review digest.
