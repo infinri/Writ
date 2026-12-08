@@ -848,3 +848,65 @@ an actual client connection loss and compared each resource with a
 serialization of the individual accepted operations. Mutations weakening
 request identity, single-use claims, unresolved-drain handling, epoch login
 isolation or terminal outcomes each failed its associated property.
+
+### Coordinated native recovery of a dedicated PostgreSQL and Neo4j cohort
+
+`native_recovery.py` uses a dedicated single-scope PostgreSQL ledger,
+its separately controlled transactional sink and an offline Neo4j user
+database. The named libpq services must authenticate the deployment's backup
+operators. They need native backup privileges and permission to take a
+table SHARE lock in the configured schemas. The Neo4j operator must own
+the stopped database and its transaction logs. Keep the explicit graph
+configuration, private encrypted scratch, separate recipient certificate
+and separately held unwrap credential with their respective owners.
+
+The profile contract is `writ-native-pg-neo4j-recovery/1`. Pin the exact
+private JSON profile bytes independently. Fields `generation` and
+`max_bytes` are positive integers; `recipient_sha256` binds the exact PEM
+certificate. The `ledger` and `sink` fields are the respective
+`identity(service, role)` arrays in the operator. They bind the database
+name and PostgreSQL system identifier, tenant, project, source/staged
+migration digests, epoch and respective admitted epoch or sink ID.
+`ledger_rows_sha256` and `sink_rows_sha256` are the independent
+`pg_commitment(service, role)` results over their governed schema tables.
+`graph_name`, `graph_transaction` and `graph_store_sha256` bind the native
+database name, last committed transaction and `store_commitment(database_path)`
+over the stopped record and index files. The transient database lock has
+no payload. Use the deployed continuity owner to retain the current inputs
+and the resulting ciphertext commitment.
+
+The capture command takes `--profile`, `--profile-sha256`, `--scratch`,
+`--recipient`, `--destination`, `--ledger-service`, `--sink-service`,
+`--neo4j-admin`, `--graph-data` and `--graph-transactions`. It takes both
+PostgreSQL freezes without waiting for writers, exports their snapshots,
+checks the durable independent permit and receipt bindings, and runs native
+pg_dump with original role/ACL metadata. While both freezes remain held,
+the graph owner must pass native offline info, dump and independent file
+checks. The archive publishes the three native dumps encrypted to the
+pinned CMS recipient; no original store is modified.
+
+Use the `stage` command with the same profile, scratch and recipient, plus
+`--archive`, independently retained `--archive-sha256`, `--key` and a
+private `--destination`. It authenticates the envelope and produces native
+dumps suitable for separate, empty restore targets. Use native pg_restore
+with its original ACLs and pre-provisioned roles, and neo4j-admin database
+load into a stopped isolated database; a new system database and credential
+store are the deployment owner's responsibility. The `verify-restored`
+command takes the same scope and store arguments as capture, omitting the
+recipient and destination. It checks separate restored PostgreSQL identities,
+complete governed table data including audit/order, both effect mappings,
+and the actual restored graph transaction and files before operator review.
+
+Run the conventional drill from the source root with
+`WRIT_M10_TEST_PGBIN`, `WRIT_TEST_NEO4J_ADMIN` and `JAVA_HOME` pointing
+to the approved native tools. Run
+`python3 -B m10/postgres/tests/native_recovery_drill.py`. It creates its
+own peer-authenticated PostgreSQL cluster and native graph. The December 8
+run recovered permit 1, the original terminal receipt and sink fingerprint,
+and the scoped native graph's two related nodes. A changed sink outcome on
+the isolated restored target refused verification. With zero intervening
+writes, capture start to simulated loss measured 12,885.73 ms. Loss to
+independent native restore, consistency check and semantic verification
+measured 19,797.60 ms. These are observations of one disposable cut, with
+the original deployment-wide RPO, RTO, service SLO, independent audit pins,
+protected restore and accountable operating exercises outstanding.
