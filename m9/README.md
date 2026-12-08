@@ -226,16 +226,25 @@ A fresh installed-archive rehearsal on Chromium 156.0.8078.79 verified the
 heading, status text and recheck link in the browser accessibility tree.
 Keyboard navigation reached recheck, updated a verified status after removal
 of the archive, and returned focus to the heading. With script execution
-disabled, the same keyboard action used the native recheck URL. Axe and
-supported screen-reader trials remain outstanding.
+disabled, the same keyboard action used the native recheck URL. Supported screen-reader trials remain outstanding.
 
 Run the installed hybrid pages against the authenticated npm axe-core 4.11.0
 archive with `python3 -B m9/check_accessibility.py axe-core-4.11.0.tgz
 --integrity <independently-retained-dist.integrity>` (one command). The audit
 records the exact installed package, browser, passed rules, incomplete rules
-and violation targets for six install, audit and restore states. A detected
+and violation targets for ten states across install, audit, restore, configuration
+and backup in both light and dark themes. A detected
 violation exits nonzero. Incomplete rules need manual evaluation. The audit
 runner is development tooling and adds no asset to the installed UI.
+
+The December 7 installed-package run found serious link contrast violations
+in all ten dark-theme states. After the dark palette change, Chromium
+156.0.8078.79 and axe-core 4.11.0 reported 27–30 passing rules per scan,
+zero violations and zero incomplete rules across all twenty scans. The
+install, audit and restore screens use the local comparison projections.
+The configuration and backup screens read real disposable files, first
+valid and then removed. The human guided-workflow gate and authenticated
+management integration remain open. [Installed scan results](INSTALLED-AXE-4.11.0.json)
 
 The installed hybrid package includes a private offline restore staging
 command. Supply the archive and independently retained backup binding,

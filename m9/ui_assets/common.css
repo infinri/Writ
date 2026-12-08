@@ -56,3 +56,18 @@ dt {
 dd {
   margin: 0 0 0.75rem;
 }
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #f1f3f5;
+    background-color: #171a1d;
+  }
+
+  a {
+    color: #9ed0ff;
+  }
+
+  .skip-link {
+    background-color: #171a1d;
+  }
+}

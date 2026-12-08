@@ -2,15 +2,22 @@
 
 import argparse
 import base64
+from contextlib import closing, nullcontext
+from dataclasses import asdict
 import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+from backup_fixture import BackupIdentity, SnapshotSources
+from check_backup import BINDING_CONTRACT
+from durable_backup import capture_durable_backup
+from operations_fixture import CONFIG_CONTRACT
 from benchmark_ui import Browser, assert_view, prototype_package, start_process
 
 
@@ -51,6 +58,38 @@ def audit(browser, script):
     return result
 
 
+def operational_inputs(root):
+    config = root / "config.json"
+    config.write_text(json.dumps({"contract": CONFIG_CONTRACT, "store_directory": "store",
+                                  "backup_directory": "backups", "backup_keep": 7}))
+    identity = BackupIdentity("accessibility", "trial", "a" * 40, 1, 1)
+    ledger, snapshots = root / "ledger.sqlite", root / "snapshots.sqlite"
+    for path in (ledger, snapshots):
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE records (value TEXT)")
+            db.commit()
+    backup = root / "backup.zip"
+    budget = 64 * 1024
+    plan = capture_durable_backup(
+        backup, identity, nullcontext(SnapshotSources(identity, ledger, snapshots, b"trial audit")),
+        max_payload_bytes=budget,
+    )
+    binding = root / "binding.json"
+    binding.touch(mode=0o600)
+    binding.write_text(json.dumps({"contract": BINDING_CONTRACT, "identity": asdict(identity),
+                                   "target_schema_epoch": 1, "manifest_sha256": plan.manifest_sha256,
+                                   "max_payload_bytes": budget}))
+    return config, backup, binding
+
+
+def scan_themes(browser, script, reports, name):
+    for theme in ("light", "dark"):
+        browser.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": theme}])
+        if not browser.script(f"return matchMedia('(prefers-color-scheme: {theme})').matches"):
+            raise RuntimeError(f"browser did not apply {theme} theme")
+        reports.setdefault(name, {})[theme] = audit(browser, script)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
@@ -65,7 +104,9 @@ def main():
         root = Path(temporary)
         with ZipFile(BytesIO(package)) as archive:
             archive.extractall(root / "installed")
-        command = [sys.executable, "-B", str(root / "installed/ui_comparison.py"), "hybrid"]
+        config, backup, binding = operational_inputs(root)
+        command = [sys.executable, "-B", str(root / "installed/ui_comparison.py"), "hybrid",
+                   "--config", str(config), "--backup", str(backup), str(binding)]
         with (start_process(command, "--port={}") as (_, port),
               start_process([args.driver], "--port={}") as (_, driver_port)):
             browser = Browser(driver_port, args.binary, str(root / "profile"))
@@ -75,13 +116,23 @@ def main():
                     route = f"/{page}?state={state}"
                     browser.navigate(f"http://127.0.0.1:{port}{route}")
                     assert_view(browser, page, state)
-                    reports[route] = audit(browser, script)
+                    scan_themes(browser, script, reports, route)
+                for status in ("verified", "unavailable"):
+                    if status == "unavailable":
+                        config.unlink()
+                        backup.unlink()
+                    for page, label in (("configuration", "Configuration"), ("backup", "Backup")):
+                        browser.navigate(f"http://127.0.0.1:{port}/{page}")
+                        observed = browser.script("return document.querySelector('[role=status]').textContent")
+                        if observed != f"{label} {status}":
+                            raise RuntimeError(f"unexpected {page} projection: {observed}")
+                        scan_themes(browser, script, reports, f"/{page} ({status})")
             finally:
                 browser.close()
     print(json.dumps({"browser": browser.version, "archive_integrity": args.integrity,
                       "installed_package_sha256": hashlib.sha256(package).hexdigest(),
                       "pages": reports}, indent=2))
-    return int(any(report["violations"] for report in reports.values()))
+    return int(any(report["violations"] for themes in reports.values() for report in themes.values()))
 
 
 if __name__ == "__main__":
