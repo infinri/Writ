@@ -2947,6 +2947,44 @@ pub(crate) fn end<T>(
     }
 }
 
+#[cfg(any(test, feature = "legacy-collision-review"))]
+pub(crate) fn lookup_collision_review_id(
+    conn: &Connection,
+    tenant: &str,
+    project: &str,
+    original: &str,
+    fresh_fingerprint: &str,
+) -> Result<Option<String>, StoreError> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT min(e.target_id) FROM legacy_collision_review plan
+             JOIN approval_events e ON e.kind='request_created'
+                 AND e.request_fingerprint=plan.successor_fingerprint
+             WHERE plan.original_request=?1 AND plan.successor_fingerprint=?2
+                 AND e.tenant_id=?3 AND e.project_id=?4
+             HAVING count(*)=1",
+            (original, fresh_fingerprint, tenant, project),
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| unavailable("read", code_name(&e)))?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let (request, _) = load_request(conn, &id)
+        .map_err(|_| unavailable("read", "integrity"))?
+        .ok_or_else(|| unavailable("read", "integrity"))?;
+    let fields = request.fields();
+    if request.recovery_kernel_reference() != Some(original)
+        || fields.tenant_id != tenant
+        || fields.project_id != project
+        || fields.request_fingerprint != fresh_fingerprint
+    {
+        return Err(unavailable("read", "integrity"));
+    }
+    Ok(Some(id))
+}
+
 impl SqliteLedger {
     /// Resolve the review candidate's stored successor ID for a private ledger
     /// operator. A stage plan alone is insufficient: a fresh broker evaluation
@@ -2963,35 +3001,7 @@ impl SqliteLedger {
             return Err(unavailable("read", "schema"));
         }
         let inner = self.lock("read")?;
-        let id: Option<String> = inner
-            .conn
-            .query_row(
-                "SELECT min(e.target_id) FROM legacy_collision_review plan
-             JOIN approval_events e ON e.kind='request_created'
-                 AND e.request_fingerprint=plan.successor_fingerprint
-             WHERE plan.original_request=?1 AND plan.successor_fingerprint=?2
-                 AND e.tenant_id=?3 AND e.project_id=?4
-             HAVING count(*)=1",
-                (original, fresh_fingerprint, tenant, project),
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| unavailable("read", code_name(&e)))?;
-        let Some(id) = id else {
-            return Ok(None);
-        };
-        let (request, _) = load_request(&inner.conn, &id)
-            .map_err(|_| unavailable("read", "integrity"))?
-            .ok_or_else(|| unavailable("read", "integrity"))?;
-        let fields = request.fields();
-        if request.recovery_kernel_reference() != Some(original)
-            || fields.tenant_id != tenant
-            || fields.project_id != project
-            || fields.request_fingerprint != fresh_fingerprint
-        {
-            return Err(unavailable("read", "integrity"));
-        }
-        Ok(Some(id))
+        lookup_collision_review_id(&inner.conn, tenant, project, original, fresh_fingerprint)
     }
 
     /// Audit a refusal of the approval channel in its own transaction (storage rule 2: a

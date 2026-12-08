@@ -18,9 +18,13 @@ fn main() -> ExitCode {
     ) else {
         return ExitCode::FAILURE;
     };
-    let result = SqliteLedger::open_collision_review(Path::new(path)).and_then(|ledger| {
-        ledger.collision_review_request_id(tenant, project, original, fingerprint)
-    });
+    let result = SqliteLedger::inspect_collision_review_request_id(
+        Path::new(path),
+        tenant,
+        project,
+        original,
+        fingerprint,
+    );
     if let Ok(Some(id)) = result {
         println!("{id}");
         ExitCode::SUCCESS

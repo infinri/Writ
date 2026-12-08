@@ -206,9 +206,12 @@ reference, grant marker, challenge and receipt bindings remain addressable.
 After the fresh submission receives `APPROVAL_REQUIRED`, the local operator
 can resolve the new request ID for the authenticated approval page. An operator
 who holds the review ledger uses `SqliteLedger::collision_review_request_id`.
-With the review writer stopped, the equivalent owner-only command opens the
-candidate and prints the ID only if the scoped creation event and revalidated
-request agree. The private candidate alone issues no challenge or grant.
+With the review writer stopped, the equivalent owner-only command takes the
+canonical owner lock, reads the candidate and prints the ID only if the
+scoped creation event and revalidated request agree. Inspection preserves the
+writer epoch. A clean, freshly prepared candidate remains byte-identical and
+eligible for an exact `prepare-review` retry. After a writer crash the command
+reads committed WAL frames under the same lock.
 
 ```sh
 cargo install --locked --path persistence/sqlite --features legacy-collision-review \
@@ -223,7 +226,6 @@ concurrent fresh finishes after an uncertain commit, old
 challenge refusal replay, exact execution replay and revocation between
 reservation and dispatch. Owner disposition of the proposed successor
 namespace and protected migration are still outstanding.
-
 
 ### Operator distribution and production disposition
 
@@ -254,3 +256,8 @@ receipt stores before the installed broker and approval listener can own
 the successor. The operator package supports stopped-source preparation;
 the positive rehearsal uses disposable data. [M4 L7](../../docs/implementation/M4-INTERFACES.md) ·
 [D-063](../../docs/implementation/DECISION-LOG.md#d-063-autonomous-ordinary-engineering-for-the-full-writ-v2-architecture-owner-2026-12-03)
+
+The candidate proposal covers an original v1 approval context
+whose delegation chain was recorded as unavailable. The staging command
+requires that context version. The broker and ledger refuse to bind a
+successor carrying authenticated session lineage to this proposal.

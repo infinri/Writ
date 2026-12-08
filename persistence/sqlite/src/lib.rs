@@ -529,6 +529,15 @@ fn meta_value(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> 
 /// and `version` (with a valid `ledger_id` for `writ-ledger-4`). Any failure is
 /// `initialize schema` (or the SQLite code) and nothing in the file is changed.
 fn verify(conn: &Connection, schema_text: &str, want: &str) -> Result<(), StoreError> {
+    verify_journal_view(conn, schema_text, want, "wal")
+}
+
+fn verify_journal_view(
+    conn: &Connection,
+    schema_text: &str,
+    want: &str,
+    journal_mode: &str,
+) -> Result<(), StoreError> {
     let schema = |_| unavailable("initialize", "schema");
     let sql = |e: rusqlite::Error| unavailable("initialize", code_name(&e));
     let found = schema_objects(conn).map_err(sql)?;
@@ -564,7 +573,7 @@ fn verify(conn: &Connection, schema_text: &str, want: &str) -> Result<(), StoreE
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .map_err(sql)?;
-    if mode != "wal" {
+    if mode != journal_mode {
         return Err(schema(()));
     }
     let check: String = conn
@@ -858,6 +867,67 @@ impl SqliteLedger {
     pub fn open_collision_review(path: &Path) -> Result<Self, StoreError> {
         let schema = [SCHEMA, include_str!("schema_collision_review.sql")].concat();
         Self::open_with_schema(path, &schema, "writ-ledger-7-collision-review/1")
+    }
+
+    /// Inspect a stopped review candidate without acquiring a new writer epoch.
+    /// A clean candidate is read immutably after checking its native WAL header.
+    /// Committed frames left by a crashed writer require an ordinary read-only
+    /// WAL reader. Both paths hold the canonical ownership lock until completion.
+    #[cfg(any(test, feature = "legacy-collision-review"))]
+    pub fn inspect_collision_review_request_id(
+        path: &Path,
+        tenant: &str,
+        project: &str,
+        original: &str,
+        fresh_fingerprint: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let canonical = existing_identity(path)?;
+        let _owner = take_ownership(&canonical)?;
+        let mut clean = true;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            match fs::symlink_metadata(sidecar(&canonical, suffix)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => (),
+                Ok(meta) if meta.is_file() && meta.nlink() == 1 => clean = false,
+                _ => return Err(unavailable("read", "ambiguous journal")),
+            }
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let (conn, mode) = if clean {
+            let mut header = [0; 20];
+            File::open(&canonical)
+                .and_then(|mut db| db.read_exact(&mut header))
+                .map_err(|_| unavailable("read", "io"))?;
+            if &header[..16] != b"SQLite format 3\0" || header[18..20] != [2, 2] {
+                return Err(unavailable("read", "schema"));
+            }
+            // SQLite interprets '?' and '#' in file: URIs, including when the
+            // filesystem accepts non-UTF-8 path bytes.
+            let mut uri = String::from("file:");
+            for &byte in canonical.as_os_str().as_encoded_bytes() {
+                if byte.is_ascii_alphanumeric() || b"/.-_~".contains(&byte) {
+                    uri.push(char::from(byte));
+                } else {
+                    use std::fmt::Write;
+                    write!(&mut uri, "%{byte:02X}").map_err(|_| unavailable("read", "io"))?;
+                }
+            }
+            uri.push_str("?immutable=1&mode=ro");
+            (
+                connect(Path::new(&uri), flags | OpenFlags::SQLITE_OPEN_URI)?,
+                "delete",
+            )
+        } else {
+            (connect(&canonical, flags)?, "wal")
+        };
+        let schema = [SCHEMA, include_str!("schema_collision_review.sql")].concat();
+        verify_journal_view(&conn, &schema, "writ-ledger-7-collision-review/1", mode)?;
+        approval_store::lookup_collision_review_id(
+            &conn,
+            tenant,
+            project,
+            original,
+            fresh_fingerprint,
+        )
     }
 
     /// Reopen an explicitly provisioned D-053 disposable ledger.

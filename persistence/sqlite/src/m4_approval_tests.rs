@@ -2778,12 +2778,21 @@ fn exercise_collision_successor(revoke_before_dispatch: bool) {
     };
     let legacy = approval_grant_label(&original_request).unwrap();
     {
+        use writ_broker::grants::{GrantBinding, Verdict};
+        let (request, _) = m.l().approval_request(&original_request).unwrap().unwrap();
+        let binding = GrantBinding::for_approval_request(&request, Verdict::Approved)
+            .canonical_text()
+            .unwrap();
         let inner = m.l().db();
         inner
             .conn
             .execute(
-                "INSERT INTO grants VALUES (?1,'historical',0,0,1,0)",
-                [legacy.as_str()],
+                "INSERT INTO grants VALUES (?1,?2,?3,0,1,0)",
+                (
+                    legacy.as_str(),
+                    binding,
+                    now().plus_seconds(1200).unix_seconds(),
+                ),
             )
             .unwrap();
         inner
@@ -2808,7 +2817,11 @@ fn exercise_collision_successor(revoke_before_dispatch: bool) {
     std::fs::create_dir(&private).unwrap();
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
     let archive = private.join("stage.tar");
-    let candidate = private.join("review.sqlite");
+    let candidate = private.join(if revoke_before_dispatch {
+        "review%3F?#.sqlite"
+    } else {
+        "review.sqlite"
+    });
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let preflight = Command::new("python3")
         .arg("-B")
@@ -2861,28 +2874,99 @@ fn exercise_collision_successor(revoke_before_dispatch: bool) {
         );
     };
     run(&["stage", source.to_str().unwrap(), archive.to_str().unwrap()]);
-    run(&[
-        "prepare-review",
-        archive.to_str().unwrap(),
-        candidate.to_str().unwrap(),
-        "--successor-fingerprint",
-        fingerprint,
-    ]);
+    let prepare = || {
+        run(&[
+            "prepare-review",
+            archive.to_str().unwrap(),
+            candidate.to_str().unwrap(),
+            "--successor-fingerprint",
+            fingerprint,
+        ])
+    };
+    prepare();
+    let initial = std::fs::read(&candidate).unwrap();
+    let offline = |project| {
+        SqliteLedger::inspect_collision_review_request_id(
+            &candidate,
+            T,
+            project,
+            &original_request,
+            fingerprint,
+        )
+    };
+    assert_eq!(offline(P).unwrap(), None);
+    assert_eq!(std::fs::read(&candidate).unwrap(), initial);
+    assert!(!super::sidecar(&candidate, "-wal").exists());
+    assert!(!super::sidecar(&candidate, "-shm").exists());
+    prepare();
     assert!(SqliteLedger::open(&candidate).is_err());
-    m.w.ledger = SqliteLedger::open_collision_review(&candidate)
-        .unwrap()
-        .with_approval_channel(channel_of(&m.v))
-        .unwrap();
-    let lookup = |project, fingerprint| {
-        m.l()
-            .collision_review_request_id(T, project, &original_request, fingerprint)
+    let open = || {
+        SqliteLedger::open_collision_review(&candidate)
+            .unwrap()
+            .with_approval_channel(channel_of(&m.v))
             .unwrap()
     };
-    assert!(lookup(P, fingerprint).is_none());
+    m.w.ledger = open();
+    assert_eq!(offline(P), Err(StoreError::OwnedElsewhere));
+    assert!(m
+        .l()
+        .collision_review_request_id(T, P, &original_request, fingerprint)
+        .unwrap()
+        .is_none());
+
+    // Pin a pre-submission reader. When the writer closes, SQLite cannot
+    // checkpoint the successor yet. Abrupt reader exit leaves the authentic
+    // committed WAL for the standalone lookup and restarted broker.
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut reader = Command::new("python3")
+        .args([
+            "-B",
+            "-c",
+            r#"
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('BEGIN')
+db.execute('SELECT count(*) FROM approval_requests').fetchone()
+print('pinned', flush=True)
+sys.stdin.read(1)
+os._exit(0)
+"#,
+        ])
+        .arg(&candidate)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(reader.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "pinned\n");
     assert_eq!(m.exec(&fresh, None).result, Err(Refusal::ApprovalRequired));
-    assert!(lookup("other-project", fingerprint).is_none());
-    assert!(lookup(P, "different-fingerprint").is_none());
-    let successor = lookup(P, fingerprint).unwrap();
+    let successor = m
+        .l()
+        .collision_review_request_id(T, P, &original_request, fingerprint)
+        .unwrap()
+        .unwrap();
+    let spare = SqliteLedger::create(&m.w.dir.join("lookup-stop.db")).unwrap();
+    drop(std::mem::replace(&mut m.w.ledger, spare));
+    drop(reader.stdin.take());
+    assert!(reader.wait().unwrap().success());
+    let wal = super::sidecar(&candidate, "-wal");
+    let before_wal = std::fs::read(&wal).unwrap();
+    assert!(before_wal.len() > 32);
+    let before_main = std::fs::read(&candidate).unwrap();
+    assert_eq!(offline("other-project").unwrap(), None);
+    assert_eq!(offline(P).unwrap().as_deref(), Some(successor.as_str()));
+    assert_eq!(std::fs::read(&candidate).unwrap(), before_main);
+    assert_eq!(std::fs::read(&wal).unwrap(), before_wal);
+    m.w.ledger = open();
+    assert!(m
+        .l()
+        .collision_review_request_id(T, P, &original_request, "different-fingerprint")
+        .unwrap()
+        .is_none());
     let session = super::d044_tests::login(&m, &alice, "review-page");
     let target = ReadTarget::ApprovalRequest {
         request_id: successor.clone(),
@@ -2945,6 +3029,13 @@ fn exercise_collision_successor(revoke_before_dispatch: bool) {
             grant: grant.clone()
         }));
     assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 1);
+    assert_eq!(
+        m.exec(&fresh, Some(&legacy)).result,
+        Err(Refusal::LedgerUnavailable(StoreError::Unavailable {
+            category: "transaction reserve".into(),
+            code: "provenance".into(),
+        }))
+    );
     assert_eq!(uses(m.l(), legacy.as_str()), Some(0));
     assert_eq!(
         m.exec(&action("another", 64), Some(&grant)).result,
