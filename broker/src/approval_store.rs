@@ -1095,6 +1095,10 @@ pub struct SignoffState {
 /// on the same shared ledger as [`ExecuteLedger`]. Every state change is one
 /// fenced `BEGIN IMMEDIATE` transaction; refusals roll back and are audited.
 pub trait ApprovalLedger: ExecuteLedger {
+    /// Read the installation's storage admission for an unauthenticated page login.
+    /// Capacity refusal occurs before clock observation or a governed ceremony begins.
+    fn anonymous_login_available(&self) -> Result<bool, StoreError>;
+
     /// A stored approval request and its status (a read).
     fn approval_request(
         &self,

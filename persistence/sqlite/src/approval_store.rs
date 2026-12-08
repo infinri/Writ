@@ -3875,6 +3875,42 @@ fn visit_expiry_pages<T>(
 }
 
 impl ApprovalLedger for SqliteLedger {
+    fn anonymous_login_available(&self) -> Result<bool, StoreError> {
+        let inner = self.lock("read")?;
+        let limit: Option<String> = inner
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='anonymous_login_storage_bytes'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| unavailable("read", code_name(&e)))?;
+        let Some(limit) = limit else {
+            return Ok(true);
+        };
+        let invalid = || unavailable("read", "login_storage");
+        let limit = limit
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(invalid)?;
+        let path = inner.conn.path().ok_or_else(invalid)?;
+        // Include uncheckpointed WAL, shared memory and any rollback journal.
+        // File lengths are conservative even if the filesystem has sparse pages.
+        let mut bytes = 0_u64;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            match std::fs::symlink_metadata(format!("{path}{suffix}")) {
+                Ok(meta) if meta.is_file() => {
+                    bytes = bytes.checked_add(meta.len()).ok_or_else(invalid)?;
+                }
+                Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(invalid()),
+            }
+        }
+        Ok(bytes < limit)
+    }
+
     fn approval_request(
         &self,
         request_id: &str,

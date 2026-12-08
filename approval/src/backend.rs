@@ -89,6 +89,18 @@ where
     for<'a> &'a L: LedgerStore,
     C: EffectiveClock,
 {
+    fn ceremony_time(&self, op: &CeremonyOp) -> Result<ObservedTime, Unavailable> {
+        if matches!(op, CeremonyOp::ReadSession { .. })
+            && !self
+                .ledger
+                .anonymous_login_available()
+                .map_err(|_| Unavailable)?
+        {
+            return Err(Unavailable);
+        }
+        self.now()
+    }
+
     fn now(&self) -> Result<ObservedTime, Unavailable> {
         let mut store: &L = &self.ledger;
         observe(&*self.clock, &mut store).map_err(|_| Unavailable)
@@ -122,7 +134,7 @@ where
         subject: &SubjectId,
         idempotency_key: &str,
     ) -> Result<Result<IssuedChallenge, Refusal>, Unavailable> {
-        let now = self.now()?;
+        let now = self.ceremony_time(op)?;
         self.ledger
             .begin_ceremony(&CeremonyBegin {
                 op,
@@ -140,7 +152,7 @@ where
         response: &[u8],
         idempotency_key: &str,
     ) -> Result<Result<CeremonyOutcome, Refusal>, Unavailable> {
-        let now = self.now()?;
+        let now = self.ceremony_time(op)?;
         self.ledger
             .finish_ceremony(&CeremonyFinish {
                 op,

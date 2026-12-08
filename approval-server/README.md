@@ -126,3 +126,24 @@ Verified in required CI: commit `8b2057a`, run https://github.com/infinri/Writ/a
 
 - `WRIT_BROWSER_CI=1 approval/browser-tests/run.sh --results .. --diagnostics ..` (after `source m1/tools/env.sh`), run twice: `check-release-binary: PASS`, and each run reported 40 passed, 0 failed, 25 of 25 flows executed (25 flows, 14 final ledger-status checks, 1 stored-signoff check), all labelled CDP virtual authenticator, simulated UV; the temporary directory was removed each time. Login finishes measured 102 to 104 ms for both the real refusal and the decoy (the 100 ms floor). The flows retry a login begin answered `rate`.
 - `cargo test --locked --workspace` under `run-with-clean-fds.sh`: 572 passed, 0 failed, 4 ignored (the kill tests, then run alone: 4 passed). Property gate (CI profile): 19,796 checks, 0 failed. `cargo fmt --check` and `cargo clippy --workspace --all-targets -D warnings` clean. Closure gate `--repeat 2`: exact 17, adapted 72, approved differences 38, deferred 0, GATE PASS, report verifies. `check_deps.py`: 0 problems. `check-v2-docs.py` passed.
+
+For local installations with an assigned storage budget, the stopped
+deployment owner can provision the positive decimal byte count in ledger
+`meta` under `anonymous_login_storage_bytes`. This is a pre-admission
+budget for anonymous read-session login. Both the standalone page and the
+integrated service use the same ledger backend. Before login begins or
+finishes it reads the current database, WAL, shared-memory and rollback-
+journal file lengths. At or above the budget, malformed configuration,
+or an unreadable configured file, the page returns its ordinary unavailable
+response before any broker ceremony or trusted-clock write. Absence of the
+setting preserves the existing bounded session and rate controls.
+
+Allow space above the anonymous budget for already admitted work, hot
+sidecars, authenticated operators and maintenance. An in-flight ceremony
+can commit after the measurement. A legitimately configured increase or
+checkpoint/maintenance that returns actual file lengths below the budget
+admits new logins. The setting neither drops an existing refusal nor
+changes an authenticated action's audit. An unauthenticated peer sharing
+loopback with a human can still occupy the login capacity. Reserving
+per-human admission before verified identity requires a separate trusted
+ingress decision.

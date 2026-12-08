@@ -389,3 +389,11 @@ AES-256-GCM and RSA-OAEP-SHA256. The recovery-key file belongs to the
 separately authorized offline recovery operator. Scrub disposable scratch
 after process interruption. Destination activation, external KMS admission,
 other adapter cohorts and cross-server recovery use the deployment owners.
+
+A subsequent loss rehearsal used the shipped controlled-cohort CLI on
+disposable copies of the actual provisioned v6 ledger, scoped immutable
+snapshot and bound controlled-effect database. With no intervening writes,
+capture start to loss of those copies was 172.59 ms. Loss to the verified
+three-file stage and exact workflow history readback was 171.60 ms. The
+CMS envelope was 468,019 bytes. Service activation and a measured live
+deployment SLO remain outstanding.

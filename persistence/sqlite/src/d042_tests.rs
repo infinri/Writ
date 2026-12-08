@@ -708,3 +708,42 @@ fn l6_an_unavailable_verifier_never_burns_the_challenge() {
         Err(challenge(ChallengeRefusal::Expired))
     );
 }
+
+#[test]
+fn anonymous_login_storage_admission_accounts_for_live_wal_and_recovers() {
+    let m = M4::new("login-storage-admission");
+    let ledger = m.l();
+    assert_eq!(ledger.anonymous_login_available(), Ok(true));
+    let path = m.w.dir.join("ledger.db");
+    let main_bytes = std::fs::metadata(&path).unwrap().len();
+    let wal_bytes = std::fs::metadata(m.w.dir.join("ledger.db-wal"))
+        .unwrap()
+        .len();
+    assert!(wal_bytes > 0);
+    // More than the main ledger alone still leaves too little headroom for
+    // the sidecars. Keep all refusal, ordering and ceremony history intact.
+    {
+        let inner = ledger.lock("test").unwrap();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO meta VALUES ('anonymous_login_storage_bytes',?1)",
+                [(main_bytes + 1).to_string()],
+            )
+            .unwrap();
+    }
+    let before = m.count("SELECT count(*) FROM audit_refusals");
+    assert_eq!(ledger.anonymous_login_available(), Ok(false));
+    assert_eq!(m.count("SELECT count(*) FROM audit_refusals"), before);
+    {
+        let inner = ledger.lock("test").unwrap();
+        inner
+            .conn
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='anonymous_login_storage_bytes'",
+                [u64::MAX.to_string()],
+            )
+            .unwrap();
+    }
+    assert_eq!(ledger.anonymous_login_available(), Ok(true));
+}
