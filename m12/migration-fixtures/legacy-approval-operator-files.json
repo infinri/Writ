@@ -27,6 +27,10 @@
     "mode": "0644",
     "sha256": "a9ff80b1fea91e296563c5276738f3678aeab35c8cfbf1f3bdb01eed81d3cfc1"
   },
+  "m12/migration-fixtures/owner_recovery.py": {
+    "mode": "0644",
+    "sha256": "8578a2f7594ad0cc61614f77e55250230eca6e779dda495b4da161b012fbdb22"
+  },
   "m12/migration-fixtures/recover_local_stores.py": {
     "mode": "0644",
     "sha256": "bbb8d5b642043fd34be9c09949e846c99fa34e09e8ada65cf3452ee00d096b24"
