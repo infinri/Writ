@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
+import re
 import sqlite3
 
 from backup_fixture import BackupIdentity, RestorePlan, plan_restore, sha256
@@ -78,35 +79,68 @@ def verify_staged_backup(progress, raw, files):
     )
 
 
-def verify_staged_sqlite(progress, *, observed_destination, raw, files):
-    """Check physical consistency and foreign keys in both exact staged SQLite streams."""
+def _load_staged_image(db, name, image):
+    if not image.startswith(b"SQLite format 3\x00"):
+        return False
+    # Deserialization cannot read WAL-mode headers. Use a private validation
+    # copy of the self-contained backup, retaining the independently pinned bytes.
+    if image[18:20] == b"\x02\x02":
+        image = image[:18] + b"\x01\x01" + image[20:]
+    elif image[18:20] != b"\x01\x01":
+        return False
+    db.deserialize(image, name=name)
+    return (db.execute(f"PRAGMA {name}.integrity_check").fetchall() == [("ok",)]
+            and db.execute(f"PRAGMA {name}.foreign_key_check").fetchone() is None)
+
+
+def _snapshot_links_match(db, scope, ledger_id):
+    if not re.fullmatch("[0-9a-f]{32}", ledger_id):
+        return False
+    for name, versions, table in (("main", ("writ-ledger-6", "writ-ledger-7"), "workflows"),
+                                  ("artifacts", ("writ-snapshots-1",), "snapshots")):
+        if db.execute(f"""SELECT count(*) FROM {name}.sqlite_schema
+                WHERE type='table' AND name IN ('meta', ?)""", (table,)).fetchone() != (2,):
+            return False
+        metadata = dict(db.execute(f"""SELECT key,value FROM {name}.meta
+                        WHERE key IN ('ledger_id','schema_version')"""))
+        if metadata.get("ledger_id") != ledger_id or metadata.get("schema_version") not in versions:
+            return False
+    # A current reference can differ from the last protected promotion.
+    # Both pairs must identify snapshots in the workflow's own project.
+    missing = db.execute("""
+        WITH refs AS (
+            SELECT tenant_id,project_id,artifact_snapshot_id AS id,artifact_digest AS digest
+            FROM main.workflows WHERE tenant_id=?1 AND project_id=?2
+            UNION ALL
+            SELECT tenant_id,project_id,last_snapshot_id,last_artifact_digest
+            FROM main.workflows WHERE tenant_id=?1 AND project_id=?2
+            AND (last_receipt_id IS NOT NULL OR last_snapshot_id IS NOT NULL OR last_artifact_digest IS NOT NULL)
+        )
+        SELECT 1 FROM refs WHERE NOT EXISTS (
+            SELECT 1 FROM artifacts.snapshots s WHERE s.tenant_id=refs.tenant_id
+              AND s.project_id=refs.project_id AND s.snapshot_id=refs.id AND s.manifest_digest=refs.digest
+        ) LIMIT 1
+    """, scope).fetchone()
+    return missing is None
+
+
+def verify_staged_sqlite(progress, *, observed_destination, raw, files, ledger_id=None):
+    """Verify both pinned images and optionally the scoped workflow-to-snapshot references."""
     if progress.phase is not RestorePhase.STAGED or observed_destination != progress.destination:
         raise ValueError("SQLite check differs from the staged restore destination")
     verify_staged_backup(progress, raw, files)
-    for name in ("ledger.sqlite", "snapshots.sqlite"):
-        image = files[name]
-        if not image.startswith(b"SQLite format 3\x00"):
-            return False
-        # A self-contained WAL-mode image stores format version 2 in bytes 18 and 19.
-        # SQLite deserialization cannot open a WAL file, so switch only the private
-        # validation copy to rollback mode. The stored and verified bytes stay exact.
-        versions = image[18:20]
-        if versions == b"\x02\x02":
-            image = image[:18] + b"\x01\x01" + image[20:]
-        elif versions != b"\x01\x01":
-            return False
-        with closing(sqlite3.connect(":memory:")) as db:
-            db.execute("PRAGMA trusted_schema = OFF")
-            db.execute("PRAGMA query_only = ON")
-            try:
-                db.deserialize(image)
-                if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    return False
-                if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
-                    return False
-            except sqlite3.DatabaseError:
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("PRAGMA trusted_schema = OFF")
+        db.execute("ATTACH DATABASE ':memory:' AS artifacts")
+        db.execute("PRAGMA query_only = ON")
+        try:
+            if not _load_staged_image(db, "main", files["ledger.sqlite"]):
                 return False
-    return True
+            if not _load_staged_image(db, "artifacts", files["snapshots.sqlite"]):
+                return False
+            return ledger_id is None or _snapshot_links_match(db, observed_destination.scope, ledger_id)
+        except sqlite3.DatabaseError:
+            return False
 
 
 def review_restore(progress, report):

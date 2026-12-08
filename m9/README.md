@@ -319,3 +319,36 @@ Input paths, key material, database rows, logs and environment values are
 excluded. This supplies the offline support-bundle operation under CC-AD10,
 CC-SEC-05 and CC-UX-08; service and enterprise diagnostics still require
 their authenticated management boundaries.
+
+For the staged local ledger and snapshot pair, supply
+`stage_restore.py --verify-snapshot-links LEDGER_ID` with the archive, binding
+and destination arguments above. Obtain the ledger identity independently.
+The command checks both images' physical integrity and foreign keys, their
+recorded ledger identities and schema families (ledger v6/v7 and snapshot
+v1), and both the current and last protected promotion's snapshot references
+in the bound project. Each reference must resolve to the same tenant, project,
+snapshot ID and manifest digest. Other stores, snapshot content verification,
+independent audit continuity and service activation retain their own checks.
+
+A December 8 disposable recovery exercise used a stopped broker-created v6
+ledger and its actual bound snapshot store from the local provisioning
+rehearsal. The source contained one scoped workflow, one snapshot and one
+workflow event. The exercise held both owner locks when copying the
+originals, captured the private copies under both locks, and saved the scoped
+workflow event with the images. It retained the manifest binding separately.
+OpenSSL 3.5.9 CMS encrypted the ZIP with AES-256-GCM and a disposable RSA-3072
+OAEP-SHA256 recipient. Only the disposable copy of the clear archive and
+source images was then removed. The exercise decrypted the 435,870-byte
+envelope, reverified the manifest, staged the bytes, checked the workflow
+snapshot links and recovered the exact workflow event. A modification to
+the authentication tag failed decryption.
+
+In this single offline run, the interval from the capture boundary to
+simulated loss was 16.44 ms with zero intervening writes. Simulated loss
+to the cross-checked stage took 287.87 ms. Live service RPO, RTO and SLO
+require the deployment objectives and an accountable operator's activation
+exercise. The protected backup profile still needs the scope-bound
+recipient admission and revocation policy, separately held recovery keys,
+a common recovery point for the effect, graph and other supported stores,
+and an independently anchored audit head. The broker's ingress, permit,
+acceptance-record and runner keys have other assigned purposes.

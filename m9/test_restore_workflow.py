@@ -109,6 +109,41 @@ class RestoreWorkflowTests(unittest.TestCase):
             staged, observed = staged_files(wal, image)
             self.assertFalse(verify_staged_sqlite(staged, **observed))
 
+    def test_scoped_cross_store_links_check_current_and_last_promotion(self):
+        schema = Path(__file__).resolve().parents[1] / "persistence/sqlite/src"
+        tenant, project = self.destination.scope
+        ledger_id = "a" * 32
+        with closing(sqlite3.connect(":memory:")) as ledger, closing(sqlite3.connect(":memory:")) as snapshots:
+            for name in ("schema", "schema_v4", "schema_v5", "schema_v6"):
+                ledger.executescript((schema / (name + ".sql")).read_text())
+            snapshots.executescript((schema / "snapshots.sql").read_text())
+            for db in (ledger, snapshots):
+                db.execute("INSERT INTO meta VALUES ('ledger_id', ?)", (ledger_id,))
+            ledger.execute("""INSERT INTO workflows VALUES
+                (?,?,'wf','task','state',2,'current','digest-2','receipt','record','prior','digest-1','a','b')""",
+                (tenant, project))
+            snapshots.executemany("INSERT INTO snapshots VALUES (?,?,?,?,1,1)", [
+                (tenant, project, "current", "digest-2"), (tenant, "other", "prior", "digest-1")])
+
+            def verify(expected_id=ledger_id):
+                files = FILES | {"ledger.sqlite": ledger.serialize(), "snapshots.sqlite": snapshots.serialize()}
+                raw = inventory(self.identity, files)
+                preview = preview_restore(raw, files, expected_identity=self.identity,
+                                          expected_manifest_sha256=sha256(raw), destination=self.destination)
+                stage = stage_restore(preview, preview.binding, raw, files)
+                return verify_staged_sqlite(stage, observed_destination=self.destination,
+                                            raw=raw, files=files, ledger_id=expected_id)
+
+            self.assertFalse(verify())
+            snapshots.execute("INSERT INTO snapshots VALUES (?,?, 'prior', 'digest-1',1,1)", (tenant, project))
+            self.assertTrue(verify())
+            self.assertFalse(verify("b" * 32))
+            ledger.execute("UPDATE workflows SET artifact_digest='different'")
+            self.assertFalse(verify())
+            ledger.execute("UPDATE workflows SET artifact_digest='digest-2'")
+            snapshots.execute("UPDATE meta SET value=? WHERE key='ledger_id'", ("b" * 32,))
+            self.assertFalse(verify())
+
     def test_recovery_checks_independent_inventory_at_every_phase(self):
         preview = self.preview()
         staged = stage_restore(preview, preview.binding, self.raw, FILES)
