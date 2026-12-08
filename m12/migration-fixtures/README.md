@@ -336,12 +336,10 @@ The inventory binds the executable digest, source commit, lockfile, compiler,
 native target, requested profile, normal/build resolver feature tree, actual
 Cargo unit features, build-message digest and final linker-map digest. Build
 scripts, procedural macros and host compilation units have explicit roles.
-A target unit may contribute no identifiable retained section. The map
-identifies archives with a nonzero contribution to the final text or
-read-only data section; the inventory separately identifies mapped Rust
-sysroot archives. These roles apply to individual units, so one package
-can appear in multiple roles. Link-time inlining, other sections, native
-static inputs and dynamically loaded files need additional evidence.
+A target unit may contribute no identifiable retained section. The inventory
+separately identifies mapped Rust sysroot archives. Roles apply to individual
+units, so one package can appear in multiple roles. Link-time inlining and
+native objects bundled inside Rust archives require member-level attribution.
 Use the installed ELF inventory for resolved load-time files. Both reports
 are inputs to the final release inventory.
 
@@ -353,5 +351,19 @@ Additional mapped archives outside Cargo and the compiler sysroot receive a
 file SHA-256. The linked executable hash binds the resulting inventory.
 A Linux x86-64 pinned fixture build exercised the complete inventory command
 and produced 14 components validated against the official CycloneDX 1.6
-schema. The complete release inventory still needs the actual shipped
+schema. The actual x86-64 Linux release-profile service built at `37bb057`
+was 8,646,616 bytes with SHA-256
+`9263a3dd76348f42c793d6341b442bc9dd13d8071de23fa32222aa9f3e405fd4`.
+Its original build inventory contained 219 components and the installed
+ELF inventory resolved three files. A private non-root installation
+initialized its stores and verified bootstrap readback.
+
+For the SQLite-backed service, the collector binds the mapped `sqlite3.o`
+inside Cargo's `libsqlite3-sys` archive to the byte-identical member of
+the configured native library. It checks the header's version and source ID
+against the object, hashes that object and the input archive, and records
+the native SQLite library as a separate component. Replaying the retained
+real build and map under that check produced a 220-component, 245,907-byte
+CycloneDX 1.6 inventory, validated against the official schema. The complete
+release inventory still needs the actual shipped
 packages, late-loaded inputs, license review and signed provenance.

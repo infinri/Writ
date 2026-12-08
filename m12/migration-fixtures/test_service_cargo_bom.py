@@ -1,7 +1,9 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
 import unittest
 
-from service_cargo_bom import allocated_sections, mapped_archives
+from service_cargo_bom import allocated_sections, mapped_archives, sqlite_component
 
 
 class LinkMapTests(unittest.TestCase):
@@ -15,7 +17,8 @@ class LinkMapTests(unittest.TestCase):
   000 000 8 1 .debug_info
   000 000 8 1     /out/libdebug.rlib(debug.o):(.debug_info)
 """
-        self.assertEqual(mapped_archives(iter(lines.splitlines()), {".text", ".rodata", ".data"}, Path("/out")), {Path("/out/liblive.rlib"), Path("/out/libdata.a")})
+        actual = mapped_archives(iter(lines.splitlines()), {".text", ".rodata", ".data"}, Path("/out"))
+        self.assertEqual(actual, {Path("/out/liblive.rlib"): {"live.o"}, Path("/out/libdata.a"): {"data.o"}})
 
     def test_gnu_map_excludes_discarded_and_unallocated_sections(self):
         lines = """Archive member included to satisfy reference by file (symbol)
@@ -26,7 +29,8 @@ Linker script and memory map
 .debug_info
  .info 0x00000000 0x8 /out/libdebug.rlib(debug.o)
 """
-        self.assertEqual(mapped_archives(iter(lines.splitlines()), {".text", ".rodata", ".data"}, Path("/out")), {Path("/out/liblive.rlib")})
+        actual = mapped_archives(iter(lines.splitlines()), {".text", ".rodata", ".data"}, Path("/out"))
+        self.assertEqual(actual, {Path("/out/liblive.rlib"): {"one.o"}})
         with self.assertRaisesRegex(ValueError, "map"):
             mapped_archives(iter(lines.splitlines()[:2]), {".text"}, Path("/out"))
 
@@ -38,3 +42,26 @@ Linker script and memory map
         self.assertEqual(allocated_sections(headers), {".text", ".data.rel.ro"})
         with self.assertRaisesRegex(ValueError, "section"):
             allocated_sections("")
+
+    def test_sqlite_identity_requires_the_exact_mapped_object_and_matching_header(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            obj, header = root / "sqlite3.o", root / "sqlite3.h"
+            native, linked = root / "libsqlite3.a", root / "binding.rlib"
+            source = root / "sqlite3.c"
+            source.write_text('const char version[] = "3.54.1"; const char id[] = "source-identity";')
+            subprocess.run(["cc", "-c", source, "-o", obj], check=True)
+            header.write_text('#define SQLITE_VERSION "3.54.1"\n#define SQLITE_SOURCE_ID "source-identity"\n')
+            for archive in (native, linked):
+                subprocess.run(["ar", "rc", archive, obj], check=True)
+            self.assertEqual(sqlite_component(linked, {"sqlite3.o"}, native, header)["version"], "3.54.1")
+            with self.assertRaisesRegex(ValueError, "link map"):
+                sqlite_component(linked, {"unused.o"}, native, header)
+            header.write_text('#define SQLITE_VERSION "3.54.1"\n#define SQLITE_SOURCE_ID "different"\n')
+            with self.assertRaisesRegex(ValueError, "header"):
+                sqlite_component(linked, {"sqlite3.o"}, native, header)
+            source.write_text('const char other[] = "changed";')
+            subprocess.run(["cc", "-c", source, "-o", obj], check=True)
+            subprocess.run(["ar", "r", native, obj], check=True)
+            with self.assertRaisesRegex(ValueError, "archive"):
+                sqlite_component(linked, {"sqlite3.o"}, native, header)

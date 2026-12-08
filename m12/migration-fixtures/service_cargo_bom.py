@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -37,7 +38,7 @@ def allocated_sections(section_headers):
 
 def mapped_archives(lines, sections, base):
     """Nonzero static archive contributions to allocated ELF output sections."""
-    retained = set()
+    retained = {}
     first = next(lines, "").strip()
     lld = first.split() == ["VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"]
     in_map = lld
@@ -48,17 +49,46 @@ def mapped_archives(lines, sections, base):
             continue
         if lld:
             section = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+ (\.\S+)\s*", line)
-            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.(?:rlib|a))\([^)]+\):\(.+\)\s*", line)
+            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.(?:rlib|a))\(([^)]+)\):\(.+\)\s*", line)
         else:
             section = re.match(r"^(\.\S+)(?:\s|$)", line)
-            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.(?:rlib|a))\([^)]+\)\s*", line)
+            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.(?:rlib|a))\(([^)]+)\)\s*", line)
         if section:
             selected = section.group(1) in sections
         elif selected and row and int(row.group(1), 16):
-            retained.add((base / row.group(2)).resolve())
+            retained.setdefault((base / row.group(2)).resolve(), set()).add(row.group(3))
     if not in_map or not retained:
         raise ValueError("expected a GNU ld or LLVM lld map with retained archive contributions")
     return retained
+
+
+def sqlite_component(rlib, mapped_members, native_lib, header):
+    """Identify the amalgamation object that actually contributed to the linked service."""
+    if "sqlite3.o" not in mapped_members:
+        raise ValueError("link map does not attest the bundled SQLite object")
+
+    def object_bytes(archive):
+        members = subprocess.check_output(["ar", "t", archive], text=True).splitlines()
+        if members.count("sqlite3.o") != 1:
+            raise ValueError("expected exactly one sqlite3.o in each SQLite input")
+        return subprocess.check_output(["ar", "p", archive, "sqlite3.o"])
+
+    linked = object_bytes(rlib)
+    if not linked or linked != object_bytes(native_lib):
+        raise ValueError("linked SQLite object differs from configured native archive")
+    declarations = header.read_text()
+    version = re.findall(r'^#define SQLITE_VERSION\s+"([0-9.]+)"$', declarations, re.MULTILINE)
+    source = re.findall(r'^#define SQLITE_SOURCE_ID\s+"([^"]+)"$', declarations, re.MULTILINE)
+    if len(version) != 1 or len(source) != 1 or any(
+        value.encode("ascii") + b"\0" not in linked for value in (version[0], source[0])
+    ):
+        raise ValueError("linked SQLite object differs from the configured header identity")
+    record = component("native/sqlite", native_lib)
+    record.update(type="library", name="SQLite", version=version[0])
+    record["properties"] = [prop("sqlite:source-id", source[0]),
+                            prop("sqlite:object-sha256", hashlib.sha256(linked).hexdigest()),
+                            prop("sqlite:retained-member", "sqlite3.o")]
+    return record
 
 
 def package_identity(artifact, repo, lock):
@@ -97,6 +127,7 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
     with link_map.open() as stream:
         retained = mapped_archives(iter(stream), allocated_sections(output(["readelf", "-SW", str(binary)], repo)), repo)
     packages = {}
+    sqlite = None
     matched = set()
     for a in artifacts:
         name, version, key, pins = package_identity(a, repo, lock)
@@ -107,8 +138,13 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
         files = {Path(f).resolve() for f in a["filenames"]}
         if kind == ["custom-build"] or kind == ["proc-macro"]:
             role = "build-script" if kind == ["custom-build"] else "proc-macro"
-        elif files & retained:
-            matched.update(files & retained)
+        elif files & retained.keys():
+            matched.update(files & retained.keys())
+            if name == "libsqlite3-sys":
+                (rlib,) = files & retained.keys()
+                native_lib = Path(os.environ["SQLITE3_LIB_DIR"]) / "libsqlite3.a"
+                header = Path(os.environ["SQLITE3_INCLUDE_DIR"]) / "sqlite3.h"
+                sqlite = sqlite_component(rlib, retained[rlib], native_lib, header)
             role = "retained-archive-allocated-section"
         elif all(f.is_relative_to(binary.parent) for f in files):
             role = "target-build-unit"
@@ -120,12 +156,14 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
                               "features": sorted(a["features"])}, sort_keys=True, separators=(",", ":")))
     if not matched:
         raise ValueError("link map has no matching Cargo archive")
-    components = []
+    if sqlite is None and any(record["name"] == "libsqlite3-sys" for record, _, _ in packages.values()):
+        raise ValueError("missing static SQLite attribution for the service")
+    components = [] if sqlite is None else [sqlite]
     for key in sorted(packages):
         record, pins, units = packages[key]
         record["properties"] = pins + [prop("cargo:unit", unit) for unit in sorted(units)]
         components.append(record)
-    for path in sorted(retained - matched):
+    for path in sorted(retained.keys() - matched):
         if path.parent == sysroot_lib:
             record = component("rust-sysroot/" + path.name, path)
             record["properties"] = [prop("cargo:coverage", "sysroot archive with mapped allocated sections")]
