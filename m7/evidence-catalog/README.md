@@ -96,3 +96,22 @@ rustc --edition=2021 -D warnings --test m7/evidence-catalog/lib.rs \
   -o "$WRIT_TEST_DIR/evidence-catalog-tests"
 "$WRIT_TEST_DIR/evidence-catalog-tests"
 ```
+
+Install the local advisory reader with `cargo install --locked --path
+m7/evidence-catalog --root "$PREFIX"` (one command). A trusted launcher
+supplies the existing private catalog directory, tenant, project, checkpoint
+revision and canonical SHA-256, active generation, posting limit, match limit
+and payload-byte budget. Supply the query as UTF-8 on standard input. For
+example, using independently retained bindings:
+
+```sh
+printf '%s' "$QUERY" | "$PREFIX/bin/writ-evidence-read" "$CATALOG" "$TENANT" "$PROJECT" \
+  "$CHECKPOINT_REVISION" "$CHECKPOINT_DIGEST" "$GENERATION" "$MAX_POSTINGS" "$MAX_MATCHES" "$CONTEXT_BYTES"
+```
+
+The output is one canonical `writ-advisory-retrieval/1` document containing
+ranked text and its evidence digests. An unknown term returns an empty match
+list. Invalid pins, an unavailable generation or a query above 256 bytes
+refuse with a nonzero exit. The reader checks a serialized pin against the
+decoded checkpoint before serving. The integrating launcher owns caller
+authentication and selection of the permitted scope and budgets.

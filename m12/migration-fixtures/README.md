@@ -400,3 +400,43 @@ components require separate runtime inventory evidence.
 The Linux x86-64 rehearsal installed both real release-profile executables
 and verified the rolled-back compiler returned the prior exact output.
 Qualification of an Intel Mach-O pair requires its own native job result.
+
+## Reproducibility of the Linux service, offline compiler and Control Center
+
+At source `7700e2a8fd6296f964e81912732000e9975fe6b5`, two separate Linux
+x86-64 checkouts built into empty per-run target directories with Rust
+1.99.1, the reviewed offline registry and pinned SQLite 3.54.1-r2.
+Both installed services initialized fresh stores and confirmed bootstrap
+status. Measured artifact SHA-256 values were:
+
+| Artifact | SHA-256 in both native Linux runs |
+| --- | --- |
+| Release-profile service | `9263a3dd76348f42c793d6341b442bc9dd13d8071de23fa32222aa9f3e405fd4` |
+| Hybrid Control Center release-1 comparison package | `2cb60f0ec48b09b8aa7fa6e6fb5ffa925ebaf1d836571b1a66bf532465662e01` |
+| Distribution-build offline policy compiler | `292307b1451847a97a5324bb88ede73ffdae77349c78acea807936472be0d5a0` |
+
+All 220 service build components matched. Both installed ELF inventories
+were byte-identical and resolved three files. The build inventory records
+distinct hashes of its raw Cargo messages and link map, which include the
+local paths from each build. Both sets of source evidence were retained.
+
+The ordinary standalone compiler build from those checkouts produced different
+symbol disambiguators because Cargo identified the kernel path dependency
+outside the component workspace by its absolute location. The distribution
+command exports the exact Git revision, keeps both member paths inside one
+temporary workspace, and verifies the complete native normal/build feature
+tree against the original isolated locked graph before compilation. The
+kernel source, compiler source, embedded evidence and component Cargo lock
+come from that same commit. Two fresh distribution builds returned the same
+executable digest and produced the same sealed output as the standalone
+builds. The Intel macOS workflow performs the two-build comparison before
+its installed upgrade and rollback rehearsal.
+
+```sh
+python3 -B m12/migration-fixtures/build_policy_compiler.py --repo "$REPO" \
+  --source-commit "$SOURCE_COMMIT" --output "$NEW_COMPILER_PATH"
+```
+
+These measurements cover the listed artifacts. Full release reproduction
+still requires the final package set, platform-native evidence, audited
+runtime inputs and signed provenance.

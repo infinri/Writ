@@ -57,8 +57,12 @@ jobs:
           test "$(uname -m)" = x86_64
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
           stage="$RUNNER_TEMP/writ-native-install"
-          cargo +1.99.1 install --locked --path m6/compiler --root "$stage"
+          mkdir -m 700 "$stage" "$stage/bin"
           installed="$stage/bin/writ-policy-compile"
+          export RUSTUP_TOOLCHAIN=1.99.1
+          python -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" --output "$installed"
+          python -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" --output "$stage/rebuilt"
+          cmp "$installed" "$stage/rebuilt"
           test "$(lipo -archs "$installed")" = x86_64
           "$installed" m6/compiler/fixtures/deny.input.json > "$stage/accepted.json"
           status=0
@@ -89,9 +93,9 @@ jobs:
           set -euo pipefail
           prior_source="$GITHUB_WORKSPACE/prior-compiler-source"
           test "$(git -C "$prior_source" rev-parse HEAD)" = 39fbd3fdc33d0b99c49802f016dd6295b937300d
-          cargo +1.99.1 build --release --locked --manifest-path "$prior_source/m6/compiler/Cargo.toml" \
-            --target-dir "$RUNNER_TEMP/prior-native-build"
-          prior="$RUNNER_TEMP/prior-native-build/release/writ-policy-compile"
+          prior="$RUNNER_TEMP/prior-native-compiler"
+          RUSTUP_TOOLCHAIN=1.99.1 python -B m12/migration-fixtures/build_policy_compiler.py --repo "$prior_source" \
+            --source-commit 39fbd3fdc33d0b99c49802f016dd6295b937300d --output "$prior"
           candidate="$RUNNER_TEMP/writ-native-install/bin/writ-policy-compile"
           test "$(lipo -archs "$prior")" = x86_64
           prior_digest="$(shasum -a 256 "$prior" | cut -d' ' -f1)"
