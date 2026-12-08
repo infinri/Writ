@@ -1,0 +1,90 @@
+"""Attribute the system CPython runtime used by the delivered native Linux operator scripts."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from assemble_distribution import read_members
+from service_distribution_bom import binary_digest
+
+PYTHON = "/usr/bin/python3"
+COMMANDS = (
+    "m12/migration-fixtures/install_policy_compiler.py",
+    "m12/migration-fixtures/local_audit_segment.py",
+    "m12/migration-fixtures/stage_legacy_collision.py",
+    "m9/access_review.py",
+    "m9/knowledge_import.py",
+)
+
+# Use a fresh isolated interpreter per entry point. Empty bytecode caches force
+# the measured imports to come from the installed source files. Built-in and
+# frozen modules are covered by the interpreter and its mapped ELF objects.
+PROBE = """
+import contextlib, io, json, os, runpy, sys
+entry = sys.argv[1]
+sys.path.insert(0, os.path.dirname(entry))
+sys.argv = [entry, '--help']
+with contextlib.redirect_stdout(io.StringIO()):
+    try:
+        runpy.run_path(entry, run_name='__main__')
+    except SystemExit as ex:
+        if ex.code != 0:
+            raise
+files = {os.path.realpath(sys.executable)}
+for mod in tuple(sys.modules.values()):
+    path = getattr(getattr(mod, '__spec__', None), 'origin', None)
+    if path and path not in ('frozen', 'built-in'):
+        files.add(os.path.realpath(path))
+with open('/proc/self/maps') as maps:
+    for line in maps:
+        fields = line.strip().split(None, 5)
+        if 'x' in fields[1] and len(fields) == 6 and fields[5].startswith('/'):
+            files.add(os.path.realpath(fields[5]))
+print(json.dumps({'architecture': os.uname().machine, 'version': sys.version,
+                  'files': sorted(files)}))
+"""
+
+
+def installed_inputs(repo, commit, target):
+    def source(name):
+        return subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo)
+
+    stopped = read_members(source("m12/migration-fixtures/legacy-approval-operator-files.json"))
+    sources = set(COMMANDS) | {"m12/migration-fixtures/install_inputs.py"}
+    sources.update(name for name in stopped if name.endswith(".py"))
+    files = {}
+    commands = {}
+    with TemporaryDirectory(prefix="writ-python-operators-") as directory:
+        root = Path(directory)
+        for name in sorted(sources):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(source(name))
+        for name in COMMANDS:
+            probe = subprocess.check_output([
+                PYTHON, "-I", "-S", "-B", "-X", f"pycache_prefix={root / 'cache'}",
+                "-c", PROBE, str(root / name),
+            ], cwd=root, env={"PATH": os.defpath, "LC_ALL": "C"}, timeout=30)
+            result = json.loads(probe)
+            if result["architecture"] != target.split("-", 1)[0]:
+                raise ValueError("system Python does not match the delivery architecture")
+            loaded = {}
+            system = []
+            for origin in map(Path, result["files"]):
+                if origin.is_relative_to(root):
+                    relative = origin.relative_to(root).as_posix()
+                    if relative not in sources:
+                        raise ValueError("unexpected operator module in the staged delivery")
+                    loaded[relative] = binary_digest(origin)
+                else:
+                    if not origin.is_absolute() or not origin.is_file():
+                        raise ValueError("missing system Python runtime input")
+                    if str(origin) not in files:
+                        files[str(origin)] = binary_digest(origin)
+                    system.append(str(origin))
+            loaded[name] = binary_digest(root / name)
+            commands[name] = {"delivery_files": loaded, "system_files": system}
+    return ({"interpreter": PYTHON, "version": result["version"], "commands": commands,
+             "coverage": "isolated-command-startup-and-executable-mappings"}, files)

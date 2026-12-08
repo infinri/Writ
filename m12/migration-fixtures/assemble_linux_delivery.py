@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from assemble_distribution import assemble, read_members
 from migration_plan import unique_fields
+from python_operator_runtime import COMMANDS
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
 from service_cargo_bom import TRIPLES
@@ -85,7 +86,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
         for path in ("LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
-                     "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/management/README.md"):
+                     "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md"):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             with (stage / path).open("xb") as item:
@@ -117,6 +118,15 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
                     "writ-legacy-approval-lookup": pins["lookup"], "writ-policy-compile": pins["compiler"],
                     "writ-manage-local": pins["management"]}):
             raise ValueError("operator notices differ from the delivered binaries or platform")
+        python_commands = operators["system_python"]["commands"]
+        if set(python_commands) != set(COMMANDS):
+            raise ValueError("system Python inventory does not cover all delivery entry points")
+        for command, report in python_commands.items():
+            if command not in report["delivery_files"] or any(
+                name not in members or members[name]["sha256"] != digest
+                for name, digest in report["delivery_files"].items()
+            ):
+                raise ValueError("system Python inventory differs from delivered source")
         files = (json.dumps(members, sort_keys=True, indent=2) + "\n").encode()
         assemble(stage, files, output)
         return files

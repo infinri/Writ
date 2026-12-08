@@ -100,7 +100,12 @@ def distribution_notices(runtime):
             raise ValueError("installed runtime differs from its retained ELF input")
         # The package database can use either spelling across a merged-/usr upgrade.
         owners = set()
-        for spelling in dict.fromkeys((str(resolved), str(path))):
+        spellings = [str(resolved), str(path)]
+        if resolved.is_relative_to("/usr/lib") or resolved.is_relative_to("/usr/bin"):
+            legacy = Path("/") / resolved.relative_to("/usr")
+            if legacy.resolve() == resolved:
+                spellings.append(str(legacy))
+        for spelling in dict.fromkeys(spellings):
             query = subprocess.run(["dpkg-query", "-S", spelling], capture_output=True, text=True)
             if query.returncode not in (0, 1):
                 raise ValueError("package ownership query failed")

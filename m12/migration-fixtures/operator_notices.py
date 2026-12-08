@@ -14,6 +14,7 @@ import tomllib
 
 from installed_release import _directory_sync
 from migration_plan import unique_fields
+from python_operator_runtime import installed_inputs
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _read_regular
 from service_cargo_bom import NATIVE_INPUTS, TRIPLES
@@ -193,9 +194,22 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                 add(out, "runtime/" + binary + ".cdx.json", encoded(runtime))
                 reports[binary] = {"binary_sha256": digest, "lock_path": lockfile, "lock_sha256": lock_sha,
                                    "build_sha256": sha256(raw), "runtime_sha256": sha256(encoded(runtime))}
+            python, python_files = installed_inputs(repo, commit, target)
+            files, owners = distribution_notices({"components": [
+                {"bom-ref": path, "name": path, "hashes": [{"alg": "SHA-256", "content": digest}]}
+                for path, digest in sorted(python_files.items())
+            ]})
+            for name, data in files.items():
+                if name in emitted:
+                    if emitted[name] != sha256(data):
+                        raise ValueError("system Python and native package licences differ")
+                else:
+                    add(out, name, data)
+                    emitted[name] = sha256(data)
+            python.update(files=owners["elf_inputs"], packages=owners["packages"])
             add(out, "index.json", encoded({"source_commit": commit, "target": target,
                 "service_notices_sha256": notices_pin, "operators": reports, "packages": packages,
-                "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))
+                "system_python": python, "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))
         staged.flush()
         os.fsync(staged.fileno())
         os.link(staged.name, destination)

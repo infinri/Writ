@@ -9,6 +9,7 @@ import unittest
 
 from assemble_linux_delivery import assemble_native
 from release_evidence import sha256
+from python_operator_runtime import COMMANDS
 
 
 class NativeDelivery(unittest.TestCase):
@@ -20,14 +21,16 @@ class NativeDelivery(unittest.TestCase):
             source = repo / "m12/migration-fixtures"
             source.mkdir(parents=True)
             (repo / "m9/management").mkdir(parents=True)
-            for name in ("m9/access_review.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+            for name in ("m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
-            for name in ("LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
+            for name in ("local_audit_segment.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
                 (source / name).write_text(name)
             for name in ("install_policy_compiler.py", "install_inputs.py"):
                 (source / name).write_bytes(Path(__file__).with_name(name).read_bytes())
             static = "m12/migration-fixtures/stage_legacy_collision.py"
+            local_audit = "m12/migration-fixtures/local_audit_segment.py"
             (source / "legacy-approval-operator-files.json").write_text(json.dumps({
+                local_audit: {"sha256": sha256((repo / local_audit).read_bytes()), "mode": "0644"},
                 static: {"sha256": sha256((repo / static).read_bytes()), "mode": "0644"}}))
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
             subprocess.run(["git", "add", "."], cwd=repo, check=True)
@@ -62,6 +65,9 @@ class NativeDelivery(unittest.TestCase):
             pins = {key: sha256((root / path).read_bytes()) for key, path in files.items()}
             with tarfile.open(root / "operator-notices.tar", "w") as tar:
                 raw = json.dumps({"source_commit": commit, "target": target, "service_notices_sha256": pins["notices"],
+                                  "system_python": {"commands": {name: {"delivery_files": {
+                                      name: sha256(subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo))
+                                  }} for name in COMMANDS}},
                                   "operators": {files[key]: {"binary_sha256": pins[key]}
                                                 for key in ("compiler", "lookup", "management")}}).encode()
                 member = tarfile.TarInfo("index.json")

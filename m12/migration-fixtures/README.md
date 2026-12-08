@@ -566,9 +566,16 @@ installation inventories and checks every delivered byte against its digest.
 The native run extracts the archive, exercises the installed commands, rebuilds
 the archive commitment from `files.json` and retains the unsigned in-toto statement.
 
+The delivery includes the knowledge importer. Its operator notice index also identifies
+the target system CPython, the shipped source files imported by each Python command,
+the installed Python modules and executable mappings observed at startup, and their
+native package versions, file digests and licence texts. Each command runs in a
+separate system interpreter with site packages disabled. The inventory includes the
+standard-library modules used to collect those observations. The native job installs
+and executes the advisory compiler from the extracted archive.
+
 These files cover the listed operators and native service. Closure of ENT-04
-still requires disposition of the licence obligations, the supported system
-Python runtime and late-loaded platform inputs, the complete supported Control
+still requires disposition of the licence obligations, operation-specific lazy Python imports and late-loaded platform inputs, the complete supported Control
 Center and authenticated host/service installation, protected release
 builder and signer, and patch and rollback evidence for the selected
 distribution. The enterprise deployment additionally depends on the admitted

@@ -365,17 +365,18 @@ jobs:
             prepare > "$delivery/assembly.intoto.json"
           prefix="$RUNNER_TEMP/delivery-compiler-prefix"
           mkdir -m 700 "$prefix"
-          python3 -E -s -B "$install/m12/migration-fixtures/install_policy_compiler.py" \
+          /usr/bin/python3 -E -s -S -B "$install/m12/migration-fixtures/install_policy_compiler.py" \
             "$install/bin/writ-policy-compile" --root "$prefix" --sha256 "$COMPILER" --expected-current empty
           "$prefix/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/delivery-policy.json"
-          python3 -B "$install/m12/migration-fixtures/stage_legacy_collision.py" prepare-review --help >/dev/null
+          /usr/bin/python3 -E -s -S -B "$install/m12/migration-fixtures/stage_legacy_collision.py" prepare-review --help >/dev/null
           status=0
           "$install/bin/writ-legacy-approval-lookup" "$install/absent" tenant project request fingerprint \
             > "$RUNNER_TEMP/lookup.out" 2> "$RUNNER_TEMP/lookup.err" || status=$?
           test "$status" = 1
           test ! -s "$RUNNER_TEMP/lookup.out"
           grep -Fx 'review successor unavailable' "$RUNNER_TEMP/lookup.err"
-          python3 -B "$install/m9/access_review.py" export --help >/dev/null
+          /usr/bin/python3 -E -s -S -B "$install/m9/access_review.py" export --help >/dev/null
+          /usr/bin/python3 -E -s -S -B "$install/m9/knowledge_import.py" --help >/dev/null
           status=0
           "$install/bin/writ-manage-local" audit "$install/absent-management" "$install/absent-credential" \
             </dev/null > "$RUNNER_TEMP/management.out" || status=$?
