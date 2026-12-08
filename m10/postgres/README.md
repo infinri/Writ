@@ -375,7 +375,7 @@ complete, scope-bound audit record survived.
 ## Upgrade a verified staging copy
 
 Fresh stages install `writer_admission.sql`, `ledger_foundation.sql`,
-`enterprise_accounting.sql`, `enterprise_lifecycle.sql` and
+`enterprise_accounting.sql`, `enterprise_lifecycle.sql`, `observed_permit.sql` and
 `approval_requests.sql` in that order. The first three files match checkpoint
 `36eaca1`. On a verified, isolated copy of that checkpoint's database,
 apply just the last two, each once, as the staging schema owner. Each file
@@ -694,3 +694,23 @@ row from before the timestamp migration. The receipt covers the broker
 `audit_event` stream. Other owners' streams, independent anchors, trusted
 expiry time, legal holds, signing and governed retention have separate
 integration requirements. Neither SQL routine removes history.
+
+
+### Bind an adapter observation to its original dispatch
+
+The broker carries the permit number returned by T-dispatch through the
+adapter result to T-observe. Both the SQLite and PostgreSQL ledger updates
+condition the terminal transition on that exact permit. The PostgreSQL scoped
+observer commits the event and releases the tenant charge in the same
+transaction. The observation upgrade replaces the existing function body,
+preserving its identity, existing grants and grantor chains. Bare status
+values from older clients are refused. The Rust driver supplies the status
+and permit as separately typed bind parameters for the versioned outcome.
+
+The disposable PostgreSQL test submits a wrong permit before two matching
+workers compete, checks a single commit, and reads back the permit, terminal
+event and released charge after restart. The SQLite adapter test substitutes
+the receipt permit after the independent effect commit and confirms that the
+ledger preserves the pending observation. New enterprise dispatch still
+requires a qualified effect target with cross-process fencing; these checks
+exercise observation of an existing dispatch.

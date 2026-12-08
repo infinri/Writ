@@ -426,11 +426,16 @@ pub struct Dispatched {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Observation<'a> {
     receipt: ReceiptRef<'a>,
+    permit_number: u64,
     status: ReceiptStatus,
 }
 
 impl<'a> Observation<'a> {
-    pub(crate) fn new(authorized: &'a Authorized<'_>, result: EffectResult) -> Observation<'a> {
+    pub(crate) fn new(
+        authorized: &'a Authorized<'_>,
+        permit_number: u64,
+        result: EffectResult,
+    ) -> Observation<'a> {
         let request = authorized.request();
         Observation {
             receipt: ReceiptRef {
@@ -438,6 +443,7 @@ impl<'a> Observation<'a> {
                 idempotency_key: &request.idempotency_key,
                 fingerprint: authorized.verified().fingerprint().as_str(),
             },
+            permit_number,
             status: observed_status(result),
         }
     }
@@ -445,6 +451,11 @@ impl<'a> Observation<'a> {
     /// The receipt (tenant, key, fingerprint).
     pub fn receipt(&self) -> &ReceiptRef<'a> {
         &self.receipt
+    }
+
+    /// The permit allocated for the dispatch whose adapter returned this outcome.
+    pub fn permit_number(&self) -> u64 {
+        self.permit_number
     }
 
     /// `observed_success` or `observed_failure`.
@@ -1262,7 +1273,11 @@ where
             }
         };
         ledger
-            .observe_effect(&Observation::new(&authorized, result))
+            .observe_effect(&Observation::new(
+                &authorized,
+                dispatched.permit_number,
+                result,
+            ))
             .map_err(|f| evidence.failed(TxName::Observe, &f))?;
         evidence.done(TxName::Observe, true);
         Ok(match result {

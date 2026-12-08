@@ -1559,8 +1559,16 @@ impl ExecuteLedger for SqliteLedger {
             let changed = tx.execute(
                 "UPDATE receipts SET status = ?4 \
                  WHERE tenant_id = ?1 AND idempotency_key = ?2 AND fingerprint = ?3 \
-                 AND status = 'dispatched'",
-                (key.0, key.1, receipt.fingerprint(), status),
+                 AND status = 'dispatched' AND EXISTS (SELECT 1 FROM receipt_permits \
+                     WHERE tenant_id = ?1 AND idempotency_key = ?2 AND permit_number = ?5)",
+                (
+                    key.0,
+                    key.1,
+                    receipt.fingerprint(),
+                    status,
+                    i64::try_from(observation.permit_number())
+                        .map_err(|_| BodyError::StateConflict)?,
+                ),
             )?;
             if changed != 1 {
                 return Err(BodyError::StateConflict);

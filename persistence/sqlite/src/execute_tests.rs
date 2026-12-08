@@ -976,6 +976,28 @@ fn a_receipt_changed_behind_the_broker_is_a_state_conflict_not_corruption() {
     assert_eq!(effect_rows(&w.effects), 1);
 }
 
+#[test]
+fn observe_refuses_a_different_permit_after_the_independent_effect_commits() {
+    let w = World::new("observe-wrong-permit");
+    let replace = || {
+        let changed = w.ledger.db().conn.execute(
+            "UPDATE receipt_permits SET permit_number=2 WHERE idempotency_key='first' AND permit_number=1",
+            [],
+        ).unwrap();
+        assert_eq!(changed, 1);
+    };
+    let adapter = Hooked {
+        inner: &w.effects,
+        before: &nothing,
+        after: &replace,
+    };
+    let result = exec(&w.hooked(&adapter), &file_write("first"), None);
+    assert_eq!(result.result, Err(unavailable("observe", "STATE_CONFLICT")));
+    assert_eq!(status(&w.ledger, "first").as_deref(), Some("dispatched"));
+    assert_eq!(causes(&w.ledger, "first"), ["reserve", "dispatch"]);
+    assert_eq!(effects_for(&w.effects, "first"), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Reconciliation and policy activation racing in-flight operations.
 

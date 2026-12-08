@@ -100,14 +100,16 @@ BEGIN
     FOR result IN
         SELECT attempt.*, observed.epoch, observed.observed
         FROM (VALUES
-            ('second', 1, fingerprint, 'observed_success', NULL::bigint),
-            ('first', 2, fingerprint, 'observed_success', 1),
-            ('first', 1, 'sha256:' || repeat('a', 64), 'observed_success', 1),
-            ('first', 1, fingerprint, 'reserved', 1)
-        ) AS attempt(project, requested_epoch, digest, status, expected_epoch)
+            ('second', 1, fingerprint, 5, 'observed_success', NULL::bigint),
+            ('first', 2, fingerprint, 5, 'observed_success', 1),
+            ('first', 1, 'sha256:' || repeat('a', 64), 5, 'observed_success', 1),
+            ('first', 1, fingerprint, 5, 'reserved', 1),
+            ('first', 1, fingerprint, 4, 'observed_success', 1),
+            ('first', 1, fingerprint, NULL, 'observed_failure', 1)
+        ) AS attempt(project, requested_epoch, digest, permit, status, expected_epoch)
         CROSS JOIN LATERAL writ_ledger.observe_execution(
             'quota-test', project, repeat('a', 64), repeat('b', 64),
-            requested_epoch, 'pending', digest, status) AS observed
+            requested_epoch, 'pending', digest, 'writ-observation/1/' || status || '/' || permit::text) AS observed
     LOOP
         IF result.observed IS DISTINCT FROM false OR result.epoch IS DISTINCT FROM result.expected_epoch THEN
             RAISE EXCEPTION 'observation ignored a required binding';
@@ -121,7 +123,7 @@ BEGIN
     INSERT INTO writ_ledger.observation_event VALUES ('quota-test', 'pending', 1, 'observed_failure', 5);
     BEGIN
         PERFORM writ_ledger.observe_execution('quota-test', 'first', repeat('a', 64), repeat('b', 64),
-                                             1, 'pending', fingerprint, 'observed_success');
+                                             1, 'pending', fingerprint, 'writ-observation/1/observed_success/5');
         RAISE EXCEPTION 'expected duplicate observation event to abort';
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
@@ -132,7 +134,7 @@ BEGIN
     END IF;
     DELETE FROM writ_ledger.observation_event WHERE tenant = 'quota-test';
     SELECT * INTO STRICT result FROM writ_ledger.observe_execution(
-        'quota-test', 'first', repeat('a', 64), repeat('b', 64), 1, 'pending', fingerprint, 'observed_success');
+        'quota-test', 'first', repeat('a', 64), repeat('b', 64), 1, 'pending', fingerprint, 'writ-observation/1/observed_success/5');
     IF result.observed IS DISTINCT FROM true OR result.epoch IS DISTINCT FROM 1
        OR NOT EXISTS (SELECT FROM writ_ledger.observation_event WHERE tenant = 'quota-test'
                       AND idempotency_key = 'pending' AND status = 'observed_success' AND permit = 5 AND epoch = 1)
@@ -140,7 +142,7 @@ BEGIN
         RAISE EXCEPTION 'successful observation did not persist its bound event and charge release';
     END IF;
     SELECT * INTO STRICT result FROM writ_ledger.observe_execution(
-        'quota-test', 'first', repeat('a', 64), repeat('b', 64), 1, 'pending', fingerprint, 'observed_failure');
+        'quota-test', 'first', repeat('a', 64), repeat('b', 64), 1, 'pending', fingerprint, 'writ-observation/1/observed_failure/5');
     IF result.observed IS DISTINCT FROM false THEN
         RAISE EXCEPTION 'second observation overwrote existing outcome';
     END IF;

@@ -296,6 +296,15 @@ impl PostgresLedger {
                 unavailable(CATEGORY, StoreError::STATE_CONFLICT),
             ));
         }
+        let permit = i64::try_from(observation.permit_number())
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| {
+                TxFailure::new(
+                    TxStage::Body,
+                    unavailable(CATEGORY, StoreError::STATE_CONFLICT),
+                )
+            })?;
         let mut client = self
             .client
             .lock()
@@ -304,9 +313,10 @@ impl PostgresLedger {
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
             let row = tx.query_one(
-                "SELECT epoch, observed FROM writ_ledger.observe_execution($1,$2,$3,$4,$5,$6,$7,$8)",
+                "SELECT epoch, observed FROM writ_ledger.observe_execution($1,$2,$3,$4,$5,$6,$7,
+                    'writ-observation/1/' || $9::text || '/' || $8::bigint::text)",
                 &[tenant, project, source, staged, epoch, &receipt.idempotency_key(),
-                  &receipt.fingerprint(), &observation.status().as_str()],
+                  &receipt.fingerprint(), &permit, &observation.status().as_str()],
             ).map_err(|error| driver_error(CATEGORY, &error))?;
             let field_error = |error| driver_error(CATEGORY, &error);
             self.verify_epoch(row.try_get("epoch").map_err(field_error)?)?;

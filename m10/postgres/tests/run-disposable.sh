@@ -36,8 +36,8 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
 
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
 local all fixture_owner peer map=writfixture
-hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover 127.0.0.1/32 scram-sha-256
-hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover ::1/128 scram-sha-256
+hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
+hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
 HBA
 printf 'writfixture %s fixture_owner\n' "$(id -un)" > "$fixture/data/pg_ident.conf"
 cat >> "$fixture/data/postgresql.conf" <<CONFIG
@@ -66,7 +66,10 @@ VALUES ('pre-upgrade','project','original','sha256:' || repeat('f',64),'reserved
 INSERT INTO writ_ledger.audit_event (tenant,project,epoch,event_class,code)
 VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
-owner_sql -f "$project/enterprise_lifecycle.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+owner_sql -f "$project/enterprise_lifecycle.sql"
+owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text) TO fixture_previous_observer'
+owner_sql -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
     JOIN writ_ledger.audit_event a USING (tenant,project)
@@ -98,14 +101,17 @@ migrator_password=$(openssl rand -hex 20)
 worker_password=$(openssl rand -hex 20)
 readonly_password=$(openssl rand -hex 20)
 takeover_password=$(openssl rand -hex 20)
+observer_password=$(openssl rand -hex 20)
 owner_sql <<SQL
+CREATE ROLE fixture_observer LOGIN PASSWORD '$observer_password' IN ROLE fixture_previous_observer;
+GRANT USAGE ON SCHEMA writ_ledger TO fixture_observer;
 CREATE ROLE fixture_migrator LOGIN PASSWORD '$migrator_password';
 CREATE ROLE fixture_worker LOGIN PASSWORD '$worker_password';
 CREATE ROLE fixture_readonly LOGIN PASSWORD '$readonly_password';
 CREATE ROLE fixture_takeover LOGIN PASSWORD '$takeover_password';
 ALTER ROLE fixture_readonly SET default_transaction_read_only = on;
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
-GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker, fixture_readonly, fixture_takeover;
+GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker, fixture_readonly, fixture_takeover, fixture_observer;
 GRANT USAGE ON SCHEMA writ_migration TO fixture_migrator;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA writ_migration TO fixture_migrator;
 GRANT SELECT, UPDATE ON writ_migration.writer_admission TO fixture_migrator;
@@ -269,6 +275,19 @@ export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres use
 export WRIT_M10_TEST_POSTGRES_WORKER_DSN="host=localhost port=$port dbname=postgres user=fixture_worker password=$worker_password"
 export WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN="host=localhost port=$port dbname=postgres user=fixture_takeover password=$takeover_password"
 export WRIT_M10_TEST_POSTGRES_READONLY_DSN="host=localhost port=$port dbname=postgres user=fixture_readonly password=$readonly_password"
+owner_sql <<'SQL'
+INSERT INTO writ_migration.writer_admission VALUES ('observe-contest','project',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES ('observe-contest','project','fixture_observer'::regrole);
+INSERT INTO writ_ledger.tenant_quota VALUES ('observe-contest',1,0);
+INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
+VALUES ('observe-contest','project','item','sha256:' || repeat('e',64),'dispatched',10787);
+SQL
+observe_contest() (
+    export PATH="$pgbin:$PATH" PGHOST=localhost PGPORT="$port" PGUSER=fixture_observer PGDATABASE=postgres
+    export PGSSLMODE=verify-full PGSSLROOTCERT="$fixture/ca.pem" PGPASSWORD="$observer_password"
+    python3 -B "$project/test_observer_permit.py" "$1"
+)
+observe_contest race
 cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
     --ignored --nocapture --skip restarted_server_retains_the_fence_audit_and_exact_time_floor \
     --skip live_admission_replay_contention_measurement
@@ -309,6 +328,10 @@ SQL
 fi
 
 pg pg_ctl -D "$fixture/data" -m fast -w restart -l "$fixture/server.log"
+observe_contest restart
+test "$(owner_sql -Atc "SELECT (r.status=e.status AND r.permit=10787 AND e.permit=r.permit AND q.outstanding=0)
+  FROM writ_ledger.execution_receipt r JOIN writ_ledger.observation_event e USING (tenant,idempotency_key)
+  JOIN writ_ledger.tenant_quota q USING (tenant) WHERE r.tenant='observe-contest' AND r.idempotency_key='item'")" = t
 server_pid=$(head -n 1 "$fixture/data/postmaster.pid")
 if [ -r "/proc/$server_pid/status" ]; then
     awk '/^VmRSS:/ {print "restarted postmaster RSS (excludes backends):", $2, $3}' "/proc/$server_pid/status"
