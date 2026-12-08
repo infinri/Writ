@@ -48,6 +48,7 @@ COMMANDS = (
     "m9/stage_restore.py",
     "m9/collect_operations.py",
     "m9/installation_admin.py",
+    "m9/key_custody.py",
     "m9/knowledge_import.py",
 )
 
