@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
@@ -79,7 +80,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
     )
     .unwrap();
     let credential = root.join("credential");
-    std::fs::write(&credential, token).unwrap();
+    common::credential(&credential, token).unwrap();
     let management = root.join("management");
     Store::create(&management).unwrap();
 

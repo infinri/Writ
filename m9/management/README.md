@@ -6,7 +6,9 @@ The `writ-manage-local knowledge MANAGEMENT_DB CREDENTIAL_FILE` and
 one JSON request on standard input and return the shared `/manage/v1`
 response. The launcher selects all paths and the credential. Keep the
 identity catalog, credentials, selected stores, and their directories
-under their respective trusted owners. The binary has no fixture identity
+under their respective trusted owners. The local credential must be a regular
+file owned by the invoking user and private to that user (for example, mode
+0600). The command opens it without following a final symlink. The binary has no fixture identity
 fallback. The M6 publication and management labs keep their existing locks.
 
 Set `WRIT_MANAGEMENT_IDENTITY_DB` to the absolute path of the current

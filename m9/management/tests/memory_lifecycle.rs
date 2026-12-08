@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
 use rusqlite::Connection;
 use std::{
     io::Write,
@@ -46,7 +47,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
     db.execute_batch(CATALOG_SCHEMA).unwrap();
     let token = b"12345678901234567890123456789012";
     let credential = root.join("credential");
-    std::fs::write(&credential, token).unwrap();
+    common::credential(&credential, token).unwrap();
     db.execute("INSERT INTO principals VALUES ('alice','management',1)", [])
         .unwrap();
     db.execute(

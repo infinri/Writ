@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+mod common;
 use evidence_catalog::{DurableCatalog, Observation, Scope};
 use rusqlite::{params, Connection};
 use std::{
@@ -73,7 +74,7 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     owner.execute_batch(CATALOG_SCHEMA).unwrap();
     let token = b"01234567890123456789012345678901";
     let credential = root.join("credential");
-    fs::write(&credential, token).unwrap();
+    common::credential(&credential, token).unwrap();
     owner
         .execute("INSERT INTO principals VALUES ('user','management',1)", [])
         .unwrap();

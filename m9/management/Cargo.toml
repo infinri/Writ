@@ -18,6 +18,7 @@ writ-policy-management-lab = { path = "../../m6/management" }
 writ-evidence-catalog = { path = "../../m7/evidence-catalog", features = ["promotion"] }
 writ-neo4j = { path = "../../m8/neo4j", features = ["sqlite-authority"] }
 writ-kernel = { path = "../../kernel" }
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs", "process"] }
 rusqlite = { version = "=0.41.1", default-features = false }
 
 tokio = { version = "=1.54.1", default-features = false, features = ["net", "rt", "time"] }

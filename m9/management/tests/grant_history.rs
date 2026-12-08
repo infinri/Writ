@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+mod common;
 use rusqlite::Connection;
 use std::{
     fs,
@@ -19,7 +20,7 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
     db.execute_batch(CATALOG_SCHEMA).unwrap();
     let token = b"01234567890123456789012345678901";
     let credential = root.join("credential");
-    fs::write(&credential, token).unwrap();
+    common::credential(&credential, token).unwrap();
     db.execute_batch(
         "INSERT INTO principals VALUES('reviewer','management',1),('reader','management',1);
         INSERT INTO scoped_grants VALUES('reviewer','tenant','one','viewer'),
@@ -65,6 +66,18 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
     )
     .unwrap();
     assert_eq!(call("two", "").get("ok"), Some(&Value::Bool(false)));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&credential, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(call("one", "").get("ok"), Some(&Value::Bool(false)));
+        fs::set_permissions(&credential, fs::Permissions::from_mode(0o400)).unwrap();
+        let pinned = root.join("private-token");
+        fs::rename(&credential, &pinned).unwrap();
+        std::os::unix::fs::symlink(&pinned, &credential).unwrap();
+        assert_eq!(call("one", "").get("ok"), Some(&Value::Bool(false)));
+        fs::remove_file(&credential).unwrap();
+        fs::rename(&pinned, &credential).unwrap();
+    }
     for _ in 0..50 {
         db.execute(
             "INSERT INTO memory_stewards VALUES('reader','tenant','one')",

@@ -33,6 +33,22 @@ fn input(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn credential_file(path: &Path) -> Result<fs::File> {
+    use rustix::fs::{open, Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = fs::File::from(open(path, flags, Mode::empty()).map_err(|_| Error::Unauthorized)?);
+    let metadata = file.metadata().map_err(|_| Error::Unauthorized)?;
+    if !metadata.is_file()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(Error::Unauthorized);
+    }
+    Ok(file)
+}
+
 fn output(service: Service<'_>, token: &[u8], request: RequestV1, html: bool) -> Result<Vec<u8>> {
     if html {
         return service
@@ -52,13 +68,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
     if command != "memory" && command != "knowledge" && command != "audit" {
         return Err(Error::InvalidRequest);
     }
-    if !fs::symlink_metadata(credential).is_ok_and(|m| m.is_file()) {
-        return Err(Error::Unauthorized);
-    }
-    let token = input(
-        fs::File::open(credential).map_err(|_| Error::Unauthorized)?,
-        MAX_CREDENTIAL,
-    )?;
+    let token = input(credential_file(Path::new(credential))?, MAX_CREDENTIAL)?;
     let identity = CatalogAuthority(configured_path("WRIT_MANAGEMENT_IDENTITY_DB")?);
     let bytes = input(io::stdin().lock(), MAX_REQUEST)?;
     let request = match preflight_v1(&identity, &token, &bytes, false, false) {
