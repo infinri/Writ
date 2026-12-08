@@ -74,6 +74,9 @@ try {
       assert.equal(await page.evaluate('document.querySelector("[role=status]").innerText'),
         `Inspection failed. ${error || draftError}`);
       assert.equal(await page.evaluate('document.querySelectorAll("article, details, dl").length'), 0);
+      const topic = error || draftError;
+      assert.equal(await page.evaluate('document.querySelector("main a").getAttribute("href")'), "#" + topic);
+      assert.ok(await page.evaluate(`document.getElementById(${JSON.stringify(topic)}).textContent.length > 0`));
       const text = await page.evaluate("document.body.innerText");
       assert.ok(!text.includes("m6.synthetic") && !text.includes(scope.project));
       if (draftId) assert.ok(!text.includes(draftId));

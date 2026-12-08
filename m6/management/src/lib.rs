@@ -30,6 +30,7 @@ mod wire;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 
+pub mod error_help;
 pub mod settings;
 
 pub use boundary::PublicationBoundary;

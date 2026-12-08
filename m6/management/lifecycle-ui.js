@@ -1,6 +1,7 @@
 "use strict";
 const form = document.querySelector("form");
 const result = document.querySelector("[role=status]");
+const helpLink = document.querySelector("#error-help");
 const fields = document.querySelector("#fields");
 const draftChanges = ["create", "edit", "clone"];
 const publicationChanges = ["publish", "rollback", "retire", "deactivate", "remove_optional"];
@@ -82,6 +83,7 @@ function addField(name, labelText, type, initial = "") {
 function render() {
   fields.replaceChildren();
   result.textContent = "";
+  helpLink.hidden = true;
   form.intent_digest.value = form.presentation.value = "";
   const op = form.operation.value;
   const guidance = {
@@ -151,9 +153,14 @@ form.onsubmit = async event => {
       op.startsWith("packs.") ? "/manage/v1/packs" : "/manage/v1";
     const response = await fetch(endpoint, {method: "POST", cache: "no-store", credentials: "omit",
       headers: {"Content-Type": "application/json", Authorization: "Bearer " + credential}, body: JSON.stringify(request)});
-    result.textContent = JSON.stringify(await response.json(), null, 2);
+    const report = await response.json();
+    result.textContent = JSON.stringify(report, null, 2);
+    helpLink.hidden = report.ok !== false;
+    if (!helpLink.hidden) helpLink.href = "/management-help.html#" + encodeURIComponent(report.error.code);
   } catch {
     result.textContent = "Request unavailable. Check the JSON fields and the management service.";
+    helpLink.href = "/management-help.html#UNAVAILABLE";
+    helpLink.hidden = false;
   } finally {
     Array.from(form.elements).forEach(control => control.disabled = false);
   }

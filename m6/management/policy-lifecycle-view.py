@@ -52,10 +52,20 @@ def fields(record, columns):
     ) + "</dl>"
 
 
+def failure(code, message):
+    # The management encoder selects these strings from its public catalogue.
+    # Never include a partial result or the request scope in this document.
+    topic = escape(code, quote=True)
+    guidance = message.partition(" See management-help.html#")[0]
+    return (f'<p role="status">Inspection failed. {topic}</p>'
+            f'<p><a href="#{topic}">Help with this error</a></p>'
+            f'<p id="{topic}">{escape(guidance)}</p>')
+
+
 def view(response, draft_history=None):
     if response.get("ok") is not True:
-        # Only a stable refusal code is visible. Never display partial success data.
-        return f'<p role="status">Inspection failed. {value(response["error"]["code"])}</p>'
+        error = response["error"]
+        return failure(error["code"], error["message"])
     result = response["result"]
     history = result["history"]
     selected = history["selected"]
@@ -176,7 +186,7 @@ def main():
                 pinned.flush()
                 body, success = read(f"/proc/self/fd/{pinned.fileno()}", (pinned.fileno(),))
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        body = '<p role="status">Inspection failed. UNAVAILABLE</p>'
+        body = failure("UNAVAILABLE", "The management service response could not be read. Check the configured owner and current inputs.")
         success = False
     print(document(body))
     return 0 if success else 1

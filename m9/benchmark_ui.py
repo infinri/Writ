@@ -401,7 +401,8 @@ def prototype_package(mode, release):
     sources = {name: (ROOT / name).read_bytes() for name in SHARED_SOURCES}
     if mode == "hybrid":
         sources.update({name: (ROOT / name).read_bytes() for name in HYBRID_SOURCES})
-    sources["ui_assets/control-center.html"] = (ASSETS / "control-center.html").read_bytes()
+    for name in ("control-center.html", "management-help.html"):
+        sources["ui_assets/" + name] = (ASSETS / name).read_bytes()
     stylesheet = (ASSETS / "common.css").read_bytes()
     sources["ui_assets/common.css"] = stylesheet + (
         f"\n:root {{ --writ-fixture-release: {release}; }}\n".encode()

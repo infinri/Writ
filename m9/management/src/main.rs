@@ -76,6 +76,9 @@ fn logging_owner() -> Result<writ_local_management::installation_logging::Loggin
 
 fn run() -> Result<(Vec<u8>, bool)> {
     let arguments: Vec<_> = env::args_os().skip(1).take(5).collect();
+    if arguments.len() == 1 && arguments[0] == "help" {
+        return Ok((views::error_help_page().into_bytes(), true));
+    }
     if let [command, purge] = arguments.as_slice() {
         if command == "reconcile-source-graph" {
             return source_graph::run(purge.to_str().ok_or(Error::InvalidRequest)?)
@@ -297,10 +300,22 @@ fn main() -> ExitCode {
         // Operational telemetry never changes the committed outcome; mutation owners enforce their own audit.
         let _ = owner.emit(component, ok, &mut io::stderr().lock());
     }
+    let report = if !ok && env::args_os().nth(4).as_deref() == Some(std::ffi::OsStr::new("--html"))
+    {
+        views::error_page(&report).into_bytes()
+    } else {
+        report
+    };
     let mut output = io::stdout().lock();
     if output
         .write_all(&report)
-        .and_then(|_| output.write_all(b"\n"))
+        .and_then(|_| {
+            if report.ends_with(b"\n") {
+                Ok(())
+            } else {
+                output.write_all(b"\n")
+            }
+        })
         .is_err()
     {
         return ExitCode::FAILURE;

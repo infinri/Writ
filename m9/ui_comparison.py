@@ -215,6 +215,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path == "/management-help.html":
+            return self.respond(200, "text/html; charset=utf-8", (ASSETS / "management-help.html").read_bytes())
         if url.path == "/common.css" or url.path == f"/{self.mode}.js":
             name = url.path[1:]
             return self.respond(200, "text/css" if name.endswith(".css") else "text/javascript",

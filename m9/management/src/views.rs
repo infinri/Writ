@@ -820,7 +820,64 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     Ok(document(scope, title, status, &details))
 }
 
+pub fn error_help_page() -> String {
+    let mut details = String::new();
+    for kind in writ_policy_management_lab::error_help::ERROR_KINDS {
+        let help = kind.help();
+        details.push_str(&format!(
+            "<section id=\"{}\"><h2>{}</h2><p>{}</p><dl>",
+            help.code,
+            help.code,
+            escape(help.message)
+        ));
+        item(&mut details, "Probable cause", &escape(help.cause));
+        item(&mut details, "Recovery", &escape(help.recovery));
+        details.push_str("</dl></section>");
+    }
+    page(
+        "",
+        "Management error help",
+        "Management API version 1",
+        &details,
+    )
+}
+
+pub fn error_page(report: &[u8]) -> String {
+    let response = writ_kernel::json::parse(report).ok();
+    let error = response.as_ref().and_then(|r| r.get("error"));
+    let code = error.and_then(|e| e.get("code")).and_then(Value::as_str);
+    let help = writ_policy_management_lab::error_help::ERROR_KINDS
+        .iter()
+        .map(|kind| kind.help())
+        .find(|help| Some(help.code) == code)
+        .unwrap_or_else(|| Error::Unavailable.help());
+    let mut details = String::from("<dl>");
+    item(&mut details, "Error code", help.code);
+    if let Some(pointer) = error
+        .and_then(|e| e.get("pointer"))
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        item(&mut details, "Request field", &escape(pointer));
+    }
+    details.push_str("</dl>");
+    details.push_str(&format!(
+        "<p><a href=\"#{}\">Help with this error</a></p><section id=\"{}\"><h2>Probable cause</h2><p>{}</p><h2>Recovery</h2><p>{}</p></section>",
+        help.code, help.code, escape(help.cause), escape(help.recovery)
+    ));
+    page("", "Management request failed", help.message, &details)
+}
+
 fn document(scope: &Scope, title: &str, status: &str, details: &str) -> String {
+    let scope = format!(
+        "<p>Tenant {} · Project {}</p>",
+        escape(&scope.tenant),
+        escape(&scope.project)
+    );
+    page(&scope, title, status, details)
+}
+
+fn page(scope: &str, title: &str, status: &str, details: &str) -> String {
     format!(
         include_str!("../../ui_assets/control-center.html"),
         heading = title,
@@ -828,11 +885,7 @@ fn document(scope: &Scope, title: &str, status: &str, details: &str) -> String {
         navigation = "",
         script = "",
         security = r#"<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">"#,
-        scope = format_args!(
-            "<p>Tenant {} · Project {}</p>",
-            escape(&scope.tenant),
-            escape(&scope.project)
-        ),
+        scope = scope,
         content = details,
     )
 }

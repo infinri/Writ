@@ -63,6 +63,9 @@ class LifecycleHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.expected_host():
             return self.reply(403)
+        if self.path == "/management-help.html":
+            return self.reply(200, (HERE / "../../m9/ui_assets/management-help.html").read_bytes(),
+                              "text/html; charset=utf-8")
         assets = {"/": ("lifecycle-ui.html", "text/html; charset=utf-8"),
                   "/lifecycle-ui.js": ("lifecycle-ui.js", "text/javascript")}
         if self.path not in assets:
@@ -110,7 +113,9 @@ class LifecycleHandler(BaseHTTPRequestHandler):
                 raise ValueError("invalid owner response")
         except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired):
             failure = {"version": "/manage/v1", "ok": False, "error": {
-                "code": "UNAVAILABLE", "message": "The management service is unavailable.", "pointer": "",
+                "code": "UNAVAILABLE", "message": ("The management service is unavailable. The owner response could not be read. "
+                            "Check the service and check the receipt before retrying with the original key. "
+                            "See management-help.html#UNAVAILABLE"), "pointer": "",
             }}
             return self.reply(503, json.dumps(failure).encode(), "application/json")
         self.reply(200 if result["ok"] else 400, proc.stdout, "application/json")

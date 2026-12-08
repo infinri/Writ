@@ -408,3 +408,21 @@ for one installation preserves their grants for other installations.
 Historical version-one pages and archives remain verifiable at their
 original digests. A historical installation-admin event lacking its
 installation identity cannot establish an exact installation roster.
+
+### Management error help
+
+Every `/manage/v1` error keeps its stable code and request pointer. Its
+message explains the probable cause and recovery step and refers to the
+matching anchor in `management-help.html`. The Linux delivery includes
+the offline page under `m9/ui_assets/`. The hybrid shell serves it at
+`/management-help.html`. To save the installed binary's complete offline
+catalogue beside a saved response, run the following command.
+
+```sh
+writ-manage-local help > management-help.html
+```
+
+With `--html`, failures retain a nonzero exit status. The page includes
+its own linked help topic and omits the requested tenant, project and
+object from the error. JSON clients continue to receive the version-one
+`code`, `message` and `pointer` fields.

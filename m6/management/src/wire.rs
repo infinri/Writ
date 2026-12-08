@@ -1612,70 +1612,23 @@ pub fn error_response(error: Error) -> Vec<u8> {
 }
 
 fn encode_error(diagnostic: Diagnostic) -> Vec<u8> {
-    let (code, message) = match diagnostic.code {
-        Error::InvalidRequest => ("INVALID_REQUEST", "Request does not match the v1 contract."),
-        Error::Unauthorized => ("UNAUTHORIZED", "Management authentication is required."),
-        Error::NotFound => (
-            "NOT_FOUND",
-            "The requested resource or operation is unavailable in this scope.",
-        ),
-        Error::RevisionConflict => (
-            "REVISION_CONFLICT",
-            "Fetch the current revision and submit a new mutation.",
-        ),
-        Error::IdempotencyConflict => (
-            "IDEMPOTENCY_CONFLICT",
-            "Use the original request or a new idempotency key.",
-        ),
-        Error::LimitExceeded => (
-            "LIMIT_EXCEEDED",
-            "Reduce the request or use a fresh disposable store.",
-        ),
-        Error::Unavailable => ("UNAVAILABLE", "The operation could not be completed."),
-        Error::InvalidPolicy => (
-            "INVALID_POLICY",
-            "The specified policy violates a policy requirement.",
-        ),
-        Error::ActiveDependents => (
-            "ACTIVE_DEPENDENTS",
-            "The publication has active dependents.",
-        ),
-        Error::InvalidPack => (
-            "INVALID_PACK",
-            "The pack violates its verification or lifecycle requirements.",
-        ),
-        Error::PackConflict => ("PACK_CONFLICT", "The pack conflicts with an active pack."),
-        Error::ProtectedContract => ("PROTECTED_CONTRACT", "Core contracts are immutable."),
-        Error::InvalidContract => (
-            "INVALID_CONTRACT",
-            "The custom contract violates its profile or lifecycle.",
-        ),
-        Error::IncompatibleContract => (
-            "INCOMPATIBLE_CONTRACT",
-            "Compatibility does not permit the requested publication.",
-        ),
-        Error::Unsupported => (
-            "UNSUPPORTED",
-            "The operation is unsupported by this policy profile.",
-        ),
-    };
-    encode(json::obj([
+    let help = diagnostic.code.help();
+    json::obj([
         ("version", json::s(API_VERSION)),
         ("ok", Value::Bool(false)),
         (
             "error",
             json::obj([
-                ("code", json::s(code)),
-                ("message", json::s(message)),
+                ("code", json::s(help.code)),
+                ("message", json::s(&help.description())),
                 ("pointer", json::s(diagnostic.pointer)),
             ]),
         ),
-    ]))
+    ])
+    .to_json_text()
+    .into_bytes()
 }
 
 fn encode(value: Value) -> Vec<u8> {
-    json::canonical(&value).map_or_else(
-        |_| br#"{"error":{"code":"UNAVAILABLE","message":"The operation could not be completed.","pointer":""},"ok":false,"version":"/manage/v1"}"#.to_vec(),
-        String::into_bytes,
-    )
+    json::canonical(&value).map_or_else(|_| error_response(Error::Unavailable), String::into_bytes)
 }

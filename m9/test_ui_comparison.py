@@ -71,12 +71,15 @@ class ComparisonTests(unittest.TestCase):
                         for route, status in (("/api/restore?state=stale", 409),
                                               ("/restore?state=unavailable", 200 if mode == "client" else 503),
                                               ("/api/configuration", 404), ("/configuration", 404),
-                                              (f"/{mode}.js", 200), ("/common.css", 200), ("/missing", 404)):
+                                              (f"/{mode}.js", 200), ("/common.css", 200), ("/management-help.html", 200), ("/missing", 404)):
                             with_connection.request("GET", route)
                             reply = with_connection.getresponse()
                             body = reply.read()
                             self.assertEqual(reply.status, status)
                             self.assertEqual(reply.headers["Cache-Control"], "no-store")
+                            if route == "/management-help.html":
+                                self.assertIn(b'<section id="UNAVAILABLE">', body)
+                                self.assertIn(b"<dt>Recovery</dt>", body)
                             if route.startswith("/api/restore"):
                                 self.assertEqual(json.loads(body), projection("restore", "stale")[1])
                     finally:
