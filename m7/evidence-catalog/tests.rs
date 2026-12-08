@@ -425,3 +425,46 @@ fn corruption_blocks_generation_reads_and_rollback_atomically() {
         Ok(Some(other_revision))
     );
 }
+
+#[test]
+fn observation_document_binds_scoped_source_without_assigning_a_claim_verdict() {
+    let mut catalog = Catalog::new(100);
+    let observation = observe("source A");
+    let digest = catalog
+        .record(SCOPE, b"original".to_vec(), observe("source A"))
+        .unwrap();
+    let document = catalog
+        .observation_document(SCOPE, digest.as_str(), &observation, "ev-1", "task-1")
+        .unwrap();
+    assert_eq!(
+        document,
+        writ_kernel::json::obj([
+            ("contract_version", json::s("2.0")),
+            ("tenant_id", json::s(SCOPE.tenant)),
+            ("project_id", json::s(SCOPE.project)),
+            ("evidence_id", json::s("ev-1")),
+            ("task_id", json::s("task-1")),
+            ("content_digest", json::s(digest.as_str())),
+            ("source_ref", json::s("source A")),
+            ("observed_at", json::s("1970-01-01T00:02:03Z")),
+            ("claim_ids", json::Value::Arr(vec![])),
+            ("verification_status", json::s("unverified")),
+            ("stance", json::s("context")),
+        ])
+    );
+    for (scope, source) in [(OTHER_PROJECT, &observation), (SCOPE, &observe("source B"))] {
+        assert_eq!(
+            catalog.observation_document(scope, digest.as_str(), source, "ev-1", "task-1"),
+            Err(CatalogError::Unavailable)
+        );
+    }
+    let late = || Observation {
+        source_ref: "future".into(),
+        observed_at_unix_secs: u64::MAX,
+    };
+    catalog.record(SCOPE, b"original".to_vec(), late()).unwrap();
+    assert_eq!(
+        catalog.observation_document(SCOPE, digest.as_str(), &late(), "ev-1", "task-1"),
+        Err(CatalogError::InvalidObservation)
+    );
+}

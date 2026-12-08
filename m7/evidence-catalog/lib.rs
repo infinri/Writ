@@ -4,7 +4,11 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use writ_kernel::{ids, json::Digest};
+use writ_kernel::{
+    ids,
+    json::{self, Digest},
+    time::Timestamp,
+};
 
 #[cfg(unix)]
 mod durable;
@@ -168,19 +172,61 @@ impl Catalog {
         let project = self.project(scope)?;
         digests
             .iter()
-            .map(|expected| {
-                if !ids::is_digest(expected) {
-                    return Err(CatalogError::InvalidDigest);
-                }
-                let evidence = project
-                    .and_then(|entries| entries.get(*expected))
-                    .ok_or(CatalogError::Unavailable)?;
-                if evidence.digest.as_str() != *expected || !evidence.has_valid_payload() {
-                    return Err(CatalogError::Integrity);
-                }
-                Ok(evidence)
-            })
+            .map(|digest| Self::resolve(project, digest))
             .collect()
+    }
+
+    fn resolve<'a>(
+        project: Option<&'a ProjectCatalog>,
+        expected: &str,
+    ) -> Result<&'a Evidence, CatalogError> {
+        if !ids::is_digest(expected) {
+            return Err(CatalogError::InvalidDigest);
+        }
+        let evidence = project
+            .and_then(|entries| entries.get(expected))
+            .ok_or(CatalogError::Unavailable)?;
+        if evidence.digest.as_str() != expected || !evidence.has_valid_payload() {
+            return Err(CatalogError::Integrity);
+        }
+        Ok(evidence)
+    }
+
+    /// Serialize one retained source observation as a scoped Evidence 2.0 context record.
+    /// The caller owns the record and task identifiers. An evaluator owns any later claim verdict.
+    pub fn observation_document(
+        &self,
+        scope: Scope<'_>,
+        digest: &str,
+        observation: &Observation,
+        evidence_id: &str,
+        task_id: &str,
+    ) -> Result<json::Value, CatalogError> {
+        if !ids::is_id(evidence_id) || !ids::is_id(task_id) {
+            return Err(CatalogError::InvalidObservation);
+        }
+        let evidence = Self::resolve(self.project(scope)?, digest)?;
+        let recorded = evidence
+            .observations
+            .get(observation)
+            .ok_or(CatalogError::Unavailable)?;
+        let observed = i64::try_from(recorded.observed_at_unix_secs)
+            .ok()
+            .and_then(Timestamp::from_unix_seconds)
+            .ok_or(CatalogError::InvalidObservation)?;
+        Ok(json::obj([
+            ("contract_version", json::s("2.0")),
+            ("evidence_id", json::s(evidence_id)),
+            ("task_id", json::s(task_id)),
+            ("tenant_id", json::s(scope.tenant)),
+            ("project_id", json::s(scope.project)),
+            ("source_ref", json::s(&recorded.source_ref)),
+            ("claim_ids", json::Value::Arr(Vec::new())),
+            ("observed_at", json::s(&observed.to_string())),
+            ("content_digest", json::s(evidence.digest.as_str())),
+            ("verification_status", json::s("unverified")),
+            ("stance", json::s("context")),
+        ]))
     }
 
     /// Rank UTF-8 evidence in one project. An empty result supplies no context.

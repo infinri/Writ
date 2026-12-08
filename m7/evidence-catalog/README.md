@@ -71,8 +71,16 @@ the posting cap, result count and payload-byte budget before accepting query
 text. Reopening checks all pins again, while an already-open session
 continues reading its original snapshot across a writer's refresh.
 
+A verified snapshot's `catalog().observation_document` exports one recorded
+source observation under the Evidence 2.0 contract. Supply the authorized
+scope, content digest, recorded source and observation time, and the caller's
+evidence and task IDs. The catalog rechecks the original bytes and source
+membership. The document reports context with an empty claim list and
+unverified status. A missing observation, wrong scope or timestamp outside
+the contract's supported date range refuses export.
+
 The checksum detects storage corruption. Caller authentication,
-authoritative freshness, Evidence 2.0 serialization, physical retention
+authoritative freshness, evaluator claim bindings, physical retention
 and restore fencing still require their applicable integration. Ranker
 acceptance and storage sizing remain separate evaluations.
 See the [offline V1 golden-query harness](../retrieval-harness/README.md).

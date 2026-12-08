@@ -87,6 +87,14 @@ fn date_time_prefix(b: &[u8]) -> Option<i64> {
 }
 
 impl Timestamp {
+    /// A whole Unix second representable as a Writ four-digit UTC year.
+    pub fn from_unix_seconds(secs: i64) -> Option<Self> {
+        let days = secs.div_euclid(SECONDS_PER_DAY);
+        (days_from_civil(0, 1, 1)..=days_from_civil(9999, 12, 31))
+            .contains(&days)
+            .then_some(Self { secs, nanos: 0 })
+    }
+
     /// The strict Writ form: exactly `YYYY-MM-DDTHH:MM:SSZ` (uppercase `T`
     /// and `Z`, no fraction, no offset) and a valid calendar time.
     pub fn parse_strict(s: &str) -> Option<Timestamp> {
