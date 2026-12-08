@@ -34,7 +34,7 @@ class SeparateOwners(unittest.TestCase):
         case.setUp()
         self.addCleanup(case.doCleanups)
         work=case.root
-        _, primary=case.profile(1)
+        primary_key, primary=case.profile(1)
         sources=[arg for name,db in case.files.items() for arg in ("--"+name,db)]
         cut="ab"*32
         members=[]
@@ -76,31 +76,35 @@ class SeparateOwners(unittest.TestCase):
                 self.assertTrue(endpoint.exists())
                 members.append({"name":kind,"uid":os.getuid(),"socket":str(endpoint),"profile_sha256":pin})
                 images.append((proc,original,held,common,encrypted,checkpoint_db(db),directory))
+                db.close()
             plan=work/"cut.plan"
             pin=private_json(plan,{"contract":"writ-separated-owner-cut/1","primary_kind":"local",
                 "primary_profile_sha256":primary[3],"cut":cut,"owners":members})
             receipt=work/"cut.json"
             archive=work/"primary.cms"
+            start=time.monotonic_ns()
             result=subprocess.run([*OP,"coordinate","--profile",plan,"--profile-sha256",pin,"--scratch",work,
                  "--destination",receipt,"--timeout","30","--",*primary,*sources,"--destination",archive],capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual(json.loads(result.stdout)["cut_sha256"],file_digest(receipt))
             proof=json.loads(receipt.read_bytes())
             self.assertEqual(proof["primary"]["archive_sha256"],file_digest(archive))
-            for proc,original,key,common,cipher,sig,directory in images:
+            for proc,original,*_ in images:
                 _,err=proc.communicate(timeout=5)
                 self.assertEqual(proc.returncode,0,err)
                 original.unlink()
+            for source in case.files.values():
+                source.unlink()
+            loss=time.monotonic_ns()
+            case.command("restore",*primary,"--archive",archive,"--archive-sha256",file_digest(archive),
+                         "--key",primary_key,"--destination",work/"primary-stage")
+            checks=[]
+            for index,(_,_,key,common,cipher,sig,directory) in enumerate(images):
                 target=directory/"inert-stage.zip"
                 restore=[*OP,"stage",*common,"--archive",cipher,"--archive-sha256",file_digest(cipher),
                     "--key",key,"--destination",target,"--cut-receipt",receipt,"--cut-sha256",file_digest(receipt)]
-                wrong=restore.copy()
-                wrong[wrong.index("--key")+1]=images[(images.index((proc,original,key,common,cipher,sig,directory))+1)%len(images)][2]
-                self.assertNotEqual(subprocess.run(wrong,capture_output=True).returncode,0)
-                self.assertFalse(target.exists())
-                for _ in range(2):
-                    verified=subprocess.run(restore,capture_output=True)
-                    self.assertEqual(verified.returncode,0,verified.stderr)
+                verified=subprocess.run(restore,capture_output=True)
+                self.assertEqual(verified.returncode,0,verified.stderr)
                 self.assertEqual(json.loads(verified.stdout)["logical_sha256"],sig)
                 with ZipFile(target) as inert:
                     self.assertEqual(inert.namelist(),["profile.sha256","owner.sqlite"])
@@ -108,3 +112,14 @@ class SeparateOwners(unittest.TestCase):
                     restored.write_bytes(inert.read("owner.sqlite"))
                     with closing(sqlite3.connect(restored.as_uri()+"?immutable=1",uri=True)) as check:
                         self.assertEqual(checkpoint_db(check),sig)
+                checks.append((restore,index,target))
+            recovered=time.monotonic_ns()
+            print(json.dumps({"capture_start_to_source_loss_ms":round((loss-start)/1e6,2),
+                              "source_loss_to_verified_seven_member_stage_ms":round((recovered-loss)/1e6,2)}))
+            for restore,index,target in checks:
+                self.assertEqual(subprocess.run(restore,capture_output=True).returncode,0)
+                wrong=restore.copy()
+                wrong[wrong.index("--key")+1]=images[(index+1)%len(images)][2]
+                wrong[wrong.index("--destination")+1]=target.with_name("wrong.zip")
+                self.assertNotEqual(subprocess.run(wrong,capture_output=True).returncode,0)
+                self.assertFalse(target.with_name("wrong.zip").exists())

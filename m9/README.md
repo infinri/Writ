@@ -447,3 +447,69 @@ capture start to loss of those copies was 172.59 ms. Loss to the verified
 three-file stage and exact workflow history readback was 171.60 ms. The
 CMS envelope was 468,019 bytes. Service activation and a measured live
 deployment SLO remain outstanding.
+
+### Separately owned recovery catalogs
+
+The full Linux operator `m12/migration-fixtures/owner_recovery.py` can
+add custodian, disposition, installer-integration and custom-contract
+catalogs to the same capture interval. The main operator receives
+commitments and encrypted image references. Each source owner retains
+its own database, private scratch and recipient. First-management-admin
+and project/account history stored directly in the identity database is
+already part of the nine-member local image.
+
+For each owner pin a private `writ-owned-catalog-recovery/1` profile with
+`name`, `kind` (`key-custody`, `project-disposition`,
+`installer-integration` or `contract-registry`), the hexadecimal 64-character
+common `cut` identifier, `logical_sha256` from the independent
+`management_recovery.py DATABASE` commitment, `recipient_sha256` and
+`max_bytes`. Each authority captures its complete dedicated catalog.
+Use separate participants for separately owned disposition and retention
+rosters. Input verification checks the installed schema, SQLite integrity,
+foreign keys, allocation state and every committed row before sealing.
+The original key files, KMS credentials, graph credentials, step-up
+issuers and any configured host executables remain with their owners.
+
+Under each source owner's identity, start the one-shot capture:
+
+    python3 -E -s -S -B owner_recovery.py capture --database OWNER_DB \
+      --profile OWNER_PROFILE --profile-sha256 PIN --recipient CERT \
+      --scratch PRIVATE --destination NEW_OWNER_CMS --timeout SECONDS \
+      --socket OWNER_SOCKET --coordinator-uid COORDINATOR_UID
+
+When the coordinator has a different UID, use an owner-controlled,
+traversable socket directory and `--socket-group COORDINATOR_GROUP`.
+Pin the separate coordinator profile `writ-separated-owner-cut/1` with
+`primary_kind` (`local` or `enterprise`), `primary_profile_sha256`,
+the same `cut` and an `owners` array. Each entry binds its `name`,
+numeric OS `uid`, absolute `socket` and `profile_sha256`. The
+coordinator runs the installed primary capture using its normal arguments:
+
+    python3 -E -s -S -B owner_recovery.py coordinate --profile CUT_PROFILE \
+      --profile-sha256 PIN --scratch PRIVATE --destination CUT_RECEIPT \
+      --timeout SECONDS -- PRIMARY_CAPTURE_ARGUMENTS
+
+The owner holds a SQLite writer reservation until the primary capture
+finishes. The coordinator and each owner check live OS peer identity and
+the specific capture challenge. Persist the returned cut receipt SHA-256
+independently. If a source disconnects, independently produced images
+can remain on disk; a missing cut receipt requires a new common generation.
+
+For restore, each owner runs `stage` with its `--profile`, `--profile-sha256`,
+`--scratch`, `--recipient`, independent `--key`, `--archive` and
+`--archive-sha256`, plus `--cut-receipt`, `--cut-sha256` and a private
+`--destination`. The operator decrypts and verifies the actual SQLite data.
+It publishes an inert ZIP containing the profile commitment and `owner.sqlite`.
+Deployment owners must independently revalidate current roles, grants,
+holds, releases, installer inputs and contract selection before deciding
+whether any recovered data may become active. Capturing the private
+metadata catalog confers no right to operate other stores referenced by it.
+
+The conventional common-cut drill exercised four independently pinned
+recipient keys and catalogs with a local broker, effect and snapshot
+capture. With zero intervening writes, capture start to loss of all
+seven original databases measured 544.77 ms. Loss to verified staging
+of all seven measured 885.64 ms. The exercise recovered the original
+logical commitments, rejected another owner's key and confirmed repeat
+staging. The separate PostgreSQL/Neo4j native drill and the nine-member
+local management/Recall drill retain their own measured scope.
