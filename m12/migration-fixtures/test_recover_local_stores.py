@@ -3,6 +3,7 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -17,6 +18,7 @@ from stage_legacy_collision import stopped_writer
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES
 
 
+@unittest.skipUnless(sys.platform.startswith("linux"), "native Linux OpenSSL CMS operator")
 class ControlledRecovery(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -50,13 +52,16 @@ class ControlledRecovery(unittest.TestCase):
                     db.execute("INSERT INTO blobs VALUES(?,?,?)", (blob, len(b), b))
                     db.execute("INSERT INTO snapshot_files VALUES ('t','p',?,'a',?,?)", (snap, blob, len(b)))
                 db.commit()
-        root = Path(__file__).resolve().parents[2]
-        bundle = self.root / "operators.tar"
-        assemble(root, Path(__file__).with_name("legacy-approval-operator-files.json").read_bytes(), bundle)
-        installed = self.root / "installed"
-        installed.mkdir()
-        with tarfile.open(bundle) as tar:
-            tar.extractall(installed, filter="data")
+        if delivery := os.environ.get("WRIT_TEST_NATIVE_DELIVERY"):
+            installed = Path(delivery).resolve(strict=True)
+        else:
+            root = Path(__file__).resolve().parents[2]
+            bundle = self.root / "operators.tar"
+            assemble(root, Path(__file__).with_name("legacy-approval-operator-files.json").read_bytes(), bundle)
+            installed = self.root / "installed"
+            installed.mkdir()
+            with tarfile.open(bundle) as tar:
+                tar.extractall(installed, filter="data")
         self.program = installed / "m12/migration-fixtures/recover_local_stores.py"
 
     def profile(self, generation):
