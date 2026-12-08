@@ -199,7 +199,7 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
             files, owners = distribution_notices({"components": [
                 {"bom-ref": path, "name": path, "hashes": [{"alg": "SHA-256", "content": digest}]}
                 for path, digest in sorted(python_files.items())
-            ]})
+            ]}, batch=True)
             for name, data in files.items():
                 if name in emitted:
                     if emitted[name] != sha256(data):

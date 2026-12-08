@@ -293,11 +293,23 @@ jobs:
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/writ-cargo-evidence"
-          python3 -B kernel/tools/check_deps.py --osv --sbom "$evidence/locked.cdx.json"
+          run_checked() {
+            local label="$1" log="$RUNNER_TEMP/writ-notice-stderr.log" status summary
+            shift
+            "$@" 2>"$log" || {
+              status=$?
+              cat "$log" >&2
+              summary="$(tail -1 "$log" | LC_ALL=C tr -cd '[:print:]' | cut -c1-384)"
+              printf '::error title=%s::%s\n' "$label" "${summary//%/%25}"
+              return "$status"
+            }
+            cat "$log" >&2
+          }
+          run_checked "Native service dependency review" python3 -B kernel/tools/check_deps.py --osv --sbom "$evidence/locked.cdx.json"
           cache=("${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*)
           args=()
           for directory in "${cache[@]}"; do args+=(--crate-dir "$directory"); done
-          python3 -B m12/migration-fixtures/service_cargo_notices.py \
+          run_checked "Native service notices" python3 -B m12/migration-fixtures/service_cargo_notices.py \
             --repo . --source-commit "$GITHUB_SHA" --build-bom "$evidence/service.cdx.json" \
             --build-sha256 "$BUILD_BOM_SHA256" --dependency-bom "$evidence/locked.cdx.json" \
             --dependency-sha256 "$(sha256sum "$evidence/locked.cdx.json" | cut -d' ' -f1)" \

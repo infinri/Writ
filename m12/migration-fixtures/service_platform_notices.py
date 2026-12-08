@@ -85,7 +85,7 @@ def platform_notices(build, repo, commit, sqlite_archive, toolchain):
                      "mapped_sysroot": archives, "files": {k: sha256(v) for k, v in notices.items()}}
 
 
-def package_owners(paths):
+def package_owners(paths, *, batch=True):
     """Find each exact installed path's unique Debian owner, including merged-/usr spellings."""
     by_spelling = {}
     found = {str(p): set() for p in paths}
@@ -102,15 +102,23 @@ def package_owners(paths):
         for spelling in spellings:
             by_spelling.setdefault(spelling, []).append(name)
     spellings = sorted(by_spelling)
-    for offset in range(0, len(spellings), 128):
-        query = subprocess.run(["dpkg-query", "-S", *spellings[offset:offset + 128]], capture_output=True, text=True)
+    # Service and service-linked operator ELF inventories retain their original
+    # per-spelling lookup. The complete stdlib uses bulk dpkg queries.
+    group_size = 128 if batch else 1
+    for offset in range(0, len(spellings), group_size):
+        query = subprocess.run(["dpkg-query", "-S", *spellings[offset:offset + group_size]],
+                               capture_output=True, text=True)
         if query.returncode not in (0, 1):
             raise ValueError("package ownership query failed")
         for line in query.stdout.splitlines():
             owner, sep, spelling = line.partition(": ")
             if sep and spelling in by_spelling:
                 if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", owner):
-                    raise ValueError("ambiguous installed package owner: " + spelling)
+                    if batch:
+                        raise ValueError("ambiguous installed package owner: " + spelling)
+                    # A diversion or shared spelling cannot attest ownership.
+                    # An independent, exact canonical/merged spelling must.
+                    continue
                 for name in by_spelling[spelling]:
                     found[name].add(owner)
     for name, matches in found.items():
@@ -119,12 +127,12 @@ def package_owners(paths):
     return {name: next(iter(matches)) for name, matches in found.items()}
 
 
-def distribution_notices(runtime):
+def distribution_notices(runtime, *, batch=False):
     """Resolve the installed ELF inputs to their native Debian package notices."""
     notices = {}
     packages = {}
     files = {}
-    ownership = package_owners(item["bom-ref"] for item in runtime["components"])
+    ownership = package_owners((item["bom-ref"] for item in runtime["components"]), batch=batch)
     for item in runtime["components"]:
         path = Path(item["bom-ref"])
         if not path.is_absolute() or ".." in path.parts or str(path) != item["name"]:
