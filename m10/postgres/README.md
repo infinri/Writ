@@ -513,3 +513,43 @@ The archive manifest binds the SQL projection, assignment file and source
 stage to the exported bytes and column order. Exact retries recover the same
 owner-private archive. Merging source ledgers, installing target authority
 rows and admitting writers require their respective migration bindings.
+
+### Reconcile a disjoint target allocation and tenant quota baseline
+
+Add `--target-accounting private/accounting.json` and
+`--expected-target-accounting "$reviewed_accounting_sha256"` to the receipt
+export command. The migration coordinator supplies the owner-private UTF-8
+JSON input with the following fields. The example uses six prior source
+allocations, even though its largest retained receipt permit is four.
+
+```json
+{
+  "contract": "writ-migration-accounting-input/1",
+  "stage_sha256": "<verified source stage digest>",
+  "assignment_sha256": "<verified assignment digest>",
+  "prior_inventory_sha256": "<independently verified target inventory digest>",
+  "quota": [
+    {"tenant":"tenant","quota_limit":5,"prior_outstanding":2,"expected_outstanding":4}
+  ],
+  "allocator": {"prior_next_permit":41,"expected_next_permit":47},
+  "permit_ranges": [{"source_first":1,"source_last":6,"target_first":41}]
+}
+```
+
+Version 2 retains the four historical streams and adds three ordered binary
+COPY streams for tenant charges, the allocator and the exact permit mapping
+ranges. Every source receipt tenant requires an explicit quota baseline. The
+converter verifies both the source status count and the projected generated
+charge against the expected outstanding total and quota limit. A tenant with
+no source receipts may carry forward a supplied baseline. The target ranges
+must cover the contiguous disjoint append beginning at the prior allocator;
+their source ranges must cover every issued source number through the durable
+SQLite counter. Ranges can be permuted. Retained receipt assignments must
+agree with those ranges. Absent historical permits stay absent.
+
+The input digest binds the supplied target inventory identity, quotas and
+allocator values. The staging transaction reads the verified source and
+writes temporary projections. Verification of the actual target inventory,
+authorization of those values and mappings, multi-ledger effect reconciliation
+and fenced installation against the same target state remain migration
+integration responsibilities.

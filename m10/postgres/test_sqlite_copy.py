@@ -18,6 +18,63 @@ from sqlite_copy_archive import publish
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES, identifier, inspect_source
 
 
+def verify_accounting(directory, converter, mapping_hash, stage_hash):
+    account = directory / "accounting.json"
+    output = directory / "accounted.tar"
+    command = [*converter, mapping_hash, "--target-accounting", str(account), "--expected-target-accounting"]
+    command[5] = str(output)
+    quota = {"tenant": "tenant", "quota_limit": 5, "prior_outstanding": 2, "expected_outstanding": 4}
+    first = {"source_first": 1, "source_last": 4, "target_first": 41}
+    last = {"source_first": 5, "source_last": 6, "target_first": 45}
+    allocator = {"prior_next_permit": 41, "expected_next_permit": 47}
+    doc = {"contract": "writ-migration-accounting-input/1", "stage_sha256": stage_hash,
+           "assignment_sha256": mapping_hash, "prior_inventory_sha256": "c"*64,
+           "quota": [quota], "permit_ranges": [last, first], "allocator": allocator}
+
+    def run(changes, pin=None):
+        account.write_bytes(json.dumps({**doc, **changes}).encode())
+        account.chmod(0o600)
+        return subprocess.run([*command, pin or hashlib.sha256(account.read_bytes()).hexdigest()],
+                              capture_output=True, text=True)
+
+    for changes in (
+        {"quota": []}, {"quota": [quota, quota]}, {"quota": [{**quota, "quota_limit": 3}]},
+        {"quota": [{**quota, "expected_outstanding": 3}]}, {"stage_sha256": "0"*64},
+        {"assignment_sha256": "0"*64}, {"permit_ranges": [first]},
+        {"permit_ranges": [first, {**last, "source_first": 4}]},
+        {"permit_ranges": [first, {**last, "target_first": 44}]},
+        {"permit_ranges": [{**first, "target_first": 43}, {**last, "target_first": 41}]},
+        {"allocator": {**allocator, "prior_next_permit": 42}},
+        {"allocator": {"prior_next_permit": 2**63-2, "expected_next_permit": 2**63-1}},
+        {"allocator": {**allocator, "expected_next_permit": True}},
+    ):
+        assert run(changes).returncode and not output.exists(), changes
+    assert run({}, pin="0"*64).returncode and not output.exists()
+    completed = run({})
+    assert completed.returncode == 0, completed.stderr
+    assert run({}).stdout == completed.stdout
+    with tarfile.open(output) as projected:
+        manifest = json.load(projected.extractfile("manifest.json"))
+        assert manifest["contract"] == "writ-migration-receipt-projection/2"
+        assert manifest["prior_inventory_sha256"] == doc["prior_inventory_sha256"]
+        assert manifest["accounting_input_sha256"] == hashlib.sha256(account.read_bytes()).hexdigest()
+        assert len(manifest["streams"]) == 7
+        for table, expected in (("staged_tenant_charge", ["tenant|5|2|2|2|4"]),
+                                ("staged_permit_allocator", ["6|41|47"]),
+                                ("staged_permit_range", ["1|4|41", "5|6|45"])):
+            item = manifest["streams"][table]
+            raw = projected.extractfile(table + ".copy").read()
+            assert hashlib.sha256(raw).hexdigest() == item["sha256"]
+            (directory / "export.copy").write_bytes(raw)
+            columns = ", ".join(" ".join(field) for field in zip(item["columns"], item["types"], strict=True))
+            query = (f"CREATE TEMP TABLE exported ({columns});\n"
+                     "\\copy exported FROM 'export.copy' WITH (FORMAT binary)\nSELECT * FROM exported ORDER BY 1;")
+            readback = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory,
+                                       input=query, capture_output=True, text=True, check=True)
+            assert readback.stdout.splitlines() == expected
+    print("Receipt quota and allocator conversion verified three PostgreSQL binary streams")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="writ-m10-copy-") as temporary:
         directory = Path(temporary)
@@ -49,7 +106,7 @@ def main():
             ])
             db.execute("INSERT INTO reconciliations (tenant_id,idempotency_key,outcome,evidence) "
                        "VALUES ('tenant','legacy','unknown_reconcile','none')")
-            db.execute("UPDATE counters SET value=4 WHERE name='next_permit'")
+            db.execute("UPDATE counters SET value=6 WHERE name='next_permit'")
             db.commit()
 
         sql = ["BEGIN;"]
@@ -148,6 +205,7 @@ def main():
             for table, item in manifest["streams"].items():
                 with projected.extractfile(table + ".copy") as stream:
                     assert hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"]
+        verify_accounting(directory, converter, mapping_hash, stage["staged_inventory_sha256"])
         original_csv = assignments.read_bytes()
         for changed in (
             original_csv.replace(b"project,4,44", b"project,99,44"),
