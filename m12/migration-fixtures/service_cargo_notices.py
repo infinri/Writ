@@ -64,7 +64,7 @@ def add(output, name, data):
 
 
 def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dirs, destination,
-           *, sqlite_archive=None, rust_sysroot=None):
+           *, sqlite_archive=None, rust_sysroot=None, installed_raw=None, installed_pin=None):
     build = reviewed_inputs(build_raw, build_pin)
     review = reviewed_inputs(review_raw, review_pin)
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -86,11 +86,23 @@ def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dir
         with tarfile.open(fileobj=staged, mode="w|", format=tarfile.PAX_FORMAT) as output:
             for path in sorted(paths):
                 add(output, path, subprocess.check_output([*git, "show", f"{commit}:{path}"]))
-            if (sqlite_archive is None) != (rust_sysroot is None):
+            if ((sqlite_archive is None) != (rust_sysroot is None) or (installed_raw is None) != (installed_pin is None)
+                    or (installed_raw is not None and sqlite_archive is None)):
                 raise ValueError("supply both native platform inputs")
             if sqlite_archive is not None:
                 from service_platform_notices import platform_notices
                 materials, platform = platform_notices(build, repo, commit, sqlite_archive, rust_sysroot)
+                if installed_raw is not None:
+                    from service_distribution_bom import distribute
+                    from service_platform_notices import distribution_notices
+                    runtime = reviewed_inputs(installed_raw, installed_pin)
+                    distribute(build_raw, installed_raw, binary_sha256=build["metadata"]["component"]["hashes"][0]["content"],
+                               source_commit=commit, target=platform["target"], build_sha256=build_pin, runtime_sha256=installed_pin)
+                    system_files, distribution = distribution_notices(runtime)
+                    materials.update(system_files)
+                    platform["distribution"] = distribution
+                    platform["installed_bom_sha256"] = installed_pin
+                    platform["files"].update({name: sha256(data) for name, data in system_files.items()})
                 platform["build_bom_sha256"] = build_pin
                 for name, data in sorted(materials.items()):
                     add(output, name, data)
@@ -141,11 +153,15 @@ if __name__ == "__main__":
     parser.add_argument("--crate-dir", action="append", required=True, type=Path)
     parser.add_argument("--sqlite-source", type=Path, help="amalgamation archive used by the native build")
     parser.add_argument("--rust-sysroot", type=Path, help="native build toolchain with installed library notices")
+    parser.add_argument("--installed-bom", type=Path)
+    parser.add_argument("--installed-sha256")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
         bundle(args.repo, args.source_commit, _read_regular(args.build_bom, BOM_LIMIT), args.build_sha256,
                _read_regular(args.dependency_bom, BOM_LIMIT), args.dependency_sha256, args.crate_dir, args.output,
-               sqlite_archive=args.sqlite_source, rust_sysroot=args.rust_sysroot)
+               sqlite_archive=args.sqlite_source, rust_sysroot=args.rust_sysroot,
+               installed_raw=_read_regular(args.installed_bom, BOM_LIMIT) if args.installed_bom else None,
+               installed_pin=args.installed_sha256)
     except (KeyError, OSError, TypeError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot package native service Cargo notices: {exc}\n")

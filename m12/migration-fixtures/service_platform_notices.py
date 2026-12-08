@@ -83,3 +83,58 @@ def platform_notices(build, repo, commit, sqlite_archive, toolchain):
     notices[name] = raw
     return notices, {"source_commit": commit, "target": triple, "rustc": compiler,
                      "mapped_sysroot": archives, "files": {k: sha256(v) for k, v in notices.items()}}
+
+
+def distribution_notices(runtime):
+    """Resolve the installed ELF inputs to their native Debian package notices."""
+    notices = {}
+    packages = {}
+    files = {}
+    for item in runtime["components"]:
+        path = Path(item["bom-ref"])
+        if not path.is_absolute() or ".." in path.parts or str(path) != item["name"]:
+            raise ValueError("invalid installed runtime path")
+        resolved = path.resolve(strict=True)
+        digest = binary_digest(resolved)
+        if item["hashes"] != [{"alg": "SHA-256", "content": digest}]:
+            raise ValueError("installed runtime differs from its retained ELF input")
+        # The package database can use either spelling across a merged-/usr upgrade.
+        owners = set()
+        for spelling in dict.fromkeys((str(resolved), str(path))):
+            query = subprocess.run(["dpkg-query", "-S", spelling], capture_output=True, text=True)
+            if query.returncode not in (0, 1):
+                raise ValueError("package ownership query failed")
+            for line in query.stdout.splitlines():
+                owner, sep, found = line.partition(": ")
+                if sep and found == spelling and re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", owner):
+                    owners.add(owner)
+        if len(owners) != 1:
+            raise ValueError(f"no unique installed package for {path}")
+        owner, = owners
+        if owner not in packages:
+            status = subprocess.check_output(
+                ["dpkg-query", "-W", "-f=${Status}\\t${Version}\\t${Architecture}", owner], text=True)
+            state, version, arch = status.split("\t")
+            if state != "install ok installed" or not version or not arch:
+                raise ValueError(f"incomplete package status for {owner}")
+            doc = Path("/usr/share/doc") / owner.split(":")[0] / "copyright"
+            actual = doc.resolve(strict=True)
+            if not actual.is_relative_to("/usr/share/doc") or actual.name != "copyright":
+                raise ValueError(f"invalid copyright path for {owner}")
+            name = "platform/debian/" + owner.replace(":", "/") + "/copyright"
+            content = _read_regular(actual, BOM_LIMIT)
+            notices[name] = content
+            common = set()
+            for ref in re.findall(rb"/usr/share/common-licenses/([A-Za-z0-9+_.-]+)", content):
+                ref = ref.decode("ascii").rstrip(".")
+                root = Path("/usr/share/common-licenses")
+                license_file = (root / ref).resolve(strict=True)
+                if license_file.parent != root:
+                    raise ValueError("unexpected common licence target")
+                target = "platform/debian/common-licenses/" + ref
+                notices[target] = _read_regular(license_file, BOM_LIMIT)
+                common.add(target)
+            packages[owner] = {"version": version, "architecture": arch,
+                               "copyright": name, "common_licenses": sorted(common)}
+        files[str(path)] = {"package": owner, "sha256": digest}
+    return notices, {"packages": packages, "elf_inputs": files}

@@ -527,5 +527,10 @@ retains its full source, including notices in source headers. The command
 checks each selected package against the dependency gate's reviewed SBOM,
 verifies archived bytes, and publishes the result without replacing an
 existing destination. Include this tarball with the reviewed service
-delivery list. Toolchain, OS, SQLite and other product components require
-their respective source and licence coverage.
+delivery list. The native jobs also bind the platform materials to the build
+and installed BOMs. The archive contains the SHA3-pinned SQLite amalgamation,
+the matching Rust library copyright and licence files, and the Debian package
+copyrights and referenced common licence texts for the actual ELF inputs.
+Its platform index records the linked Rust archive hashes, installed ELF
+hashes, package versions and licence paths. Other product components,
+late-loaded modules and release signatures require their own evidence.

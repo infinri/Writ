@@ -285,6 +285,7 @@ jobs:
         shell: bash
         env:
           BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
+          INSTALLED_BOM_SHA256: ${{ steps.installed.outputs.bom_sha256 }}
           RUSTUP_TOOLCHAIN: 1.99.1
         run: |
           set -euo pipefail
@@ -297,6 +298,7 @@ jobs:
             --repo . --source-commit "$GITHUB_SHA" --build-bom "$evidence/service.cdx.json" \
             --build-sha256 "$BUILD_BOM_SHA256" --dependency-bom "$evidence/locked.cdx.json" \
             --dependency-sha256 "$(sha256sum "$evidence/locked.cdx.json" | cut -d' ' -f1)" \
+            --installed-bom "$evidence/installed.cdx.json" --installed-sha256 "$INSTALLED_BOM_SHA256" \
             --sqlite-source "$RUNNER_TEMP/dl/sqlite-amalgamation-3540100.zip" --rust-sysroot "$(rustc --print sysroot)" \
             "${args[@]}" --output "$evidence/service-cargo-notices.tar"
       - name: Retain the unsigned build inventory and link evidence
