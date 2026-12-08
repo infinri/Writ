@@ -344,3 +344,14 @@ can appear in multiple roles. Link-time inlining, other sections, native
 static inputs and dynamically loaded files need additional evidence.
 Use the installed ELF inventory for resolved load-time files. Both reports
 are inputs to the final release inventory.
+
+The native Linux Cargo service inventory reads the linked executable's
+allocated sections with GNU `readelf -SW`. Both GNU ld and LLVM lld map
+readers associate nonzero contributions from Rust and native static archives
+with those sections, including initialized or zero-initialized data.
+Additional mapped archives outside Cargo and the compiler sysroot receive a
+file SHA-256. The linked executable hash binds the resulting inventory.
+A Linux x86-64 pinned fixture build exercised the complete inventory command
+and produced 14 components validated against the official CycloneDX 1.6
+schema. The complete release inventory still needs the actual shipped
+packages, late-loaded inputs, license review and signed provenance.

@@ -23,8 +23,20 @@ def output(cmd, repo):
     return subprocess.check_output(cmd, cwd=repo, text=True, encoding="utf-8")
 
 
-def mapped_archives(lines):
-    """Only nonzero contributions to the final .text or .rodata output section."""
+def allocated_sections(section_headers):
+    """GNU readelf -SW lists the final binary's SHF_ALLOC output sections."""
+    names = set()
+    for line in section_headers.splitlines():
+        row = re.match(r"^\s*\[\s*\d+\]\s+(\S+)\s+\S+\s+(?:[0-9a-fA-F]+\s+){4}([A-Za-z]+)\s+", line)
+        if row and "A" in row[2]:
+            names.add(row[1])
+    if ".text" not in names:
+        raise ValueError("missing allocated ELF section table")
+    return names
+
+
+def mapped_archives(lines, sections, base):
+    """Nonzero static archive contributions to allocated ELF output sections."""
     retained = set()
     first = next(lines, "").strip()
     lld = first.split() == ["VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"]
@@ -36,14 +48,14 @@ def mapped_archives(lines):
             continue
         if lld:
             section = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+ (\.\S+)\s*", line)
-            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.rlib)\([^)]+\):\(.+\)\s*", line)
+            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.(?:rlib|a))\([^)]+\):\(.+\)\s*", line)
         else:
             section = re.match(r"^(\.\S+)(?:\s|$)", line)
-            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.rlib)\([^)]+\)\s*", line)
+            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.(?:rlib|a))\([^)]+\)\s*", line)
         if section:
-            selected = section.group(1) in {".text", ".rodata"}
+            selected = section.group(1) in sections
         elif selected and row and int(row.group(1), 16):
-            retained.add(Path(row.group(2)).resolve())
+            retained.add((base / row.group(2)).resolve())
     if not in_map or not retained:
         raise ValueError("expected a GNU ld or LLVM lld map with retained archive contributions")
     return retained
@@ -83,7 +95,7 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
         raise ValueError("ELF architecture mismatch")
     lock = {(p["name"], p["version"], p.get("source")): p for p in tomllib.loads(lock_bytes.decode())["package"]}
     with link_map.open() as stream:
-        retained = mapped_archives(iter(stream))
+        retained = mapped_archives(iter(stream), allocated_sections(output(["readelf", "-SW", str(binary)], repo)), repo)
     packages = {}
     matched = set()
     for a in artifacts:
@@ -97,7 +109,7 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
             role = "build-script" if kind == ["custom-build"] else "proc-macro"
         elif files & retained:
             matched.update(files & retained)
-            role = "retained-archive-text-or-rodata"
+            role = "retained-archive-allocated-section"
         elif all(f.is_relative_to(binary.parent) for f in files):
             role = "target-build-unit"
         elif all(f.is_relative_to(binary.parent.parent.parent) for f in files):
@@ -113,14 +125,18 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
         record, pins, units = packages[key]
         record["properties"] = pins + [prop("cargo:unit", unit) for unit in sorted(units)]
         components.append(record)
-    unmatched = []
     for path in sorted(retained - matched):
         if path.parent == sysroot_lib:
             record = component("rust-sysroot/" + path.name, path)
-            record["properties"] = [prop("cargo:coverage", "sysroot archive with mapped text or rodata")]
+            record["properties"] = [prop("cargo:coverage", "sysroot archive with mapped allocated sections")]
             components.append(record)
         else:
-            unmatched.append(prop("cargo:unattributed-mapped-archive", path.name))
+            record = component(path.name, path)
+            digest = record["hashes"][0]["content"]
+            record["bom-ref"] = f"link-input/{digest}/{path.name}"
+            record["properties"] = [prop("cargo:coverage", "additional archive with mapped allocated sections")]
+            if all(item["bom-ref"] != record["bom-ref"] for item in components):
+                components.append(record)
     with link_map.open("rb") as f:
         map_hash = hashlib.file_digest(f, "sha256").hexdigest()
     root = component("writ-serviced", binary)
@@ -129,8 +145,8 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
                 prop("source:commit", commit), prop("cargo:target", triple), prop("cargo:profile", profile),
                 prop("cargo:rustc", compiler.strip()), prop("cargo:lock-sha256", hashlib.sha256(lock_bytes).hexdigest()),
                 prop("cargo:link-map-sha256", map_hash), prop("cargo:resolved-feature-tree", tree.rstrip()),
-                prop("cargo:coverage", "Cargo build units and mapped Rust archive text/rodata"),
-            ] + unmatched}, "components": components}
+                prop("cargo:coverage", "Cargo build units and mapped static archives in allocated ELF sections"),
+            ]}, "components": components}
 
 
 def verify_source(repo, commit):
