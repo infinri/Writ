@@ -282,15 +282,20 @@ jobs:
         run: |
           # The runner provides inherited descriptors above 2 without close-on-exec (E-071).
           log="$RUNNER_TEMP/writ-workspace-tests.log"
-          if m3/tools/run-with-clean-fds.sh cargo test --workspace --locked > "$log" 2>&1; then
-            cat "$log"
-          else
+          # Libtest identifies slow tests while they are running. Surface only those
+          # names live, even when the test process never reaches its final summary.
+          set -o pipefail
+          if ! m3/tools/run-with-clean-fds.sh cargo test --workspace --locked 2>&1 | tee "$log" |
+            awk '/^test [[:alnum:]_:.-]+ has been running for over [0-9]+ seconds$/ {
+              print "::notice title=Workspace test still running::" $2; fflush()
+            }'; then
             cat "$log"
             # Only publish test names and Rust source locations from the panic header.
             sed -nE "s/^thread '[A-Za-z0-9_:.-]+'( \([0-9]+\))? panicked at ([A-Za-z0-9_./-]+:[0-9]+:[0-9]+):$/::error title=Workspace panic location::\2/p" "$log"
             awk '/^test [[:alnum:]_:.-]+ \.\.\. FAILED$/ { print "::error title=Workspace regression::" $2 }' "$log"
             exit 1
           fi
+          cat "$log"
       - name: M6 offline synthetic policy compiler, kernel proof and optional removal
         run: |
           cargo fmt --manifest-path m6/compiler/Cargo.toml --all --check
