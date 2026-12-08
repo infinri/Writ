@@ -424,3 +424,29 @@ its grant-use event and the source grant's consumption count and limit.
 label, scope and receipt key. Use this readback when binding the converted
 history. The protected ceremony and revocation records still govern whether
 a grant is currently executable.
+
+### Publish a recoverable COPY archive
+
+Run the source census, then supply the independently retained
+`source_rows_sha256` for the migration snapshot. In an owner-private
+staging directory, the following command publishes one tar containing
+`manifest.json` and the 42 PostgreSQL binary COPY streams.
+
+```sh
+python3 m10/storage-fixtures/sqlite_copy_archive.py source.sqlite private/source.tar \
+  --expected-source-rows "$reviewed_source_rows"
+```
+
+The command reads one SQLite transaction and prints the archive SHA-256
+after syncing the file and its directory. Files are staged privately.
+Retrying after a lost response accepts an existing byte-identical archive.
+A changed source or conflicting destination refuses publication. Retain the
+original source or its frozen backup for retry. The manifest specifies
+column names, PostgreSQL types, row counts and stream digests for independent
+target readback. Scope and permit mappings, the destination inventory and
+writer admission still belong to their respective migration steps.
+
+Abrupt process termination can leave a private `.writ-copy-*` staging file.
+Only the named, verified destination is a migration input. Keep orphaned
+staging files private and dispose of them with the migration scratch data
+once all publishers using that private directory have stopped.

@@ -1,14 +1,19 @@
 """Round-trip every converted source table through disposable PostgreSQL binary COPY."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 from pathlib import Path
+import json
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage-fixtures"))
+from sqlite_copy_archive import publish
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES, identifier, inspect_source
 
 
@@ -42,7 +47,33 @@ def main():
         sql = ["BEGIN;"]
         streams = {}
 
-        def open_sink(table, names, kinds):
+        result = inspect_source(source, postgres=True)
+        package = directory / "snapshot.tar"
+        before = result["source_rows_sha256"]
+        try:
+            publish(source, package, "0" * 64)
+        except ValueError:
+            assert not package.exists()
+        else:
+            raise AssertionError("published a different source snapshot")
+        package.write_bytes(b"conflicting prior archive")
+        try:
+            publish(source, package, before)
+        except ValueError:
+            assert package.read_bytes() == b"conflicting prior archive"
+        else:
+            raise AssertionError("accepted a conflicting prior archive")
+        package.unlink()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = [pool.submit(publish, source, package, before) for _ in range(2)]
+            digest, retry_digest = (result.result() for result in results)
+            assert digest == retry_digest
+        inode = package.stat().st_ino
+        assert publish(source, package, before) == digest and package.stat().st_ino == inode
+        with package.open("rb") as published:
+            assert hashlib.file_digest(published, "sha256").hexdigest() == digest
+
+        def load_table(archive, table, names, kinds):
             ordinal = len(streams)
             streams[table] = ordinal
             name = identifier(table)
@@ -53,9 +84,15 @@ def main():
                 f"\\copy {name} ({fields}) FROM '{ordinal}.input' WITH (FORMAT binary)",
                 f"\\copy (SELECT {fields} FROM {name} ORDER BY copy_order) TO '{ordinal}.output' WITH (FORMAT binary)",
             ])
-            return (directory / f"{ordinal}.input").open("xb")
+            with archive.extractfile(f"tables/{table}.copy") as data, (directory / f"{ordinal}.input").open("xb") as target:
+                shutil.copyfileobj(data, target)
 
-        result = inspect_source(source, postgres=True, copy_sink=open_sink)
+        with tarfile.open(package, "r:") as archive:
+            with archive.extractfile("manifest.json") as manifest:
+                assert json.load(manifest) == json.loads(json.dumps(result))
+            for table, projection in result["postgres_copy"]["tables"].items():
+                names, kinds = zip(*projection["columns"], strict=True)
+                load_table(archive, table, names, kinds)
         sql.extend([
             """CREATE TEMP TABLE receipt_assignment (
                 source_ledger text, tenant text, idempotency_key text, fingerprint text,
