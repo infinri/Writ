@@ -612,9 +612,10 @@ late-loaded modules and release signatures require their own evidence.
 
 The existing x86-64 and ARM64 native jobs assemble
 `native-delivery/writ-service-operators-<target>.tar`.
-The unsigned archive installs four executables under `bin/`:
+The unsigned archive installs five executables under `bin/`:
 
 - `writ-serviced` matches the exact executable used for the stopped bootstrap rehearsal.
+- `writ-approval-server` is the local human approval listener. The staged binary is checked for the production verifier and absence of test authenticator symbols and refuses missing configuration before it opens any ledger.
 - `writ-policy-compile` comes from the source-bound offline distribution build.
 - `writ-legacy-approval-lookup` uses its separately enabled stopped-candidate feature.
 - `writ-manage-local` uses the local management workspace's isolated lock.
@@ -629,7 +630,7 @@ read-back stage. Its root digest identifies the complete delivery tar and its
 file components cover each shipped member, including the licence texts.
 The service's existing distribution SBOM and corresponding source and platform
 notice archive are installed under `share/writ/`. The adjacent
-`operator-notices.tar` binds each of the other three executables to its own
+`operator-notices.tar` binds each of the other four executables to its own
 native Cargo units, link-map digest, exact workspace lock, installed ELF files
 and resolved dependency edges. It references corresponding sources already
 in the service notice archive by package identity and checksum. For additional

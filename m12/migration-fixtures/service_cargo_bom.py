@@ -211,6 +211,7 @@ def verify_source(repo, commit):
 
 # Each binary retains the workspace lock and feature set of its installed build.
 NATIVE_INPUTS = {
+    "writ-approval-server": ("approval-server/Cargo.toml", "Cargo.lock", "writ-approval-server", []),
     "writ-serviced": ("service/Cargo.toml", "Cargo.lock", "writ-service", []),
     "writ-legacy-approval-lookup": ("persistence/sqlite/Cargo.toml", "Cargo.lock", "writ-ledger-sqlite",
                                     ["--features", "legacy-collision-review"]),
@@ -268,7 +269,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=["dev", "release"], default="release")
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--evidence-dir", required=True, type=Path)
-    parser.add_argument("--binary", choices=("writ-serviced", "writ-manage-local", "writ-legacy-approval-lookup"), default="writ-serviced")
+    parser.add_argument("--binary", choices=("writ-serviced", "writ-approval-server", "writ-manage-local", "writ-legacy-approval-lookup"), default="writ-serviced")
     args = parser.parse_args()
     print(json.dumps(build(args.repo, args.target, args.profile, args.source_commit, args.evidence_dir, args.binary),
                      sort_keys=True, separators=(",", ":")))

@@ -24,7 +24,7 @@ from service_distribution_bom import binary_digest
 from service_platform_notices import distribution_notices, property_value, system_link_inputs
 from service_runtime_bom import component, runtime_inventory
 
-OPERATORS = ("writ-legacy-approval-lookup", "writ-policy-compile", "writ-manage-local")
+OPERATORS = ("writ-approval-server", "writ-legacy-approval-lookup", "writ-policy-compile", "writ-manage-local")
 
 
 def encoded(obj):

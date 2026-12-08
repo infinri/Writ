@@ -187,7 +187,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
             destination.write_bytes(raw)
         for path in (*distribution_licences(repo, commit), *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md", "requirements-v2-docs.txt", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/browser_management.py", "m9/knowledge_import.py",
-                     "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css"):
+                     "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css"):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             with (stage / path).open("xb") as item:
@@ -195,7 +195,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
             members[path] = {"mode": "0644", "sha256": sha256(raw)}
         for name, digest in [("writ-serviced", root["hashes"][0]["content"]),
                              ("writ-legacy-approval-lookup", pins["lookup"]), ("writ-policy-compile", pins["compiler"]),
-                             ("writ-manage-local", pins["management"])]:
+                             ("writ-manage-local", pins["management"]), ("writ-approval-server", pins["approval"])]:
             (stage / "bin").mkdir(exist_ok=True)
             copy_input(binaries / name, stage / "bin" / name, elf_machine=TRIPLES[target])
             members["bin/" + name] = {"mode": "0755", "sha256": _pin(digest)}
@@ -218,7 +218,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
                 or operators["service_notices_sha256"] != pins["notices"]
                 or {name: report["binary_sha256"] for name, report in operators["operators"].items()} != {
                     "writ-legacy-approval-lookup": pins["lookup"], "writ-policy-compile": pins["compiler"],
-                    "writ-manage-local": pins["management"]}):
+                    "writ-manage-local": pins["management"], "writ-approval-server": pins["approval"]}):
             raise ValueError("operator notices differ from the delivered binaries or platform")
         python_commands = operators["system_python"]["commands"]
         if set(python_commands) != set(COMMANDS):
@@ -257,12 +257,12 @@ if __name__ == "__main__":
     cli.add_argument("--target", required=True, choices=TRIPLES)
     cli.add_argument("--binaries", required=True, type=Path)
     cli.add_argument("--evidence", required=True, type=Path)
-    for name in ("bom", "notices", "lookup", "compiler", "management", "operator-notices"):
+    for name in ("bom", "notices", "lookup", "compiler", "management", "approval", "operator-notices"):
         cli.add_argument("--" + name + "-sha256", required=True)
     cli.add_argument("--output", required=True, type=Path)
     args = cli.parse_args()
     try:
-        pins = {key: getattr(args, key.replace("-", "_") + "_sha256") for key in ("bom", "notices", "lookup", "compiler", "management", "operator-notices")}
+        pins = {key: getattr(args, key.replace("-", "_") + "_sha256") for key in ("bom", "notices", "lookup", "compiler", "management", "approval", "operator-notices")}
         sys.stdout.buffer.write(assemble_native(args.repo, args.source_commit, args.target, args.binaries,
                                                args.evidence, pins, args.output, deployment=args.profile))
     except (ValueError, OSError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as exc:

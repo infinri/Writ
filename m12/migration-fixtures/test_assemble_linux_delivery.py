@@ -23,10 +23,11 @@ class NativeDelivery(unittest.TestCase):
             source.mkdir(parents=True)
             (repo / "m9/management").mkdir(parents=True)
             (repo / "m8").mkdir()
+            (repo / "approval-server").mkdir()
             (repo / "m9/ui_assets").mkdir(parents=True)
             (repo / "m6/management/src").mkdir(parents=True)
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
-            for name in (*COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "requirements-v2-docs.txt", "THIRD-PARTY-NOTICES.md"):
+            for name in (*COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "requirements-v2-docs.txt", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
             terms = "third-party-licenses/MPL-2.0.txt"
             (repo / terms).parent.mkdir()
@@ -50,7 +51,7 @@ class NativeDelivery(unittest.TestCase):
             target = "x86_64-unknown-linux-gnu"
             (repo / static).write_text("uncommitted content")
             (repo / terms).write_bytes(b"uncommitted terms")
-            for name in ("writ-serviced", "writ-policy-compile", "writ-legacy-approval-lookup", "writ-manage-local"):
+            for name in ("writ-serviced", "writ-approval-server", "writ-policy-compile", "writ-legacy-approval-lookup", "writ-manage-local"):
                 (root / name).write_bytes(b"\x7fELF\x02\x01\x01" + bytes(11) + bytes([62, 0]) + name.encode())
             service = sha256((root / "writ-serviced").read_bytes())
             props = {"writ:source:commit": commit, "writ:cargo:target": target, "writ:cargo:profile": "release",
@@ -72,7 +73,7 @@ class NativeDelivery(unittest.TestCase):
                         tar.addfile(member, BytesIO(raw))
             write_notices(commit)
             files = {"bom": "service-distribution.cdx.json", "notices": "service-cargo-notices.tar",
-                     "compiler": "writ-policy-compile", "lookup": "writ-legacy-approval-lookup", "management": "writ-manage-local"}
+                     "compiler": "writ-policy-compile", "lookup": "writ-legacy-approval-lookup", "management": "writ-manage-local", "approval": "writ-approval-server"}
             pins = {key: sha256((root / path).read_bytes()) for key, path in files.items()}
             def operator_notices(tar, *, late_needed=None, actual_notice=None, substitute_pin=False):
                 interpreter = "/usr/bin/python3.12"
@@ -101,7 +102,7 @@ class NativeDelivery(unittest.TestCase):
                                       name: sha256(subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo))
                                   }} for name in COMMANDS}},
                                   "operators": {files[key]: {"binary_sha256": pins[key]}
-                                                for key in ("compiler", "lookup", "management")}}).encode()
+                                                for key in ("compiler", "lookup", "management", "approval")}}).encode()
                 member = tarfile.TarInfo("index.json")
                 member.size = len(raw)
                 tar.addfile(member, BytesIO(raw))
