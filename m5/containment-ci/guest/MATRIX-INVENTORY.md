@@ -6,16 +6,16 @@ requirements in the verified source. Implementation status describes the
 sandbox candidate. The manifest contains 22 positive/control pairs and four
 standalone scenarios, for 48 distinct rows. Live qualification remains
 pending for all rows. The saved candidate has 42 implementation-complete rows,
-5 partial rows, 1 diagnostic-only row and no missing rows. This describes
-the source wiring. The fault service registers four of the six control
-producers. The separate job-denial `/tmp` experiment is a diagnostic and the
-fault service does not dispatch it. The full fault roster and 44-case
-readiness gate remain blocked on open rows.
+6 partial rows, 0 diagnostic-only rows and no missing rows. The fault service
+runs four built-in control producers and can ingest both remaining control
+records from reviewed independent producers. A signed record requires its
+owner-plan key pin, exact child/parent bindings and successful case semantics.
+The designated guest still needs the live producers below.
 
 At checkpoint `4459a7ba3211ad8093adffd0f4250f37c85e68e6`, the manifest,
-readiness validator, and inventory agreed on all row IDs. The ordinary
-matrix still emits diagnostics for the four open positive rows, and the
-fault service still lacks producers for the open descriptor and job-denial
+readiness validator, and inventory agreed on all row IDs. At that checkpoint, the ordinary
+matrix emitted diagnostics for the four open positive rows, and the
+fault service lacked producers for the open descriptor and job-denial
 controls. Offline recovery review can authenticate a digest-bound observer
 receipt for an interrupted, already-evidenced attempt. This check adds no
 guest measurements. See the [SME handoff](../../../docs/implementation/M5A-SME-QUALIFICATION.md).
@@ -43,8 +43,8 @@ The offline matrix comparison still agrees on all 48 row IDs and the
 | P-KILL-CONTROL | Implementation complete | Observe a real detached launcher job process survive a process-group-only kill. |
 | P-LIMITS-POSITIVE | Implementation complete | Observe real OOM, denied fork and CPU throttling counters. |
 | P-LIMITS-CONTROL | Implementation complete | Clear the dedicated disposable job's PID limit, then confirm the live population exceeded the ordinary cap and all 16 children started without a denial event. |
-| P-FD-POSITIVE | Partial | The ordinary collector retains the attempt, job, stable process and launcher invocation with its descriptor inventory and teardown. The matrix and stopped-report reader compare a paired post-start observation against the full finished record, release pins, actual exit 37 and independent cleanup. The approved producer for that same-instance comparison and live measurement remain open. |
-| P-FD-CONTROL | Partial | Fault report admission now requires two distinct invocation-bound observations, matching fault artifacts, actual inherited descriptor identity and the separately measured difference in the finished record. The approved fault-guest producer for both observations and live results remain open. |
+| P-FD-POSITIVE | Partial | The ordinary collector retains the released launcher instance, descriptor identities, real exit and teardown. Guest and host join the separately signed post-start status observation to the exact trial and measured child comparison. The specialist still supplies the post-start collector and independent wait/cleanup readbacks. |
+| P-FD-CONTROL | Partial | The child imports a signed pair of independently measured inheritance and status trials. Admission rechecks invocation, artifact, pre-exec descriptor origin and the differing finished result. The specialist supplies the two approved fault operations and actual observations. |
 | P-OPENAT2-POSITIVE | Implementation complete | Run the pinned service probe in the guest and require the openat2 and statx observations. |
 | P-OPENAT2-CONTROL | Implementation complete | Supply the pinned probe a real bind-mounted child with independent file identity and require the cross-device refusal. |
 | P-RENAME-POSITIVE | Implementation complete | Measure both rename operations on the intended target filesystem in the real service-side report. |
@@ -61,13 +61,13 @@ The offline matrix comparison still agrees on all 48 row IDs and the
 | P-AGENT-DENY-CONTROL | Implementation complete | Confirm the deliberately loose dummy key canary is reported readable by the actual agent, then restore its protected filesystem state. |
 | P-NO-SECRET-POSITIVE | Implementation complete | Scan explicit service process, journal and report targets in the real service-side collector. |
 | P-NO-SECRET-CONTROL | Implementation complete | Observe detection of a planted synthetic secret through the same scanner and remove the canary. |
-| P-AGENT-DESKTOP-POSITIVE | Diagnostic only | The matrix revalidates the protected same-boot enrollment receipt and attempt at use. Browser write snapshots verify profile inode and backing identity. The snapshots do not cover transient writes across the login and credential-provider lifecycle. Full off-profile observation, actual offline credential-store access and denial, and console/device measurements remain open. |
+| P-AGENT-DESKTOP-POSITIVE | Partial | Guest and stopped-disk readers bind the ordinary checks to signed physical-device and platform trials. They check session and process identity, write sequences, mapped and disappeared destinations, store access, registration and verification. The specialist supplies complete event-time write and native-provider instrumentation. The owner supplies the console, exclusive physical authenticator and native input. |
 | P-AGENT-DESKTOP-CONTROL | Implementation complete | Require all eight detections against bound PAM sessions, exact human-polkit challenge, restored privileges and matching baseline measurements. Emit only after fixture cleanup succeeds. Live execution of the complete sequence remains required. |
 | P-JOB-IDENTITY-POSITIVE | Implementation complete | Correlate the pinned release launcher's successful pre-gate identity check and verified helper with the exact workload and its live cgroup, credentials, descriptors, capabilities, AppArmor label and limits. Require clean termination. Live execution remains required. |
 | P-JOB-IDENTITY-CONTROL | Implementation complete | The fault guest tests the skipped identity setup and gate EOF against exact job, launcher invocation, gate and workload evidence, then verifies ordinary launcher restoration. |
-| P-JOB-DENY-POSITIVE | Partial | The ordinary observer retains its parent binding and namespace view. The passive verifier recomputes stored denials, release identity and the comparison against independently obtained subject and target observations. The current fault report and destruction receipt do not supply the per-trial comparison source. |
-| P-JOB-DENY-CONTROL | Partial | The passive verifier checks the loose canary, child label, and all seven location controls with invocation, build, independently observed target and restoration bindings. The integrated fault producer and the independent observations needed to admit its measurements remain open. |
-| P-LAUNCHER-ADMIT-POSITIVE | Partial | The storage watch spans both inventory samples around root and request refusals. Configured peers must encounter the same actual socket. Genuine overflow-peer refusal and loss-aware coverage of transient process and cgroup state are still missing; these component observations cannot award the row. |
+| P-JOB-DENY-POSITIVE | Partial | Guest and stopped-disk consumers join the ordinary release record to a separately signed ordinary subject and the authenticated comparison report, per-target observations and issuer pin. The specialist must produce the exact independent ordinary and comparison views. |
+| P-JOB-DENY-CONTROL | Partial | The child imports the primary comparison and distinct signed measurement. The verifier checks the loose canary, changed child label, all seven locations, target identity and restoration. The specialist supplies the differential operations and independent per-trial readbacks. |
+| P-LAUNCHER-ADMIT-POSITIVE | Partial | The private tracefs instance covers the ordinary refusal window, with CPU loss counters, launcher forks, subsequent executions, UID changes and job cgroup events. Guest and host require the storage inventory and a signed genuine overflow peer, same socket, release, journal, receiver map and window. The specialist must supply the genuine ordinary-endpoint overflow producer and qualify kernel trace coverage. |
 | P-LAUNCHER-ADMIT-CONTROL | Implementation complete | The fault guest observes the same disposable agent receive peer refusal, protocol refusal under alternate admission configuration, and peer refusal after restoration. Each case binds the launcher invocation, watches jobs-root events and checks empty job inventories. |
 | P-JOB-SERIAL-POSITIVE | Implementation complete | The ordinary jobs verify overlapping admission refusal, clean exit and teardown, first-job creation and successor absence of the same SysV and POSIX queue canaries and `/tmp` file. The observer checks exact IPC namespaces, pinned effective keyring denial and independent key-user absence before, between and after the jobs. Both jobs must obtain genuine `EPERM` from both required keyring syscalls under D-050. The separate planted-key residue control remains required. |
 | P-JOB-SERIAL-CONTROL | Implementation complete | Require exact launcher log and protocol refusals for an attempt-local jobs entry, lingering job process and job-owned key. Require the ownership scanner to find each planted item at all seven host locations, including a POSIX message queue, and measure temporary pipe-form core policy and restoration. A missing location such as `/var/crash` is reported and prevents the row from passing. |

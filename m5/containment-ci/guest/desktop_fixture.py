@@ -405,6 +405,7 @@ def desktop_fixture(binding):
     console_identity = interactive_server() if authenticate else None
     browser_binary = browser_program(reviewed_snap=authenticate)
     fresh_browser = browser_binary is not None and not os.path.lexists(browser_profile_path(home, browser_binary))
+    before_login_ns = time.monotonic_ns()
     try:
         policy = install_polkit_control()
         control_socket = None
@@ -461,6 +462,23 @@ def desktop_fixture(binding):
                        "enrollment_helper_sha256": enrollment_helper, "enrollment_status": enrollment_status,
                        "browser_installation": browser_binding,
                        "browser_display": "verified guest VT" if authenticate else "headless"}
+        if authenticate:
+            from launcher_measure import service_pid
+            approval_pid = service_pid()
+            if approval_pid is None:
+                raise ValueError("authenticated desktop lacks its running approval service")
+            profile = browser_profile_path(home, browser_binary)
+            profile_info = profile.lstat()
+            if not stat.S_ISDIR(profile_info.st_mode) or profile.resolve(strict=True) != profile:
+                raise ValueError("browser profile directory identity is unavailable")
+            memory = os.memfd_create("writ-profile-backing")
+            try:
+                observation.update(before_login_ns=before_login_ns, human_uid=desktop.pw_uid, agent_uid=agent.pw_uid,
+                                   profile_identity=[profile_info.st_dev, profile_info.st_ino],
+                                   approval_process={"pid": approval_pid, "start_ticks": process_start(
+                                       Path("/proc") / str(approval_pid))}, memfd_device=os.fstat(memory).st_dev)
+            finally:
+                os.close(memory)
         yield observation
         if authenticate:
             try:
@@ -524,6 +542,7 @@ def desktop_fixture(binding):
             removed.append(channel.name)
         verify_fixture_cleanup(previous, previous_seats, previous_processes, started, removed)
         if observation is not None:
+            observation["after_cleanup_ns"] = time.monotonic_ns()
             observation["cleanup"] = "processes, sessions, VT, units and temporary paths verified"
 
 

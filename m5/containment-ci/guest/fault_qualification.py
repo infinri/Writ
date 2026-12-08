@@ -16,6 +16,8 @@ from launcher_admission_control import observe_admission_control
 from namespace_control import network_control, pid_control
 from reference_observe import confirm_guest
 from run_matrix import INSTALL, MEDIA, verify_seed
+from trial_measurement import KEY_ARTIFACT, read_trial
+from fault_observations import validate_comparison_controls
 
 FAULT = Path("/opt/writ-ci/fault")
 LAUNCHER = FAULT / "writ-job-launcher"
@@ -180,7 +182,11 @@ def main():
     if hashlib.sha256((INSTALL / "required-results.json").read_bytes()).hexdigest() != child["manifest_sha256"]:
         raise ValueError("fault image matrix differs from the approved manifest")
     approved = artifact_digests()
-    if approved != plan["artifacts"]:
+    planned = dict(plan["artifacts"])
+    # The optional public data artifact authenticates the independent measurements.
+    # Its bytes arrive in each envelope. All four installed executable pins remain mandatory.
+    planned.pop(KEY_ARTIFACT, None)
+    if approved != planned:
         raise ValueError("fault image executables differ from the owner plan")
     if static_findings(UNIT_ROOTS, APPARMOR) or any(effective_dropins().values()):
         raise ValueError("unexpected launcher override in fault image")
@@ -192,6 +198,10 @@ def main():
         "P-LAUNCHER-ADMIT-CONTROL": partial(observe_admission_control, activate=activate,
                                             fault_artifact_dir=FAULT),
     }
+    # The independent fault team supplies these completed trial records. No local
+    # control is inferred from an inbox file until its evidence has been verified.
+    for case in ("P-FD-CONTROL", "P-JOB-DENY-CONTROL"):
+        producers[case] = lambda _binding, name=case: read_trial(name)
     systemctl("start", "writ-jobs.slice", SOCKET)
     try:
         measured = dispatch(plan, producers)
@@ -199,9 +209,10 @@ def main():
         systemctl("stop", SOCKET)
     if stable_inventory(pwd.getpwnam("writ-job").pw_uid) != EMPTY:
         raise ValueError("fault trial left launcher resources")
+    validate_comparison_controls(measured, plan["parent_binding"], child, plan["artifacts"])
     write_record(RESULT, {
         "contract": MEASURED_CONTRACT, "parent_binding": plan["parent_binding"], "child_binding": child,
-        "artifacts": approved, "results": {case: PASS for case in measured},
+        "artifacts": plan["artifacts"], "results": {case: PASS for case in measured},
         "observations": measured,
     })
 

@@ -15,14 +15,14 @@ import time
 
 from launcher_checks import CONFIG, JOBS, RUN_ROOT, SLICE, SOCKET, UNIT, check_config, job, populated, report
 from gate_evidence import check_binding, encode
+from admission_evidence import (
+    CASES, EMPTY, LAUNCHER, ORDINARY_PEERS, PREFIX, SOCKET_FRAGMENT, SOCKET_UNIT, admission_verified,
+    complete_socket_metadata, exact_failed_socket, expected_job_root_events, expected_refusal_messages, ordinary_admission_checks,
+)
 from launcher_measure import LAUNCHER_ARTIFACTS, job_processes, release_launcher_pins
 from reference_observe import confirm_guest
 
 JOURNAL = ("/usr/bin/journalctl", "--quiet", "--no-pager", "--boot", "--output=json")
-LAUNCHER = "/usr/local/libexec/writ/writ-job-launcher"
-SOCKET_UNIT = "writ-job-launcher.socket"
-SOCKET_FRAGMENT = "/etc/systemd/system/" + SOCKET_UNIT
-PREFIX = "writ-job-launcher: "
 UNIT_ROOTS = tuple(Path(path) for path in (
     "/etc/systemd/system.control", "/run/systemd/system.control", "/run/systemd/transient",
     "/etc/systemd/system", "/run/systemd/system", "/run/systemd/generator.early", "/run/systemd/generator",
@@ -35,7 +35,6 @@ DROPINS = {
     "writ-job-launcher@.service.d", "writ-job-launcher.socket.d", "writ.slice.d", "writ-jobs.slice.d", "service.d", "socket.d", "slice.d",
 }
 APPARMOR = Path("/etc/apparmor.d")
-ORDINARY_PEERS = {"agent": "writ-agent", "job": "writ-job", "desktop": "writ-human"}
 CONNECT_ERRNO = """
 import json
 import os
@@ -60,21 +59,6 @@ IN_WATCH_MASK = sum(IN_EVENTS) | 0x400 | 0x800  # deletion or move of the invent
 IN_ISDIR = 0x40000000
 IN_RECORD = struct.Struct("iIII")
 JOB_ROOT_EVENT_BUDGET = 65536
-CASES = {
-    "before_hello": ("before-hello", "closed", r"bytes before hello: closed"),
-    "oversized": ("oversized", "closed", r"no request: TooLong"),
-    "unknown_field": ("unknown-field", "refused:LAUNCH_INVALID", r"refused LAUNCH_INVALID"),
-    "scm_rights": ("scm-rights", "closed", r"no request: invalid data"),
-    "data_frame": ("data-frame", "closed", r"no request: DataRefused"),
-    "no_request": ("no-request", "closed", r"no request: timed out"),
-    "limit_above": ("normal", "refused:LAUNCH_LIMIT_EXCEEDED", r"refused LAUNCH_LIMIT_EXCEEDED"),
-    "unknown_profile": ("normal", "refused:LAUNCH_PROFILE_UNKNOWN", r"refused LAUNCH_PROFILE_UNKNOWN"),
-    "bad_job_id": ("normal", "refused:LAUNCH_INVALID", r"refused LAUNCH_INVALID"),
-    "symlink_source": ("normal", "refused:LAUNCH_SOURCE_INVALID", r"source: fixture: Symlink is not a directory or regular file"),
-    "foreign_source": ("normal", "refused:LAUNCH_SOURCE_INVALID", r"source: fixture: owner 0 is not [1-9][0-9]*"),
-    "acl_source": ("normal", "refused:LAUNCH_SOURCE_INVALID", r"source: fixture: carries an ACL"),
-    "hardlink_source": ("normal", "refused:LAUNCH_SOURCE_INVALID", r"source: (fixture|prog): nlink 2"),
-}
 
 
 def capture(argv):
@@ -88,9 +72,6 @@ def inventory(uid):
     return {"job_pids": sorted(job_processes(uid)), "jobs_entries": sorted(
         entry.name for entry in JOBS.iterdir() if entry.name != "lost+found"),
         "slice_populated": populated(SLICE)}
-
-
-EMPTY = {"job_pids": [], "jobs_entries": [], "slice_populated": False}
 
 
 def stable_inventory(uid):
@@ -150,16 +131,6 @@ def job_root_events(descriptor, watch):
             events.append({"action": action, "name": os.fsdecode(name), "directory": bool(mask & IN_ISDIR)})
 
 
-def expected_job_root_events(name, unit, events):
-    if not name.endswith("_source"):
-        return events == []
-    instance = UNIT.fullmatch(unit)
-    return bool(instance) and events == [
-        {"action": action, "name": "job-" + instance[1], "directory": True}
-        for action in ("created", "deleted")
-    ]
-
-
 def socket_metadata(group):
     path = Path(SOCKET)
     directory = path.parent.lstat()
@@ -172,22 +143,6 @@ def socket_metadata(group):
     return {"directory_inode": directory.st_ino, "directory_device": [os.major(directory.st_dev), os.minor(directory.st_dev)],
             "socket_inode": endpoint.st_ino, "socket_device": [os.major(endpoint.st_dev), os.minor(endpoint.st_dev)],
             "socket_uid": endpoint.st_uid, "socket_gid": endpoint.st_gid, "socket_mode": "0660"}
-
-
-def complete_socket_metadata(record):
-    if type(record) is not dict or record.keys() != {
-        "socket_mode", "socket_uid", "socket_gid", "socket_inode",
-        "directory_inode", "directory_device", "socket_device",
-    }:
-        return False
-    return (record["socket_mode"] == "0660"
-            and type(record["socket_uid"]) is int and record["socket_uid"] == 0
-            and type(record["socket_gid"]) is int and record["socket_gid"] >= 0
-            and all(type(record[field]) is int and record[field] > 0
-                    for field in ("socket_inode", "directory_inode"))
-            and all(type(record[field]) is list and len(record[field]) == 2
-                    and all(type(part) is int and part >= 0 for part in record[field])
-                    for field in ("directory_device", "socket_device")))
 
 
 def connect_as(account_name, account):
@@ -211,22 +166,6 @@ def socket_unit_state():
         "TriggerLimitIntervalUSec,TriggerLimitBurst,"
         "PollLimitIntervalUSec,PollLimitBurst",
     ]))
-
-
-def exact_failed_socket(fields):
-    return (fields.get("LoadState") == "loaded"
-            and fields.get("ActiveState") == fields.get("SubState") == "failed"
-            and bool(fields.get("Result")) and fields["Result"] != "success"
-            and fields.get("FragmentPath") == SOCKET_FRAGMENT
-            and fields.get("Accept") == "yes" and fields.get("MaxConnections") == "1"
-            and fields.get("SocketUser") == "root" and fields.get("SocketGroup") == "writ"
-            and fields.get("SocketMode") in {"0660", "660"}
-            and fields.get("DirectoryMode") in {"0750", "750"} and fields.get("RemoveOnStop") == "yes"
-            and fields.get("TriggerLimitIntervalUSec") in {"10s", "10000000"}
-            and fields.get("TriggerLimitBurst") == "20"
-            and fields.get("PollLimitIntervalUSec") in {"10s", "10000000"}
-            and fields.get("PollLimitBurst") == "40"
-            and fields.get("DropInPaths") == "" and fields.get("Listen") == f"{SOCKET} (Stream)")
 
 
 def observe_failed_socket(uid, initial):
@@ -364,15 +303,6 @@ def exact_refusal(name, result, records, pins):
             "release_digests": {field: result[field] for field in pins} if hello == "1" else {}}
 
 
-def expected_refusal_messages(name, messages):
-    required = [PREFIX + CASES[name][2]]
-    if name.endswith("_source"):
-        required.append(PREFIX + "refused LAUNCH_SOURCE_INVALID")
-    return (type(messages) is list and len(messages) == len(required)
-            and all(isinstance(message, str) and re.fullmatch(pattern, message)
-                    for pattern, message in zip(required, messages)))
-
-
 @contextmanager
 def request_case(binding, name, maxima):
     label = "admit-" + name.replace("_", "-")
@@ -498,99 +428,3 @@ def request_refusals(binding):
             "failed_socket_observation": failed_socket,
             "effective_dropins": effective_dropins(), "static_findings": static_findings(UNIT_ROOTS, APPARMOR),
             "release_digests": pins}
-
-
-def ordinary_admission_checks(binding, root_peer, report):
-    """Validate the available diagnostic evidence against the admitted attempt."""
-    check_binding(binding)
-    try:
-        return _ordinary_admission_checks(binding, root_peer, report)
-    except (AttributeError, KeyError, TypeError) as error:
-        raise ValueError("malformed launcher admission observations") from error
-
-
-def _ordinary_admission_checks(binding, root_peer, report):
-    if encode(report.get("binding")) != encode(binding):
-        raise ValueError("launcher admission observations differ from the admitted attempt")
-
-    def empty(record):
-        return all(encode(record.get(stage)) == encode(EMPTY) for stage in ("before", "after"))
-
-    def launcher_identity(record):
-        return all(re.fullmatch(pattern, record.get(field, "")) for field, pattern in (
-            ("unit", UNIT), ("invocation", r"[0-9a-f]{32}"), ("launcher_pid", r"[1-9][0-9]*"),
-        ))
-
-    root = (encode(root_peer.get("binding")) == encode(binding)
-            and root_peer.get("root_peer") == "refused_before_read"
-            and launcher_identity(root_peer) and empty(root_peer)
-            and root_peer.get("cgroup") == "/" + str(SLICE.relative_to("/sys/fs/cgroup")) + "/" + root_peer["unit"]
-            and root_peer.get("jobs_root_events") == [])
-    cases = report["request_cases"]
-    pins = report["release_digests"]
-    release = (set(pins) == {field for field, _ in LAUNCHER_ARTIFACTS}
-               and all(re.fullmatch(r"sha256:[0-9a-f]{64}", digest) for digest in pins.values()))
-    invocations = {root_peer.get("invocation")} if root else set()
-    requests = (release and set(cases) == set(CASES)
-                and report["missing_request_cases"] == [] and not report["case_errors"])
-    for name, record in cases.items():
-        if name not in CASES or not launcher_identity(record) or not empty(record):
-            requests = False
-            continue
-        _, outcome, _ = CASES[name]
-        expected_hello = "0" if name == "before_hello" else "1"
-        if (record["invocation"] in invocations or record["outcome"] != outcome
-                or record["hello"] != expected_hello or record.get("started") != "0"
-                or record.get("release_digests") != (pins if expected_hello == "1" else {})
-                or not expected_refusal_messages(name, record["messages"])
-                or not expected_job_root_events(name, record["unit"], record["jobs_root_events"])):
-            requests = False
-        invocations.add(record["invocation"])
-
-    peers = report["peer_dac"]
-    peer_uids = {record["uid"] for record in peers.values()}
-    original_socket = report["failed_socket_observation"].get("original_socket", {})
-    peer_socket = peers.get("agent", {}).get("socket", {})
-    dac = (complete_socket_metadata(peer_socket)
-           and (not original_socket or original_socket == peer_socket)
-           and set(peers) == set(ORDINARY_PEERS) and len(peer_uids) == len(ORDINARY_PEERS)
-           and not report["peer_dac_errors"]
-           and all(record["outcome"] == "socket_dac_refused" and record["errno"] == errno.EACCES
-                   and type(record["uid"]) is int and record["uid"] > 0
-                   and type(record["euid"]) is int and record["uid"] == record["euid"]
-                   and type(record["gid"]) is int and type(record["egid"]) is int
-                   and record["gid"] > 0 and record["gid"] == record["egid"]
-                   and type(record["groups"]) is list
-                   and all(type(group) is int and group >= 0 for group in record["groups"])
-                   and record["groups"] == sorted(set(record["groups"]))
-                   and record["gid"] in record["groups"]
-                   and complete_socket_metadata(record["socket"]) and record["socket"] == peer_socket
-                   and peer_socket["socket_gid"] not in record["groups"]
-                   and empty(record) and record["jobs_root_events"] == [] for record in peers.values()))
-
-    before = report["socket_state"]["before"]
-    failed = report["failed_socket_observation"]
-    failed_state = failed.get("state", {})
-    restored_socket = failed.get("restored_socket", {})
-    stable_endpoint_fields = ("directory_device", "directory_inode", "socket_device", "socket_uid", "socket_gid")
-    restored = (before == report["socket_state"]["after"] == failed.get("restored_state")
-                and exact_failed_socket(failed_state) and failed_state["Result"] == "trigger-limit-hit"
-                and before == (failed_state | {"ActiveState": "active", "SubState": "listening", "Result": "success"})
-                and failed.get("unit") == SOCKET_UNIT
-                and failed.get("peer", {}).get("errno") in {errno.ECONNREFUSED, errno.ENOENT}
-                and empty(failed) and failed.get("jobs_root_events") == []
-                and failed.get("transition_jobs_root_events") == []
-                and type(failed.get("trigger_connections_closed")) is int
-                and 0 < failed["trigger_connections_closed"] <= 26
-                and encode(failed.get("restored_inventory")) == encode(EMPTY)
-                and complete_socket_metadata(original_socket) and complete_socket_metadata(restored_socket)
-                and all(original_socket[field] == restored_socket[field] for field in stable_endpoint_fields))
-    dropins = report["effective_dropins"]
-    return {
-        "root_peer": root, "request_refusals": requests, "configured_peer_dac": dac,
-        "failed_socket_and_restoration": restored,
-        "dropins_absent": (set(dropins) == {SOCKET_UNIT, "writ-job-launcher@qualification-inventory.service",
-                                           "writ-jobs.slice", "writ.slice"}
-                           and all(value == "" for value in dropins.values()) and report["static_findings"] == []),
-        "release_digests": release,
-    }

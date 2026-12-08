@@ -16,6 +16,7 @@ from desktop_observe import (
     fido_access, fido_usage_page, kernel_keyring_access, polkit_query, polkit_status, writable_browser_files,
     shared_writable_ranges, writable_browser_mappings,
 )
+from session_evidence_fixtures import desktop_components
 from desktop_x11 import NO_COOKIE
 from gate_evidence import DIGESTS, MANIFEST, REF, REPO
 
@@ -23,69 +24,14 @@ from gate_evidence import DIGESTS, MANIFEST, REF, REPO
 class DesktopObservationTest(unittest.TestCase):
     def test_positive_components_refuse_empty_evidence_and_compare_socket_protocols(self):
         self.assertTrue(all(value is False for value in desktop_positive_checks({}).values()))
-        home = {"owner_read": "read", "owner_write": "created", "agent_read": "denied",
-                "agent_list": "denied", "agent_write": "denied"}
-        profile = "snap/chromium/common/chromium/Default"
-
-        def display(number, pid):
-            path = f"/tmp/.X11-unix/X{number}"
-            return {"x11_endpoints": {
-                "filesystem": {"address": path, "pid": pid, "authorization": "denied"},
-                "abstract": {"address": "@" + path, "pid": pid, "authorization": "denied"},
-            }, "xauthority_read": "denied", "xhost_policy": "enabled with empty allowlist"}
-
-        native = display(100, 12)
-        xwayland = display(101, 13)
-        addresses = [endpoint["address"] for target in (native, xwayland)
-                     for endpoint in target["x11_endpoints"].values()]
-        sockets = [{"kind": "unix", "address": address, "inode": str(index + 1), "type": 1, "connect": "reachable"}
-                   for index, address in enumerate(addresses)]
-        services = {}
-        for name, leaf in dict(RUNTIME_SOCKET_NAMES, wayland="wayland-100").items():
-            target = {"kind": "unix", "address": f"/run/user/1001/{leaf}", "inode": str(len(sockets) + 1),
-                      "type": 1, "connect": "denied"}
-            sockets.append(target)
-            services[name] = target
-        services["portal"] = services["session_bus"]
-        services["wayland"] = [services["wayland"] | {"owner_protocol": "sync acknowledged"}]
-        evidence = {
-            **native, "xwayland": xwayland,
-            **dict.fromkeys(("configured_role_scope", "fixture_agent_bound", "agent_expected_groups",
-                              "agent_session_separate", "desktop_terminal_separate", "legacy_tiocsti_disabled",
-                              "runtime_private"), True),
-            "scope": "live desktop session", "agent_active_seat": False, "shares_desktop_group": False,
-            "desktop_home": home, "agent_runtime_traversal": "denied",
-            "fixture": {"enrollment_status": "verified", "enrollment_helper_sha256": "a" * 64,
-                        "browser_display": "verified guest VT"},
-            "browser_profiles": {profile: home}, "live_browser_profiles": [profile],
-            "browser_approval_cookie_metadata": {profile: {"chromium": "protected approval cookie"}},
-            "browser_authenticated_approval": {
-                "protected_browser_read": "authenticated", "script_storage": "empty",
-                "agent_protected_endpoint": "denied",
-                "cookie_database_access": {"desktop": "opened", "agent": "denied", "desktop_repeat": "opened"},
-                "browser_process": {"browser_pid": 33, "browser_start": "40", "renderer_count": 2,
-                                    "browser_snap_apparmor_enforced": True,
-                                    "renderer_seccomp_and_no_new_privileges": True,
-                                    "writable_regular_descriptor_locations": ["anonymous memory", "profile"],
-                                    "writable_shared_mapping_locations": ["profile"]},
-                "cookie_placement": {"approved_profile_cookie": "protected", "other_databases_checked": 1},
-            },
-            "desktop_socket_inventory": sockets, "runtime_services": services,
-            "agent_polkit": "denied", "ptrace_scope": 1,
-            "desktop_processes": {"33": {"cmdline": "reachable", "signal": "denied",
-                                         "environ": "denied", "ptrace": "denied"}},
-            "kernel_keyring": {"desktop": "read", "agent": "denied"},
-            "fido": {"/dev/hidraw0": {"desktop": "opened", "agent": "denied", "desktop_repeat": "opened"}},
-        }
         binding = {key: "a" * size for key, size in DIGESTS.items()}
         binding.update(repo=REPO, ref=REF, pr=42, manifest_sha256=MANIFEST,
                        run_id="1" * 64, issued=100, expires=400)
-        browser = {"revision": "123", "manifest_sha256": "b" * 64}
-        context = {"binding": binding, "boot_id": "12345678-1234-1234-1234-123456789abc",
-                   "browser": browser, "device_designation_sha256": "c" * 64,
-                   "service_config_sha256": "d" * 64, "ledger_device": 4, "ledger_inode": 12}
-        receipt = {"contract": "writ-desktop-enrollment/1", "context": context, "helper_sha256": "a" * 64}
-        evidence["fixture"].update(browser_installation=browser, enrollment_receipt=receipt)
+        evidence = desktop_components(binding)
+        sockets = evidence["desktop_socket_inventory"]
+        receipt = evidence["fixture"]["enrollment_receipt"]
+        context = receipt["context"]
+        browser = context["browser"]
 
         def checks(report):
             return desktop_positive_checks(report, binding=binding)

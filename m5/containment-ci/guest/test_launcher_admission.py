@@ -9,19 +9,13 @@ import unittest
 from unittest.mock import patch
 
 import launcher_admission as admission
+from session_evidence_fixtures import FAILED_SOCKET, admission_components, admission_socket_components
 from gate_evidence import DIGESTS, MANIFEST, REF, REPO
 
 
 class LauncherAdmissionTest(unittest.TestCase):
     UNIT = "writ-job-launcher@4-test.service"
-    FAILED_SOCKET = {
-        "LoadState": "loaded", "ActiveState": "failed", "SubState": "failed",
-        "Result": "trigger-limit-hit", "FragmentPath": admission.SOCKET_FRAGMENT,
-        "DropInPaths": "", "Listen": admission.SOCKET + " (Stream)", "Accept": "yes",
-        "MaxConnections": "1", "SocketUser": "root", "SocketGroup": "writ", "SocketMode": "0660",
-        "DirectoryMode": "0750", "RemoveOnStop": "yes", "TriggerLimitIntervalUSec": "10s",
-        "TriggerLimitBurst": "20", "PollLimitIntervalUSec": "10s", "PollLimitBurst": "40",
-    }
+    FAILED_SOCKET = FAILED_SOCKET
 
     def setUp(self):
         self.entry = {"_SYSTEMD_UNIT": self.UNIT, "_SYSTEMD_INVOCATION_ID": "1" * 32,
@@ -214,27 +208,9 @@ class LauncherAdmissionTest(unittest.TestCase):
         binding.update(repo=REPO, ref=REF, pr=42, manifest_sha256=MANIFEST,
                        run_id="1" * 64, issued=100, expires=400)
         inventories = {"before": admission.EMPTY, "after": admission.EMPTY, "jobs_root_events": []}
-        root = {"binding": binding, "root_peer": "refused_before_read", "unit": self.UNIT,
-                "invocation": "f" * 32, "launcher_pid": "2000",
-                "cgroup": "/writ.slice/writ-jobs.slice/" + self.UNIT, **inventories}
-        pins = {field: "sha256:" + "b" * 64 for field, _ in admission.LAUNCHER_ARTIFACTS}
-        cases = {}
-        for index, (name, (_, outcome, reason)) in enumerate(admission.CASES.items(), 1):
-            cases[name] = {"unit": self.UNIT, "invocation": f"{index:032x}", "launcher_pid": "2000",
-                           "outcome": outcome, "hello": "0" if name == "before_hello" else "1",
-                           "started": "0", "release_digests": {} if name == "before_hello" else pins,
-                           "messages": [admission.PREFIX + reason.replace("[1-9][0-9]*", "23")
-                                        .replace("(fixture|prog)", "prog")], **inventories}
-            if name.endswith("_source"):
-                cases[name]["messages"].append(admission.PREFIX + "refused LAUNCH_SOURCE_INVALID")
-                cases[name]["jobs_root_events"] = [
-                    {"action": action, "name": "job-4-test", "directory": True}
-                    for action in ("created", "deleted")
-                ]
-        report = {"binding": binding, "request_cases": cases, "missing_request_cases": [], "case_errors": {},
-                  "peer_dac": {}, "peer_dac_errors": {}, "socket_state": {"before": {}, "after": {}},
-                  "failed_socket_observation": {}, "effective_dropins": {}, "static_findings": [],
-                  "release_digests": pins}
+        artifacts = {path.name: "b" * 64 for _, path in admission.LAUNCHER_ARTIFACTS}
+        root, report = admission_components(binding, artifacts)
+        cases = report["request_cases"]
         checks = admission.ordinary_admission_checks(binding, root, report)
         self.assertTrue(checks["root_peer"])
         self.assertTrue(checks["request_refusals"])
@@ -253,23 +229,8 @@ class LauncherAdmissionTest(unittest.TestCase):
             with self.subTest(change=change):
                 cases["oversized"] = original | change
                 self.assertFalse(admission.ordinary_admission_checks(binding, root, report)["request_refusals"])
-        listening = self.FAILED_SOCKET | {"ActiveState": "active", "SubState": "listening", "Result": "success"}
-        endpoint = {"socket_mode": "0660", "socket_uid": 0, "socket_gid": 90, "socket_inode": 12,
-                    "directory_device": [0, 3], "directory_inode": 11, "socket_device": [0, 3]}
-        restored = {"unit": admission.SOCKET_UNIT, "state": self.FAILED_SOCKET, **inventories,
-                    "peer": {"errno": errno.ECONNREFUSED}, "trigger_connections_closed": 20,
-                    "restored_state": listening, "restored_inventory": admission.EMPTY,
-                    "original_socket": endpoint, "restored_socket": endpoint | {"socket_inode": 13},
-                    "transition_jobs_root_events": []}
-        report["socket_state"] = {"before": listening, "after": listening}
-        report["failed_socket_observation"] = restored
+        endpoint, restored, listening, peers = admission_socket_components(report)
         self.assertTrue(admission.ordinary_admission_checks(binding, root, report)["failed_socket_and_restoration"])
-        peers = {
-            name: {"outcome": "socket_dac_refused", "errno": errno.EACCES, "uid": uid, "euid": uid,
-                   "gid": uid, "egid": uid, "groups": [uid], "socket": endpoint, **inventories}
-            for uid, name in enumerate(admission.ORDINARY_PEERS, 700)
-        }
-        report["peer_dac"] = peers
         self.assertTrue(admission.ordinary_admission_checks(binding, root, report)["configured_peer_dac"])
         for change in ({"socket": endpoint | {"socket_inode": 42}}, {"groups": [90, 700]},
                        {"socket": endpoint | {"socket_gid": False}}, {"groups": []}):

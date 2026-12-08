@@ -12,14 +12,12 @@ import subprocess
 import tempfile
 import time
 
+from admission_evidence import SLICE, SOCKET, UNIT
+
 CONFIG = Path("/etc/writ-launcher/launcher.json")
 RUN_ROOT = Path("/var/lib/writ/run")
 JOBS = Path("/var/lib/writ-jobs")
-SLICE = Path("/sys/fs/cgroup/writ.slice/writ-jobs.slice")
-SOCKET = "/run/writ-launcher/launch.sock"
 CLIENT = "/opt/writ-ci/guest/launch-client.py"
-UNIT = re.compile(r"writ-job-launcher@([a-zA-Z0-9_.:@-]+)\.service")
-
 
 
 def root_peer_refusal():

@@ -1,3 +1,9 @@
+import hashlib
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from measurement_fixture import measured_fixture
+from trial_measurement import KEY_ARTIFACT
 import copy
 import unittest
 
@@ -90,14 +96,21 @@ class DescriptorEvidenceTests(unittest.TestCase):
     def test_ordinary_credit_requires_the_authenticated_matching_control(self):
         ordinary = fd_trial(self.parent, self.artifacts)
         control = fd_control(self.parent, self.child, self.artifacts)
-        report = {"parent_binding": self.parent, "child_binding": self.child,
-                  "artifacts": self.artifacts, "observations": {"P-FD-CONTROL": control}}
-        validate_ordinary_comparison("P-FD-POSITIVE", ordinary, self.parent, report)
-        with self.assertRaisesRegex(ValueError, "paired descriptor control"):
-            validate_ordinary_comparison("P-FD-POSITIVE", ordinary, self.parent, report | {"observations": {}})
-        ordinary["status_comparison"]["observed_status_exit"] = 93
-        with self.assertRaisesRegex(ValueError, "different status inputs"):
-            validate_ordinary_comparison("P-FD-POSITIVE", ordinary, self.parent, report)
+        with TemporaryDirectory() as directory:
+            def sign(case, trial):
+                return measured_fixture(Path(directory), self.parent, self.child, case, trial)
+            envelope = sign("P-FD-CONTROL", control)
+            pins = self.artifacts | {KEY_ARTIFACT: hashlib.sha256(envelope["public_key"].encode()).hexdigest()}
+            report = {"parent_binding": self.parent, "child_binding": self.child,
+                      "artifacts": pins, "observations": {"P-FD-CONTROL": envelope}}
+            status = ordinary.pop("status_comparison")
+            paired = {"primary": ordinary, "measurement": sign("P-FD-POSITIVE", status)}
+            validate_ordinary_comparison("P-FD-POSITIVE", paired, self.parent, report)
+            with self.assertRaisesRegex(ValueError, "paired descriptor control"):
+                validate_ordinary_comparison("P-FD-POSITIVE", paired, self.parent, report | {"observations": {}})
+            paired["measurement"] = sign("P-FD-POSITIVE", status | {"observed_status_exit": 93})
+            with self.assertRaisesRegex(ValueError, "different status inputs"):
+                validate_ordinary_comparison("P-FD-POSITIVE", paired, self.parent, report)
 
     def test_child_requires_distinct_artifacts_and_both_independently_bound_observations(self):
         control = fd_control(self.parent, self.child, self.artifacts)

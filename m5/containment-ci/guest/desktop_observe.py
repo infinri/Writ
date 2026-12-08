@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from desktop_x11 import x11_grant_control, x11_session_access
-from gate_evidence import check_binding, encode
+from desktop_evidence import RUNTIME_SOCKET_NAMES, SESSION_MESSAGES, desktop_positive_checks
 
 CANARY = b"writ-m5a12-desktop-dummy\n"
 SERVICE_CONFIGURATION = Path("/etc/writ/service.json")
@@ -335,16 +335,6 @@ def desktop_socket_inventory(desktop, agent):
         {"kind": kind, "type": socket_type, "address": address, "inode": inode, "connect": outcome}
         for (kind, socket_type, address, inode), outcome in zip(targets, outcomes, strict=True)
     ]}
-
-
-RUNTIME_SOCKET_NAMES = {
-    "session_bus": "bus",
-    "pipewire": "pipewire-0",
-    "pulseaudio": "pulse/native",
-    "ssh_agent": "keyring/ssh",
-    "gpg_agent": "gnupg/S.gpg-agent",
-    "desktop_keyring": "keyring/control",
-}
 
 
 WAYLAND_OWNER_CHECK = """import os, socket, struct, sys
@@ -1352,206 +1342,23 @@ def desktop_control_rows(observation):
             and all(observation.get(key) is True for key in CONTROL_CHECKS))
 
 
-def protected_directory(measured):
-    return measured == {"owner_read": "read", "owner_write": "created", "agent_read": "denied",
-                        "agent_list": "denied", "agent_write": "denied"}
-
-
-def desktop_browser_checks(observation):
-    profiles = observation.get("browser_profiles")
-    live = observation.get("live_browser_profiles")
-    metadata = observation.get("browser_approval_cookie_metadata")
-    approval = observation.get("browser_authenticated_approval")
-    if (type(profiles) is not dict or type(live) is not list or not live
-            or not all(type(name) is str and name in profiles for name in live)
-            or type(metadata) is not dict or set(metadata) != set(live)
-            or type(approval) is not dict):
-        return False
-    process = approval.get("browser_process")
-    return (all(protected_directory(value) for value in profiles.values())
-            and set(live) == {"snap/chromium/common/chromium/Default"}
-            and all(value == {"chromium": "protected approval cookie"} for value in metadata.values())
-            and approval.get("protected_browser_read") == "authenticated"
-            and approval.get("script_storage") == "empty"
-            and approval.get("agent_protected_endpoint") == "denied"
-            and approval.get("cookie_database_access") == {
-                "desktop": "opened", "agent": "denied", "desktop_repeat": "opened",
-            }
-            and type(process) is dict and type(process.get("browser_pid")) is int and process["browser_pid"] > 1
-            and type(process.get("browser_start")) is str
-            and re.fullmatch(r"[1-9][0-9]*", process["browser_start"]) is not None
-            and type(process.get("renderer_count")) is int and process["renderer_count"] > 0
-            and process.get("browser_snap_apparmor_enforced") is True
-            and process.get("renderer_seccomp_and_no_new_privileges") is True)
-
-
-def browser_write_snapshot_checks(approval):
-    """Evaluate the point-in-time write inventories for the bound browser."""
-    process = approval.get("browser_process") if type(approval) is dict else None
-    if type(process) is not dict:
-        return False
-    for field in ("writable_regular_descriptor_locations", "writable_shared_mapping_locations"):
-        locations = process.get(field)
-        if (type(locations) is not list
-                or any(type(location) is not str or location not in ("anonymous memory", "profile")
-                       for location in locations)
-                or locations != sorted(set(locations))):
-            return False
-    return True
-
-
-def isolated_display_endpoints(measured):
-    if type(measured) is not dict or measured.get("xauthority_read") != "denied":
-        return {}
-    if measured.get("xhost_policy") != "enabled with empty allowlist":
-        return {}
-    endpoints = measured.get("x11_endpoints")
-    if type(endpoints) is not dict or set(endpoints) != {"filesystem", "abstract"}:
-        return {}
-    filesystem, abstract = endpoints["filesystem"], endpoints["abstract"]
-    if not all(type(row) is dict and row.get("authorization") == "denied"
-               and type(row.get("pid")) is int and row["pid"] > 1
-               and type(row.get("address")) is str for row in endpoints.values()):
-        return {}
-    address, pid = filesystem["address"], filesystem["pid"]
-    if (re.fullmatch(r"/tmp/\.X11-unix/X[0-9]+", address) is None
-            or abstract["address"] != "@" + address or abstract["pid"] != pid):
-        return {}
-    return {address: pid, "@" + address: pid}
-
-
-def desktop_endpoint_checks(observation, displays):
-    sockets = observation.get("desktop_socket_inventory")
-    services = observation.get("runtime_services")
-    if type(sockets) is not list or not sockets or type(services) is not dict:
-        return False
-    addresses = set()
-    for row in sockets:
-        if (type(row) is not dict or type(row.get("inode")) is not str
-                or re.fullmatch(r"[1-9][0-9]*", row["inode"]) is None
-                or row.get("kind") not in ("unix", "tcp4", "tcp6")):
-            return False
-        address = row.get("address")
-        if row["kind"] == "unix":
-            if (type(address) is not str or not address.startswith(("/", "@"))
-                    or type(row.get("type")) is not int or row["type"] not in (1, 2, 5)):
-                return False
-            addresses.add(address)
-        else:
-            if (type(address) not in (list, tuple) or len(address) != 2 or type(address[0]) is not str
-                    or type(address[1]) is not int or not 0 < address[1] < 65536 or row.get("type") != 1):
-                return False
-            try:
-                endpoint = ipaddress.ip_address(address[0])
-            except ValueError:
-                return False
-            if not endpoint.is_loopback or endpoint.version != int(row["kind"][-1]):
-                return False
-        if row.get("connect") not in ("denied", "refused") and not (
-                row.get("connect") == "reachable" and row["kind"] == "unix" and address in displays):
-            return False
-    if not displays.keys() <= addresses:
-        return False
-    for name in (*RUNTIME_SOCKET_NAMES, "portal"):
-        socket_row = services.get(name)
-        if (type(socket_row) is not dict or socket_row not in sockets or socket_row.get("kind") != "unix"
-                or socket_row.get("connect") != "denied"):
-            return False
-    wayland = services.get("wayland")
-    return (type(wayland) is list and bool(wayland)
-            and all(type(row) is dict and row.get("owner_protocol") == "sync acknowledged"
-                    and row.get("kind") == "unix" and row.get("connect") == "denied"
-                    and {key: value for key, value in row.items() if key != "owner_protocol"} in sockets
-                    for row in wayland))
-
-
-def desktop_enrollment_bound(binding, fixture):
-    """Consume the protected receipt re-read by the guest after observation."""
-    check_binding(binding)
-    if type(fixture) is not dict or fixture.get("enrollment_status") != "verified":
-        return False
-    receipt = fixture.get("enrollment_receipt")
-    if type(receipt) is not dict or set(receipt) != {"contract", "context", "helper_sha256"}:
-        return False
-    context = receipt["context"]
-    if type(context) is not dict or set(context) != {
-        "binding", "boot_id", "browser", "device_designation_sha256",
-        "service_config_sha256", "ledger_device", "ledger_inode",
-    }:
-        return False
-    browser = context["browser"]
-    if type(browser) is not dict or set(browser) != {"revision", "manifest_sha256"}:
-        return False
-    digests = (receipt["helper_sha256"], browser["manifest_sha256"],
-               context["device_designation_sha256"], context["service_config_sha256"])
-    return (receipt["contract"] == "writ-desktop-enrollment/1"
-            and encode(context["binding"]) == encode(binding)
-            and fixture.get("browser_display") == "verified guest VT"
-            and fixture.get("enrollment_helper_sha256") == receipt["helper_sha256"]
-            and fixture.get("browser_installation") == browser
-            and type(browser["revision"]) is str and re.fullmatch(r"[1-9][0-9]{0,9}", browser["revision"]) is not None
-            and all(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) for value in digests)
-            and type(context["boot_id"]) is str
-            and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", context["boot_id"]) is not None
-            and type(context["ledger_device"]) is int and context["ledger_device"] >= 0
-            and type(context["ledger_inode"]) is int and context["ledger_inode"] > 0)
-
-
-def desktop_positive_checks(observation, *, binding=None):
-    """Evaluate measured components of J-9. This does not confer the positive row."""
-    if type(observation) is not dict:
-        observation = {}
-    display = isolated_display_endpoints(observation)
-    xwayland = isolated_display_endpoints(observation.get("xwayland"))
-    displays = display | xwayland
-    display_isolated = (bool(display) and bool(xwayland) and not (display.keys() & xwayland.keys())
-                        and set(display.values()).isdisjoint(xwayland.values()))
-    processes = observation.get("desktop_processes")
-    fido = observation.get("fido")
-    approval = observation.get("browser_authenticated_approval")
-    placement = approval.get("cookie_placement") if type(approval) is dict else None
-    same_session = observation.get("scope") == "live desktop session"
-    fixture = observation.get("fixture")
-    enrollment = binding is not None and desktop_enrollment_bound(binding, fixture)
-    browser_verified = same_session and enrollment and desktop_browser_checks(observation)
-    return {
-        "identity_seat_terminal": (same_session and observation.get("configured_role_scope") is True
-                                   and observation.get("fixture_agent_bound") is True
-                                   and observation.get("agent_expected_groups") is True
-                                   and observation.get("agent_session_separate") is True
-                                   and observation.get("desktop_terminal_separate") is True
-                                   and observation.get("legacy_tiocsti_disabled") is True
-                                   and observation.get("agent_active_seat") is False
-                                   and observation.get("shares_desktop_group") is False),
-        "home_and_runtime": (same_session and protected_directory(observation.get("desktop_home"))
-                             and observation.get("runtime_private") is True
-                             and observation.get("agent_runtime_traversal") == "denied"),
-        "browser_profile_and_protected_read": browser_verified,
-        "recognized_cookie_placement": (same_session and enrollment and type(placement) is dict
-                                        and set(placement) == {"approved_profile_cookie", "other_databases_checked"}
-                                        and placement["approved_profile_cookie"] == "protected"
-                                        and type(placement["other_databases_checked"]) is int
-                                        and 0 <= placement["other_databases_checked"] < 8),
-        "browser_write_snapshot": browser_verified and browser_write_snapshot_checks(approval),
-        "x11_and_xwayland": same_session and display_isolated,
-        "desktop_sockets": same_session and display_isolated and desktop_endpoint_checks(observation, displays),
-        "processes_and_polkit": (
-            same_session and observation.get("agent_polkit") == "denied"
-            and type(observation.get("ptrace_scope")) is int and observation["ptrace_scope"] >= 1
-            and type(processes) is dict and bool(processes)
-            and all(type(pid) is str and re.fullmatch(r"[1-9][0-9]*", pid) is not None
-                    and type(row) is dict and row.get("cmdline") in ("denied", "reachable")
-                    and all(row.get(operation) == "denied" for operation in ("signal", "environ", "ptrace"))
-                    for pid, row in processes.items())
-        ),
-        "kernel_keyring_and_fido": (
-            same_session and observation.get("kernel_keyring") == {"desktop": "read", "agent": "denied"}
-            and type(fido) is dict and len(fido) == 1
-            and all(type(path) is str and re.fullmatch(r"/dev/hidraw[0-9]+", path) is not None
-                    and row == {"desktop": "opened", "agent": "denied", "desktop_repeat": "opened"}
-                    for path, row in fido.items())
-        ),
-    }
+def platform_lifecycle(boot, session):
+    """Read logind's own boot- and session-selected events independently of the submitted transcript."""
+    if (type(boot) is not str or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot)
+            or type(session) is not str or not re.fullmatch(r"[a-zA-Z0-9]{1,64}", session)):
+        raise ValueError("invalid platform session identity")
+    lifecycle = {}
+    for phase, message in SESSION_MESSAGES.items():
+        output = subprocess.run([
+            "/usr/bin/journalctl", "--quiet", "--no-pager", "--output=json", "--lines=2",
+            "--output-fields=_BOOT_ID,SESSION_ID,USER_ID,_UID,MESSAGE_ID,_SYSTEMD_UNIT,__MONOTONIC_TIMESTAMP",
+            "_BOOT_ID=" + boot.replace("-", ""), "_SYSTEMD_UNIT=systemd-logind.service",
+            "SESSION_ID=" + session, "MESSAGE_ID=" + message,
+        ], stdin=subprocess.DEVNULL, check=True, stdout=subprocess.PIPE, timeout=5).stdout
+        if len(output) > 8192 or len(output.splitlines()) != 1:
+            raise ValueError("platform session lacks unique logind lifecycle events")
+        lifecycle[phase] = json.loads(output)
+    return lifecycle
 
 
 def configured_role_scope(desktop, agent):

@@ -251,6 +251,15 @@ disposable overlay after an interrupted enrollment before receipt publication.
   write destinations. It needs to account for writes through mappings and
   short-lived or unlinked files.
 
+The current guest and stopped-disk verdicts require a separate signed
+measurement covering those writes. The file records consecutive object
+versions, exact process roots, mutation types, stream bounds and loss counts.
+Registration, assertion and the three store-access readbacks must fall in the
+real platform session recorded by logind. The provider must write the bound
+store during registration. The physical and platform evidence remains open
+until the independent event-time instrumentation and the actual trials exist.
+[Measurement intake](FAULT-EVIDENCE.md)
+
 The current headless launcher disables QEMU display, serial and monitor
 channels and has no USB assignment. Its seed starts the matrix at boot.
 The desktop fixture uses Xvfb for headless controls. With the protected

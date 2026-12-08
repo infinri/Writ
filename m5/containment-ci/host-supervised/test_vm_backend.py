@@ -1,5 +1,4 @@
 from contextlib import closing
-from functools import partial
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ from fault_evidence import FAULT_ONLY_CASES
 from gate_evidence import CASES, DEPLOYMENT_INPUT_PATHS, DIGESTS, MANIFEST, REF, REPO, encode, readiness_probes
 from resolve_facts import verify_archive
 import vm_backend as backend
-from job_denial_evidence import validate_job_denial_pair
 from test_publish_status import paired_records
 
 
@@ -425,12 +423,9 @@ class BackendTest(unittest.TestCase):
             "static_facts": {"contract": "writ-static-facts/1", "facts": {"process": "uid=100"}},
             "protected_input_sha256": dict.fromkeys(DEPLOYMENT_INPUT_PATHS, "b" * 64),
         }
-        _, report, reference, parent_view, child_view = paired_records(self.binding, fault_rows)
-        self.enterContext(patch("fault_observations.validate_job_denial_pair",
-                                partial(validate_job_denial_pair, trusted_parent_observations=parent_view,
-                                        trusted_child_observations=child_view)))
+        _, report, reference, desktop = paired_records(self.binding, fault_rows, self.root)
         reference["fault_guest"] = {"report_sha256": hashlib.sha256(report).hexdigest(), "cases": sorted(fault_rows)}
-        return report, encode({"binding": self.binding, "reference": reference, "desktop": {},
+        return report, encode({"binding": self.binding, "reference": reference, "desktop": desktop,
                                "deployment": deployment if deployment_proof else {}})
 
     def broker_detail(self):

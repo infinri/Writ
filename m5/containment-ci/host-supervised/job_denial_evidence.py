@@ -7,8 +7,8 @@ target identities and control/restoration outcomes from its own view. A child
 cannot designate its own observation dictionary as that independent input.
 The current signed fault-report/2 authenticates the stopped-disk guest record;
 the independent absence receipt attests to destruction of the child. Neither
-establishes per-trial subject identity or per-location restoration. The current
-admission paths therefore omit trusted_*_observations and refuse row credit.
+establishes per-trial subject identity or per-location restoration. Admission obtains these observations from the distinct trial key pinned in the
+owner plan. The ordinary record and child report must agree with that independent view.
 """
 import errno
 import hashlib
@@ -309,8 +309,8 @@ def validate_subject(subject, account, namespace_baseline, *, ordinary, changed_
 
 def observer_view(trusted, binding, *, ordinary):
     # The caller supplies a *separately authenticated* measurement. The measured
-    # guest report or its own digest is never an observer input. Existing package
-    # paths have no authenticated per-trial observer source and omit this input.
+    # guest report or its own digest is never an observer input. The admission
+    # path supplies this view after verifying the plan-pinned trial signature.
     if trusted is None:
         raise ValueError("job-denial row lacks independently verified subject, targets and restoration")
     fields(trusted, ("binding", "account", "host_namespaces", "trials"), "independent observer")

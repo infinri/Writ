@@ -18,7 +18,7 @@ sha256sum -c SHA256SUMS
 mkdir -m 0755 "$prefix"
 trap 'rm -rf -- "$prefix"' EXIT
 install -d -m 0755 "$prefix/host-supervised" "$prefix/bin"
-for name in authority controller descriptor_evidence job_denial_evidence fault_observations fault_evidence fault_package fault_publication fault_result gate_evidence guest_command host_adapter publish_status publisher_identity resolve_facts vm_backend watchdog; do
+for name in authority controller desktop_evidence admission_evidence trial_measurement descriptor_evidence job_denial_evidence fault_observations fault_evidence fault_package fault_publication fault_result gate_evidence guest_command host_adapter publish_status publisher_identity resolve_facts vm_backend watchdog; do
     install -m 0644 "$bundle/host-supervised/$name.py" "$prefix/host-supervised/"
 done
 install -m 0644 "$bundle/host-supervised/required-results.json" "$prefix/host-supervised/"

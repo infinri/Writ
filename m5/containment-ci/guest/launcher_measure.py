@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import time
 
+from admission_evidence import LAUNCHER_ARTIFACTS
 from launcher_checks import (
     CONFIG, JOBS, SLICE, SOCKET, UNIT, check_config, job, job_canary, job_residue_control,
     launch, populated, report, residue_refusal, successful,
@@ -28,10 +29,6 @@ SERVICE_BINARY = Path("/usr/local/libexec/writ/writ-serviced")
 NETWORK_HELPER = Path("/usr/lib/writ-runtime/busybox/usr/bin/writ-qualification-network")
 APPROVAL_PORT = 38173
 EXTERNAL_ADDRESS = "192.0.2.1"
-LAUNCHER_ARTIFACTS = (
-    ("hello_launcher_digest", Path("/usr/local/libexec/writ/writ-job-launcher")),
-    ("hello_exec_digest", Path("/usr/local/libexec/writ/writ-cgroup-exec")),
-)
 
 
 def protected_executable(path):

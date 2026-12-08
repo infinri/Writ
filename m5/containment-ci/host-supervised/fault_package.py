@@ -5,7 +5,7 @@ import os
 import stat
 
 from fault_evidence import FAULT_ONLY_CASES, LIMIT, PACKAGE_FILES, verify_authorized_fault_report
-from fault_observations import validate_ordinary_comparison
+from fault_observations import validate_ordinary_comparison, validate_session_evidence
 from gate_evidence import check_binding, encode, parse
 
 
@@ -73,3 +73,7 @@ def verify_fault_claims(result, measurement, raw, rows):
                 case, measurement["reference"].get(field), measurement.get("binding"),
                 parse(raw) if raw is not None else None,
             )
+    for case, field in (("P-LAUNCHER-ADMIT-POSITIVE", "reference"), ("P-AGENT-DESKTOP-POSITIVE", "desktop")):
+        if case in reported:
+            validate_session_evidence(case, measurement.get(field), measurement.get("binding"),
+                                      parse(raw) if raw is not None else None)

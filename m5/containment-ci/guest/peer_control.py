@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 
+from admission_evidence import parse_map, translated
 from deployment_report import ACTIVE_CONFIG, SERVICED, read_control_file
 from gate_evidence import check_binding
 from launcher_measure import process_exited, service_pid
@@ -48,25 +49,6 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
 def command(arguments, *, timeout=10, **options):
     return subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, check=True, timeout=timeout, **options).stdout
-
-
-def parse_map(value):
-    ranges = [tuple(map(int, line.split())) for line in value.splitlines()]
-    if any(len(item) != 3 or item[0] < 0 or item[1] < 0 or item[2] <= 0
-           or item[0] + item[2] > 2**32 or item[1] + item[2] > 2**32 for item in ranges):
-        raise ValueError("invalid process user namespace map")
-    for index in (0, 1):
-        ordered = sorted(ranges, key=lambda row: row[index])
-        if any(left[index] + left[2] > right[index] for left, right in zip(ordered, ordered[1:])):
-            raise ValueError("overlapping process user namespace map")
-    if not ranges:
-        raise ValueError("empty process user namespace map")
-    return ranges
-
-
-def translated(ranges, outside):
-    return next((inside + outside - first for inside, first, count in ranges
-                 if first <= outside < first + count), None)
 
 
 def verify_maps(host_ns, receiver_ns, uid_map, gid_map, service, agent):

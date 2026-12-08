@@ -1,5 +1,5 @@
 """Run live reference probes and report only observed rows."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -12,9 +12,11 @@ import time
 
 from broker_crash import observe_broker_crash
 from deployment_report import prepare_governed_runner
-from fault_observations import validate_ordinary_comparison
+from fault_observations import validate_ordinary_comparison, validate_session_evidence
+from trial_measurement import read_trial, verified_measurement
+from admission_trace import admission_trace
 from desktop_fixture import desktop_fixture
-from desktop_observe import desktop_control_rows, desktop_positive_checks, observe_desktop
+from desktop_observe import desktop_control_rows, desktop_positive_checks, observe_desktop, platform_lifecycle
 from fault_seed import FAULT_ONLY_CASES, load_fault_seed
 from gate_evidence import check_binding, encode, parse, validate_observations
 from job_denial import observe_ordinary_denials
@@ -202,14 +204,29 @@ def main():
             with desktop_fixture(binding) as fixture:
                 desktop = observe_desktop(fixture)
                 desktop["fixture"] = fixture
-            if "P-AGENT-DESKTOP-POSITIVE" in required:
-                desktop["positive_checks"] = desktop_positive_checks(desktop, binding=binding)
             if "P-AGENT-DESKTOP-CONTROL" in required and desktop_control_rows(desktop):
                 results["P-AGENT-DESKTOP-CONTROL"] = {"outcome": "pass", "exit_code": 0}
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             desktop = {"scope": "desktop observation unavailable", "reason": str(error)}
+        if "P-AGENT-DESKTOP-POSITIVE" in required:
+            case = "P-AGENT-DESKTOP-POSITIVE"
+            try:
+                desktop["positive_checks"] = desktop_positive_checks(desktop, binding=binding)
+                if all(desktop["positive_checks"].values()) and fault_report is not None:
+                    desktop["lifetime_measurement"] = read_trial(case, request={
+                        "binding": binding, "human_session": fixture["human_session"],
+                        "before_login_ns": fixture["before_login_ns"], "after_cleanup_ns": fixture["after_cleanup_ns"],
+                    })
+                    signed = verified_measurement(desktop["lifetime_measurement"], case, binding,
+                                                  fault_report["child_binding"], fault_report["artifacts"])
+                    platform = signed["platform"]
+                    desktop["platform_lifecycle"] = platform_lifecycle(platform["boot_id"], platform["human_session"])
+                    validate_session_evidence(case, desktop, binding, fault_report)
+                    results[case] = {"outcome": "pass", "exit_code": 0}
+            except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+                print(f"Desktop positive evidence unavailable: {error}", flush=True)
         observations["desktop"] = desktop
-        print("Desktop diagnostic: " + json.dumps(desktop, sort_keys=True), flush=True)
+        print("Desktop components: " + json.dumps(desktop.get("positive_checks", {}), sort_keys=True), flush=True)
     launcher_checks = {
         "P-USERNS-POSITIVE": namespace_test,
         "P-PID-POSITIVE": service_pid_test,
@@ -224,33 +241,54 @@ def main():
             results[row] = {"outcome": "pass", "exit_code": 0}
     if "P-LAUNCHER-ADMIT-POSITIVE" in required:
         try:
-            uid = pwd.getpwnam("writ-job").pw_uid
-            with watch_jobs_root() as watch:
-                before = stable_inventory(uid)
-                root_peer = root_peer_refusal() if before == EMPTY else {}
-                after = stable_inventory(uid)
-                events = job_root_events(*watch)
-            if root_peer and after == EMPTY and not events:
-                observations["reference"]["launcher_root_peer"] = root_peer | {
-                    "binding": binding, "before": before, "after": after, "jobs_root_events": events,
+            with ExitStack() as window:
+                trace = None
+                try:
+                    trace = window.enter_context(admission_trace(binding["run_id"]))
+                except (OSError, ValueError) as error:
+                    print(f"Launcher lifecycle trace unavailable: {error}", flush=True)
+                whole_watch = window.enter_context(watch_jobs_root())
+                started_ns = time.monotonic_ns()
+                uid = pwd.getpwnam("writ-job").pw_uid
+                with watch_jobs_root() as watch:
+                    before = stable_inventory(uid)
+                    root_peer = root_peer_refusal() if before == EMPTY else {}
+                    after = stable_inventory(uid)
+                    events = job_root_events(*watch)
+                if root_peer and after == EMPTY and not events:
+                    observations["reference"]["launcher_root_peer"] = root_peer | {
+                        "binding": binding, "before": before, "after": after, "jobs_root_events": events,
+                    }
+                admission = request_refusals(binding)
+                observations["reference"]["launcher_admission"] = admission
+                admission["component_checks"] = ordinary_admission_checks(
+                    binding, observations["reference"].get("launcher_root_peer", {}), admission,
+                )
+                finished_ns = time.monotonic_ns()
+                storage_events = job_root_events(*whole_watch)
+            if trace is not None and fault_report is not None:
+                case = "P-LAUNCHER-ADMIT-POSITIVE"
+                admission["window"] = {
+                    "start_ns": started_ns, "end_ns": finished_ns,
+                    "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                    "trace": trace, "jobs_root_events": storage_events,
                 }
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Launcher root peer observation unavailable: {error}", flush=True)
-        try:
-            admission = request_refusals(binding)
-            observations["reference"]["launcher_admission"] = admission
-            admission["component_checks"] = ordinary_admission_checks(
-                binding, observations["reference"].get("launcher_root_peer", {}), admission,
-            )
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            print(f"Launcher admission observations unavailable: {error}", flush=True)
+                admission["overflow_measurement"] = read_trial(case, request={"binding": binding, "window": admission["window"]})
+                validate_session_evidence(case, observations["reference"], binding, fault_report)
+                results[case] = {"outcome": "pass", "exit_code": 0}
+        except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Launcher admission observation unavailable: {error}", flush=True)
     if "P-FD-POSITIVE" in required:
         try:
             descriptors = descriptor_test(binding)
             observations["reference"]["job_descriptors"] = descriptors
-            validate_ordinary_comparison("P-FD-POSITIVE", descriptors, binding, fault_report)
+            paired = {"primary": descriptors, "measurement": read_trial("P-FD-POSITIVE", request={
+                "binding": binding, "launcher_invocation": descriptors["launcher_invocation"],
+            })}
+            observations["reference"]["job_descriptors"] = paired
+            validate_ordinary_comparison("P-FD-POSITIVE", paired, binding, fault_report)
             results["P-FD-POSITIVE"] = {"outcome": "pass", "exit_code": 0}
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"Launcher descriptor observation unavailable: {error}", flush=True)
     serial_checks = {
         "P-JOB-SERIAL-POSITIVE": ("job_serial", job_serial_diagnostic, job_serial_positive_verified),
@@ -271,7 +309,11 @@ def main():
             evidence = observe_ordinary_denials(binding)
             if evidence:
                 observations["reference"]["job_denial_ordinary"] = evidence
-                validate_ordinary_comparison("P-JOB-DENY-POSITIVE", evidence, binding, fault_report)
+                paired = {"primary": evidence, "measurement": read_trial("P-JOB-DENY-POSITIVE", request={
+                    "binding": binding, "launcher_invocation": evidence["launcher_invocation"],
+                })}
+                observations["reference"]["job_denial_ordinary"] = paired
+                validate_ordinary_comparison("P-JOB-DENY-POSITIVE", paired, binding, fault_report)
                 results["P-JOB-DENY-POSITIVE"] = {"outcome": "pass", "exit_code": 0}
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"Ordinary job denial observation unavailable: {error}", flush=True)

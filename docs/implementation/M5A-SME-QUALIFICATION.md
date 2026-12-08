@@ -2,7 +2,7 @@
 
 **Review baseline:** verified owner provenance `f3e17050858ceab69ac50559e536abec00b3c5d1`, plus the reviewed candidate overlay. Before a live run, the owner records the exact candidate source and archive digests, control revision, sealed ordinary and fault image digests, and installed artifact hashes. The provenance base alone does not identify the candidate.
 
-The [pinned inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) records 42 implementation-complete rows, five partial rows and one diagnostic-only row. All 48 await live qualification. M5a-07a remains partial, M5a-12 remains open, and M5b remains unaccepted.
+The [pinned inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) records 42 implementation-complete rows and six partial rows. All 48 await live qualification. M5a-07a remains partial, M5a-12 remains open, and M5b remains unaccepted.
 
 ## Scope and authority
 
@@ -22,48 +22,44 @@ The [pinned inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) record
 
 The reviewed design trusts the owner admission authority, isolated host controller, independent observer, and publisher for their documented roles. The SME should record any shared writable state, authority overlap, or measurement dependency that changes those assumptions.
 
-## Ordinary evidence processing after D-064
+## Ordinary evidence processing and required independent producers
 
-The descriptor positive moved from diagnostic-only to partial. Both the ordinary
-matrix and host-side stopped-report check now consume the exact job, attempt,
-artifact pins and complete status comparison. The baseline collector supplies
-the identity and teardown observations. The paired status observation producer
-is still missing. The two fault controls also have case-specific validation
-at report ingestion. A signed child report or destruction receipt alone cannot
-establish the job-denial trial subject, comparison targets and restoration.
-The consumer deliberately requires the separately obtained observations.
+All six remaining rows now have a passive verdict in the candidate. The
+ordinary matrix and stopped-disk controller evaluate the required positive
+measurements. The protected child-package and publication paths validate the
+signed child records. The offline reviewer can replay them using the owner
+plan and the independent signers. The retained 48-row manifest and 44-case
+readiness predicate are unchanged.
 
-Launcher request windows include both bounding storage samples. Desktop checks
-bind the enrollment receipt to the admitted boot and distinguish a bounded
-browser write snapshot from coverage over the entire session. These changes
-grant no live passes. The 44 readiness cases and 48 publication rows still
-require their measured inputs. The six current dispositions and outstanding
-producer responsibilities are recorded in the [row inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md).
+| Row | Stopping condition still requiring specialist implementation or observation |
+| --- | --- |
+| `P-FD-POSITIVE` | The ordinary collector retains the released launcher instance, descriptor identities, real exit and teardown. Guest and host join the separately signed post-start status observation to the exact trial and measured child comparison. The specialist still supplies the post-start collector and independent wait/cleanup readbacks. |
+| `P-FD-CONTROL` | The child imports a signed pair of independently measured inheritance and status trials. Admission rechecks invocation, artifact, pre-exec descriptor origin and the differing finished result. The specialist supplies the two approved fault operations and actual observations. |
+| `P-JOB-DENY-POSITIVE` | Guest and stopped-disk consumers join the ordinary release record to a separately signed ordinary subject and the authenticated comparison report, per-target observations and issuer pin. The specialist must produce the exact independent ordinary and comparison views. |
+| `P-JOB-DENY-CONTROL` | The child imports the primary comparison and distinct signed measurement. The verifier checks the loose canary, changed child label, all seven locations, target identity and restoration. The specialist supplies the differential operations and independent per-trial readbacks. |
+| `P-LAUNCHER-ADMIT-POSITIVE` | The private tracefs instance covers the ordinary refusal window, with CPU loss counters, launcher forks, subsequent executions, UID changes and job cgroup events. Guest and host require the storage inventory and a signed genuine overflow peer, same socket, release, journal, receiver map and window. The specialist must supply the genuine ordinary-endpoint overflow producer and qualify kernel trace coverage. |
+| `P-AGENT-DESKTOP-POSITIVE` | Guest and stopped-disk readers bind the ordinary checks to signed physical-device and platform trials. They check session and process identity, write sequences, mapped and disappeared destinations, store access, registration and verification. The specialist supplies complete event-time write and native-provider instrumentation. The owner supplies the console, exclusive physical authenticator and native input. |
 
-## Specialist review questions
+The tracefs collector needs the designated guest kernel. Its conventional
+tests exercise trace parsing and rejection. The running collector opens a
+new private instance and checks for lost events. Unsupported trace formats,
+CPU coverage changes and ring buffer overruns withhold the row. For the
+overflow trial, the receiver's mapped credentials, exact ordinary socket
+and refusal must agree with the independently observed peer and journal.
+A different daemon, ordinary UID 65534 or an altered launcher cannot supply
+that measurement.
 
-| Row | Candidate evidence | Needed for acceptance |
-| --- | --- | --- |
-| `P-FD-POSITIVE` and `P-FD-CONTROL` | The ordinary diagnostic binds live descriptor, launcher, exit and cleanup evidence to one invocation. A local synthetic extra-descriptor regression and reference status-pipe trial exist. | Review the paired exact-instance comparison and separate fault artifacts. The control producer is unfinished. Supply independently observed descriptor and status-processing results tied to the exact started instance, real exit and teardown. |
-| `P-JOB-DENY-POSITIVE` and `P-JOB-DENY-CONTROL` | The ordinary observer measures protected targets, syscall refusals, process-rights denials against bound target roles, and cleanup. The standalone synthetic `/tmp` comparison covers one location. | Review the ordinary process-rights diagnostic, the authenticated comparison design and all per-location controls. The comparison producer and independently sourced inputs to the positive verdict are unfinished. Supply exact target identities, ordinary and comparison measurements, and independently verified restoration. |
-| `P-LAUNCHER-ADMIT-POSITIVE` | Attempt-bound component checks cover root and configured-peer refusal, request failures, release digests, failed socket and restoration, drop-ins, and jobs-root activity. | Supply genuine kernel-overflow peer refusal at the ordinary launcher and complete live no-job evidence covering transient process, cgroup and storage state. Complete the acceptance predicate only when these requirements are represented. |
-| `P-AGENT-DESKTOP-POSITIVE` | The candidate has a signed offline browser closure, a synthetic enrollment bootstrap and diagnostic checks for authenticated profile and device state. | The owner must provide a reviewed guest-only graphical console with local input and same-boot enrollment, one dedicated physical USB authenticator, and native PIN and touch interaction. The platform run needs a real offline provider and evidence of human access and agent denial at its actual credential store. Complete off-profile write coverage and the positive predicate remain open. |
-
-These are qualification coverage gaps. Record a product defect separately when the reviewed ordinary artifact fails an acceptance criterion or behaves outside its approved authority. Classify missing instrumentation or a failed comparison setup as incomplete evidence. Retain discrepancies and failed runs with their bindings. The [J-9 contract](M5-INTERFACES.md) and [row qualification record](../../m5/containment-ci/guest/ROW-QUALIFICATION.md) define the required observations.
-
-## Qualification tooling and live measurements
-
-| Open rows | Qualification tooling still needed | Measurements that require an independent live trial |
-| --- | --- | --- |
-| Descriptor pair | Reviewed paired status-processing comparison and an integrated producer for both descriptor controls. | Bind the descriptor inventory, exit status and cleanup to one exact started launcher instance and retain the separate comparison observations. |
-| Job-denial pair | Complete the authenticated comparison view, the positive verdict and an integrated producer for every required control location. | Measure the ordinary process-rights diagnostic and the comparison targets in their respective guest views and verify per-location restoration. |
-| Launcher admission positive | Complete transient process, cgroup and storage observation and the fail-closed matrix predicate. | Observe a genuine kernel-overflow peer refusal at the ordinary endpoint and corroborate no job creation throughout each refusal. |
-| Desktop positive | Complete off-profile write coverage and wire the positive acceptance predicate. | Observe the review-approved console and guest-exclusive physical authenticator in the same boot as enrollment. Run the separate real offline platform-provider observation against its actual credential store. |
-
-The 42 implementation-complete rows still require live measurements. The
-complete 44-case readiness proof precedes governed cutover. The full 48-row
-result and the independent destruction receipts remain prerequisites for
-publication.
+The desktop consumer needs evidence from before login through verified
+teardown and from the separate real offline platform-provider session.
+It checks the measured write stream against process identities, sequence
+bounds, instrumentation coverage, loss and object versions. The actual
+provider's store object must match its writes, human opens, agent denial and
+verified credential lifecycle. The SME must demonstrate complete instrumentation
+on the selected filesystem, browser and provider, including writes through
+mappings, descendants, renames and short-lived objects. An end-of-run scan
+is insufficient. The physical console, exclusive guest USB assignment,
+operator PIN and touch and restored state still need independent observation.
+[Trial envelope and custody](../../m5/containment-ci/guest/FAULT-EVIDENCE.md)
 
 ## Work classification
 
@@ -75,17 +71,17 @@ dependency. **5** independent specialist qualification.
 | Scope | Classification and remaining work |
 | --- | --- |
 | 42 implementation-complete rows | 1, 5. Obtain exact-attempt live qualification. |
-| `P-FD-POSITIVE`, `P-FD-CONTROL` | 3, 5. Integrate exact-instance status and descriptor evidence and exercise the result predicate, then perform the paired live comparison. |
-| `P-JOB-DENY-POSITIVE`, `P-JOB-DENY-CONTROL` | 3, 5. Integrate the reviewed per-location producer, authenticate comparison evidence and test the verdict, then measure the ordinary and control cases. |
-| `P-LAUNCHER-ADMIT-POSITIVE` | 3, 5. The storage observer drains the jobs-root event queue within a fixed byte budget and rejects incomplete coverage. Complete the transient process and cgroup observation and all-component predicate, then obtain invocation-bound kernel-overflow refusal evidence. |
-| `P-AGENT-DESKTOP-POSITIVE` | 3, 4, 5, 6. Complete the off-profile write coverage and predicate. A live run requires the approved graphical console, offline platform provider and owner-operated guest-exclusive authenticator. |
+| Descriptor pair | 2, 5. Consumer and verdict verified conventionally. The specialist produces and independently observes the exact instance and both differential controls. |
+| Job-denial pair | 2, 5. Signed per-trial inputs now reach both verdicts. The specialist produces and independently measures the differential and restoration at all locations. |
+| Launcher admission positive | 2, 5. The ordinary trace collector and verdict need the supported guest kernel, genuine overflow peer and independent run. |
+| Desktop positive | 2, 4, 5, 6. The verdict consumes both trials. Complete instrumentation, real offline provider, owner-operated console and authenticator, and the measured trials remain open. |
 | M5a-07a worker startup and governed runner | 4, 5. Independently attribute the observed in-unit errno 38 using the exact systemd build and invocation restrictions. Verified readiness precedes the authorized J-2/J-8 observation and live broker-death evidence. |
 | M5a-12 activation, destruction and publication | 4, 5, 6. Owner admission and activation, independently measured destruction, and exact-source status and branch readbacks follow the reviewed protected procedure. |
 | M5a-14 gate decision | 5, 6. Review the complete qualification and publication inputs before owner disposition. |
 
 ## Development completion and review entry
 
-- The M5a candidate contains the ordinary service-to-launcher route, snapshot and key storage, filesystem effect adapter, and lifecycle and evidence code. Conventional test results apply only to the source and environment recorded with each run. The remaining rows above include missing qualification producers and verdict predicates. They require engineering work as well as specialist observations before a complete measured run.
+- The M5a candidate contains the ordinary service-to-launcher route, snapshot and key storage, filesystem effect adapter, and lifecycle and evidence code. Conventional test results apply only to the source and environment recorded with each run. The remaining rows above include missing independently reviewed qualification producers. They require engineering work as well as specialist observations before a complete measured run.
 - M5b has peer-bound advisory clients, hosted HTTPS transport, durable requesting-side reservations and a bounded read-only lookup against the separate meter store. The production tokenizer and framing, independent usage writer, installed peer verification and authoritative delegation remain open. The SR-06 staging and authenticator helpers have offline conventional tests. Live trials still require the reviewed deployment and exact installed artifacts. [M5b engineering and acceptance inventory](M5B-COMPLETION-INVENTORY.md)
 - The development handoff preserves the accumulated M5 candidate at commit `c5f7f7dcf35d4c7e287b0c39631d446f370cbb23`. A live qualification attempt still needs its own reviewed source revision and archive identity. D-051 governs isolated later-milestone development. [M5 source handoff](https://github.com/infinri/Writ/commit/c5f7f7dcf35d4c7e287b0c39631d446f370cbb23) · [Approved development sequencing](Writ-V2-sequencing-amendment.md)
 

@@ -1,6 +1,5 @@
 """Exercise offline input reproduction using an isolated synthetic Git repository."""
 
-from functools import partial
 import hashlib
 import json
 import os
@@ -23,9 +22,8 @@ from fault_evidence import (  # noqa: E402
 from fault_publication import NAMESPACE, PACKAGE_DIR, RECORD_STEM, fault_provenance  # noqa: E402
 from gate_evidence import DEPLOYMENT_INPUT_PATHS, readiness_probes  # noqa: E402
 import resolve_facts  # noqa: E402
-from job_denial_evidence import validate_job_denial_comparison, validate_job_denial_pair  # noqa: E402
 from test_descriptor_evidence import fd_control  # noqa: E402
-from test_publish_status import paired_records  # noqa: E402
+from test_publish_status import measured_fixture, paired_records  # noqa: E402
 
 
 class ReviewInputTests(unittest.TestCase):
@@ -161,12 +159,7 @@ class ReviewInputTests(unittest.TestCase):
                "observer", ABSENCE_NAMESPACE)
 
         rows = {name: {"exit_code": 0, "outcome": "pass"} for name in sorted(FAULT_ONLY_CASES)}
-        shared, report, reference, parent_view, child_view = paired_records(self.binding, rows)
-        self.enterContext(patch("fault_observations.validate_job_denial_comparison",
-                                partial(validate_job_denial_comparison, trusted_child_observations=child_view)))
-        self.enterContext(patch("fault_observations.validate_job_denial_pair",
-                                partial(validate_job_denial_pair, trusted_parent_observations=parent_view,
-                                        trusted_child_observations=child_view)))
+        shared, report, reference, desktop = paired_records(self.binding, rows, stopped.parent)
 
         def sign_package(directory, inputs, case_rows, report_bytes):
             plan = VERIFY["encode"]({"contract": PLAN_CONTRACT, **inputs, "cases": sorted(case_rows)})
@@ -186,6 +179,7 @@ class ReviewInputTests(unittest.TestCase):
         observations = stopped / "observations.json"
         observed = VERIFY["parse"](observations.read_bytes())
         observed["reference"].update(reference)
+        observed["desktop"] = desktop
         observed["reference"]["fault_guest"] = {"report_sha256": report_digest, "cases": sorted(rows)}
         observations.write_bytes(VERIFY["encode"](observed))
         paths = (publication, receipts, signers)
@@ -215,13 +209,9 @@ class ReviewInputTests(unittest.TestCase):
         signed(publication / "result.json", result, publication / "result.sig",
                "controller", "writ-m5a12-results-v1")
         cli = ["/usr/bin/python3", "-B", HERE / "verify-review-inputs.py", self.checkout, self.archive, approval]
-        refused = subprocess.run([*cli, "--stopped-disk", stopped, "--fault-package-copy", package, signers],
-                                 capture_output=True, text=True)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("lacks independently verified", refused.stderr)
+        subprocess.run([*cli, "--stopped-disk", stopped, "--fault-package-copy", package, signers],
+                       capture_output=True, text=True, check=True)
 
-        # Exercise the unmodified CLI with a signed descriptor-only child package.
-        # The full job-denial observer facts above are available only to the in-process checks.
         fd_package = stopped.parent / "descriptor-package"
         fd_package.mkdir()
         fd_rows = {"P-FD-CONTROL": rows["P-FD-CONTROL"]}
@@ -229,12 +219,16 @@ class ReviewInputTests(unittest.TestCase):
         fd_inputs = shared | {"child_binding": fd_child}
         fd_record = fd_control(self.binding, fd_child, shared["artifacts"])
         fd_report = VERIFY["encode"]({"contract": MEASURED_CONTRACT, **fd_inputs, "results": fd_rows,
-                                       "observations": {"P-FD-CONTROL": fd_record}})
+                                       "observations": {"P-FD-CONTROL": measured_fixture(
+                                           stopped.parent, self.binding, fd_child, "P-FD-CONTROL", fd_record)}})
         fd_digest = sign_package(fd_package, fd_inputs, fd_rows, fd_report)
         fd_disk = stopped.parent / "descriptor-stopped-disk"
         fd_disk.mkdir()
         fd_stopped = {"binding": self.binding, "results": fd_rows | {"P-FD-POSITIVE": {"outcome": "pass", "exit_code": 0}}}
-        fd_reference = {"job_descriptors": reference["job_descriptors"],
+        fd_primary = reference["job_descriptors"]["primary"]
+        fd_status = reference["job_descriptors"]["measurement"]["statement"]["observation"]
+        fd_reference = {"job_descriptors": {"primary": fd_primary, "measurement": measured_fixture(
+            stopped.parent, self.binding, fd_child, "P-FD-POSITIVE", fd_status)},
                         "fault_guest": {"report_sha256": fd_digest, "cases": sorted(fd_rows)}}
         (fd_disk / "stopped-disk-result.json").write_bytes(VERIFY["encode"](fd_stopped))
         (fd_disk / "observations.json").write_bytes(VERIFY["encode"](
