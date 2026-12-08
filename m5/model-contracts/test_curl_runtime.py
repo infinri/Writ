@@ -21,7 +21,7 @@ CA = Path("/etc/ssl/certs/ca-certificates.crt")
 
 
 @contextmanager
-def installed_peer(root, generation):
+def installed_peer(root, generation, *, verified=True):
     directory = root / generation
     directory.mkdir()
     cert, key = directory / "tls.pem", directory / "tls.key"
@@ -33,12 +33,15 @@ def installed_peer(root, generation):
     packager = HERE / "package-curl.sh"
     candidate, installed = directory / "candidate", directory / "installed"
     subprocess.run([packager, CURL, curl_digest, candidate, cert, ca_digest], check=True)
-    raw = subprocess.check_output([sys.executable, "-B", HERE / "curl-runtime.py", "--bundle", candidate,
-                                   "observe", "--curl-sha256", curl_digest, "--ca-sha256", ca_digest])
-    profile = directory / "profile.json"
-    profile.write_bytes(raw)
-    subprocess.run([packager, "--runtime-profile", profile, hashlib.sha256(raw).hexdigest(),
-                    CURL, curl_digest, installed, cert, ca_digest], check=True)
+    if verified:
+        raw = subprocess.check_output([sys.executable, "-B", HERE / "curl-runtime.py", "--bundle", candidate,
+                                       "observe", "--curl-sha256", curl_digest, "--ca-sha256", ca_digest])
+        profile = directory / "profile.json"
+        profile.write_bytes(raw)
+        subprocess.run([packager, "--runtime-profile", profile, hashlib.sha256(raw).hexdigest(),
+                        CURL, curl_digest, installed, cert, ca_digest], check=True)
+    else:
+        installed = candidate
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):

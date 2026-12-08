@@ -149,6 +149,7 @@ jobs:
               return "$status"
             fi
           }
+          python3 -B m5/model-contracts/probe_hosted_runtime.py
           run_model_check fmt cargo fmt --manifest-path "$model_manifest" --all --check
           run_model_check fetch cargo fetch --manifest-path "$model_manifest" --locked
           run_model_check clippy cargo clippy --manifest-path "$model_manifest" --target-dir "$model_target" --workspace --all-targets --locked --offline -- -D warnings

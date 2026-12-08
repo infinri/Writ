@@ -147,9 +147,13 @@ def trace_verified_closure(binary, libraries):
         if not listing and re.fullmatch(r"AT_(?:[A-Z_0-9]+|\?\?\? \(0x[0-9a-f]+\)):.*", line):
             if line.startswith("AT_SYSINFO_EHDR:"):
                 entry = re.fullmatch(r"AT_SYSINFO_EHDR:\s*(0x[0-9a-fA-F]{1,16})\s*", line)
-                if vdso is not None or entry is None or not int(entry[1], 16):
-                    raise ValueError("missing, invalid or duplicate loader AT_SYSINFO_EHDR")
+                if vdso is not None:
+                    raise ValueError("duplicate loader AT_SYSINFO_EHDR")
+                if entry is None:
+                    raise ValueError("invalid loader AT_SYSINFO_EHDR syntax")
                 vdso = int(entry[1], 16)
+                if not vdso:
+                    raise ValueError("zero loader AT_SYSINFO_EHDR")
             continue
         listing = True
         match = LOADER_ROW.fullmatch(line)
@@ -161,8 +165,13 @@ def trace_verified_closure(binary, libraries):
             raise ValueError("invalid or duplicate loader mapping address")
         addresses.add(address)
         if name is None and path in (None, "linux-vdso.so.1"):
-            if address != vdso or vdso_seen:
-                raise ValueError("vDSO mapping differs from loader AT_SYSINFO_EHDR")
+            shape = "unnamed" if path is None else "named"
+            if vdso is None:
+                raise ValueError(f"{shape} vDSO row has no loader AT_SYSINFO_EHDR")
+            if address != vdso:
+                raise ValueError(f"{shape} vDSO row differs from loader AT_SYSINFO_EHDR")
+            if vdso_seen:
+                raise ValueError("duplicate loader vDSO row")
             vdso_seen = True
             continue
         if name == str(INTERPRETER) or (name is None and path == str(INTERPRETER)):

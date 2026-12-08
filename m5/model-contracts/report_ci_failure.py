@@ -28,12 +28,16 @@ def main(stage, status, log):
         "curl runtime verification failed", "changed during verification", "mutable curl bundle path",
         "unrecognized dynamic input", "unrecognized dependency declaration", "mutable distribution runtime input",
         "unresolved or unrecognized dynamic input", "glibc trace differs", "outside the distribution library directory",
-        "installed curl startup failed", "loader AT_SYSINFO_EHDR", "loader mapping address",
+        "installed curl startup failed", "duplicate loader AT_SYSINFO_EHDR",
+        "invalid loader AT_SYSINFO_EHDR syntax", "zero loader AT_SYSINFO_EHDR",
+        "unnamed vDSO row has no loader AT_SYSINFO_EHDR", "named vDSO row has no loader AT_SYSINFO_EHDR",
+        "unnamed vDSO row differs from loader AT_SYSINFO_EHDR", "named vDSO row differs from loader AT_SYSINFO_EHDR",
+        "missing vDSO mapping for loader AT_SYSINFO_EHDR", "duplicate loader vDSO row", "loader mapping address",
         "staged files did not match", "DeadlineExceeded", "MeasurementUnavailable", "MeterBinding",
         "InvalidRequest", "InputReferences", "ConnectionRefused", "TimedOut", "No space left on device",
         "Permission denied", "No such file or directory", "failed to download", "lock file needs to be updated",
     ):
-        if marker in text:
+        if re.search(r"(?<![A-Za-z])" + re.escape(marker), text):
             details.append(marker)
     message = f"{stage} exited {status}"
     if details:
