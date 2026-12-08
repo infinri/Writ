@@ -780,3 +780,48 @@ ordinary revocation ceremonies and administrative role withdrawal. Subject
 and role revocation markers must match their original time. Credential
 revocation requires its stored revoked status. A missing source or conflicting
 scope aborts the export. These records carry no current enterprise authority.
+
+### Enterprise review and transactional effect sink
+
+After the ordinary approval window, install `enterprise_identity.sql` and
+`enterprise_review.sql` on the coordinator. The deployment authority supplies
+each scope's exact issuer, audience, MFA classification and freshness policy,
+plus separate registrar and verifier identities. The registrar can enroll a
+single scoped approver credential, bind its complete set of requester/agent
+links, or permanently withdraw that enrollment. An empty, explicitly
+registered link set is distinct from missing enrollment evidence. Changing
+the set requires withdrawal and a new enrollment.
+
+The provider verifies its code exchange and signature independently, then
+records challenge-bound authentication evidence. The scope, admission, epoch,
+enrollment, nonce, issuing configuration, intent, request context and trusted
+time must agree. The review read checks the recorded credential and its
+links against the actual requester and agent again, including after
+revocation. The result is input to the broker decision ceremony. A current
+infrastructure login, a staged historical audit row or a receipt of successful
+MFA cannot create an executable M4 grant. The isolated verifier candidate
+and its outstanding dependency review are described in the OIDC review.
+[Verifier review](../oidc-review/README.md)
+
+Install `sink_takeover.sql` and `sink_dispatch.sql` on the coordinator after
+the enterprise accounting schema. Install `effect_sink.sql` on the separately
+controlled transactional target. Both installations start with empty admission
+tables. Each live scope needs its pinned inventories, independent sink
+identity, separate coordinator and drain identities, and an explicitly bound
+adapter login for each epoch. A successor cannot reuse its predecessor’s
+adapter login. The adapter remains responsible for verifying J-3 before
+claiming its permit.
+
+A real receipt transition captures the issuing epoch in the coordinator.
+The independent bridge reads that exact permit and registers it at the sink.
+The epoch-specific worker can claim it once. Uncertain delivery leaves the
+claim discoverable and blocks completion of the drain. Settle it only in the
+actual effect transaction or from independently durable outcome evidence.
+Requesting the drain blocks new coordinator dispatches. The sink closes old
+claims, waits for pending settlements and persists a UUID and digest of the
+ordered outcomes. The separately admitted sink acknowledges only its durable
+receipt. The existing accounted takeover checks it before changing epoch.
+Fresh connections can read the matching committed successor and activate
+its separately provisioned adapter. Historical dispatches have no inferred
+issuing epoch. Choosing the real deployment sink, authenticating its bridge
+and fencing every effect owner and worker remain deployment requirements.

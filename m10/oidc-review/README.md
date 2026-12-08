@@ -31,3 +31,9 @@ profiles. A maintained advisory-clearing input, dependency review and
 verification of the admitted provider and service binding are required
 before shipping. The official Cargo and Python package indexes returned
 local network policy denials. No exception or suppression was added.
+
+A separate local-index review found Debian go-oidc 3.4.0-2 depended on
+go-jose.v2 2.6.3-3 with four OSV findings. Debian Iddawc 1.1.9+ds-2
+requires GnuTLS, whose Debian 3.8.9-3+deb13u4 candidate had nine OSV
+findings. Neither selection cleared dependency enforcement. The official
+Go module service also returned a local network policy denial.

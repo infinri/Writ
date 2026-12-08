@@ -158,6 +158,7 @@ class ApprovalBinding:
     enrollment: str
     request_id: str
     display_digest: str
+    verdict: str
 
     def scope(self):
         return (self.tenant,self.project,self.source,self.staged,self.epoch)
@@ -166,8 +167,8 @@ class ApprovalBinding:
         """The caller supplies its separately authenticated verifier connection."""
         with verifier_connection.transaction():
             nonce = verifier_connection.execute(
-                "SELECT writ_ledger.begin_enterprise_challenge(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                (*self.scope(),self.operation,self.enrollment,self.request_id,self.display_digest)
+                "SELECT writ_ledger.begin_enterprise_review(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (*self.scope(),self.operation,self.enrollment,self.request_id,self.display_digest,self.verdict)
             ).fetchone()[0]
         if nonce is None:
             raise ValueError("enterprise approval unavailable")
