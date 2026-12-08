@@ -37,3 +37,15 @@ A read-only replay of the [M0 worksheet generator](../../m0/writ_m0/audit/rule_r
 | M10 enterprise | TLS and restricted enterprise transport, OIDC/SAML and automation service accounts, enterprise identity administration (CC-AD11), and CC-R06 staged rollout and enterprise separation are assigned to M10. Production key management remains explicitly carried in M5/M9 under CO-M5M9-01. |
 
 ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## December dependency-checkpoint sprint
+
+The current independent engineering and review-preparation scope is exhausted.
+The pinned registry suite passed all 18 cases in a fresh build at 7a249310.
+The 288 unique rules and 30 generated worksheets retain the previously
+reproduced identities. Independent reviewers own semantic duplication,
+conflicts, intended disposition and enforcement adequacy. The next
+integration requires governed publisher trust, authenticated ingress, live
+enforcement evidence, causal audit ordering, approved quorum assignments and
+waiver authority. Legacy import requires separate authorization. M6 remains
+open at those gates.

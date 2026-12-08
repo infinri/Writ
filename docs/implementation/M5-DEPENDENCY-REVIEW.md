@@ -72,6 +72,14 @@ PSS enabled. They exercise signature representation, exact length and range
 checks. Writ's registration policy still admits ES256. These trials do not
 measure side-channel resistance.
 
+Separate binaries exercised baseline → combined → baseline and the reverse.
+Each reopened a SQLite BLOB store of verifier-produced credential and opaque
+in-flight ceremony bytes. The receiving version completed registration and
+assertion, refused incorrect origins and non-increasing counters, and returned
+updated credential material accepted by the originating binary. The
+authenticator was a synthetic ES256 test device. The retained result digest
+is `9fa5ce6d002ad098f0aab28b73e18e8e6973959bd49542d7306a8653b6928506`.
+
 **Security review.** The stable RSA release documents constant-time modular
 exponentiation and is the fixed release identified by OSV. The crypto-glue
 update also changes the password hashing stack and reorganizes its RSA,
@@ -127,8 +135,9 @@ record. D-041, D-042 DR-5 and D-047 restrict the current approvals.
 | MCP shim | unicode-normalization 0.1.26 | Extend D-042 DR-5's test-only scope to this normal shim dependency, retaining its (MIT OR Apache-2.0) AND Unicode-3.0 terms |
 
 The scope includes the exact replacement graph fingerprints, package ages,
-approved target and feature boundaries and removal of the built-Chrono
-D-049 exception for this candidate. Under the existing locked-only condition
+approved target and feature boundaries. The combined trial builds no Chrono
+and cannot invoke the built-Chrono exception. Preserve D-049's exact original
+scope, fingerprint evidence and expiry. Under the existing locked-only condition
 the release gate must still refuse. After authorization, update the exact
 allow-lists, notices and corresponding-source records, retain the restriction
 on MCP in trusted members, and repeat every gate on the integrated source.
