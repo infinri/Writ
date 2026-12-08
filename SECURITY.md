@@ -22,7 +22,9 @@ A human approval is bound to principal, tenant, action, canonical target, conten
 
 ## Reporting
 
-Open a GitHub security advisory/private report when available. Avoid filing exploitable secrets or full exploit payloads in public issues. For this planning branch, refer to [threat model](docs/security/threat-model.md) and [invariants](docs/security/invariants.md). All actual security guarantees require implementation evidence and adversarial verification.
+Use the repository's private reporting channel when enabled, or the security contact designated for the installation. Include the affected version, profile, platform, package or component identity, observed impact and a way to contact the reporter. Keep credentials and customer records out of reports. [Private vulnerability report](https://github.com/infinri/Writ/security/advisories/new)
+
+The release owner records the report, assigns a triage owner and traces affected versions to their source, lockfile, built components and installation SBOM. Record exposure and available containment for each affected profile, including any release gate that applies to a locked dependency. Review the patch, its dependency and licence changes, and the exact-source CI results. Exercise the prior, patched and rolled-back installation against the same acceptance evidence. For a stateful service, verify the pre-change recovery point, schema compatibility, audit continuity and outstanding effects before approving cutover or rollback. Retain the patch digests, test outcomes, approvals and operator observations with the release. Notify affected operators through their agreed incident channel and update the advisory with the affected and fixed versions. [Native package verification and rollback](m12/migration-fixtures/README.md) · [Incident and recovery procedure](docs/operations/incident-and-recovery.md)
 
 ## Model- and domain-pack threats
 
