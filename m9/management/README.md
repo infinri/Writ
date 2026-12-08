@@ -455,3 +455,87 @@ With `--html`, failures retain a nonzero exit status. The page includes
 its own linked help topic and omits the requested tenant, project and
 object from the error. JSON clients continue to receive the version-one
 `code`, `message` and `pointer` fields.
+
+### Source deletion and undo
+
+The knowledge policy owner applies `source_deletion.sql` in one transaction
+after the v3 lifecycle schema. Version 4 excludes scheduled sources from the
+local policy reader, including subsequently registered windows for the same
+source. Archive state and metadata remain separate. An undo within seven days
+restores the pre-existing visibility rules.
+
+The admitted hold, task, approval and step-up owners each expose a current
+rollback-journal SQLite authority with `source_deletion_authority.sql`.
+Configure the absolute `WRIT_SOURCE_{HOLD,TASK,APPROVAL,STEPUP}_DB` paths
+and the corresponding `_OWNER` and `_GENERATION` pins in the launcher.
+Each owner controls its own file and protects every ancestor directory.
+Eligibility is an explicit current decision for the exact source, policy,
+checkpoint and generation. The owners must serialize real hold and reference
+changes in their respective files and drain readers before replacing a store
+or changing its generation. An asynchronously refreshed export cannot serve
+as that authority. Source management opens all veto stores read-only and
+holds their read transactions through its source mutation.
+
+Request `knowledge.source.schedule_delete` through `curate` with
+`source_ref`, `expected_deletion_revision`, `idempotency_key` and
+`preview:true`. The current scoped curator receives the review document,
+statement digest and typed confirmation. The independent human authentication
+owner verifies and displays the exact review, binds fresh human authentication
+to its statement and records a unique proof at the current owner head. Apply
+the same request with `preview:false`, `statement`, `confirmation` and
+`proof_id`. At use the owner checks actual registered catalog copies, Recall
+and Neo4j, all three veto authorities, the current session, prior revision and
+five-minute freshness. Exact retries return the original audited receipt.
+`knowledge.source.undo_delete` uses the same preview and confirmation
+sequence under the current curator grant before the recorded undo deadline.
+Undo needs no new deletion proof. Neither action creates a purge receipt.
+The reviewed replacement commitments cover the selected and registered
+checkpoints. Unregistered copies, promotion admission, backup/restore owners,
+the independent decision archive, physical erasure and qualification retain
+their own authority and reconciliation requirements.
+
+### Installed policy, identity and browser access
+
+Use `writ-manage-local policy <management-db> <credential>` for draft create,
+edit, clone, get, history, validation, bounded simulation and comparison.
+`--html` supports observations and previews. Mutations use the original
+revision and replay semantics. The `identity` family exposes metadata for
+the current credential. The `audit` family also renders authorized role history
+with `--html`, including the pinned end sequence and page digest.
+
+The selected hybrid can serve admitted browser sessions with
+`python3 -I -B m9/browser_management.py --help`. Supply a local TLS certificate
+valid for 127.0.0.1, its protected key, the credential and management catalogs,
+the installed binary and UI assets, and the session issuer's absolute database
+and identity/generation pins. The transport binds only 127.0.0.1. The admitted
+login provider provisions a random 32-byte hex session cookie with the
+`__Host-writ-session` name, Path=/, Secure, HttpOnly and SameSite=Strict
+on the same origin, and records its SHA-256 digest in its rollback-journal
+store using `browser_session.sql`. Each session binds one tenant/project,
+a human account and a separate dedicated current management credential that
+expires at or before the browser session deadline. Its private credential file
+is named by the lowercase hex fingerprint in the launcher's credential
+directory. Configure all locations and their ancestor directories under the
+designated owners. Issuers serialize revocation against open read fences and
+drain readers before replacing their database.
+
+The root provides scoped forms for account, role history, audit, knowledge
+and policy. Same-origin clients can send the ordinary management envelope
+to `/manage/v1/<family>` with its CSRF token from the root form in
+`X-Writ-CSRF`. Set Accept to text/html for an existing read or preview.
+Every management command uses the same installed CLI and current credential
+owner, with the issuer and identity read fences held through response.
+The caller cannot select a store, executable, credential, or a different
+scope. Production TLS provisioning, authenticated login and issuer admission,
+supported restore and human acceptance stay with the designated deployment.
+
+The deletion receipt includes its digest and predecessor. To reverify a
+particular decision, retain its digest independently and invoke
+`knowledge.source.deletion_audit` through `curate` as the scoped Security
+Auditor. Supply `source`, `source_kind`, `deletion_revision` and
+`receipt_digest`. The reader checks the recorded actor, source, original
+statement, timing, scope and commitment without opening the source payload or
+graph. The original statement binds the digest of the complete scoped
+source-member list, per-checkpoint replacements and Recall/graph commitments.
+A surviving deletion decision covers that curator action. A decision issued
+by another owner still needs that owner's original referring audit evidence.

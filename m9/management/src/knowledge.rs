@@ -20,7 +20,9 @@ pub const POLICY_SCHEMA: &str = concat!(
     "\n",
     include_str!("source_health.sql"),
     "\n",
-    include_str!("source_lifecycle.sql")
+    include_str!("source_lifecycle.sql"),
+    "\n",
+    include_str!("source_deletion.sql")
 );
 
 pub struct KnowledgeReader {
@@ -85,7 +87,7 @@ impl KnowledgeReader {
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::Unavailable)?;
         // Rollback journaling orders the result against policy replacement or revocation.
         if metadata.0 != 1464553521
-            || !matches!(metadata.1, 1..=3)
+            || !matches!(metadata.1, 1..=4)
             || !matches!(metadata.2.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -118,7 +120,7 @@ impl KnowledgeReader {
                  WHERE tenant=?1 AND project=?2 ORDER BY source_ref LIMIT 129"
             };
             let lifecycle_sql;
-            let select = if metadata.1 == 3 {
+            let select = if metadata.1 >= 3 {
                 lifecycle_sql = select.replace(
                     "FROM knowledge_sources s",
                     "FROM knowledge_served_windows s",

@@ -629,3 +629,67 @@ fn scoped_reader_fences_reload_and_keeps_caller_limits_for_every_query() {
         Err(DurableError::CheckpointMismatch { .. })
     ));
 }
+
+#[test]
+fn source_erasure_candidate_preserves_shared_content_other_scopes_and_clean_rollback() {
+    let dir = TestDirectory::create();
+    let store = DurableCatalog::create(&dir.0, 64).unwrap();
+    let (rev, ids) = store
+        .record_batch(
+            0,
+            SCOPE,
+            vec![
+                (b"exclusive".to_vec(), observation("old")),
+                (b"shared".to_vec(), observation("old")),
+                (b"shared".to_vec(), observation("keep")),
+                (b"unreferenced".to_vec(), observation("old")),
+            ],
+        )
+        .unwrap();
+    let (rev, _) = store
+        .record(rev, OTHER_SCOPE, b"exclusive".to_vec(), observation("old"))
+        .unwrap();
+    let (rev, generation) = store
+        .refresh_generation(rev, SCOPE, None, &[ids[1].as_str()])
+        .unwrap();
+    store
+        .refresh_generation(
+            rev,
+            SCOPE,
+            Some(generation),
+            &[ids[0].as_str(), ids[1].as_str()],
+        )
+        .unwrap();
+    let origins = ["old".to_owned()].into();
+    let prepare = || {
+        store
+            .snapshot()
+            .unwrap()
+            .prepare_source_erasure(SCOPE, &origins)
+            .unwrap()
+            .unwrap()
+    };
+    let (bytes, digest) = prepare();
+    assert_eq!(prepare().1, digest);
+    let image = codec::decode(&bytes).unwrap();
+    assert_eq!(image.checkpoint_digest(), &digest);
+    let c = image.catalog();
+    assert!(c.resolve_all(SCOPE, &[ids[0].as_str()]).is_err());
+    assert!(c.resolve_all(SCOPE, &[ids[3].as_str()]).is_err());
+    assert!(c.resolve_all(OTHER_SCOPE, &[ids[0].as_str()]).is_ok());
+    let shared = c.resolve_all(SCOPE, &[ids[1].as_str()]).unwrap();
+    assert_eq!(shared[0].observations(), &[observation("keep")].into());
+    assert_eq!(c.manifest(SCOPE, 1).unwrap(), &[ids[1].to_string()]);
+    assert!(c.manifest(SCOPE, 2).is_err());
+    assert_eq!(c.manifest(SCOPE, 3).unwrap(), &[ids[1].to_string()]);
+    assert!(image
+        .prepare_source_erasure(SCOPE, &origins)
+        .unwrap()
+        .is_none());
+    assert!(store
+        .snapshot()
+        .unwrap()
+        .catalog()
+        .resolve_all(SCOPE, &[ids[0].as_str()])
+        .is_ok());
+}

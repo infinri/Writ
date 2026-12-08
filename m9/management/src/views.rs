@@ -578,9 +578,113 @@ fn audit_view(operation: &str, data: &Value) -> Result<(&'static str, String)> {
     Ok((title, details))
 }
 
+fn draft_version(details: &mut String, version: writ_policy_management_lab::Version) {
+    details.push_str("<dl>");
+    item(details, "Draft", &escape(&version.draft.id));
+    item(details, "Revision", &version.draft.revision.to_string());
+    item(details, "Content digest", &escape(&version.digest));
+    if let Some(source) = version.source {
+        item(
+            details,
+            "Cloned from",
+            &format!("{} revision {}", escape(&source.id), source.revision),
+        );
+    }
+    details.push_str("</dl>");
+}
+
+fn draft_view(scope: &Scope, operation: &str, response: ResponseV1) -> Result<String> {
+    let mut details = String::new();
+    let title = match (operation, response) {
+        ("draft.preview", ResponseV1::Mutation(receipt)) if receipt.audit_id.is_none() => {
+            details.push_str(&format!("<p>Proposed revision {}.</p>", receipt.revision));
+            "Policy draft preview"
+        }
+        ("draft.version", ResponseV1::Version(version)) => {
+            draft_version(&mut details, version);
+            "Policy draft"
+        }
+        ("draft.history", ResponseV1::History { versions, next }) => {
+            if versions.is_empty() {
+                details.push_str("<p>No matching versions.</p>");
+            }
+            for version in versions {
+                draft_version(&mut details, version);
+            }
+            if let Some(next) = next {
+                details.push_str(&format!("<p>Continue after revision {next}.</p>"));
+            }
+            "Policy draft history"
+        }
+        ("draft.validate", ResponseV1::Validation(result)) => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("compilable", "Compiles"),
+                ("offline_proven", "Offline evidence verified"),
+            ] {
+                let yes = field(&result, key)?.as_bool().ok_or(Error::Unavailable)?;
+                item(&mut details, label, if yes { "Yes" } else { "No" });
+            }
+            item(
+                &mut details,
+                "Deployed enforcement",
+                &value(&result, "deployed_enforcement")?,
+            );
+            details.push_str("</dl>");
+            for issue in array(&result, "diagnostics")? {
+                details.push_str(&format!(
+                    "<p>{} at <code>{}</code></p>",
+                    value(issue, "code")?,
+                    value(issue, "pointer")?
+                ));
+            }
+            "Policy draft validation"
+        }
+        ("draft.simulate", ResponseV1::Simulation(result))
+        | ("draft.compare", ResponseV1::Comparison(result)) => {
+            if field(&result, "runtime_authority")?.as_bool() != Some(false) {
+                return Err(Error::Unavailable);
+            }
+            if let Some(diff) = result.get("structure") {
+                details.push_str(&format!(
+                    "<h2>Policy differences</h2><pre>{}</pre>",
+                    escape(&diff.to_json_text())
+                ));
+            }
+            for row in array(&result, "cases")? {
+                details.push_str(&format!("<article><h2>Case {}</h2>", value(row, "case")?));
+                for (key, label) in [
+                    ("decision", "Predicted decision"),
+                    ("before", "Before"),
+                    ("after", "After"),
+                    ("changed", "Differences"),
+                ] {
+                    if let Some(val) = row.get(key) {
+                        details.push_str(&format!(
+                            "<h3>{label}</h3><pre>{}</pre>",
+                            escape(&val.to_json_text())
+                        ));
+                    }
+                }
+                details.push_str("</article>");
+            }
+            if operation == "draft.simulate" {
+                "Policy simulation"
+            } else {
+                "Policy comparison"
+            }
+        }
+        _ => return Err(Error::InvalidRequest),
+    };
+    Ok(document(scope, title, "Offline draft", &details))
+}
+
 /// Render the authorized operation into a complete hybrid document. Callers supply
 /// the same scope and operation returned by the decoded request's advisory_view.
 pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<String> {
+    if operation.starts_with("draft.") {
+        return draft_view(scope, operation, response);
+    }
     if let ResponseV1::Audit(data) = response {
         let (title, details) = audit_view(operation, &data)?;
         return Ok(document(scope, title, "Recorded events", &details));
@@ -589,6 +693,65 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         return Err(Error::Unavailable);
     };
     let preview = data.get("preview").and_then(Value::as_bool) == Some(true);
+    if operation == "identity.credential" {
+        let mut details = String::from("<dl>");
+        for (key, label) in [
+            ("subject", "Account"),
+            ("fingerprint", "Credential fingerprint"),
+            ("purpose", "Purpose"),
+            ("status", "Status"),
+            ("created", "Created (Unix seconds)"),
+            ("expires", "Expires (Unix seconds)"),
+            ("last_used", "Last used (Unix seconds)"),
+        ] {
+            item(&mut details, label, &value(&data, key)?);
+        }
+        details.push_str("</dl>");
+        return Ok(document(
+            scope,
+            "Current management credential",
+            "Authenticated session",
+            &details,
+        ));
+    }
+    if operation == "identity.grant-history" {
+        let page = field(&data, "page")?;
+        if string(page, "tenant")? != scope.tenant || string(page, "project")? != scope.project {
+            return Err(Error::Unavailable);
+        }
+        let mut details = format!("<p>Through sequence {}.</p><dl>", value(page, "through")?);
+        item(&mut details, "Page digest", &value(&data, "page_digest")?);
+        details.push_str("</dl>");
+        let events = array(page, "events")?;
+        if events.is_empty() {
+            details.push_str("<p>No role changes in this range.</p>");
+        }
+        for event in events {
+            details.push_str("<article><dl>");
+            for (key, label) in [
+                ("sequence", "Sequence"),
+                ("at", "Time (Unix seconds)"),
+                ("change", "Change"),
+                ("subject", "Account"),
+                ("role", "Role"),
+            ] {
+                item(&mut details, label, &value(event, key)?);
+            }
+            if event.get("installation").is_some() {
+                item(&mut details, "Installation", &value(event, "installation")?);
+            }
+            details.push_str("</dl></article>");
+        }
+        if let Some(next) = field(page, "next_after")?.as_int() {
+            details.push_str(&format!("<p>Continue after sequence {next}.</p>"));
+        }
+        return Ok(document(
+            scope,
+            "Role assignment history",
+            "Credential owner audit",
+            &details,
+        ));
+    }
     if !preview && data.get("advisory").and_then(Value::as_bool) != Some(true) {
         return Err(Error::Unavailable);
     }
@@ -656,6 +819,66 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         "memory.graph" => {
             graph(&mut details, &data)?;
             "Memory neighborhood"
+        }
+        "knowledge.source.deletion_audit" => {
+            let receipt = field(&data, "receipt")?;
+            details.push_str("<dl>");
+            item(
+                &mut details,
+                "Verified receipt",
+                &value(&data, "receipt_digest")?,
+            );
+            for (key, label) in [
+                ("subject", "Curator"),
+                ("source", "Source"),
+                ("action", "Action"),
+                ("statement", "Reviewed statement"),
+                ("previous", "Preceding receipt"),
+                ("happened", "Time (Unix seconds)"),
+            ] {
+                item(&mut details, label, &value(receipt, key)?);
+            }
+            if let Some(impact) = data.get("impact").filter(|v| **v != Value::Null) {
+                item(
+                    &mut details,
+                    "Original source membership digest",
+                    &value(impact, "source_members_digest")?,
+                );
+            }
+            details.push_str("</dl>");
+            "Verified source decision"
+        }
+        "knowledge.source.deletion_preview" => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("source", "Source"),
+                ("operation", "Action"),
+                ("statement", "Review digest"),
+                ("confirmation", "Typed confirmation"),
+            ] {
+                item(&mut details, label, &value(&data, key)?);
+            }
+            let review = field(&data, "review")?;
+            for (key, label) in [
+                ("subject", "Curator"),
+                ("policy", "Policy"),
+                ("checkpoint", "Published checkpoint"),
+                ("expected_deletion_revision", "Deletion revision"),
+                ("undo_seconds", "Undo window (seconds)"),
+            ] {
+                item(&mut details, label, &value(review, key)?);
+            }
+            if let Some(impact) = review.get("impact").filter(|v| **v != Value::Null) {
+                for (key, label) in [
+                    ("chunks", "Affected chunks"),
+                    ("registered_catalogs", "Registered catalogs"),
+                    ("shared_chunks", "Shared chunks"),
+                ] {
+                    item(&mut details, label, &value(impact, key)?);
+                }
+            }
+            details.push_str("</dl>");
+            "Source deletion review"
         }
         "knowledge.source.delete_impact" => {
             details.push_str("<dl>");

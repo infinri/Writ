@@ -123,6 +123,7 @@ impl RequestV1 {
                         op.operation.as_str(),
                         "knowledge.source.inspect"
                             | "knowledge.source.delete_impact"
+                            | "knowledge.source.deletion_audit"
                             | "knowledge.reindex.status"
                     )
             }
@@ -196,6 +197,10 @@ impl RequestV1 {
         matches!(self.operation, Operation::Audit(..))
     }
 
+    pub fn reads_credential_metadata(&self) -> bool {
+        matches!(self.operation, Operation::CredentialMetadata)
+    }
+
     pub fn reads_grant_history(&self) -> bool {
         matches!(self.operation, Operation::GrantHistory { .. })
     }
@@ -203,11 +208,24 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::Mutation(op) if op.preview => "draft.preview",
+            Operation::Get(_) => "draft.version",
+            Operation::CredentialMetadata => "identity.credential",
+            Operation::GrantHistory { .. } => "identity.grant-history",
+            Operation::History { .. } => "draft.history",
+            Operation::Validate(_) => "draft.validate",
+            Operation::Simulate { .. } => "draft.simulate",
+            Operation::Compare { .. } => "draft.compare",
             Operation::Audit(kind, _) => match kind {
                 crate::audit::AuditOperation::Search => "audit.search",
                 crate::audit::AuditOperation::Timeline => "audit.timeline",
                 crate::audit::AuditOperation::Explain => "audit.explain",
             },
+            Operation::KnowledgeLifecycle(op)
+                if op.operation == "knowledge.source.deletion_audit" =>
+            {
+                "knowledge.source.deletion_audit"
+            }
             Operation::KnowledgeLifecycle(op)
                 if op.operation == "knowledge.source.delete_impact" =>
             {
@@ -218,6 +236,15 @@ impl RequestV1 {
             }
             Operation::KnowledgeLifecycle(op) if op.operation == "knowledge.reindex.status" => {
                 "knowledge.reindex.status"
+            }
+            Operation::KnowledgeLifecycle(op)
+                if op.preview
+                    && matches!(
+                        op.operation.as_str(),
+                        "knowledge.source.schedule_delete" | "knowledge.source.undo_delete"
+                    ) =>
+            {
+                "knowledge.source.deletion_preview"
             }
             Operation::KnowledgeLifecycle(op) if op.preview => "knowledge.source.preview",
             Operation::InstallationLogging(request)
@@ -277,7 +304,7 @@ impl RequestV1 {
     }
 
     pub fn reads_source_deletion_impact(&self) -> bool {
-        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if req.operation == "knowledge.source.delete_impact")
+        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if matches!(req.operation.as_str(), "knowledge.source.delete_impact" | "knowledge.source.schedule_delete"))
     }
 
     pub fn manages_knowledge_lifecycle(&self) -> bool {
@@ -336,6 +363,22 @@ impl RequestV1 {
                 | Operation::MemoryCapture(_)
                 | Operation::MemoryCorrection(_)
         )
+    }
+
+    pub fn manages_local_drafts(&self) -> bool {
+        matches!(
+            self.operation,
+            Operation::Mutation(_)
+                | Operation::Get(_)
+                | Operation::History { .. }
+                | Operation::Validate(_)
+                | Operation::Simulate { .. }
+                | Operation::Compare { .. }
+        )
+    }
+
+    pub fn commits_draft(&self) -> bool {
+        matches!(&self.operation, Operation::Mutation(op) if !op.preview)
     }
 
     pub fn reads_draft_metadata(&self) -> bool {
@@ -694,6 +737,9 @@ impl RequestV1 {
             }
             "knowledge.source.inspect"
             | "knowledge.source.delete_impact"
+            | "knowledge.source.deletion_audit"
+            | "knowledge.source.schedule_delete"
+            | "knowledge.source.undo_delete"
             | "knowledge.source.archive"
             | "knowledge.source.restore"
             | "knowledge.source.reindex"
@@ -704,6 +750,7 @@ impl RequestV1 {
                     operation.as_str(),
                     "knowledge.source.inspect"
                         | "knowledge.source.delete_impact"
+                        | "knowledge.source.deletion_audit"
                         | "knowledge.reindex.status"
                 ) {
                     false

@@ -10,19 +10,14 @@ use std::{
     process::{Command, Output, Stdio},
 };
 use writ_kernel::json::Digest;
-use writ_policy_management_lab::{
-    audit::REPLICA_SCHEMA,
-    execute_v1,
-    identity::{CatalogAuthority, CATALOG_SCHEMA},
-    Store,
-};
+use writ_policy_management_lab::{audit::REPLICA_SCHEMA, identity::CATALOG_SCHEMA, Store};
 
 #[test]
 fn local_audit_reads_committed_owner_receipts_and_redacted_scoped_events() {
     let root = std::env::temp_dir().join(format!("writ-local-audit-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let management = root.join("management.db");
-    let store = Store::create(&management).unwrap();
+    Store::create(&management).unwrap();
     let path = root.join("identity.db");
     let db = Connection::open(&path).unwrap();
     db.execute_batch(CATALOG_SCHEMA).unwrap();
@@ -47,25 +42,15 @@ fn local_audit_reads_committed_owner_receipts_and_redacted_scoped_events() {
     .unwrap();
     let mutation = json!({"version":"/manage/v1","scope":scope,"operation":"create","id":"lab",
         "expected_revision":0,"idempotency_key":"private-draft-key","preview":false,"candidate":candidate});
-    let authority = CatalogAuthority(path.clone());
-    let created: Value = serde_json::from_slice(&execute_v1(
-        &store,
-        Some(&authority),
-        token,
-        mutation.to_string().as_bytes(),
-    ))
-    .unwrap();
-    assert_eq!(created["ok"], true, "{created}");
-
     let delivery = std::env::var_os("WRIT_TEST_NATIVE_DELIVERY").map(PathBuf::from);
     let binary = delivery.as_ref().map_or_else(
         || PathBuf::from(env!("CARGO_BIN_EXE_writ-manage-local")),
         |dir| dir.join("bin/writ-manage-local"),
     );
-    let read = |source: Option<&Path>, body: Value, html: bool| -> Output {
+    let call = |family: &str, source: Option<&Path>, body: Value, html: bool| -> Output {
         let mut command = Command::new(&binary);
         command
-            .arg("audit")
+            .arg(family)
             .arg(&management)
             .arg(&credential)
             .env_clear()
@@ -91,6 +76,65 @@ fn local_audit_reads_committed_owner_receipts_and_redacted_scoped_events() {
             .unwrap();
         child.wait_with_output().unwrap()
     };
+    let read = |source: Option<&Path>, body: Value, html: bool| call("audit", source, body, html);
+    let policy = |body: Value, html: bool| call("policy", None, body, html);
+    let mut preview = mutation.clone();
+    preview["preview"] = json!(true);
+    assert!(!policy(mutation.clone(), true).status.success());
+    let html = policy(preview, true);
+    assert!(
+        html.status.success()
+            && String::from_utf8(html.stdout)
+                .unwrap()
+                .contains("Proposed revision 1")
+    );
+    let created = policy(mutation.clone(), false);
+    assert!(created.status.success());
+    assert_eq!(created.stdout, policy(mutation, false).stdout);
+    let created: Value = serde_json::from_slice(&created.stdout).unwrap();
+    let get = json!({"version":"/manage/v1","scope":scope,"operation":"get","draft":{"id":"lab","revision":1}});
+    let version = policy(get.clone(), true);
+    assert!(
+        version.status.success()
+            && String::from_utf8(version.stdout)
+                .unwrap()
+                .contains("Content digest")
+    );
+    let mut foreign = get.clone();
+    foreign["scope"]["project"] = json!("other");
+    assert!(!policy(foreign, true).status.success());
+    let own = call(
+        "identity",
+        None,
+        json!({"version":"/manage/v1","scope":scope,"operation":"identity.credential"}),
+        true,
+    );
+    assert!(own.status.success());
+    let own = String::from_utf8(own.stdout).unwrap();
+    assert!(
+        own.contains("management-authentication")
+            && !own.contains(std::str::from_utf8(token).unwrap())
+    );
+    let history =
+        json!({"version":"/manage/v1","scope":scope,"operation":"identity.grant-history"});
+    assert!(!read(None, history.clone(), true).status.success());
+    db.execute(
+        "INSERT INTO scoped_grants VALUES('human','local','docs','security-auditor')",
+        [],
+    )
+    .unwrap();
+    let grants = read(None, history, true);
+    assert!(
+        grants.status.success()
+            && String::from_utf8(grants.stdout)
+                .unwrap()
+                .contains("security-auditor")
+    );
+    db.execute(
+        "DELETE FROM scoped_grants WHERE subject='human' AND role='security-auditor'",
+        [],
+    )
+    .unwrap();
     let search = json!({"version":"/manage/v1","scope":scope,"operation":"audit.search","action_kind":"draft.create"});
     let result = read(None, search, false);
     assert!(result.status.success());
@@ -134,5 +178,14 @@ fn local_audit_reads_committed_owner_receipts_and_redacted_scoped_events() {
     )
     .unwrap();
     assert!(!read(Some(&replica), timeline, false).status.success());
+    if delivery.is_some() {
+        assert!(Command::new("/usr/bin/python3")
+            .arg("-B")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_browser_management.py"))
+            .env("WRIT_TEST_MANAGEMENT", &binary)
+            .status()
+            .unwrap()
+            .success());
+    }
     fs::remove_dir_all(root).unwrap();
 }

@@ -679,7 +679,7 @@ impl ImportBoundary for ImportOwner {
             )
             .map_err(database)?;
         if app != 1464553521
-            || !matches!(version, 2 | 3)
+            || !matches!(version, 2..=4)
             || !matches!(mode.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -690,11 +690,11 @@ impl ImportBoundary for ImportOwner {
             ("project", json::s(&scope.project)),
         ]);
         let mut fields = request.fields;
-        if refresh && version != 3 {
+        if refresh && !matches!(version, 3 | 4) {
             return Err(Error::Unavailable);
         }
         let purpose = |job: &str| -> Result<()> {
-            let is_refresh = if version == 3 {
+            let is_refresh = if version >= 3 {
                 tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM knowledge_refresh_sources WHERE job=?)",
                     [job],

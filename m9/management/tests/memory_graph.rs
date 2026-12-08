@@ -318,13 +318,18 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             [&project],
         )
         .unwrap();
-    let impact = |html: bool| {
-        let req = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
-            "operation":"knowledge.source.delete_impact","source_ref":"source"});
+    let lifecycle = |req: Value, html: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
         command.arg("curate").arg(&management).arg(&credential);
         if html {
             command.arg("--html");
+        }
+        for role in ["hold", "task", "approval", "stepup"] {
+            let prefix = format!("WRIT_SOURCE_{}", role.to_ascii_uppercase());
+            command
+                .env(format!("{prefix}_DB"), root.join(role))
+                .env(format!("{prefix}_OWNER"), role)
+                .env(format!("{prefix}_GENERATION"), "generation");
         }
         command
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
@@ -347,6 +352,13 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             .write_all(req.to_string().as_bytes())
             .unwrap();
         child.wait_with_output().unwrap()
+    };
+    let impact = |html| {
+        lifecycle(
+            json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
+        "operation":"knowledge.source.delete_impact","source_ref":"source"}),
+            html,
+        )
     };
     assert!(!impact(false).status.success());
     db.execute(
@@ -387,6 +399,9 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
     assert!(shown.status.success(), "{:?}", shown.stdout);
     let report: Value = serde_json::from_slice(&shown.stdout).unwrap();
     let counts = &report["result"];
+    let candidates = counts["catalog_replacements"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().all(|c| c["original"] != c["replacement"]));
     for (key, value) in [
         ("chunks", 2),
         ("registered_catalogs", 2),
@@ -420,6 +435,136 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             .unwrap(),
         0
     );
+    let schedule = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
+        "operation":"knowledge.source.schedule_delete","source_ref":"source","expected_deletion_revision":0,"preview":true,"idempotency_key":"delete-source"});
+    assert!(!lifecycle(schedule.clone(), false).status.success());
+    let mut owners = Vec::new();
+    for role in ["hold", "task", "approval", "stepup"] {
+        let owner = Connection::open(root.join(role)).unwrap();
+        owner
+            .execute_batch(include_str!("../src/source_deletion_authority.sql"))
+            .unwrap();
+        owner
+            .execute(
+                "INSERT INTO source_authority VALUES(1,?,?, 'generation',1)",
+                [role, role],
+            )
+            .unwrap();
+        owner.execute("INSERT INTO source_eligibility VALUES('tenant',?,'legacy','source',1,?,?,?,0,0,4102444800)",
+            rusqlite::params![project,Digest::of_bytes(b"policy").as_str(),pin.checkpoint_digest().as_str(),generation as i64]).unwrap();
+        owners.push(owner);
+    }
+    let preview = lifecycle(schedule.clone(), false);
+    assert!(preview.status.success(), "{:?}", preview.stdout);
+    let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let proof = Digest::of_bytes(b"conventional-verified-presentation");
+    let mut commit = schedule.clone();
+    commit["preview"] = json!(false);
+    commit["statement"] = preview["result"]["statement"].clone();
+    commit["confirmation"] = preview["result"]["confirmation"].clone();
+    commit["proof_id"] = json!(proof.as_str());
+    let issue = |at: i64, revoked: bool| {
+        owners[3]
+            .execute(
+                "INSERT OR REPLACE INTO source_stepup VALUES(?,?,1,?,4102444800,?)",
+                rusqlite::params![
+                    proof.as_str(),
+                    commit["statement"].as_str().unwrap(),
+                    at,
+                    revoked
+                ],
+            )
+            .unwrap();
+    };
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    issue(now - 300, false);
+    assert!(!lifecycle(commit.clone(), false).status.success());
+    issue(now, true);
+    assert!(!lifecycle(commit.clone(), false).status.success());
+    issue(now, false);
+    for owner in &owners[..3] {
+        owner
+            .execute("UPDATE source_eligibility SET blocked=1", [])
+            .unwrap();
+        assert!(!lifecycle(commit.clone(), false).status.success());
+        owner
+            .execute("UPDATE source_eligibility SET blocked=0", [])
+            .unwrap();
+    }
+    owners[0]
+        .execute("UPDATE source_authority SET head=2", [])
+        .unwrap();
+    assert!(!lifecycle(commit.clone(), false).status.success());
+    owners[0]
+        .execute("UPDATE source_eligibility SET head=2", [])
+        .unwrap();
+    assert!(!lifecycle(commit.clone(), false).status.success()); // prior review pins the old owner head
+    let renewed = lifecycle(schedule, false);
+    assert!(renewed.status.success());
+    commit["statement"] =
+        serde_json::from_slice::<Value>(&renewed.stdout).unwrap()["result"]["statement"].clone();
+    owners[3]
+        .execute(
+            "UPDATE source_stepup SET statement=?",
+            [commit["statement"].as_str().unwrap()],
+        )
+        .unwrap();
+    let visible = || {
+        deletion.query_row("SELECT count(*) FROM knowledge_served_windows WHERE tenant='tenant' AND project=? AND source_ref='source'",
+        [&project],|r|r.get::<_,i64>(0)).unwrap()
+    };
+    assert_eq!(visible(), 1);
+    let done = lifecycle(commit.clone(), false);
+    assert!(done.status.success(), "{:?}", done.stdout);
+    assert_eq!(done.stdout, lifecycle(commit, false).stdout);
+    assert_eq!(visible(), 0);
+    let receipt: Value = serde_json::from_slice(&done.stdout).unwrap();
+    assert_eq!(
+        receipt["result"]["undo_until"].as_i64().unwrap()
+            - receipt["result"]["happened"].as_i64().unwrap(),
+        7 * 86400
+    );
+    let mut undo = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
+        "operation":"knowledge.source.undo_delete","source_ref":"source","expected_deletion_revision":1,"preview":true,"idempotency_key":"undo-source"});
+    let up = lifecycle(undo.clone(), false);
+    assert!(up.status.success());
+    let up: Value = serde_json::from_slice(&up.stdout).unwrap();
+    undo["preview"] = json!(false);
+    undo["statement"] = up["result"]["statement"].clone();
+    undo["confirmation"] = up["result"]["confirmation"].clone();
+    assert!(lifecycle(undo, false).status.success());
+    assert_eq!(visible(), 1);
+    assert_eq!(
+        deletion
+            .query_row("SELECT count(*) FROM knowledge_deletion_events", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+        2
+    );
+    let evidence_read = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
+        "operation":"knowledge.source.deletion_audit","source":"source","source_kind":"legacy",
+        "deletion_revision":1,"receipt_digest":receipt["result"]["receipt_digest"]});
+    assert!(!lifecycle(evidence_read.clone(), false).status.success());
+    db.execute(
+        "INSERT INTO scoped_grants VALUES('alice','tenant',?,'security-auditor')",
+        [&project],
+    )
+    .unwrap();
+    let observed = lifecycle(evidence_read.clone(), true);
+    assert!(observed.status.success(), "{:?}", observed.stdout);
+    assert!(String::from_utf8(observed.stdout)
+        .unwrap()
+        .contains("Original source membership digest"));
+    let mut altered = evidence_read;
+    altered["receipt_digest"] = json!(Digest::of_bytes(b"incorrect retained proof").as_str());
+    assert!(!lifecycle(altered, false).status.success());
     let uploaded: Value = serde_json::from_slice(&imported.stdout).unwrap();
     let staged = stages.join(uploaded["job"]["result"]["slot"].as_str().unwrap());
     let moved = root.join("unavailable-stage");

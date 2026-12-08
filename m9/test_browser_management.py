@@ -1,0 +1,103 @@
+"""Exercise the shipped TLS management process with disposable session and scope owners."""
+import http.client
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+
+SOURCE=Path(__file__).resolve().parents[1]
+DELIVERY=Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY", SOURCE))
+spec=importlib.util.spec_from_file_location("writ_browser",DELIVERY/"m9/browser_management.py")
+browser=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(browser)
+
+class BrowserTest(unittest.TestCase):
+    @unittest.skipUnless("WRIT_TEST_MANAGEMENT" in os.environ, "requires built or staged writ-manage-local")
+    def test_issuer_identity_and_origin_order_browser_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=sqlite3.connect(root/"identity")
+            sql=SOURCE/"m6/management/src"
+            for name in ["identity","installation_admins","memory_stewards","knowledge_curators","identity_audit_order","knowledge_operators"]:
+                db.executescript((sql/(name+".sql")).read_text())
+            expires=int(time.time())+600
+            token=secrets.token_bytes(48)
+            fp=browser.digest(token)
+            db.executescript("INSERT INTO principals VALUES('reader','management',1);INSERT INTO scoped_grants VALUES('reader','tenant','project','viewer');")
+            db.execute("INSERT INTO credentials VALUES(?,'reader',0,?,0)",(fp,expires))
+            db.commit()
+            credential=root/fp[7:]
+            credential.write_bytes(token)
+            credential.chmod(0o600)
+            store=sqlite3.connect(root/"owner")
+            store.executescript((sql/"store.sql").read_text())
+            store.execute("PRAGMA application_id=0x57524431")
+            store.execute("PRAGMA user_version=1")
+            store.close()
+            issuer=sqlite3.connect(root/"issuer")
+            issuer.executescript((DELIVERY/"m9/management/src/browser_session.sql").read_text())
+            issuer.execute("INSERT INTO browser_issuer VALUES(1,'login','local')")
+            cookie=secrets.token_hex(32)
+            issuer.execute("INSERT INTO browser_sessions VALUES(?,'reader','tenant','project',?,0,?,0)",
+                           (browser.digest(cookie.encode()),fp,expires))
+            issuer.commit()
+            subprocess.run(["openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1",
+                "-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1",
+                "-out",root/"cert","-keyout",root/"key"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            config=SimpleNamespace(cert=root/"cert",key=root/"key",issuer_db=root/"issuer",identity_db=root/"identity",
+                    issuer="login",generation="local",management_db=root/"owner",management=Path(os.environ["WRIT_TEST_MANAGEMENT"]),
+                    credentials=root,assets=DELIVERY/"m9/ui_assets",port=0)
+            with browser.server(config) as server:
+                thread=threading.Thread(target=server.serve_forever,daemon=True)
+                thread.start()
+                try:
+                    tls=ssl.create_default_context(cafile=str(config.cert))
+                    def request(method,path,body=None,**headers):
+                        conn=http.client.HTTPSConnection("127.0.0.1",server.server_port,context=tls,timeout=5)
+                        try:
+                            conn.request(method,path,body=body,headers={"Cookie":browser.COOKIE+"="+cookie,**headers})
+                            response=conn.getresponse()
+                            return response.status,response.getheader("Set-Cookie",""),response.read()
+                        finally:
+                            conn.close()
+                    code,flags,page=request("GET","/")
+                    self.assertEqual(code,200)
+                    self.assertIn("Secure; HttpOnly; SameSite=Strict",flags)
+                    csrf=re.search(rb'name="csrf" value="([a-f0-9]+)"',page).group(1).decode()
+                    headers={"Origin":"https://"+server.authority,"Content-Type":"application/json","X-Writ-CSRF":csrf}
+                    body={"version":"/manage/v1","scope":{"tenant":"tenant","project":"project"},"operation":"identity.credential"}
+                    route="/manage/v1/identity"
+                    code,_,response=request("POST",route,json.dumps(body),**headers)
+                    self.assertEqual(code,200,response)
+                    self.assertEqual(json.loads(response)["result"]["subject"],"reader")
+                    self.assertNotIn(token,response)
+                    for overrides in [{"Origin":"https://foreign.example"},{"Host":"foreign.example"},
+                                      {"X-Writ-CSRF":"incorrect"},{"Sec-Fetch-Site":"cross-site"}]:
+                        self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)
+                    self.assertEqual(request("GET","/",Host="foreign.example")[0],403)
+                    self.assertEqual(request("POST",route,json.dumps(body|{"scope":{"tenant":"tenant","project":"other"}}),**headers)[0],403)
+                    issuer.execute("UPDATE browser_sessions SET revoked=1")
+                    issuer.commit()
+                    self.assertEqual(request("GET","/")[0],403)
+                    issuer.execute("UPDATE browser_sessions SET revoked=0")
+                    issuer.commit()
+                    db.execute("UPDATE credentials SET revoked=1")
+                    db.commit()
+                    self.assertEqual(request("POST",route,json.dumps(body),**headers)[0],403)
+                finally:
+                    server.shutdown()
+                    thread.join(5)
+            db.close()
+            issuer.close()
+if __name__ == "__main__":
+    unittest.main()

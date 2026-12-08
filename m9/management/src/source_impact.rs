@@ -162,6 +162,7 @@ impl LifecycleOwner {
             return Err(Error::LimitExceeded);
         }
         let mut remaining = MAX_CHECKPOINT_BYTES;
+        let mut replacements = Vec::new();
         let mut inventory: BTreeMap<String, (evidence_catalog::SourceMember, u64)> =
             BTreeMap::new();
         for (path, pin) in &slots {
@@ -172,6 +173,15 @@ impl LifecycleOwner {
                 .catalog()
                 .source_members(catalog_scope, &origins)
                 .map_err(|_| Error::Unavailable)?;
+            if let Some((_, digest)) = image
+                .prepare_source_erasure(catalog_scope, &origins)
+                .map_err(|_| Error::Unavailable)?
+            {
+                replacements.push(json::obj([
+                    ("original", json::s(&pin.digest)),
+                    ("replacement", json::s(digest.as_str())),
+                ]));
+            }
             for (digest, record) in records {
                 check_grant()?;
                 use std::collections::btree_map::Entry;
@@ -203,6 +213,23 @@ impl LifecycleOwner {
                 members.insert(digest, record.origins);
             }
         }
+        // Commit every source/digest pair, including ownership of shared content.
+        // Keep the public response bounded independently of the number of members.
+        let mut stamp = Digest::of_bytes(b"writ-source-members/1");
+        for (digest, origins) in &members {
+            for origin in origins {
+                stamp = Digest::of_bytes(
+                    Value::Arr(vec![
+                        json::s(stamp.as_str()),
+                        json::s(origin),
+                        json::s(digest),
+                        Value::Bool(exclusive.contains(digest)),
+                    ])
+                    .to_json_text()
+                    .as_bytes(),
+                );
+            }
+        }
         let at = crate::recall::now(guard).map_err(crate::recall::map)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -224,7 +251,9 @@ impl LifecycleOwner {
             ("source", json::s(source)),
             ("policy_digest", json::s(&pin.policy)),
             ("selected_checkpoint", json::s(&pin.digest)),
+            ("source_members_digest", json::s(stamp.as_str())),
             ("registered_catalogs", Value::Int(slots.len() as i64)),
+            ("catalog_replacements", Value::Arr(replacements)),
             (
                 "chunk_copies",
                 Value::Int(copies.try_into().map_err(|_| Error::LimitExceeded)?),

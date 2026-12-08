@@ -90,7 +90,9 @@ fn run() -> Result<(Vec<u8>, bool)> {
         [cmd, db, token, format] if format == "--html" => (cmd, db, token, true),
         _ => return Err(Error::InvalidRequest),
     };
-    if command != "settings"
+    if command != "identity"
+        && command != "policy"
+        && command != "settings"
         && command != "memory"
         && command != "knowledge"
         && command != "audit"
@@ -99,13 +101,20 @@ fn run() -> Result<(Vec<u8>, bool)> {
         return Err(Error::InvalidRequest);
     }
     let token = input(credential_file(Path::new(credential))?, MAX_CREDENTIAL)?;
+    if let Some(expected) = env::var_os("WRIT_BROWSER_CREDENTIAL_DIGEST") {
+        if expected.to_str() != Some(writ_kernel::json::Digest::of_bytes(&token).as_str()) {
+            return Err(Error::Unauthorized);
+        }
+    }
     let identity = CatalogAuthority(configured_path("WRIT_MANAGEMENT_IDENTITY_DB")?);
     let bytes = input(io::stdin().lock(), MAX_REQUEST)?;
     let request = match preflight_v1(&identity, &token, &bytes, false, false) {
         Ok(req) => req,
         Err(report) => return Ok((report, false)),
     };
-    if !(command == "settings" && request.manages_installation_logging()
+    if !(command == "identity" && request.reads_credential_metadata()
+        || command == "policy" && request.manages_local_drafts()
+        || command == "settings" && request.manages_installation_logging()
         || command == "knowledge" && request.reads_knowledge()
         || command == "curate"
             && (request.manages_source_metadata()
@@ -120,9 +129,15 @@ fn run() -> Result<(Vec<u8>, bool)> {
     if html && request.advisory_view().is_none() {
         return Err(Error::InvalidRequest);
     }
-    let store = Store::open_without_recovery(Path::new(store))?;
+    let store = if request.commits_draft() {
+        Store::open(Path::new(store))?
+    } else {
+        Store::open_without_recovery(Path::new(store))?
+    };
     let service = Service::new(&store, Some(&identity));
-    let response = if command == "settings" {
+    let response = if command == "policy" || command == "identity" {
+        output(service, &token, request, html)?
+    } else if command == "settings" {
         let owner = logging_owner()?;
         output(
             service.with_installation_logging(&owner),
@@ -293,7 +308,7 @@ fn main() -> ExitCode {
         Some("settings") => Some("settings"),
         Some("memory") => Some("recall"),
         Some("knowledge" | "curate") => Some("knowledge"),
-        Some("audit") => Some("access-review"),
+        Some("audit" | "identity") => Some("access-review"),
         _ => None,
     };
     if let (Some(component), Ok(owner)) = (component, logging_owner()) {

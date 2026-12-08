@@ -19,6 +19,9 @@ use writ_policy_management_lab::{
     Error, PinnedPrincipal, Realm, Result, Role, Scope,
 };
 
+#[path = "source_deletion.rs"]
+mod source_deletion;
+
 #[path = "source_impact.rs"]
 mod source_impact;
 pub use source_impact::ImpactGraph;
@@ -192,7 +195,7 @@ impl LifecycleOwner {
             )
             .map_err(database)?;
         if app != 1464553521
-            || version != 3
+            || !matches!(version, 3 | 4)
             || !matches!(mode.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -456,12 +459,15 @@ impl LifecycleBoundary for LifecycleOwner {
     ) -> Result<Value> {
         let principal = guard.principal();
         let role = |role| match request.operation.as_str() {
+            "knowledge.source.deletion_audit" => role == Role::SecurityAuditor,
             "knowledge.source.inspect" => matches!(role, Role::KnowledgeCurator | Role::Operator),
             "knowledge.source.reindex"
             | "knowledge.reindex.status"
             | "knowledge.reindex.run"
             | "knowledge.reindex.cancel" => role == Role::Operator,
             "knowledge.source.delete_impact"
+            | "knowledge.source.schedule_delete"
+            | "knowledge.source.undo_delete"
             | "knowledge.source.archive"
             | "knowledge.source.restore" => role == Role::KnowledgeCurator,
             _ => false,
@@ -475,8 +481,17 @@ impl LifecycleBoundary for LifecycleOwner {
         {
             return Err(Error::Unauthorized);
         }
+        if request.operation == "knowledge.source.deletion_audit" {
+            return self.deletion_audit(scope, guard, request.fields);
+        }
         if request.operation.starts_with("knowledge.reindex.") {
             return self.job_action(scope, guard, request);
+        }
+        if matches!(
+            request.operation.as_str(),
+            "knowledge.source.schedule_delete" | "knowledge.source.undo_delete"
+        ) {
+            return self.change_deletion(scope, guard, request);
         }
         let impact = request.operation == "knowledge.source.delete_impact";
         let mut db = self.open(impact)?;
@@ -534,6 +549,20 @@ impl LifecycleBoundary for LifecycleOwner {
             ("windows".into(), Value::Int(windows)),
         ]);
         if request.operation == "knowledge.source.inspect" {
+            let version: i64 = tx
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .map_err(database)?;
+            if version == 4 {
+                if let Some((revision, action, _, until)) =
+                    source_deletion::latest(&tx, scope, &kind, &source)?
+                {
+                    result.insert("deletion_revision".into(), Value::Int(revision));
+                    if action == "schedule" {
+                        result.insert("state".into(), json::s("pending_deletion"));
+                        result.insert("undo_until".into(), Value::Int(until));
+                    }
+                }
+            }
             empty(&fields)?;
             result.insert("advisory".into(), Value::Bool(true));
             return Ok(Value::Obj(result));

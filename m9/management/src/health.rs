@@ -395,7 +395,7 @@ impl HealthBoundary for HealthOwner {
             .map_err(database)?;
         let (app,version,mode):(i64,i64,String)=tx.query_row("SELECT application_id,user_version,journal_mode FROM pragma_application_id,pragma_user_version,pragma_journal_mode",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(database)?;
         if app != 1464553521
-            || !matches!(version, 2 | 3)
+            || !matches!(version, 2..=4)
             || !matches!(mode.as_str(), "delete" | "persist" | "truncate")
         {
             return Err(Error::Unavailable);

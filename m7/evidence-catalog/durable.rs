@@ -68,6 +68,75 @@ impl Snapshot {
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
+
+    /// Build the replacement bytes for this exact, already verified checkpoint.
+    /// The caller owns any later installation. No published slot is touched.
+    pub fn prepare_source_erasure(
+        mut self,
+        scope: Scope<'_>,
+        origins: &std::collections::BTreeSet<String>,
+    ) -> Result<Option<(Vec<u8>, Digest)>, DurableError> {
+        if origins.is_empty() || !scope.is_valid() {
+            return Err(DurableError::InvalidCheckpoint);
+        }
+        let catalog = &mut self.catalog;
+        let Some(projects) = catalog.tenants.get_mut(scope.tenant) else {
+            return Ok(None);
+        };
+        let Some(records) = projects.get_mut(scope.project) else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        let mut removed = std::collections::BTreeSet::new();
+        records.retain(|id, record| {
+            let count = record.observations.len();
+            record
+                .observations
+                .retain(|obs| !origins.contains(&obs.source_ref));
+            changed |= count != record.observations.len();
+            if record.observations.is_empty() {
+                removed.insert(id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !changed {
+            return Ok(None);
+        }
+        if records.is_empty() {
+            projects.remove(scope.project);
+            if projects.is_empty() {
+                catalog.tenants.remove(scope.tenant);
+            }
+        }
+        let history = catalog
+            .generations
+            .0
+            .get_mut(&(scope.tenant.into(), scope.project.into()))
+            .ok_or(DurableError::InvalidCheckpoint)?;
+        let old = history.active.ok_or(DurableError::InvalidCheckpoint)?;
+        let next = old.checked_add(1).ok_or(DurableError::RevisionExhausted)?;
+        let mut active = history
+            .manifests
+            .get(&old)
+            .ok_or(DurableError::InvalidCheckpoint)?
+            .clone();
+        active.retain(|id| !removed.contains(id));
+        // Retire any rollback manifest whose exact membership cannot survive.
+        history
+            .manifests
+            .retain(|_, members| !members.iter().any(|id| removed.contains(id)));
+        history.manifests.insert(next, active);
+        history.active = Some(next);
+        codec::encode(
+            self.revision
+                .checked_add(1)
+                .ok_or(DurableError::RevisionExhausted)?,
+            catalog,
+        )
+        .map(Some)
+    }
 }
 
 /// Independently retained checkpoint and scoped generation for a read session.
