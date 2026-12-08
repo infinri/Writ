@@ -13,10 +13,8 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from assemble_distribution import read_members, write_payload
-from assemble_profile import INVENTORY as PROFILE_INVENTORY, assemble_profile
-from installed_release import _ArchiveHash
-from staged_bom import file_inventory_bom
+from assemble_distribution import read_members
+from assemble_profile import INVENTORY as PROFILE_INVENTORY, add_product_bom, assemble_profile
 from migration_plan import unique_fields
 from python_operator_runtime import COMMANDS, PYTHON, RECALL_FILES
 from python_stdlib import INVENTORY_LIMIT, MEMBER as PYTHON_INVENTORY
@@ -230,15 +228,10 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
                 raise ValueError("system Python inventory differs from delivered source")
         # The embedded SBOM covers the delivered products and evidence. The
         # external file SBOM also covers the profile and the embedded SBOM itself.
-        product_files = json.dumps(members, sort_keys=True).encode()
-        product = _ArchiveHash()
-        constituents = write_payload(stage, product_files, product)
         timestamp = subprocess.check_output(["git", "show", "-s", "--format=%ct", commit], cwd=repo)
         created = datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sbom_path = "share/writ/native-products.cdx.json"
-        sbom = file_inventory_bom(constituents, product.digest.hexdigest(), created)
-        (stage / sbom_path).write_bytes(sbom)
-        members[sbom_path] = {"mode": "0644", "sha256": sha256(sbom)}
+        add_product_bom(stage, members, sbom_path, created)
         profile = {"contract": "writ-distribution-profile/1", "source_commit": commit, "profile": "local",
                    "target": target, "components": {"writ-linux-service-operators": {
                        "delivery": "shipped", "version": commit, "members": members, "sbom": sbom_path,

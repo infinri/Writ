@@ -179,7 +179,7 @@ def exercise_native(args):
             subprocess.run([*gpg, "--detach-sign", "--digest-algo", "SHA256", "--output", str(sig),
                             str(args.statement)], capture_output=True, check=True)
             command = [sys.executable, "-B", str(SCRIPT), "--files", str(args.files), "--archive", str(args.archive),
-                       "--sha256", args.sha256, "--source-commit", args.source_commit, "--profile", "local",
+                       "--sha256", args.sha256, "--source-commit", args.source_commit, "--profile", args.profile,
                        "--builder", args.builder]
             inputs = ["--signature", str(sig), "--signer", signer, "--keyring", str(ring),
                       "--keyring-sha256", hashlib.sha256(ring.read_bytes()).hexdigest(), "--stage-root", str(args.stage_root)]
@@ -201,5 +201,6 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, required=True, type=Path)
     for name in ("sha256", "source-commit", "builder"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--profile", choices=("local", "enterprise"), default="local")
     parser.add_argument("--target", help="also select the complete native software image for this target")
     exercise_native(parser.parse_args())

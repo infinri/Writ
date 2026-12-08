@@ -8,13 +8,26 @@ import re
 from pathlib import Path
 import sys
 
-from assemble_distribution import assemble, open_member, read_members
+from assemble_distribution import assemble, open_member, read_members, write_payload
+from installed_release import _ArchiveHash
 from migration_plan import unique_fields
+from staged_bom import file_inventory_bom
 from release_evidence import Candidate, sha256
 from runtime_bom import BOM_LIMIT, _pin
 
 
 INVENTORY = "share/writ/profile.json"
+
+
+def add_product_bom(root, members, path, created):
+    """Inventory the canonical product file set before adding its own SBOM."""
+    payload = _ArchiveHash()
+    constituents = write_payload(root, json.dumps(members).encode(), payload)
+    sbom = file_inventory_bom(constituents, payload.digest.hexdigest(), created)
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    with (root / path).open("xb") as out:
+        out.write(sbom)
+    members[path] = {"mode": "0644", "sha256": sha256(sbom)}
 
 
 def checked_profile(raw, expected, commit, profile, target):

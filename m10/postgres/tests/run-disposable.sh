@@ -5,6 +5,7 @@ umask 077
 
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/writ-m10-tls.XXXXXX")
 project=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+schema=${WRIT_TEST_PG_SCHEMA_DIR:-$project}
 pgbin=${WRIT_M10_TEST_PGBIN:-$(pg_config --bindir)}
 port=${WRIT_M10_TEST_PORT:-35429}
 
@@ -55,8 +56,8 @@ CONFIG
 
 pg pg_ctl -D "$fixture/data" -l "$fixture/server.log" -w start
 owner_sql -Atc 'SELECT version()'
-owner_sql -f "$project/writer_admission.sql" -f "$project/ledger_foundation.sql" \
-    -f "$project/enterprise_accounting.sql"
+owner_sql -f "$schema/writer_admission.sql" -f "$schema/ledger_foundation.sql" \
+    -f "$schema/enterprise_accounting.sql"
 owner_sql <<'SQL'
 CREATE ROLE fixture_previous_worker NOLOGIN;
 GRANT EXECUTE ON FUNCTION writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text),
@@ -68,9 +69,9 @@ VALUES ('pre-upgrade','project','original','sha256:' || repeat('f',64),'reserved
 INSERT INTO writ_ledger.audit_event (tenant,project,epoch,event_class,code)
 VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
-owner_sql -f "$project/enterprise_lifecycle.sql"
+owner_sql -f "$schema/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/ordinary_approval_context.sql" -f "$project/approval_expiry.sql" -f "$project/approval_window.sql" -f "$project/enterprise_identity.sql" -f "$project/sink_takeover.sql" -f "$project/sink_dispatch.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -89,7 +90,7 @@ test "$(owner_sql -Atc "
        AND NOT has_function_privilege('fixture_previous_worker',
         'writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)', 'EXECUTE')
        AND NOT has_table_privilege('fixture_previous_worker','writ_ledger.approval_request','INSERT')")" = t
-owner_sql -f "$project/audit_segments.sql" -f "$project/test_audit_segments.sql" -f "$project/audit_retention.sql"
+owner_sql -f "$schema/audit_segments.sql" -f "$project/test_audit_segments.sql" -f "$schema/audit_retention.sql"
 (
     export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
     python3 -B "$project/test_audit_retention.py"

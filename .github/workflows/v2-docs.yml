@@ -107,7 +107,20 @@ jobs:
           WRIT_M10_TEST_BENCHMARK: '0'
         run: |
           unset PKG_CONFIG_LIBDIR
-          m10/postgres/tests/run-disposable.sh
+          schema="$RUNNER_TEMP/writ-schema-products"
+          mkdir -m 700 "$schema" "$schema/unpacked" "$schema/staged"
+          python3 -B m12/migration-fixtures/assemble_postgres_schema.py --source-commit "$GITHUB_SHA" \
+            --output "$schema/schema.tar" > "$schema/files.json"
+          tar -xf "$schema/schema.tar" -C "$schema/unpacked"
+          pin="$(sha256sum "$schema/schema.tar" | cut -d' ' -f1)"
+          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          python3 -B m12/migration-fixtures/distribution_provenance.py --root "$schema/unpacked" --archive "$schema/schema.tar" \
+            --files "$schema/files.json" --sha256 "$pin" --source-commit "$GITHUB_SHA" --profile enterprise --builder "$builder" \
+            prepare > "$schema/statement.json"
+          image="$(python3 -B m12/migration-fixtures/test_distribution_provenance.py --files "$schema/files.json" \
+            --archive "$schema/schema.tar" --statement "$schema/statement.json" --stage-root "$schema/staged" \
+            --source-commit "$GITHUB_SHA" --sha256 "$pin" --builder "$builder" --profile enterprise --target postgresql-17)"
+          WRIT_TEST_PG_SCHEMA_DIR="$image/m10/postgres" m10/postgres/tests/run-disposable.sh
       - name: Check locked database adapter and local management packages against OSV
         env:
           PYTHONPATH: kernel/tools

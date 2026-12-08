@@ -508,6 +508,16 @@ of every member. Native service and operator packages can serve as components
 with their own file SBOM and notice archives. Keep deployment credentials
 outside the package.
 
+The PostgreSQL 17 schema component has a source-bound package recipe.
+`assemble_postgres_schema.py --source-commit COMMIT --output schema.tar`
+emits the delivery list. Its profile inventory identifies the coordinator
+DDL, migration statements and independent effect-sink DDL separately. Each
+has its own file SBOM. The recipe selects specific SQL source files and the
+project licence. The deployment owner supplies PostgreSQL and its operational
+roles. The TLS campaign exercises the staged coordinator schema on a disposable
+database. Installed services, identity providers, key custody, release approval
+and sink admission have their own deployment evidence.
+
 For a private offline installation image, stage a signed profile package as
 described below. Use `select-image` with the same verifier arguments,
 `--target TARGET --expected-generation N --expected-current DIGEST` to

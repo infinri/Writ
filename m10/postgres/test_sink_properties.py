@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from itertools import permutations
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -19,7 +20,8 @@ coordinator = "postgres"
 sink = "fixture_independent_effects"
 source = "a"*64
 staged = "b"*64
-original = Path(__file__).with_name("effect_sink.sql").read_text()
+schema_dir = Path(os.environ.get("WRIT_TEST_PG_SCHEMA_DIR", Path(__file__).parent))
+original = (schema_dir / "effect_sink.sql").read_text()
 
 
 def run_case(case, schema):
