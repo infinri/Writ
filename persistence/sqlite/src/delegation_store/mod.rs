@@ -8,7 +8,7 @@ use crate::delegation::{SessionBinding, SessionRef, SessionScope};
 
 pub(crate) const MAX_REVISIONS: u64 = 4096;
 
-const SCHEMA: &str = include_str!("../../persistence/sqlite/src/schema_delegation.sql");
+const SCHEMA: &str = include_str!("../schema_delegation.sql");
 
 #[derive(Debug)]
 /// Failure operating on the scoped session store.
@@ -413,5 +413,4 @@ pub(crate) fn load(db: &Connection, scope: SessionScope<'_>) -> Result<ScopedLog
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#[path = "delegation_store_tests.rs"]
 mod tests;

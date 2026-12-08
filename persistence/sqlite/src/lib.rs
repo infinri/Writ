@@ -151,12 +151,10 @@ pub use writ_broker::store::{ExecuteLedger, GrantLedger, LedgerStore, StoreError
 use writ_broker::writ_kernel;
 
 /// Session lineage derived exclusively from a scoped lifecycle snapshot.
-#[path = "../../../m5/host-contracts/delegation.rs"]
 pub mod delegation;
 /// Verify current issuer-bound session history and per-member separation in SQLite.
 pub mod delegation_authority;
 /// Scoped session journal and verification against a separately admitted issuer.
-#[path = "../../../m5/host-contracts/delegation_store.rs"]
 pub mod delegation_store;
 
 mod approval_store;

@@ -154,5 +154,4 @@ impl SessionSnapshot for Snapshot<'_> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#[path = "delegation_lifecycle_tests.rs"]
 mod tests;

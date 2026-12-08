@@ -6,6 +6,7 @@ extern crate writ_kernel;
 
 mod claude;
 mod cli;
+#[path = "../../persistence/sqlite/src/delegation/mod.rs"]
 pub mod delegation;
 mod outcome;
 

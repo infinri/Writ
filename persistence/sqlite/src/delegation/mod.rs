@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 
 use crate::writ_kernel::json::{self, obj, s, Digest, Value};
 
-#[path = "delegation_lifecycle.rs"]
 pub mod lifecycle;
 
 const CONTRACT: &str = "writ-delegation-chain/2";
@@ -187,5 +186,4 @@ pub(crate) fn valid_label(value: &str) -> bool {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#[path = "delegation_tests.rs"]
 mod tests;

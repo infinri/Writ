@@ -4,5 +4,7 @@
 
 extern crate writ_kernel;
 
+#[path = "../../persistence/sqlite/src/delegation/mod.rs"]
 pub mod delegation;
+#[path = "../../persistence/sqlite/src/delegation_store/mod.rs"]
 pub mod delegation_store;
