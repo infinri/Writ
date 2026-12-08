@@ -264,10 +264,123 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
     let wide = call(&project, "m4", json!({}));
     assert_eq!(wide["result"]["nodes"].as_array().unwrap().len(), 200);
     assert_eq!(wide["result"]["truncated"], true);
-    SqliteAuthorityWriter::new(&database, scope, "generation".into(), 1048576)
-        .unwrap()
-        .revoke_consent(1, "consent-1", 2, "revoke")
+    // Test the production consumer and projection from a committed-receipt input.
+    let source_db = root.join("knowledge");
+    let deletion = Connection::open(&source_db).unwrap();
+    deletion
+        .execute_batch(writ_local_management::knowledge::POLICY_SCHEMA)
         .unwrap();
+    let evidence = format!("sha256:{}", "a".repeat(64));
+    deletion
+        .execute(
+            "INSERT INTO knowledge_purge_receipts
+        VALUES('tenant',?1,'issued','legacy','source',1,?2,2,?3,2,10)",
+            [
+                &project,
+                Digest::of_bytes(b"prior").as_str(),
+                Digest::of_bytes(b"next").as_str(),
+            ],
+        )
+        .unwrap();
+    deletion
+        .execute(
+            "INSERT INTO knowledge_purge_members VALUES('tenant',?1,'issued','source',?2,1)",
+            [&project, &evidence],
+        )
+        .unwrap();
+    let result = Command::new(&python)
+        .arg("-B")
+        .arg(modules.join("reconcile_source.py"))
+        .arg(&source_db)
+        .arg(&database)
+        .args(["tenant", &project, "generation", "1048576", "issued"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stdout);
+    let writer =
+        SqliteAuthorityWriter::new(&database, scope.clone(), "generation".into(), 1048576).unwrap();
+    let stale = json!({"memories":[],"edges":[{"scope":{"tenant":"tenant","project":project},
+        "origin":"m0","origin_revision":1,"target":"m1","target_revision":1,"relation":"supports",
+        "evidence":{"source_id":"source","evidence_sha256":evidence,"observed_at":1}}]});
+    assert!(writer
+        .reconcile(2, &stale.to_string(), "stale-edge")
+        .is_err());
+    let authority =
+        SqliteAuthority::new(&database, scope.clone(), "generation".into(), 1048576).unwrap();
+    let post = authority.restore_checkpoint().unwrap();
+    assert_eq!(post.binding.revision, 2);
+    assert_eq!(call(&project, "m0", json!({}))["ok"], false);
+    runtime.block_on(async {
+        let prior = graph.retained_checkpoint(&scope, 10).await.unwrap();
+        let foreign = graph
+            .retained_checkpoint(&authorities[1].1, 10)
+            .await
+            .unwrap();
+        let publish = |purge: &str, digest: &str, at: i64| {
+            let job = json!({"expected_revision":post.binding.revision,
+                "observed_at":at,"previous_revision":prior.binding.revision,
+                "previous_observed_at":prior.observed_at,"previous_digest":digest});
+            let mut child = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"))
+                .args(["reconcile-source-graph", purge])
+                .env("WRIT_RECALL_PYTHON", &python)
+                .env("WRIT_RECALL_MODULES", &modules)
+                .env("WRIT_KNOWLEDGE_POLICY", &source_db)
+                .env("WRIT_RECALL_DB", &database)
+                .env("WRIT_RECALL_GENERATION", "generation")
+                .env("WRIT_RECALL_TENANT", "tenant")
+                .env("WRIT_RECALL_PROJECT", &project)
+                .env("WRIT_RECALL_MAX_STATE_BYTES", "1048576")
+                .env(
+                    "WRIT_RECONCILIATION_NEO4J_ROOT_DER",
+                    std::env::var_os("WRIT_RECALL_NEO4J_ROOT_DER").unwrap(),
+                )
+                .env("WRIT_RECONCILIATION_NEO4J_AUTHORITY", address.to_string())
+                .env("WRIT_RECONCILIATION_NEO4J_USER", "neo4j")
+                .env("WRIT_RECONCILIATION_NEO4J_PASSWORD_FILE", &graph_password)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(job.to_string().as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        assert!(!publish("missing", &prior.digest, 10).status.success());
+        assert!(!publish("issued", &"f".repeat(64), 10).status.success());
+        assert!(!publish("issued", &prior.digest, 9).status.success());
+        assert_eq!(graph.retained_checkpoint(&scope, 10).await.unwrap(), prior);
+        let published = publish("issued", &prior.digest, 10);
+        assert!(published.status.success(), "{:?}", published.stdout);
+        let updated: Value = serde_json::from_slice(&published.stdout).unwrap();
+        assert_eq!(
+            updated["graph_digest"],
+            graph.retained_checkpoint(&scope, 10).await.unwrap().digest
+        );
+        assert_eq!(
+            published.stdout,
+            publish("issued", &prior.digest, 10).stdout
+        );
+        assert_eq!(
+            graph
+                .retained_checkpoint(&authorities[1].1, 10)
+                .await
+                .unwrap(),
+            foreign
+        );
+    });
+    let remaining = call(&project, "m0", json!({}));
+    assert_eq!(remaining["result"]["edges"], json!([]));
+    assert_eq!(
+        remaining["result"]["nodes"][0]["review_status"],
+        "needs_review"
+    );
+    let open = call(&project, "m4", json!({}));
+    assert_eq!(open["result"]["edges"], json!([]));
+    writer.revoke_consent(2, "consent-1", 2, "revoke").unwrap();
     assert_eq!(call(&project, "m0", json!({}))["ok"], false);
     drop(db);
     std::fs::remove_dir_all(root).unwrap();

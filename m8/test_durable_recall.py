@@ -80,7 +80,12 @@ class SQLiteRecallTests(unittest.TestCase):
         first, other, future = memory(), memory("other"), memory("later")
         first = replace(first, consent=replace(first.consent, evidence=origin))
         future = replace(future, consent=replace(future.consent, evidence=replace(origin, observed_at=8)))
-        self.store.reconcile(0, [first, other, future])
+        removed = Edge(SCOPE, "first", 1, "other", 1, "supports", origin)
+        alternate = replace(removed, evidence=EVIDENCE)
+        renewed = replace(removed, evidence=replace(origin, observed_at=8))
+        self.store.reconcile(0, [first, other, future], [removed, alternate, renewed])
+        before = self.reopen().projection_snapshot(ViewBinding(SCOPE, STORE, 1), 9, max_nodes=5, max_edges=5)
+        self.assertEqual(set(before.edges), {removed, alternate, renewed})
         with closing(sqlite3.connect(policy, isolation_level=None)) as source:
             source.executescript("""PRAGMA application_id=1464553521;
                 CREATE TABLE knowledge_purge_receipts(tenant,project,purge_id,source_kind,source,
@@ -101,6 +106,16 @@ class SQLiteRecallTests(unittest.TestCase):
                 reconcile(self.reopen(), SCOPE, policy, "issued", 1)
             receipt = apply()
             self.assertEqual(receipt.binding.revision, 2)
+            projected = self.reopen().projection_snapshot(receipt.binding, 9, max_nodes=5, max_edges=5)
+            self.assertEqual(set(projected.edges), {alternate, renewed})
+            self.assertEqual(projected.nodes, before.nodes)
+            visible = self.reopen().read_view(SCOPE, 9)
+            self.assertFalse(visible.has_edge(removed))
+            self.assertTrue(visible.has_edge(alternate))
+            self.assertTrue(visible.has_edge(renewed))
+            with self.assertRaises(ValueError):
+                self.reopen().reconcile(2, [], [removed], operation_id="stale-edge")
+            self.assertIsNone(self.reopen().read_operation_receipt("stale-edge"))
             records = self.reopen().list_memories(SCOPE, 9, limit=10, max_state_bytes=131072)["memories"]
             self.assertEqual([row["id"] for row in records if row.get("review_status") == "needs_review"], ["first"])
             # A new revision has its own evidence. The old review cannot silently apply to it.

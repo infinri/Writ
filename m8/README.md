@@ -672,7 +672,7 @@ setup and publication. The test invokes the normal managed command. The
 deployed account, certificate management, graph recovery, and independent
 observations retain their existing acceptance requirements.
 
-### Mark memories after committed source erasure
+### Reconcile Recall and its graph after committed source erasure
 
 The trusted source reconciliation worker invokes the Recall owner with its
 configured knowledge journal, Recall store, scope, generation and state limit.
@@ -695,8 +695,38 @@ citation to an exclusive removed digest marks the affected memory revision
 remain available with their existing status. Inspection, listing and scoped
 graph metadata display the mark under the normal consent and retention rules.
 
-An archive, a failed retrieval, a policy change or an uncommitted erasure
-has no purge receipt. A failed reconciliation can resume using the same
-purge ID after restart. This worker mutates only Recall annotations. The
-eligible soft/hard-delete producer, zero-residue reconciliation and independent
-security decision audit remain obligations of their respective owners.
+The same Recall transaction removes relationships whose source and content
+digest match an erased membership and whose observation time falls at or
+before the purge. A retained digest of each source/digest pair and its time
+bound prevents a delayed native or Python import from restoring that edge.
+Edges independently supported by another source survive. Memory nodes retain
+their consent, content and review marks. An earlier review-only receipt can
+be upgraded by retrying its original purge ID. Its earlier audit evidence
+and operation result remain available.
+
+The installed reconciliation worker can also publish the replacement
+projection and verify its retained topology. Run the following using the
+source and Recall owner's configured databases, scope, generation, Python
+and module directory. The writer uses separate
+`WRIT_RECONCILIATION_NEO4J_AUTHORITY`, `WRIT_RECONCILIATION_NEO4J_ROOT_DER`,
+`WRIT_RECONCILIATION_NEO4J_USER` and
+`WRIT_RECONCILIATION_NEO4J_PASSWORD_FILE` settings. Its private credential
+belongs to the source reconciliation service. The job reads the existing
+graph schema under the same verified TLS requirements as management.
+
+```sh
+writ-manage-local reconcile-source-graph "$purge_id" < "$owner_graph_job"
+```
+
+The JSON job supplies the target Recall `expected_revision`, the effective
+`observed_at`, and independently retained `previous_revision`,
+`previous_observed_at` and `previous_digest` for this scope's graph.
+Use the committed Recall receipt revision or a later verified revision
+that includes it. The observation time must reach the source purge time.
+On success the command returns the source job, Recall receipt and retained
+graph digest. A missing purge, stale authority revision, failed publication
+or mismatched readback leaves the graph job unacknowledged. On restart,
+repeat the same job and retain its exact receipt.
+
+Source eligibility, erasure of every retained knowledge copy and surviving
+security-decision references remain under their respective owners.

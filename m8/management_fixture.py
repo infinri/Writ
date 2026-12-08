@@ -119,6 +119,11 @@ class RecallManagement:
                 or any(edge.scope != self._scope for edge in edges)):
             raise ValueError("import differs from the management scope")
         with self._lock:
+            if self._source_reviews and edges:
+                from reconcile_source import edge_fences, erased_edge
+                fences = edge_fences(self._source_reviews)
+                if any(erased_edge(fences, edge) for edge in edges):
+                    raise ValueError("edge refers to erased knowledge evidence")
             if self._graph.reconcile(memories, edges):
                 self._revision += 1
 

@@ -1,4 +1,6 @@
 //! Local /manage/v1 knowledge and Recall operations. The launcher selects stores.
+mod source_graph;
+
 use std::{
     env, fs,
     io::{self, Read, Write},
@@ -74,6 +76,12 @@ fn logging_owner() -> Result<writ_local_management::installation_logging::Loggin
 
 fn run() -> Result<(Vec<u8>, bool)> {
     let arguments: Vec<_> = env::args_os().skip(1).take(5).collect();
+    if let [command, purge] = arguments.as_slice() {
+        if command == "reconcile-source-graph" {
+            return source_graph::run(purge.to_str().ok_or(Error::InvalidRequest)?)
+                .map(|bytes| (bytes, true));
+        }
+    }
     let (command, store, credential, html) = match arguments.as_slice() {
         [cmd, db, token] => (cmd, db, token, false),
         [cmd, db, token, format] if format == "--html" => (cmd, db, token, true),

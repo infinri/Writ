@@ -673,6 +673,49 @@ struct SourceReview {
     purge_digest: String,
     committed_revision: i64,
     revisions: Vec<(String, i64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge_fence: Option<SourceEdgeFence>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceEdgeFence {
+    through: i64,
+    members: Vec<String>,
+}
+
+fn source_edge_fences(events: &[SourceReview]) -> Result<HashMap<&str, i64>, GraphError> {
+    let mut result = HashMap::new();
+    for fence in events.iter().filter_map(|event| event.edge_fence.as_ref()) {
+        if fence.through < 0
+            || fence.members.is_empty()
+            || fence.members.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(GraphError::Unavailable);
+        }
+        for member in &fence.members {
+            if !digest_valid(member) {
+                return Err(GraphError::Unavailable);
+            }
+            let cutoff = result.entry(member.as_str()).or_insert(fence.through);
+            *cutoff = (*cutoff).max(fence.through);
+        }
+    }
+    Ok(result)
+}
+
+fn erased_edge(fences: &HashMap<&str, i64>, evidence: &Evidence) -> Result<bool, GraphError> {
+    if fences.is_empty() {
+        return Ok(false);
+    }
+    let mut hash = Sha256::new();
+    hash.update(evidence.source_id.as_bytes());
+    hash.update([0]);
+    hash.update(evidence.evidence_sha256.as_bytes());
+    let member = hex_digest(&hash.finalize())?;
+    Ok(fences
+        .get(member.as_str())
+        .is_some_and(|through| evidence.observed_at <= *through))
 }
 
 fn reviewed_revisions(
@@ -687,7 +730,7 @@ fn reviewed_revisions(
             || !purges.insert(&event.purge_digest)
             || event.committed_revision <= previous
             || event.committed_revision > revision
-            || event.revisions.is_empty()
+            || event.revisions.is_empty() && event.edge_fence.is_none()
             || event.revisions.windows(2).any(|w| w[0] >= w[1])
         {
             return Err(GraphError::Unavailable);
@@ -847,6 +890,7 @@ impl State<'_> {
         let shape: WireShape = serde_json::from_str(raw).map_err(|_| invalid)?;
         let reviewed = !self.source_reviews.is_empty();
         let marks = reviewed_revisions(&self.source_reviews, binding.revision)?;
+        let edge_fences = source_edge_fences(&self.source_reviews)?;
         let captured = !self.capture_history.is_empty();
         let corrected = !self.correction_history.is_empty();
         if shape.review_records.is_some() != reviewed
@@ -1041,6 +1085,7 @@ impl State<'_> {
         for row in self.edges {
             if row.scope != binding.scope
                 || !row.evidence.valid()
+                || erased_edge(&edge_fences, &row.evidence)?
                 || row.origin == row.target
                 || !retained
                     .get(&row.origin)

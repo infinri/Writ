@@ -13,7 +13,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from manage_removal import pending_removals
-from reconcile_source import review_revisions
+from reconcile_source import edge_fences, erased_edge, review_revisions
 from management_fixture import (
     CleanupReceipt, DeletionPlan, RecallManagement, RetentionPlan, validate_cleanup_plan,
 )
@@ -285,6 +285,9 @@ def _decode(binding, raw):
     for row in state["edges"]:
         _check_scope(scope, row)
         edges.append(Edge(**{**row, "scope": scope, "evidence": Provenance(**row["evidence"])}))
+    fences = edge_fences(management._source_reviews)
+    if any(erased_edge(fences, edge) for edge in edges):
+        raise ValueError("Recall image contains a source-erased edge")
     graph.reconcile(edges=edges)
     for consent_id, at in state["revoked"]:
         graph.revoke_consent(scope, consent_id, at)
@@ -430,12 +433,12 @@ class SQLiteRecall:
             raise GraphUnavailable("Recall operation receipt is ahead of the current state")
         return self._operation_receipt(operation_id, revision, fingerprint)
 
-    def read_operation_receipt(self, operation_id):
+    def read_operation_receipt(self, operation_id, *, max_state_bytes=None):
         """Read a committed mutation receipt without replaying the mutation."""
         identifier(operation_id)
         try:
             with self._connection(write=False) as sql:
-                state = self._load(sql)
+                state, _ = self._load_with_digest(sql, max_state_bytes=max_state_bytes)
                 table = sql.execute(
                     "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'recall_operation'",
                 ).fetchone()
