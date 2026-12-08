@@ -489,3 +489,27 @@ matching receipt event sequence, mapped scope, both permit identities, outcome
 and original evidence classification. The transaction rejects missing event
 bindings, mismatched permits, invalid evidence and histories inconsistent with
 the final receipt. Historical source records carry no target writer epoch.
+
+### Export mapped PostgreSQL receipt history
+
+Use the isolated staging role and a database with the reviewed execution
+receipt schema installed. The migration coordinator supplies an owner-private
+UTF-8 CSV file and its independently verified SHA-256. The header is
+`source_ledger,tenant,idempotency_key,fingerprint,project,source_permit,target_permit`.
+Each input receipt requires exactly one assignment. Unquoted empty permit
+fields preserve absent historical permits.
+
+```sh
+python3 -B m10/postgres/convert_receipts.py private/source.tar private/assignments.csv private/receipts.tar \
+  --expected-archive "$reviewed_archive_sha256" --expected-source-rows "$reviewed_source_rows" \
+  --expected-stage "$reviewed_stage_sha256" --expected-assignments "$reviewed_assignments_sha256"
+```
+
+The converter verifies all 42 source tables and their stage commitment,
+retains their locks through transformation, and exports four ordered binary
+COPY streams for historical receipts, the complete receipt journal, grant uses
+and reconciliation events.
+The archive manifest binds the SQL projection, assignment file and source
+stage to the exported bytes and column order. Exact retries recover the same
+owner-private archive. Merging source ledgers, installing target authority
+rows and admitting writers require their respective migration bindings.

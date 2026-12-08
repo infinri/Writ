@@ -105,7 +105,7 @@ def check_columns(name, descriptor):
         FROM pg_attribute a WHERE a.attrelid='{name}'::regclass AND a.attnum>0 AND NOT a.attisdropped)=ARRAY[{expected}]""")
 
 
-def stage_tables(session, archive, directory, tables, archive_digest, source_digest, staged):
+def stage_tables(session, archive, directory, tables, archive_digest, source_digest, staged, conversion):
     # The full digest in the retained binding disambiguates truncated schema names.
     schema = "writ_copy_" + staged[:48]
     quoted = identifier(schema)
@@ -166,13 +166,15 @@ def stage_tables(session, archive, directory, tables, archive_digest, source_dig
             FROM pg_class c WHERE c.relnamespace='{schema}'::regnamespace)
             AND NOT EXISTS (SELECT FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
                             WHERE c.relnamespace='{schema}'::regnamespace)"""),
-        "COMMIT;",
     ])
+    if conversion is not None:
+        conversion(exchange, schema, directory)
+    exchange(["COMMIT;"])
     return {"schema": schema, "archive_sha256": archive_digest, "source_rows_sha256": source_digest,
             "staged_inventory_sha256": staged, "tables": len(tables)}
 
 
-def load(path, archive_digest, source_digest, expected_stage=None):
+def load(path, archive_digest, source_digest, expected_stage=None, *, conversion=None):
     require(digest(archive_digest) and digest(source_digest) and (expected_stage is None or digest(expected_stage)),
             "invalid migration commitment")
     require(all(os.environ.get(k) for k in ("PGHOST", "PGDATABASE", "PGUSER")) and
@@ -191,7 +193,7 @@ def load(path, archive_digest, source_digest, expected_stage=None):
                                       cwd=directory, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.DEVNULL, text=True, umask=0o077) as session:
                     try:
-                        result = stage_tables(session, archive, directory, tables, archive_digest, source_digest, staged)
+                        result = stage_tables(session, archive, directory, tables, archive_digest, source_digest, staged, conversion)
                     finally:
                         session.stdin.close()  # EOF rolls back any incomplete transaction.
                     require(session.wait() == 0, "stage completion is uncertain")

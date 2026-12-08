@@ -140,3 +140,43 @@ BEGIN
     END IF;
 END;
 $$;
+
+-- The append-only receipt journal spans revisions that predate the separate
+-- reconciliation detail table. Verify that journal directly, retaining valid
+-- legacy outcomes with no manufactured permit, epoch or adapter evidence.
+DO $$
+BEGIN
+    IF EXISTS (
+        WITH history AS (
+            SELECT e.*,
+                lag(status) OVER stream AS prior_status,
+                lead(seq) OVER stream AS following
+            FROM pg_temp.receipt_events AS e
+            WINDOW stream AS (PARTITION BY tenant_id COLLATE "C", idempotency_key COLLATE "C" ORDER BY seq)
+        )
+        SELECT FROM history AS h
+        FULL JOIN pg_temp.staged_execution_receipt AS r
+          ON r.tenant = h.tenant_id AND r.idempotency_key = h.idempotency_key
+        WHERE h.seq IS NULL OR r.tenant IS NULL
+           OR (h.following IS NULL AND h.status IS DISTINCT FROM r.status)
+           OR (CASE h.cause
+               WHEN 'reserve' THEN h.prior_status IS NULL AND h.status = 'reserved'
+               WHEN 'dispatch' THEN h.prior_status = 'reserved' AND h.status = 'dispatched'
+               WHEN 'observe' THEN h.prior_status = 'dispatched'
+                    AND h.status IN ('observed_success','observed_failure')
+               WHEN 'reconcile' THEN (h.prior_status = 'dispatched' AND h.status = 'unknown_reconcile')
+                    OR (h.prior_status IN ('dispatched','unknown_reconcile')
+                        AND h.status IN ('observed_success','observed_failure'))
+               ELSE false
+               END) IS DISTINCT FROM true
+    ) THEN
+        RAISE EXCEPTION 'inconsistent source receipt event history';
+    END IF;
+END;
+$$;
+
+CREATE TEMP TABLE staged_receipt_event ON COMMIT DROP AS
+SELECT e.seq AS source_seq, r.tenant, r.project, r.idempotency_key, e.status, e.cause
+FROM pg_temp.receipt_events AS e
+JOIN pg_temp.staged_execution_receipt AS r
+  ON r.tenant = e.tenant_id AND r.idempotency_key = e.idempotency_key;

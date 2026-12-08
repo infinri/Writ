@@ -35,10 +35,8 @@ def staging_file(directory):
         os.unlink(name, dir_fd=directory)
 
 
-def publish(source, destination, expected_rows):
-    """Return the archive digest after exclusive publication or exact interrupted-run recovery."""
-    if not re.fullmatch("[0-9a-f]{64}", expected_rows):
-        raise ValueError("invalid source commitment")
+def publish_private_archive(destination, write_archive):
+    """Publish an owner-private archive or recover an identical publication."""
     parent = destination.parent
     parent_fd = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -46,20 +44,7 @@ def publish(source, destination, expected_rows):
         if directory.st_uid != os.geteuid() or directory.st_mode & 0o077:
             raise ValueError("COPY archive requires an owner-private destination directory")
         with staging_file(parent_fd) as (name, output):
-            with tarfile.open(fileobj=output, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
-                @contextmanager
-                def sink(table, names, kinds):
-                    with TemporaryFile() as data:
-                        yield data
-                        size = data.tell()
-                        data.seek(0)
-                        add_member(archive, f"tables/{table}.copy", data, size)
-
-                census = inspect_source(source, postgres=True, copy_sink=sink)
-                if census["source_rows_sha256"] != expected_rows:
-                    raise ValueError("source snapshot differs from independent commitment")
-                manifest = json_bytes(census)
-                add_member(archive, "manifest.json", io.BytesIO(manifest), len(manifest))
+            write_archive(output)
             output.flush()
             os.fsync(output.fileno())
             output.seek(0)
@@ -91,6 +76,30 @@ def publish(source, destination, expected_rows):
             return digest
     finally:
         os.close(parent_fd)
+
+
+def publish(source, destination, expected_rows):
+    """Return the archive digest after exclusive publication or exact interrupted-run recovery."""
+    if not re.fullmatch("[0-9a-f]{64}", expected_rows):
+        raise ValueError("invalid source commitment")
+
+    def write_archive(output):
+        with tarfile.open(fileobj=output, mode="w|", format=tarfile.USTAR_FORMAT) as archive:
+            @contextmanager
+            def sink(table, names, kinds):
+                with TemporaryFile() as data:
+                    yield data
+                    size = data.tell()
+                    data.seek(0)
+                    add_member(archive, f"tables/{table}.copy", data, size)
+
+            census = inspect_source(source, postgres=True, copy_sink=sink)
+            if census["source_rows_sha256"] != expected_rows:
+                raise ValueError("source snapshot differs from independent commitment")
+            manifest = json_bytes(census)
+            add_member(archive, "manifest.json", io.BytesIO(manifest), len(manifest))
+
+    return publish_private_archive(destination, write_archive)
 
 
 def main():

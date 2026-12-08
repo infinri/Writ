@@ -42,8 +42,11 @@ def main():
             db.execute("INSERT INTO grant_uses (label, tenant_id, idempotency_key) "
                        "VALUES ('grant','tenant','dispatched')")
             db.execute("INSERT INTO receipt_permits VALUES ('tenant','dispatched',4)")
-            db.execute("INSERT INTO receipt_events (tenant_id,idempotency_key,status,cause) "
-                       "VALUES ('tenant','legacy','unknown_reconcile','reconcile')")
+            db.executemany("INSERT INTO receipt_events (tenant_id,idempotency_key,status,cause) VALUES ('tenant',?,?,?)", [
+                ("dispatched", "reserved", "reserve"), ("dispatched", "dispatched", "dispatch"),
+                ("legacy", "reserved", "reserve"), ("legacy", "dispatched", "dispatch"),
+                ("legacy", "unknown_reconcile", "reconcile"),
+            ])
             db.execute("INSERT INTO reconciliations (tenant_id,idempotency_key,outcome,evidence) "
                        "VALUES ('tenant','legacy','unknown_reconcile','none')")
             db.execute("UPDATE counters SET value=4 WHERE name='next_permit'")
@@ -115,6 +118,74 @@ def main():
         assert stage["archive_sha256"] == digest
         pinned = [*loader, "--expected-stage", stage["staged_inventory_sha256"]]
         assert json.loads(subprocess.run(pinned,capture_output=True, text=True,check=True).stdout) == stage
+        assignments = directory / "assignments.csv"
+        assignments.write_text(
+            "source_ledger,tenant,idempotency_key,fingerprint,project,source_permit,target_permit\n"
+            + "b" * 32 + ",tenant,legacy,sha256:" + "b" * 64 + ",project,,\n"
+            + "b" * 32 + ",tenant,dispatched,sha256:" + "a" * 64 + ",project,4,44\n"
+        )
+        assignments.chmod(0o600)
+        converted = directory / "converted.tar"
+        mapping_hash = hashlib.sha256(assignments.read_bytes()).hexdigest()
+        converter = [sys.executable, "-B", str(Path(__file__).with_name("convert_receipts.py")),
+                     str(package), str(assignments), str(converted), "--expected-archive", digest,
+                     "--expected-source-rows", before, "--expected-stage", stage["staged_inventory_sha256"],
+                     "--expected-assignments"]
+        def convert(expected, destination=converted):
+            command = converter.copy()
+            command[5] = str(destination)
+            return subprocess.run([*command, expected], capture_output=True, text=True)
+        assert convert("0" * 64).returncode != 0 and not converted.exists()
+        first = convert(mapping_hash)
+        if first.returncode:
+            raise AssertionError(first.stderr)
+        assert first.stdout.strip() == hashlib.sha256(converted.read_bytes()).hexdigest()
+        assert convert(mapping_hash).stdout == first.stdout
+        with tarfile.open(converted) as projected:
+            manifest = json.load(projected.extractfile("manifest.json"))
+            assert manifest["staged_inventory_sha256"] == stage["staged_inventory_sha256"]
+            assert manifest["assignment_sha256"] == mapping_hash and len(manifest["streams"]) == 4
+            for table, item in manifest["streams"].items():
+                with projected.extractfile(table + ".copy") as stream:
+                    assert hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"]
+        original_csv = assignments.read_bytes()
+        for changed in (
+            original_csv.replace(b"project,4,44", b"project,99,44"),
+            original_csv.replace(b"project,,", b'project,"",'),
+            original_csv.replace(b"source_ledger,tenant,", b"tenant,source_ledger,", 1),
+            original_csv + b"\\.\nignored,extra,assignment,after,end,7,8\n",
+            original_csv + b'"unterminated',
+        ):
+            assignments.write_bytes(changed)
+            rejected = directory / "rejected.tar"
+            assert convert(hashlib.sha256(changed).hexdigest(), rejected).returncode != 0
+            assert not rejected.exists()
+        assert first.stdout.strip() == hashlib.sha256(converted.read_bytes()).hexdigest()
+
+        # A backslash-dot physical line inside a CSV field is project text.
+        # Confirm actual wire values by importing the exported binary stream.
+        multiline = original_csv.replace(b"project,,", b'"first\n\\.\nlast",,')
+        assignments.write_bytes(multiline)
+        alternate = directory / "quoted-project.tar"
+        alternate_digest = hashlib.sha256(multiline).hexdigest()
+        assert convert(alternate_digest, alternate).returncode == 0
+        assert convert(alternate_digest, converted).returncode != 0
+        assert first.stdout.strip() == hashlib.sha256(converted.read_bytes()).hexdigest()
+        with tarfile.open(alternate) as projected:
+            with projected.extractfile("staged_execution_receipt.copy") as src, (directory / "receipts.bin").open("xb") as out:
+                shutil.copyfileobj(src, out)
+        observed = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory, input=r"""
+            CREATE TEMP TABLE returned (
+                tenant text, project text, idempotency_key text, fingerprint text, grant_label text,
+                status text, permit bigint, outstanding_charge boolean);
+            \copy returned FROM 'receipts.bin' WITH (FORMAT binary)
+            SELECT idempotency_key,encode(convert_to(project,'UTF8'),'hex'),permit,outstanding_charge
+            FROM returned ORDER BY idempotency_key;
+        """, capture_output=True, check=True, text=True)
+        assert observed.stdout.splitlines() == [
+            "dispatched|" + b"project".hex() + "|44|t",
+            "legacy|" + b"first\n\\.\nlast".hex() + "||t",
+        ]
         name = identifier(stage["schema"])
         assert psql(f"SELECT code FROM {name}.audit_refusals") == "拒否"
         psql(f"UPDATE {name}.audit_refusals SET code='changed'")
@@ -197,12 +268,31 @@ def main():
             VALUES (7,'tenant','dispatched',4,'unknown_reconcile','none'),
                    (8,'tenant','dispatched',4,'observed_success','adapter_record');
         """
+        redispatched = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory,
+                                     input="\n".join([*sql, resolved_history,
+                                         "INSERT INTO receipt_events (seq,tenant_id,idempotency_key,status,cause) "
+                                         "VALUES (12,'tenant','dispatched','dispatched','dispatch');",
+                                         projection, "ROLLBACK;"]), capture_output=True, text=True)
+        assert redispatched.returncode != 0 and "history" in redispatched.stderr
         mapped = subprocess.run(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"], cwd=directory,
                                 input="\n".join([*sql, resolved_history, projection,
                                     "SELECT source_seq,receipt_event_seq,status,source_permit,target_permit "
                                     "FROM staged_reconciliation WHERE idempotency_key='dispatched' ORDER BY source_seq;",
                                     "ROLLBACK;"]), capture_output=True, text=True, check=True)
         assert mapped.stdout.splitlines() == ["7|9|unknown_reconcile|4|44", "8|11|observed_success|4|44"]
+        # The earlier unknown may predate persisted reconciliation detail.
+        # Retain its actual source event, and bind only the observed outcome
+        # to adapter evidence and the original dispatch permit.
+        historical = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory,
+                                    input="\n".join([*sql, resolved_history,
+                                        "DELETE FROM reconciliations WHERE seq=7;", projection,
+                                        "SELECT source_seq,status,cause FROM staged_receipt_event "
+                                        "WHERE idempotency_key='dispatched' ORDER BY source_seq;",
+                                        "SELECT source_seq,receipt_event_seq,target_permit FROM staged_reconciliation "
+                                        "WHERE idempotency_key='dispatched';","ROLLBACK;"]),
+                                    capture_output=True, text=True, check=True)
+        assert historical.stdout.splitlines() == ["1|reserved|reserve","2|dispatched|dispatch",
+                                                  "9|unknown_reconcile|reconcile","11|observed_success|reconcile","8|11|44"]
         sql.append(projection)
         sql.append("SELECT source_seq, receipt_event_seq, project, status, evidence, target_permit "
                    "FROM staged_reconciliation;")
@@ -217,7 +307,7 @@ def main():
         ])
         run = subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], cwd=directory,
                              input="\n".join(sql) + "\n", capture_output=True, text=True, check=True)
-        if run.stdout.splitlines() != ["1|1|project|unknown_reconcile|none|", "1|grant|project|dispatched", "project|dispatched|44|grant|t", "project|legacy|||t",
+        if run.stdout.splitlines() != ["1|5|project|unknown_reconcile|none|", "1|grant|project|dispatched", "project|dispatched|44|grant|t", "project|legacy|||t",
                                       "拒否", "-9223372036854775808", "0001ff|t"]:
             raise AssertionError("PostgreSQL did not retain the source field values")
         for table, ordinal in streams.items():
