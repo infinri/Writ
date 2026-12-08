@@ -892,3 +892,50 @@ receipt together. Browser confirmation binds those fields to the current
 session; the authority rechecks the actor at commit. Core contracts remain
 source-owned. The independent publisher retains its D-058 ceremony for
 publication, deprecation and retirement.
+
+### Broker key metadata and custody
+
+The local `keys` family lists only IDs that the J-3 key custodian has
+dedicated to the current installation, tenant and project. Use the Keys
+forms, or call `writ keys MANAGEMENT_DB CREDENTIAL_FILE` with
+`keys.list`, `keys.rotate` or `keys.revoke`. Each request carries the
+current scope and `installation`. Listing accepts an optional `after`
+key ID. A change names a `key_id`, `idempotency_key` and `preview`.
+Rotation also names `successor_key_id`. Apply the reviewed change with
+`preview=false` and the returned `confirmation` digest. The readback
+includes the exact broker key ID, purpose, material fingerprint, validity
+window and status. Creation and last-use times come only from the custodian's
+recorded observations. Unrecorded historical times return null.
+
+The key custodian applies `m9/key_custody.sql` in its own private SQLite
+catalog. Bind `key_installation` to the installation/generation, actual
+ledger ID, broker socket, OS peer UID and current policy revision. Assign
+only exclusive key IDs to scopes in `key_assignment`. Retain the approved
+overlap for each purpose, covering the longest object lifetime. The permit
+owner enforces its 30-second lifetime independently. The custodian runs:
+
+    python3 -E -s -S -B m9/key_custody.py --identity-db IDENTITY --catalog CUSTODY \
+      --socket OWNER_SOCKET --installation SITE --generation GENERATION --client-uid MANAGEMENT_UID \
+      --client-group MANAGEMENT_GID --stepup STEPUP_DB STEPUP_OWNER STEPUP_GENERATION
+
+The management client uses `WRIT_KEY_OWNER_SOCKET` and
+`WRIT_KEY_OWNER_UID`. Only the separate custodian needs existing access
+to `admin.sock`; management needs neither that socket nor the key files.
+The current scoped human installation-admin grant, live issuer step-up
+and a current, exact, short-lived `key_release` decision from the
+custodian must agree. The custodian stages J-3 files in its protected
+directory. `keys.reload` reads precisely the named successor file and
+checks its fingerprint, validity, overlap, material registration and
+revocation before making it available. Prepared material remains available
+only to the broker. Existing permits can use the previous key until it
+expires or is explicitly revoked. Host adapters with a pinned ingress key
+require their existing host owner to change their binding. Check the
+actual dependent's use before authorizing revocation. The J-3 source
+retains already issued material references through in-flight operations,
+within its configured in-memory key bound; ordinary planned service
+restart can reclaim retired slots.
+
+The owner records the intent before native dispatch. An exact retry
+reauthenticates, resumes an uncertain dispatch or returns its recorded
+outcome. Revocation returns its original broker-ledger sequence. A custom
+or enterprise external KMS requires its own admitted custodian.

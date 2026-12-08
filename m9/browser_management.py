@@ -16,7 +16,7 @@ import time
 from urllib.parse import parse_qs, urlencode
 
 COOKIE = "__Host-writ-session"
-FAMILIES = {"integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+FAMILIES = {"keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
 ADMIN_READS = {"project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),
                "project-inspect":("admin.project.inspect",(),"Inspect project"),
                "account-inspect":("admin.account.inspect",("subject",),"Inspect local account"),
@@ -35,6 +35,9 @@ ADMIN_CHANGES = {
 }
 MAX_REQUEST = 40 * 1024
 FORMS = {
+    "keys-list": ("keys","keys.list",("installation","after"),"Browse key metadata"),
+    "keys-rotate": ("keys","keys.rotate",("installation","key_id","successor_key_id","idempotency_key"),"Rotate a provisioned key"),
+    "keys-revoke": ("keys","keys.revoke",("installation","key_id","idempotency_key"),"Revoke a key"),
     "integration-inspect": ("integrations", "integration.inspect", ("installation", "name"), "Inspect integration configuration"),
     "integration-select": ("integrations", "integration.select", ("installation", "name", "digest", "expected_revision", "idempotency_key"), "Install reviewed configuration"),
     "approvals": ("approvals","approval.channel",(),"Open approval channel"),
@@ -173,9 +176,9 @@ def unique(pairs):
 
 JSON_FIELDS = {"candidate","example","schema","successor","record","corpus","tags"}
 NUMBERS = {"depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
-TEXT_CURSORS = {"warnings","retrieval","browse","memory-list"}
+TEXT_CURSORS = {"keys-list","warnings","retrieval","browse","memory-list"}
 CHANGES = {"contract-draft"} | set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
-CHANGES.add("integration-select")
+CHANGES.update({"integration-select", "keys-rotate", "keys-revoke"})
 SOURCE_CHANGES = {"delete","undo","purge"}
 # Schema/example validator submissions may contain private documents. Entity
 # and filtered observation URLs contain only their exact scoped selectors.
@@ -225,7 +228,7 @@ def overview(scope,csrf,admin_only=False):
         action="Review" if name in CHANGES else "Open"
         groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
             +hidden("csrf",csrf)+"".join(control(field, name) for field in fields)+f'<button>{action}</button></form></details>')
-    titles={"integrations":"Integrations","administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
+    titles={"keys":"Keys","integrations":"Integrations","administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
             "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
     return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
                                                     for group,forms in groups.items()))
@@ -262,7 +265,7 @@ def review_signature(cookie,name,review):
 
 def review_page(name,body,form,result,scope,csrf,cookie,expires):
     reviewed=body|{"preview":False}
-    if name in ADMIN_CHANGES or name == "integration-select":
+    if name in ADMIN_CHANGES or name in {"integration-select","keys-rotate","keys-revoke"}:
         reviewed["confirmation"]=result["preview_digest"]
     if name in MEMORY_CHANGES:
         reviewed.update({k:result[k] for k in ("expected_revision","head_revision","evidence_sha256")})

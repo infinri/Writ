@@ -37,19 +37,20 @@ fn trusted_socket(path: &Path, owner: u32) -> Result<()> {
 }
 
 pub fn invoke(
-    integrations: bool,
+    family: &str,
     catalog: &Path,
     token: &[u8],
     raw: &[u8],
     html: bool,
 ) -> Result<(Vec<u8>, bool)> {
-    let (channel, uid) = if integrations {
-        (
+    let (channel, uid) = match family {
+        "integrations" => (
             "WRIT_INTEGRATION_OWNER_SOCKET",
             "WRIT_INTEGRATION_OWNER_UID",
-        )
-    } else {
-        ("WRIT_ADMIN_OWNER_SOCKET", "WRIT_ADMIN_OWNER_UID")
+        ),
+        "keys" => ("WRIT_KEY_OWNER_SOCKET", "WRIT_KEY_OWNER_UID"),
+        "administration" => ("WRIT_ADMIN_OWNER_SOCKET", "WRIT_ADMIN_OWNER_UID"),
+        _ => return Err(Error::InvalidRequest),
     };
     let path = PathBuf::from(env::var_os(channel).ok_or(Error::Unavailable)?);
     let owner = env::var(uid)
