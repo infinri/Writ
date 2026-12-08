@@ -605,6 +605,49 @@ fn x6_an_expiry_step_that_changes_anything_commits_one_ordering_row() {
     assert_eq!(m.status(&id), ApprovalStatus::Expired);
 }
 
+#[test]
+fn expiry_visits_every_page_even_when_previous_rows_are_still_live() {
+    let m = M4::new("expiry-pages");
+    let alice = human("alice");
+    for n in 0..65 {
+        let key = format!("page-{n}");
+        let request_id = m.ask(&key, n);
+        m.begin(&alice, &CeremonyOp::Approve { request_id }, &key)
+            .unwrap();
+    }
+    let expiry_steps = || m.count("SELECT count(*) FROM ledger_sequence WHERE kind = 'expiry'");
+    let early = m.l().expire(m.now()).unwrap();
+    assert_eq!(
+        (early.requests, early.challenges, expiry_steps()),
+        (0, 0, 0)
+    );
+
+    m.w.clock.set(now().plus_seconds(119));
+    let live_id = m.ask("live", 65);
+    let live = m
+        .begin(
+            &alice,
+            &CeremonyOp::Approve {
+                request_id: live_id.clone(),
+            },
+            "live",
+        )
+        .unwrap();
+    m.w.clock.set(now().plus_seconds(120));
+    let due = m.l().expire(m.now()).unwrap();
+    assert_eq!((due.requests, due.challenges, expiry_steps()), (0, 65, 1));
+    assert_eq!(m.challenge_status(&live.challenge_id), "issued ");
+
+    m.w.clock.set(now().plus_seconds(600));
+    let due = m.l().expire(m.now()).unwrap();
+    assert_eq!((due.requests, due.challenges, expiry_steps()), (65, 1, 2));
+    assert_eq!(m.status(&live_id), ApprovalStatus::Pending);
+    assert_eq!(
+        m.count("SELECT count(*) FROM approval_events WHERE kind = 'expired'"),
+        65
+    );
+}
+
 // ---------------------------------------------------------------------------
 // L6 (security review of 4e5d196): a transient verifier outage is not a terminal refusal.
 

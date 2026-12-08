@@ -3847,6 +3847,33 @@ impl SqliteLedger {
     }
 }
 
+// Both ordered primary keys are nonempty TEXT. The keyset cursor advances across still-live
+// rows as well as changed ones, inside the same fenced expiry transaction.
+fn visit_expiry_pages<T>(
+    tx: &Transaction<'_>,
+    select: &str,
+    decode: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    mut visit: impl FnMut(String, T) -> Result<(), BodyError>,
+) -> Result<(), BodyError> {
+    const PAGE_ROWS: i64 = 64;
+    let mut statement = tx.prepare(select)?;
+    let mut after = String::new();
+    loop {
+        let page = statement
+            .query_map((&after, PAGE_ROWS), |r| {
+                Ok((r.get::<_, String>(0)?, decode(r)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some((last_id, _)) = page.last() else {
+            return Ok(());
+        };
+        after.clone_from(last_id);
+        for (id, row) in page {
+            visit(id, row)?;
+        }
+    }
+}
+
 impl ApprovalLedger for SqliteLedger {
     fn approval_request(
         &self,
@@ -3875,61 +3902,67 @@ impl ApprovalLedger for SqliteLedger {
                     }
                 }
             };
-            let pending: Vec<(String, String, String, String)> = tx
-                .prepare(
-                    "SELECT request_id, tenant_id, project_id, expires_at FROM approval_requests \
-                     WHERE status = 'pending' ORDER BY request_id",
-                )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, tenant, project, expires) in pending {
-                if now < ts(&expires)? {
-                    continue;
-                }
-                let s = sequenced(tx)?;
-                let changed = tx.execute(
-                    "UPDATE approval_requests SET status = 'expired' \
-                     WHERE request_id = ?1 AND status = 'pending'",
-                    [&id],
-                )?;
-                if changed != 1 {
-                    return Err(BodyError::StateConflict);
-                }
-                approval_event(
-                    tx,
-                    "expired",
-                    &id,
-                    &tenant,
-                    &project,
-                    None,
-                    None,
-                    None,
-                    now,
-                    None,
-                    None,
-                    Some(s),
-                )?;
-                out.requests += 1;
-            }
-            let issued: Vec<(String, String)> = tx
-                .prepare(
-                    "SELECT challenge_id, expires_at FROM challenges WHERE status = 'issued' \
-                     ORDER BY challenge_id",
-                )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, expires) in issued {
-                if now < ts(&expires)? {
-                    continue;
-                }
-                sequenced(tx)?;
-                tx.execute(
-                    "UPDATE challenges SET status = 'expired' WHERE challenge_id = ?1 \
-                     AND status = 'issued'",
-                    [&id],
-                )?;
-                out.challenges += 1;
-            }
+            visit_expiry_pages(
+                tx,
+                "SELECT request_id, tenant_id, project_id, expires_at FROM approval_requests \
+                 WHERE status = 'pending' AND request_id > ?1 ORDER BY request_id LIMIT ?2",
+                |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+                |id, (tenant, project, expires)| {
+                    if now < ts(&expires)? {
+                        return Ok(());
+                    }
+                    let s = sequenced(tx)?;
+                    let changed = tx.execute(
+                        "UPDATE approval_requests SET status = 'expired' \
+                         WHERE request_id = ?1 AND status = 'pending'",
+                        [&id],
+                    )?;
+                    if changed != 1 {
+                        return Err(BodyError::StateConflict);
+                    }
+                    approval_event(
+                        tx,
+                        "expired",
+                        &id,
+                        &tenant,
+                        &project,
+                        None,
+                        None,
+                        None,
+                        now,
+                        None,
+                        None,
+                        Some(s),
+                    )?;
+                    out.requests += 1;
+                    Ok(())
+                },
+            )?;
+            visit_expiry_pages(
+                tx,
+                "SELECT challenge_id, expires_at FROM challenges WHERE status = 'issued' \
+                 AND challenge_id > ?1 ORDER BY challenge_id LIMIT ?2",
+                |r| r.get::<_, String>(1),
+                |id, expires| {
+                    if now < ts(&expires)? {
+                        return Ok(());
+                    }
+                    sequenced(tx)?;
+                    tx.execute(
+                        "UPDATE challenges SET status = 'expired' WHERE challenge_id = ?1 \
+                         AND status = 'issued'",
+                        [&id],
+                    )?;
+                    out.challenges += 1;
+                    Ok(())
+                },
+            )?;
             Ok(End::Commit(out))
         })
     }
