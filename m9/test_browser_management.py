@@ -154,6 +154,13 @@ class BrowserTest(unittest.TestCase):
                       "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
             settings.update(WRIT_INTEGRATION_OWNER_SOCKET=str(installer_socket), WRIT_INTEGRATION_OWNER_UID=str(os.geteuid()))
             settings.update(WRIT_ADMIN_OWNER_SOCKET=str(channel), WRIT_ADMIN_OWNER_UID=str(os.geteuid()))
+            if os.environ.get("WRIT_CONTRACT_PYTHON"):
+                custom = sqlite3.connect(root/"custom-contracts")
+                custom.executescript((sql/"contract_registry.sql").read_text())
+                custom.executescript("PRAGMA application_id=0x57524331; PRAGMA user_version=1; "
+                                     "INSERT INTO contract_owner VALUES(1,'tenant','project',NULL);")
+                custom.close()
+                settings["WRIT_CUSTOM_CONTRACT_DB"]=str(root/"custom-contracts")
             modules=DELIVERY/"m8"
             subprocess.run([sys.executable,"-I","-B","-c", """
 import sys
@@ -279,6 +286,25 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)
                     self.assertEqual(request("GET","/",Host="foreign.example")[0],403)
                     self.assertEqual(request("POST",route,json.dumps(body|{"scope":{"tenant":"tenant","project":"other"}}),**headers)[0],403)
+                    if os.environ.get("WRIT_CONTRACT_PYTHON"):
+                        contract_target="tenant:tenant:custom"
+                        contract={"contract_id":contract_target,"contract_version":"1.0.0","expected_revision":"0",
+                                  "idempotency_key":"first-custom","schema":json.dumps({"$schema":"https://json-schema.org/draft/2020-12/schema",
+                                        "type":"object","additionalProperties":False,"properties":{"value":{"type":"string"}}})}
+                        code,_,preview=submit("/view/contract-draft",contract)
+                        self.assertEqual(code,200,preview)
+                        self.assertIn(b"schema_digest",preview)
+                        with sqlite3.connect(root/"custom-contracts") as custom:
+                            self.assertEqual(custom.execute("SELECT count(*) FROM contract_versions").fetchone(),(0,))
+                        save={"review":retained("review"),"signature":retained("signature")}
+                        code,_,receipt=submit("/apply/contract-draft",save)
+                        self.assertEqual(code,200,receipt)
+                        self.assertEqual(submit("/apply/contract-draft",save)[2],receipt)
+                        code,_,details=submit("/view/schema",{"contract_id":contract_target})
+                        self.assertEqual(code,200,details)
+                        self.assertIn(b"Current dependency owner unavailable",details)
+                        self.assertIn(b"Version history",details)
+                        self.assertEqual(submit("/view/contract-draft",contract|{"contract_id":"action-request"})[0],400)
                     code,_,filtered=submit("/view/audit",{"principal_id":"reader","action_kind":"draft.create","status":"","limit":"3"})
                     self.assertEqual(code,200,filtered)
                     self.assertIn(b"principal_id",filtered)

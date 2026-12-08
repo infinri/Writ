@@ -225,6 +225,13 @@ impl RequestV1 {
         let operation = match &self.operation {
             Operation::Mutation(op) if op.preview => "draft.preview",
             Operation::Get(_) => "draft.version",
+            Operation::Contract(ContractOperation::Create, fields)
+                if fields.get("preview").and_then(Value::as_bool) == Some(true) =>
+            {
+                "contracts.create-preview"
+            }
+            Operation::Contract(ContractOperation::Preview, _) => "contracts.preview",
+            Operation::Contract(ContractOperation::Recover, _) => "contracts.recover",
             Operation::Contract(ContractOperation::Browse, _) => "contracts.browse",
             Operation::Contract(ContractOperation::Inspect, _) => "contracts.inspect",
             Operation::Contract(ContractOperation::ValidateSchema, _) => {
@@ -396,6 +403,10 @@ impl RequestV1 {
                 | Operation::MemoryCapture(_)
                 | Operation::MemoryCorrection(_)
         )
+    }
+
+    pub fn manages_contracts(&self) -> bool {
+        matches!(self.operation, Operation::Contract(..))
     }
 
     pub fn manages_local_drafts(&self) -> bool {
@@ -1233,7 +1244,18 @@ fn contract_operation(operation: ContractOperation, fields: &mut Map) -> DecodeR
     if ack.as_ref().is_some_and(|value| value.as_bool().is_none()) {
         return Err(invalid("/acknowledge_self_publication"));
     }
+    let preview = if operation == Create {
+        fields.remove("preview")
+    } else {
+        None
+    };
+    if preview.as_ref().is_some_and(|v| v.as_bool().is_none()) {
+        return Err(invalid("/preview"));
+    }
     check_lifecycle(fields, required)?;
+    if let Some(preview) = preview {
+        fields.insert("preview".into(), preview);
+    }
     if let Some(ack) = ack {
         fields.insert(ACK.into(), ack);
     }

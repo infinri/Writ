@@ -57,6 +57,9 @@ FORMS = {
     "simulate": ("policy","simulate",("id","revision","corpus"),"Simulate a draft"),
     "compare": ("policy","compare",("id","revision","source_id","source_revision","corpus"),"Compare two draft versions"),
     "contracts": ("contracts","contracts.browse",(),"Browse release contracts"),
+    "contract-draft": ("contracts","contracts.create",("contract_id","contract_version","schema","expected_revision","idempotency_key"),"Register a scoped contract draft"),
+    "contract-review": ("contracts","contracts.preview",("change","contract_id","contract_version","expected_revision","replacement_version","end_date"),"Review contract publication or retirement"),
+    "contract-receipt": ("contracts","contracts.recover",("idempotency_key",),"Recover contract receipt"),
     "schema": ("contracts","contracts.inspect",("contract_id",),"Inspect release schema"),
     "example": ("contracts","contracts.validate-example",("contract_id","contract_version","example"),"Validate an example against the release schema"),
     "validate-schema": ("contracts","contracts.validate-schema",("schema",),"Validate a custom schema"),
@@ -171,7 +174,7 @@ def unique(pairs):
 JSON_FIELDS = {"candidate","example","schema","successor","record","corpus","tags"}
 NUMBERS = {"depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
 TEXT_CURSORS = {"warnings","retrieval","browse","memory-list"}
-CHANGES = set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
+CHANGES = {"contract-draft"} | set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
 CHANGES.add("integration-select")
 SOURCE_CHANGES = {"delete","undo","purge"}
 # Schema/example validator submissions may contain private documents. Entity

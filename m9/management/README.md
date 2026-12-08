@@ -873,3 +873,22 @@ approval service, which authenticates the actual human at its own origin.
 Only the key custodian supplies key-expiry reports. Only the host evidence
 owner supplies integration coverage. No observation grants permission or
 qualifies an adapter.
+
+### Scoped contract authoring
+
+Set `WRIT_CUSTOM_CONTRACT_DB` to the existing D-058 registry provisioned
+by the contract owner for its tenant and project. The installed contracts
+API and browser can browse core and scoped versions, display current
+dependency data and immutable history, validate examples and schemas,
+preview compatibility and recover the authenticated actor's receipts.
+Current incomplete dependency coverage is displayed explicitly.
+
+A scoped policy author sends `contracts.create` with `contract_id`,
+`contract_version`, `schema`, `expected_revision`, `idempotency_key`
+and `preview:true`. The owner checks the namespace, current version and
+bounded schema profile through a read-only transaction. Submitting the
+same fields with `preview:false` commits an immutable draft and its audit
+receipt together. Browser confirmation binds those fields to the current
+session; the authority rechecks the actor at commit. Core contracts remain
+source-owned. The independent publisher retains its D-058 ceremony for
+publication, deprecation and retirement.

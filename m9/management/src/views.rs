@@ -697,7 +697,7 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
                     ));
                 }
                 details.push_str("</ul>");
-                "Release contracts"
+                "Contract catalog"
             }
             "contracts.inspect" => {
                 for entry in array(&data, "versions")? {
@@ -707,8 +707,38 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
                         value(entry, "version")?,
                         escape(&field(entry, "schema")?.to_json_text())
                     ));
+                    if let Some(status) = entry.get("status").and_then(Value::as_str) {
+                        details.push_str(&format!("<p>Status: {}</p>", escape(status)));
+                    }
+                    if let Some(deps) = entry.get("dependencies") {
+                        details.push_str("<h3>Dependencies</h3>");
+                        if deps == &Value::Null {
+                            details.push_str("<p>Current dependency owner unavailable</p>");
+                        } else {
+                            details
+                                .push_str(&format!("<pre>{}</pre>", escape(&deps.to_json_text())));
+                        }
+                    }
                 }
-                "Release contract schema"
+                if let Some(history) = data
+                    .get("history")
+                    .and_then(Value::as_arr)
+                    .filter(|v| !v.is_empty())
+                {
+                    details.push_str("<h3>Version history</h3><ol>");
+                    for entry in history {
+                        details.push_str(&format!(
+                            "<li><pre>{}</pre></li>",
+                            escape(&entry.to_json_text())
+                        ));
+                    }
+                    details.push_str("</ol>");
+                }
+                "Contract schema and versions"
+            }
+            "contracts.preview" | "contracts.create-preview" | "contracts.recover" => {
+                details.push_str(&format!("<pre>{}</pre>", escape(&data.to_json_text())));
+                "Contract administration"
             }
             "contracts.validate-example" | "contracts.validate-schema" => {
                 details.push_str(if field(&data, "valid")?.as_bool() == Some(true) {

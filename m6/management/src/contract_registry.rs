@@ -487,6 +487,11 @@ impl ContractBoundary for ContractRegistry<'_> {
 
 impl ContractRegistry<'_> {
     fn create_draft(&self, call: &ContractCall<'_>, mut fields: Map) -> Result<Value> {
+        let preview = fields
+            .remove("preview")
+            .map(|v| v.as_bool().ok_or(Error::InvalidRequest))
+            .transpose()?
+            .unwrap_or(false);
         let binding = request_digest(call, Change::Create, &fields)?;
         let target = Target::parse(&mut fields)?;
         let schema = take(&mut fields, "schema")?;
@@ -494,9 +499,13 @@ impl ContractRegistry<'_> {
         let key = key(&mut fields)?;
         empty(&fields)?;
 
-        let mut db = self.connection(true)?;
+        let mut db = self.connection(!preview)?;
         let tx = db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .transaction_with_behavior(if preview {
+                TransactionBehavior::Deferred
+            } else {
+                TransactionBehavior::Immediate
+            })
             .map_err(unavailable)?;
         self.custom_id(&tx, &target.id)?;
         (call.reauthorize)()?;
@@ -530,6 +539,16 @@ impl ContractRegistry<'_> {
             return Err(Error::InvalidContract);
         }
         let schema_digest = Digest::of_bytes(document.as_bytes());
+        if preview {
+            (call.reauthorize)()?;
+            return Ok(json::obj([
+                ("preview", Value::Bool(true)),
+                ("contract_id", json::s(&target.id)),
+                ("version", json::s(&target.version)),
+                ("schema_digest", json::s(schema_digest.as_str())),
+                ("expected_revision", Value::Int(expected)),
+            ]));
+        }
         let Version([major, minor, patch]) = Version::parse(&target.version)?;
         tx.execute(
             "INSERT INTO contract_versions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

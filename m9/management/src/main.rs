@@ -171,10 +171,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
             .advisory_view()
             .is_some_and(|(_, op)| op == "approval.channel")
         || command == "identity" && request.reads_credential_metadata()
-        || command == "contracts"
-            && request
-                .advisory_view()
-                .is_some_and(|(_, v)| v.starts_with("contracts."))
+        || command == "contracts" && request.manages_contracts()
         || command == "operations"
             && request.advisory_view().is_some_and(|(_, op)| {
                 matches!(
@@ -252,12 +249,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         }
         output(service, &token, request, html)?
     } else if command == "contracts" {
-        use writ_policy_management_lab::contracts::{ContractValidator, ReleaseContracts};
-        let validator = env::var_os("WRIT_CONTRACT_PYTHON")
-            .map(PathBuf::from)
-            .map(ContractValidator::new)
-            .transpose()?;
-        let owner = ReleaseContracts { validator };
+        let owner = writ_local_management::local_contracts::LocalContracts;
         output(service.with_contracts(&owner), &token, request, html)?
     } else if command == "policy" || command == "identity" {
         output(service, &token, request, html)?
