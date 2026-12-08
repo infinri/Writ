@@ -33,7 +33,7 @@ MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
 )) + tuple("m9/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
     "source_lifecycle.sql", "source_deletion.sql", "source_deletion_authority.sql", "source_purge.sql",
-    "browser_session.sql", "installation_logging.sql",
+    "browser_session.sql", "installation_logging.sql", "operations_catalog.sql",
 ))
 
 
