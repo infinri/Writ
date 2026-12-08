@@ -10,6 +10,9 @@ use writ_kernel::{
 };
 use writ_policy_management_lab::{Error, OperationsBoundary, PinnedPrincipal, Result, Scope};
 
+#[path = "operational_reports.rs"]
+mod reports;
+
 pub struct Observer {
     pub path: PathBuf,
     pub identity: String,
@@ -89,6 +92,19 @@ impl OperationsBoundary for Observer {
             return Err(Error::Unavailable);
         }
         Ok(hits)
+    }
+    fn metrics(&self, scope: &Scope, guard: &dyn PinnedPrincipal, window: i64) -> Result<Value> {
+        reports::metrics(self, scope, guard, window)
+    }
+    fn warnings(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        class: Option<&str>,
+        after: Option<&str>,
+        snapshot: Option<&str>,
+    ) -> Result<Value> {
+        reports::warnings(self, scope, guard, class, after, snapshot)
     }
     fn health(&self, scope: &Scope, guard: &dyn PinnedPrincipal) -> Result<Value> {
         let db = self.open()?;

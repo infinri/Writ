@@ -35,16 +35,45 @@ struct Session {
     expires: i64,
 }
 
+// Historical identity catalogs predate the optional local administration migration.
+fn has_local_administration(db: &Connection) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='local_admin_installation')",
+        [],
+        |row| row.get(0),
+    )
+}
+
 impl PinnedPrincipal for Session {
     fn principal(&self) -> &Principal {
         &self.principal
     }
 
     fn installation_admin(&self, scope: &Scope, installation: &str) -> bool {
-        self.principal.realm == Realm::Management && self.still_valid() && self.transaction.try_borrow().ok()
-            .and_then(|db| db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM main.installation_admins WHERE subject=? AND tenant=? AND project=? AND installation=?)",
-                (&self.principal.subject, &scope.tenant, &scope.project, installation), |r| r.get(0)).ok()).unwrap_or(false)
+        if self.principal.realm != Realm::Management || !self.still_valid() {
+            return false;
+        }
+        let Ok(db) = self.transaction.try_borrow() else {
+            return false;
+        };
+        let query = match has_local_administration(&db) {
+            Ok(true) => "SELECT EXISTS(SELECT 1 FROM installation_admins WHERE subject=?1 AND tenant=?2 AND project=?3 AND installation=?4)
+                AND NOT EXISTS(SELECT 1 FROM local_projects WHERE tenant=?2 AND project=?3 AND archived=1)
+                AND NOT EXISTS(SELECT 1 FROM local_project_accounts WHERE tenant=?2 AND project=?3 AND subject=?1 AND active=0)",
+            Ok(false) => "SELECT EXISTS(SELECT 1 FROM installation_admins WHERE subject=?1 AND tenant=?2 AND project=?3 AND installation=?4)",
+            Err(_) => return false,
+        };
+        db.query_row(
+            query,
+            (
+                &self.principal.subject,
+                &scope.tenant,
+                &scope.project,
+                installation,
+            ),
+            |row| row.get(0),
+        )
+        .unwrap_or(false)
     }
 
     fn search_subjects(
@@ -295,6 +324,14 @@ impl CatalogAuthority {
                 }
             }
             grant_sql.push_str(" LIMIT 129");
+            let scoped_state = has_local_administration(&db).ok()?;
+            if scoped_state {
+                grant_sql = format!("SELECT g.*,
+                    NOT EXISTS(SELECT 1 FROM local_projects p WHERE (p.tenant,p.project)=(g.tenant,g.project) AND p.archived=1)
+                    AND NOT EXISTS(SELECT 1 FROM local_project_accounts a WHERE (a.tenant,a.project)=(g.tenant,g.project) AND a.subject=?1 AND a.active=0)
+                    FROM ({grant_sql}) g");
+            }
+            let mut count = 0;
             let mut query = db.prepare(&grant_sql).ok()?;
             let mut rows = query.query([&subject]).ok()?;
             while let Some(row) = rows.next().ok()? {
@@ -302,10 +339,8 @@ impl CatalogAuthority {
                     tenant: row.get(0).ok()?,
                     project: row.get(1).ok()?,
                 };
-                if !valid_label(&scope.tenant)
-                    || !valid_label(&scope.project)
-                    || grants.len() >= 128
-                {
+                count += 1;
+                if !valid_label(&scope.tenant) || !valid_label(&scope.project) || count > 128 {
                     return None;
                 }
                 let extension: bool = row.get(3).ok()?;
@@ -320,6 +355,9 @@ impl CatalogAuthority {
                     "operator" if extension => Role::Operator,
                     _ => return None,
                 };
+                if scoped_state && !row.get::<_, bool>(4).ok()? {
+                    continue;
+                }
                 grants.push(Grant { scope, role });
             }
         }

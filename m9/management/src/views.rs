@@ -1252,3 +1252,13 @@ fn page(scope: &str, title: &str, status: &str, details: &str) -> String {
         content = details,
     )
 }
+
+/// Render data already scoped and authorized inside the independent credential owner's transaction.
+pub fn local_administration(scope: &Scope, operation: &str, data: &Value) -> String {
+    document(
+        scope,
+        "Local administration",
+        operation,
+        &format!("<pre>{}</pre>", escape(&data.to_json_text())),
+    )
+}

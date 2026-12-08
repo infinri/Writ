@@ -25,6 +25,14 @@ pub struct RequestV1 {
 
 pub(crate) enum Operation {
     ComponentHealth,
+    Metrics {
+        window: i64,
+    },
+    Warnings {
+        class: Option<String>,
+        after: Option<String>,
+        snapshot: Option<String>,
+    },
     ApprovalChannel,
     Search {
         term: String,
@@ -226,6 +234,8 @@ impl RequestV1 {
                 "contracts.validate-example"
             }
             Operation::ComponentHealth => "control.health",
+            Operation::Metrics { .. } => "control.metrics",
+            Operation::Warnings { .. } => "control.warnings",
             Operation::ApprovalChannel => "approval.channel",
             Operation::Search { .. } => "control.search",
             Operation::CredentialMetadata => "identity.credential",
@@ -449,6 +459,58 @@ impl RequestV1 {
         };
         let operation = match operation.as_str() {
             "control.health" => Operation::ComponentHealth,
+            "control.metrics" => {
+                let window = match fields.remove("window").as_ref().and_then(Value::as_str) {
+                    Some("1h") => 3600,
+                    Some("24h") => 86400,
+                    Some("7d") => 604800,
+                    _ => return Err(invalid("/window")),
+                };
+                Operation::Metrics { window }
+            }
+            "control.warnings" => {
+                let class = fields
+                    .remove("class")
+                    .map(|v| match v.as_str() {
+                        Some(
+                            c @ ("pending_approval"
+                            | "expiring_key"
+                            | "stale_index"
+                            | "unknown_effect"
+                            | "unverified_integration"),
+                        ) => Ok(c.to_owned()),
+                        _ => Err(invalid("/class")),
+                    })
+                    .transpose()?;
+                let after = fields
+                    .remove("after")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| valid_label(s) || writ_kernel::ids::is_digest(s))
+                            .map(str::to_owned)
+                            .ok_or_else(|| invalid("/after"))
+                    })
+                    .transpose()?;
+                let snapshot = fields
+                    .remove("snapshot")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| writ_kernel::ids::is_digest(s))
+                            .map(str::to_owned)
+                            .ok_or_else(|| invalid("/snapshot"))
+                    })
+                    .transpose()?;
+                if (after.is_some() && snapshot.is_none())
+                    || (snapshot.is_some() && class.is_none())
+                {
+                    return Err(invalid("/snapshot"));
+                }
+                Operation::Warnings {
+                    class,
+                    after,
+                    snapshot,
+                }
+            }
             "approval.channel" => Operation::ApprovalChannel,
             "control.search" => {
                 let term = take(&mut fields, "query", "/query")?;

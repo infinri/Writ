@@ -1,0 +1,41 @@
+-- Apply to the pinned installation observer. The management process reads only.
+CREATE TABLE IF NOT EXISTS metric_event(
+ tenant TEXT NOT NULL, project TEXT NOT NULL, component TEXT NOT NULL,
+ event_id TEXT NOT NULL, occurred_at INTEGER NOT NULL CHECK(occurred_at>=0),
+ kind TEXT NOT NULL CHECK(kind IN ('operation','decision','broker')),
+ failed INTEGER NOT NULL CHECK(failed IN (0,1)),
+ duration_us INTEGER CHECK(duration_us BETWEEN 0 AND 9007199254740991),
+ outcome TEXT CHECK(outcome IN ('observed_success','observed_failure','unknown_reconcile')),
+ CHECK((outcome IS NOT NULL)=(kind='broker')),
+ PRIMARY KEY(tenant,project,component,event_id)
+) STRICT,WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS metric_event_time ON metric_event(tenant,project,component,occurred_at);
+CREATE TABLE IF NOT EXISTS resource_sample(
+ tenant TEXT NOT NULL,project TEXT NOT NULL,component TEXT NOT NULL,
+ sampled_at INTEGER NOT NULL CHECK(sampled_at>=0),rss_bytes INTEGER NOT NULL CHECK(rss_bytes>=0),
+ disk_bytes INTEGER NOT NULL CHECK(disk_bytes>=0),PRIMARY KEY(tenant,project,component,sampled_at)
+) STRICT,WITHOUT ROWID;
+-- Complete views per authorized subject. Source adapters publish the head and
+-- its rows in one transaction, clearing obsolete rows before committing.
+CREATE TABLE IF NOT EXISTS warning_snapshot(
+ tenant TEXT NOT NULL,project TEXT NOT NULL,subject TEXT NOT NULL,class TEXT NOT NULL
+ CHECK(class IN ('pending_approval','expiring_key','stale_index','unknown_effect','unverified_integration')),
+ observed_at INTEGER NOT NULL CHECK(observed_at>=0),valid_until INTEGER NOT NULL CHECK(valid_until>observed_at),
+ installation TEXT,
+ digest TEXT NOT NULL,pending_count INTEGER CHECK(pending_count BETWEEN 0 AND 9007199254740991),
+ CHECK((class='expiring_key')=(installation IS NOT NULL)),
+ CHECK((class='pending_approval')=(pending_count IS NOT NULL)),PRIMARY KEY(tenant,project,subject,class)
+) STRICT,WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS warning_item(
+ tenant TEXT NOT NULL,project TEXT NOT NULL,subject TEXT NOT NULL,class TEXT NOT NULL CHECK(class!='pending_approval'),
+ snapshot TEXT NOT NULL,reference TEXT NOT NULL,PRIMARY KEY(tenant,project,subject,class,snapshot,reference)
+) STRICT,WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS metric_cursor(
+ tenant TEXT NOT NULL,project TEXT NOT NULL,source TEXT NOT NULL,sequence INTEGER NOT NULL,
+ last_event TEXT NOT NULL,PRIMARY KEY(tenant,project,source)
+) STRICT,WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS unresolved_observation(
+ tenant TEXT NOT NULL,project TEXT NOT NULL,source TEXT NOT NULL,attempt TEXT NOT NULL,
+ PRIMARY KEY(tenant,project,source,attempt)
+) STRICT,WITHOUT ROWID;

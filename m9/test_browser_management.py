@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -31,7 +32,7 @@ class BrowserTest(unittest.TestCase):
             root=Path(tmp)
             db=sqlite3.connect(root/"identity")
             sql=DELIVERY/"m6/management/src"
-            for name in ["identity","installation_admins","memory_stewards","knowledge_curators","identity_audit_order","knowledge_operators"]:
+            for name in ["identity","installation_admins","memory_stewards","knowledge_curators","identity_audit_order","knowledge_operators","local_administration"]:
                 db.executescript((sql/(name+".sql")).read_text())
             expires=int(time.time())+600
             token=secrets.token_bytes(48)
@@ -39,6 +40,21 @@ class BrowserTest(unittest.TestCase):
             db.executescript("INSERT INTO principals VALUES('reader','management',1);INSERT INTO scoped_grants VALUES('reader','tenant','project','viewer');")
             db.execute("INSERT INTO credentials VALUES(?,'reader',0,?,0)",(fp,expires))
             db.commit()
+            db.execute("INSERT INTO local_admin_installation VALUES(1,'site','selected','tenant')")
+            db.commit()
+            channel = root / "admin.sock"
+            process = subprocess.Popen([
+                sys.executable, "-I", DELIVERY/"m9/installation_admin.py",
+                "--identity-db", root/"identity", "--socket", channel,
+                "--installation", "site", "--generation", "selected", "--client-uid", str(os.geteuid()),
+            ])
+            self.addCleanup(process.wait, 5)
+            self.addCleanup(process.terminate)
+            for _ in range(200):
+                if channel.exists():
+                    break
+                self.assertIsNone(process.poll())
+                time.sleep(.01)
             credential=root/fp[7:]
             credential.write_bytes(token)
             credential.chmod(0o600)
@@ -81,6 +97,7 @@ class BrowserTest(unittest.TestCase):
             settings={"WRIT_OPERATIONS_DB":str(root/"observations"),"WRIT_OPERATIONS_OWNER":"monitor",
                       "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner",
                       "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
+            settings.update(WRIT_ADMIN_OWNER_SOCKET=str(channel), WRIT_ADMIN_OWNER_UID=str(os.geteuid()))
             with patch.dict(os.environ,settings), browser.server(config) as server:
                 thread=threading.Thread(target=server.serve_forever,daemon=True)
                 thread.start()
@@ -189,6 +206,30 @@ class BrowserTest(unittest.TestCase):
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)
                     self.assertEqual(request("GET","/",Host="foreign.example")[0],403)
                     self.assertEqual(request("POST",route,json.dumps(body|{"scope":{"tenant":"tenant","project":"other"}}),**headers)[0],403)
+                    change = {"installation": "site", "display_name": "Reviewed project",
+                              "expected_revision": "0", "idempotency_key": "browser-rename"}
+                    self.assertEqual(submit("/view/project-rename", change)[0], 400)
+                    db.execute("INSERT INTO installation_admins VALUES('site','tenant','project','reader')")
+                    db.commit()
+                    code, _, preview = submit("/view/project-rename", change)
+                    self.assertEqual(code, 200, preview)
+                    confirmation = {"review": retained("review"), "signature": retained("signature")}
+                    db.execute("DELETE FROM installation_admins WHERE subject='reader'")
+                    db.commit()
+                    self.assertEqual(submit("/apply/project-rename", confirmation)[0], 400)
+                    db.execute("INSERT INTO installation_admins VALUES('site','tenant','project','reader')")
+                    db.commit()
+                    code, _, applied = submit("/apply/project-rename", confirmation)
+                    self.assertEqual(code, 200, applied)
+                    self.assertIn(b"Reviewed project", applied)
+                    self.assertEqual(submit("/apply/project-rename", confirmation)[2], applied)
+                    # A scoped disable issued independently also fences the installed browser.
+                    db.execute("INSERT INTO local_project_accounts VALUES('tenant','project','reader',0)")
+                    db.commit()
+                    self.assertEqual(submit("/view/project-inspect", {"installation":"site"})[0], 400)
+                    self.assertEqual(request("GET","/")[0], 403)
+                    db.execute("DELETE FROM local_project_accounts WHERE subject='reader'")
+                    db.commit()
                     issuer.execute("UPDATE browser_sessions SET revoked=1")
                     issuer.commit()
                     self.assertEqual(request("GET","/")[0],403)

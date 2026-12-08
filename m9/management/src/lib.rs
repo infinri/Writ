@@ -1,3 +1,4 @@
+pub mod administration_client;
 pub mod approval_channel;
 pub mod graph;
 pub mod health;

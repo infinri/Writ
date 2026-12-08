@@ -227,6 +227,20 @@ pub(crate) fn inbox(
     body
 }
 
+/// Effective local WebAuthn settings from the same policy constants used by issuance and expiry.
+pub(crate) fn approval_settings(session_seconds: u64) -> String {
+    use writ_broker::approval::CHALLENGE_TTL_SECONDS;
+    use writ_broker::approval_store::{APPROVAL_GRANT_TTL_SECONDS, APPROVAL_REQUEST_TTL_SECONDS};
+    format!("{}<main><h1>Approval settings</h1><dl>\
+        <dt>Authentication</dt><dd>WebAuthn with user verification for every decision</dd>\
+        <dt>Read session lifetime</dt><dd>{session_seconds} seconds</dd>\
+        <dt>Maximum challenge lifetime</dt><dd>{CHALLENGE_TTL_SECONDS} seconds, capped by target expiry</dd>\
+        <dt>Approval request default</dt><dd>{APPROVAL_REQUEST_TTL_SECONDS} seconds, capped by the request deadline</dd>\
+        <dt>Approval grant default</dt><dd>{APPROVAL_GRANT_TTL_SECONDS} seconds</dd></dl>\
+        <p><a href=\"/role\">Manage scoped approver assignments</a></p>\
+        <p><a href=\"/enroll\">Enroll a local authenticator</a></p></main></body></html>",head("Approval settings"))
+}
+
 /// The landing page (D-044 Z4): the login form only. It shows no record, no record
 /// existence and no session data; signing in opens an authenticated read session.
 pub fn landing_page() -> String {
@@ -499,7 +513,10 @@ pub const SCRIPT: &str = r#""use strict";
             navigation.id = "approval-navigation";
             out.after(navigation);
           }
-          navigation.replaceChildren(inbox, " · ", revoke);
+          const settings = document.createElement("a");
+          settings.href = "/approval-settings";
+          settings.textContent = "Approval settings";
+          navigation.replaceChildren(inbox, " · ", revoke, " · ", settings);
         }
       } catch (e) {
         out.textContent = "The authenticator did not complete the sign-in.";

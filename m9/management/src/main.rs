@@ -124,7 +124,8 @@ fn run() -> Result<(Vec<u8>, bool)> {
         }
         _ => return Err(Error::InvalidRequest),
     };
-    if command != "approvals"
+    if command != "administration"
+        && command != "approvals"
         && command != "identity"
         && command != "contracts"
         && command != "operations"
@@ -146,6 +147,14 @@ fn run() -> Result<(Vec<u8>, bool)> {
     }
     let identity = CatalogAuthority(configured_path("WRIT_MANAGEMENT_IDENTITY_DB")?);
     let bytes = input(io::stdin().lock(), MAX_REQUEST)?;
+    if command == "administration" {
+        return writ_local_management::administration_client::invoke(
+            &identity.0,
+            &token,
+            &bytes,
+            html,
+        );
+    }
     let request = match preflight_v1(&identity, &token, &bytes, false, false) {
         Ok(req) => req,
         Err(report) => return Ok((report, false)),

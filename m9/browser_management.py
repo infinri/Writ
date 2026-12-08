@@ -16,7 +16,21 @@ import time
 from urllib.parse import parse_qs, urlencode
 
 COOKIE = "__Host-writ-session"
-FAMILIES = {"approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+FAMILIES = {"administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+ADMIN_READS = {"project-inspect":("admin.project.inspect",(),"Inspect project"),
+               "account-inspect":("admin.account.inspect",("subject",),"Inspect local account"),
+               "admin-history":("admin.change.history",("after",),"Administration change history")}
+ADMIN_CHANGES = {
+    "project-create":("admin.project.create",("display_name",),"Create project"),
+    "project-rename":("admin.project.rename",("display_name",),"Rename project"),
+    "project-archive":("admin.project.archive",(),"Archive project"),
+    "account-add":("admin.account.add",("subject",),"Add existing account to project"),
+    "account-create":("admin.account.create",("subject",),"Create local account"),
+    "account-disable":("admin.account.disable",("subject",),"Disable scoped account"),
+    "account-enable":("admin.account.enable",("subject",),"Enable scoped account"),
+    "role-grant":("admin.role.grant",("subject","role"),"Assign scoped role"),
+    "role-revoke":("admin.role.revoke",("subject","role"),"Revoke scoped role"),
+}
 MAX_REQUEST = 40 * 1024
 FORMS = {
     "approvals": ("approvals","approval.channel",(),"Open approval channel"),
@@ -64,6 +78,11 @@ def require(ok):
     if not ok:
         raise Denied()
 
+for code,(operation,fields,title) in ADMIN_READS.items():
+    FORMS[code]=("administration",operation,("installation",*fields),title)
+for code,(operation,fields,title) in ADMIN_CHANGES.items():
+    FORMS[code]=("administration",operation,("installation",*fields,"expected_revision","idempotency_key"),title)
+
 def snapshot(path, app):
     require(path.is_absolute() and not path.is_symlink() and path.is_file())
     db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.5)
@@ -80,7 +99,7 @@ def snapshot(path, app):
         raise
 
 @contextmanager
-def session(config, cookie, now):
+def session(config, cookie, now, identity_owner=False):
     require(re.fullmatch(r"[a-f0-9]{64}", cookie))
     with ExitStack() as stack:
         issuer = stack.enter_context(closing(snapshot(config.issuer_db, 1463964465)))
@@ -99,6 +118,14 @@ def session(config, cookie, now):
             WHERE c.fingerprint=? AND c.subject=? AND p.realm='management' AND p.active=1 AND c.revoked=0
             AND c.issued<=? AND ?<c.expires AND c.expires<=?""",(fingerprint,subject,now,now,expires)).fetchone()
         require(credential)
+        if not identity_owner and identity.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='local_admin_installation'").fetchone():
+            require(not identity.execute("SELECT 1 FROM local_projects WHERE tenant=? AND project=? AND archived=1",(tenant,project)).fetchone())
+            require(not identity.execute("SELECT 1 FROM local_project_accounts WHERE tenant=? AND project=? AND subject=? AND active=0",
+                                         (tenant,project,subject)).fetchone())
+        # The issuing session stays pinned. The independent credential owner repeats the live
+        # credential and role check in its own write transaction on this same identity catalog.
+        if identity_owner:
+            identity.close()
         csrf = hmac.new(bytes.fromhex(cookie), b"writ-browser-csrf/1", hashlib.sha256).hexdigest()
         yield ({"tenant":tenant, "project":project}, fingerprint, csrf, credential[0])
 
@@ -111,7 +138,7 @@ def unique(pairs):
 
 JSON_FIELDS = {"candidate","example","schema"}
 NUMBERS = {"after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
-CHANGES = {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
+CHANGES = set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
 SOURCE_CHANGES = {"delete","undo","purge"}
 # Schema/example validator submissions may contain private documents. Entity
 # and filtered observation URLs contain only their exact scoped selectors.
@@ -159,7 +186,7 @@ def overview(scope,csrf):
         action="Review" if name in CHANGES else "Open"
         groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
             +hidden("csrf",csrf)+"".join(control(field) for field in fields)+f'<button>{action}</button></form></details>')
-    titles={"approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
+    titles={"administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
             "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
     return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
                                                     for group,forms in groups.items()))
@@ -187,6 +214,8 @@ def review_signature(cookie,name,review):
 
 def review_page(name,body,form,result,scope,csrf,cookie,expires):
     reviewed=body|{"preview":False}
+    if name in ADMIN_CHANGES:
+        reviewed["confirmation"]=result["preview_digest"]
     if name=="logging-change":
         reviewed.update(preview_digest=result["preview_digest"],idempotency_key=form["idempotency_key"])
     if name in SOURCE_CHANGES:
@@ -245,7 +274,11 @@ class Management(BaseHTTPRequestHandler):
             require(re.fullmatch(r"[0-9]{1,7}",length) and 0 < int(length) <= MAX_REQUEST)
             data = self.rfile.read(int(length))
             require(len(data)==int(length))
-        with session(config, cookie, int(time.time())) as (scope, fingerprint, csrf, expires):
+        route = self.path.partition("?")[0]
+        identity_owner = (route == "/manage/v1/administration"
+                          or route.removeprefix("/apply/") in ADMIN_CHANGES
+                          or route.removeprefix("/view/") in ADMIN_CHANGES.keys() | ADMIN_READS.keys())
+        with session(config, cookie, int(time.time()), identity_owner) as (scope, fingerprint, csrf, expires):
             if self.command == "GET" and self.path=="/":
                 return self.respond(200,overview(scope,csrf),"text/html; charset=utf-8",cookie)
             name=None

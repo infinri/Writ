@@ -718,3 +718,61 @@ approval cookie or executable grant. A headless client can discover the
 current channel; completing a local WebAuthn ceremony requires the approval
 origin and its enrolled authenticator. Production admission and browser
 and physical-authenticator qualification retain their original gates.
+
+### Local projects, accounts and approval settings
+
+The management credential owner applies `m6/management/src/local_administration.sql`
+in a transaction after the existing identity, installation-admin, knowledge-operator,
+memory-steward and curator migrations. The owner inserts one
+`local_admin_installation(1, installation, generation, tenant)` binding. That
+insertion adopts existing scoped projects and local directory entries. Only a
+current human with the exact installation, tenant and project grant can administer
+that project, including creating its initial metadata. A tenant can have many
+projects. Renaming updates the display name and preserves the stable project ID.
+
+Run the following process under the independent credential owner's OS identity.
+Protect the database and the socket directory against replacement. Use a
+traversable owner-controlled socket directory and the client group for a separate
+management UID. Keep the credential database read-only for management clients.
+
+```sh
+python3 -I m9/installation_admin.py --identity-db "$IDENTITY_DB" --socket "$OWNER_SOCKET" \
+  --installation "$SITE" --generation "$GENERATION" --client-uid "$MANAGEMENT_UID" \
+  --client-group "$MANAGEMENT_GID" \
+  --stepup "$STEPUP_DB" "$STEPUP_OWNER" "$STEPUP_GENERATION" \
+  --archive "$ARCHIVE_DB" "$ARCHIVE_OWNER" "$ARCHIVE_GENERATION"
+```
+
+Configure `WRIT_ADMIN_OWNER_SOCKET`, `WRIT_ADMIN_OWNER_UID` and
+`WRIT_MANAGEMENT_IDENTITY_DB` for the installed browser and CLI. The client
+checks the live socket peer UID and the owner checks the client UID and
+identity catalog device/inode. Use the **Projects and accounts** browser forms
+or send a `/manage/v1` envelope to
+`writ-manage-local administration MANAGEMENT_DB CREDENTIAL_FILE`. Each request
+carries the exact scope and installation. Start with `admin.project.inspect`
+to get the current revision. A mutation preview includes the expected revision,
+idempotency key, current and proposed states, full statement and confirmation
+digest. Apply sends the same request with `preview: false` and that digest in
+`confirmation`. Exact retries recover the committed receipt. Use
+`admin.change.history` with an `after` revision to inspect the scoped audit.
+
+Create a local account or add a preexisting tenant directory member to the
+project. New accounts have no credential or permissions. The credential issuer
+owns issuance and global offboarding. Scoped disable removes ordinary project
+roles and fences subsequent access. Enablement requires new role assignments.
+Approver enrollment, assignment and revocation use the M4 operator session.
+The **Approval settings** page in that channel shows the actual user-verification
+policy and challenge, request, grant and session lifetimes.
+
+Role changes, enable/disable and archive require a fresh independent operation-bound
+human verification. Archive additionally requires the runtime owner to have
+durably fenced all governed uses, including acceptance at use time. Each
+designated owner maintains its own private rollback-journal database following
+`m9/administration_authority.sql`. It verifies the exact preview statement,
+records the digest at its current head, and orders revocation and rebinding
+against active readers. Step-up evidence expires within five minutes of actual
+authentication. The credential owner pins each configured source through the
+audit and state commit. Absent evidence refuses the change. Choosing or deploying
+those authorities is an installation responsibility. Physical deletion remains
+subject to cross-owner retention, legal-hold and erasure authority. Integration
+administrator permissions require an admitted adapter or pack owner.

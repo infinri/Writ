@@ -731,6 +731,7 @@ async fn route(state: &State, req: Request<Incoming>) -> Response<Full> {
             // LOW-1: every other page uses a session; it is served only to a navigation
             // from this origin or a direct one (address bar, bookmark).
             _ if !page_fetch_site(&parts.headers) => refused(StatusCode::FORBIDDEN, "fetch site"),
+            "/approval-settings" => approval_settings(state, token),
             "/inbox" => inbox(state, token, String::new()),
             "/revoke" => form(state, token, page::FormKind::Revoke),
             "/role" => form(state, token, page::FormKind::Role),
@@ -1459,6 +1460,26 @@ fn login_finish<'a>(
         &new_token,
         ttl,
     )
+}
+
+/// The local operator's effective policy, through the established operator read-session boundary.
+fn approval_settings(state: &State, token: Option<&str>) -> Response<Full> {
+    let Some((read, _)) = authed_get(state, token) else {
+        return not_found();
+    };
+    match state.backend.read(
+        &read,
+        &ReadTarget::Form {
+            permission: Permission::Operator,
+        },
+    ) {
+        Ok(Ok(RecordView::Permitted)) => html(
+            StatusCode::OK,
+            page::approval_settings(session_ttl(state).as_secs()),
+        ),
+        Ok(_) => not_found(),
+        Err(Unavailable) => unavailable(),
+    }
 }
 
 /// The inbox uses the same single, live session/credential/role read as the decision page.

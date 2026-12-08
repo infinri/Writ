@@ -2247,7 +2247,22 @@ fn low3_operator_forms_need_the_live_permission() {
     let (mallory, _) = s.login(NO_ROLES);
     let (dave, _) = s.login("dave");
     s.fake.revoke("dave");
-    for path in ["/revoke", "/role", "/enroll"] {
+    let settings = s.get_as("/approval-settings", &root);
+    for expected in [
+        "WebAuthn with user verification for every decision",
+        &format!(
+            "{} seconds, capped by target expiry",
+            writ_broker::approval::CHALLENGE_TTL_SECONDS
+        ),
+        &format!(
+            "{} seconds, capped by the request deadline",
+            writ_broker::approval_store::APPROVAL_REQUEST_TTL_SECONDS
+        ),
+        "Manage scoped approver assignments",
+    ] {
+        assert!(body_of(&settings).contains(expected), "{expected}");
+    }
+    for path in ["/revoke", "/role", "/enroll", "/approval-settings"] {
         assert_eq!(status(&s.get_as(path, &root)), 200, "{path}");
         for cookie in [&mallory, &dave] {
             let r = s.get_as(path, cookie);
@@ -2274,6 +2289,7 @@ fn z3_anonymous_guessed_out_of_scope_revoked_and_expired_reads_are_refused_ident
         "/request/nope",
         "/signoff/so-1",
         "/signoff/so-x",
+        "/approval-settings",
         "/revoke",
         "/role",
         "/enroll",
