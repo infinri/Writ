@@ -45,12 +45,10 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        command
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(body.as_bytes())
-            .unwrap();
+        // The credential-file checks can refuse before the child reads stdin.
+        if let Err(error) = command.stdin.take().unwrap().write_all(body.as_bytes()) {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
         let out = command.wait_with_output().unwrap();
         let response = json::parse(&out.stdout).unwrap();
         assert_eq!(

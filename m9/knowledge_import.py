@@ -94,13 +94,13 @@ def run(args):
         raise ValueError("attempt must be positive")
     kind, files, skipped = read_source(args.path)
     manifest = [[path, digest(data)] for path, data in files]
-    binding = digest(json.dumps([args.source, args.version, args.attempt, kind, manifest], ensure_ascii=True,
+    binding = digest(json.dumps([args.source, args.version, args.attempt, args.refresh, kind, manifest], ensure_ascii=True,
                                 separators=(",", ":")).encode()).split(":")[1]
     command = [args.management, "curate", args.management_db, args.credential]
 
     def send(action, **fields):
         request = {"version": "/manage/v1", "scope": {"tenant": args.tenant, "project": args.project},
-                   "operation": "knowledge.import." + action, **fields}
+                   "operation": ("knowledge.refresh." if args.refresh else "knowledge.import.") + action, **fields}
         request_bytes = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode()
         outcome = subprocess.run(command, input=request_bytes, capture_output=True, check=False)
         response = json.loads(outcome.stdout)
@@ -111,7 +111,8 @@ def run(args):
     def key(index):
         return hashlib.sha256(f"{binding}/{index}".encode()).hexdigest()
 
-    start = send("start", source=args.source, source_version=args.version, kind=kind,
+    origin = {"predecessor_ref": args.refresh} if args.refresh else {}
+    start = send("start", **origin, source=args.source, source_version=args.version, kind=kind,
                  expected_files=len(files), expected_bytes=sum(len(data) for _, data in files),
                  expected_revision=0, idempotency_key=key(0), preview=False)
     job = start["job"]["job"]
@@ -134,6 +135,7 @@ def main():
     for option in ("source", "version", "tenant", "project", "management-db", "credential"):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--attempt", type=int, default=1, help="use a new attempt after cancelling a job")
+    parser.add_argument("--refresh", metavar="PREDECESSOR_REF", help="refresh this admitted source under the operator grant")
     parser.add_argument("--management", default="writ-manage-local")
     try:
         print(json.dumps(run(parser.parse_args()), ensure_ascii=False, sort_keys=True))

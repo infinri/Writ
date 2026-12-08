@@ -9,6 +9,7 @@ pub const MEMORY_STEWARD_SCHEMA: &str = include_str!("memory_stewards.sql");
 pub const KNOWLEDGE_CURATOR_SCHEMA: &str = include_str!("knowledge_curators.sql");
 /// Additive ordering guards for the existing credential audit stream.
 pub const AUDIT_ORDER_SCHEMA: &str = include_str!("identity_audit_order.sql");
+pub const OPERATOR_SCHEMA: &str = include_str!("knowledge_operators.sql");
 pub const CATALOG_SCHEMA: &str = concat!(
     include_str!("identity.sql"),
     "\n",
@@ -16,7 +17,9 @@ pub const CATALOG_SCHEMA: &str = concat!(
     "\n",
     include_str!("knowledge_curators.sql"),
     "\n",
-    include_str!("identity_audit_order.sql")
+    include_str!("identity_audit_order.sql"),
+    "\n",
+    include_str!("knowledge_operators.sql")
 );
 
 pub struct CatalogAuthority(pub PathBuf);
@@ -201,6 +204,7 @@ impl CatalogAuthority {
             for (table, role) in [
                 ("memory_stewards", "memory-steward"),
                 ("knowledge_curators", "knowledge-curator"),
+                ("knowledge_operators", "operator"),
             ] {
                 let exists: bool = db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=? AND type='table')",
@@ -234,6 +238,7 @@ impl CatalogAuthority {
                     "security-auditor" => Role::SecurityAuditor,
                     "memory-steward" if extension => Role::MemorySteward,
                     "knowledge-curator" if extension => Role::KnowledgeCurator,
+                    "operator" if extension => Role::Operator,
                     _ => return None,
                 };
                 grants.push(Grant { scope, role });

@@ -24,7 +24,12 @@ struct Lab {
 
 impl Lab {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("writ-curated-import-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("writ-curated-import-{}-{}", std::process::id(), {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            }));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
         let stages = root.join("stages");
         fs::DirBuilder::new().mode(0o700).create(&stages).unwrap();
@@ -126,6 +131,9 @@ impl Lab {
         let mut child = cmd
             .arg(
                 if op.starts_with("knowledge.import.")
+                    || op.starts_with("knowledge.source.")
+                    || op.starts_with("knowledge.refresh.")
+                    || op.starts_with("knowledge.reindex.")
                     || op.starts_with("knowledge.conflict.")
                     || op == "knowledge.health"
                 {
@@ -502,5 +510,269 @@ fn uploads_are_resumable_untrusted_and_retrievable_only_after_scoped_policy_admi
     assert_eq!(
         lab.api(&stage, "knowledge.import.status", json!({"job":job["job"]}))["ok"],
         false
+    );
+}
+
+#[test]
+fn visibility_rebuild_and_refresh_use_scoped_owners_and_preserve_independent_admission() {
+    let lab = Lab::new();
+    let catalog = DurableCatalog::open(&lab.baseline).unwrap();
+    let scope = Scope {
+        tenant: "tenant",
+        project: "project",
+    };
+    let previous = Digest::of_bytes(b"previous public document");
+    let shared = Digest::of_bytes(b"shared content");
+    let (rev, gen) = catalog
+        .record_and_refresh(
+            2,
+            scope,
+            Some(1),
+            ["previous", "alternate"]
+                .map(|s| {
+                    (
+                        b"shared content".to_vec(),
+                        Observation {
+                            source_ref: s.into(),
+                            observed_at_unix_secs: 100,
+                        },
+                    )
+                })
+                .into(),
+            &[previous.as_str(), shared.as_str()],
+        )
+        .unwrap();
+    let base = catalog.snapshot().unwrap();
+    lab.policy.execute("UPDATE knowledge_publications SET checkpoint_revision=?,checkpoint_digest=?,generation=?",params![rev as i64,base.checkpoint_digest().as_str(),gen as i64]).unwrap();
+    lab.policy
+        .execute(
+            "INSERT INTO knowledge_sources VALUES ('tenant','project','alternate',100,100)",
+            [],
+        )
+        .unwrap();
+    lab.owner
+        .execute(
+            "INSERT INTO knowledge_curators VALUES('person','tenant','project')",
+            [],
+        )
+        .unwrap();
+    let pin = Digest::of_bytes(b"policy").to_string();
+    let call = |name, fields| lab.api(&lab.baseline, name, fields);
+    let edit = |expected, key, confirmation: Option<&str>| {
+        let mut v = json!({"source_ref":"previous","policy_digest":pin,"expected_revision":expected,"idempotency_key":key,"preview":false});
+        if let Some(confirmation) = confirmation {
+            v["confirmation"] = confirmation.into();
+        }
+        v
+    };
+    lab.owner
+        .execute(
+            "INSERT INTO knowledge_curators VALUES('person','tenant','other')",
+            [],
+        )
+        .unwrap();
+    let inspect_other = |reference| {
+        let out = lab.request(
+            &lab.baseline,
+            "other",
+            "knowledge.source.inspect",
+            json!({"source_ref":reference}),
+            false,
+        );
+        assert!(!out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(inspect_other("previous"), inspect_other("nonexistent"));
+    let action = edit(0, "archive", Some("ARCHIVE previous"));
+    let mut preview = action.clone();
+    preview.as_object_mut().unwrap().remove("confirmation");
+    preview["preview"] = true.into();
+    assert!(lab
+        .request(
+            &lab.baseline,
+            "project",
+            "knowledge.source.archive",
+            preview,
+            true
+        )
+        .status
+        .success());
+    assert_eq!(
+        call(
+            "knowledge.source.archive",
+            edit(0, "bad", Some("ARCHIVE another"))
+        )["ok"],
+        false
+    );
+    let archive = call("knowledge.source.archive", action.clone());
+    assert_eq!(archive["result"]["state"], "archived", "{archive}");
+    assert_eq!(archive, call("knowledge.source.archive", action));
+    assert_eq!(
+        call("knowledge.search", json!({"query":"previous"}))["result"]["matches"],
+        json!([])
+    );
+    assert_eq!(
+        call("knowledge.search", json!({"query":"shared"}))["result"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    lab.policy.execute("UPDATE knowledge_sources SET observed_from=101,observed_through=101 WHERE source_ref='previous'",[]).unwrap();
+    assert_eq!(
+        call(
+            "knowledge.source.restore",
+            edit(1, "restore", Some("RESTORE previous"))
+        )["ok"],
+        true
+    );
+    assert_eq!(
+        call("knowledge.search", json!({"query":"previous"}))["result"]["matches"],
+        json!([])
+    );
+    lab.policy.execute("UPDATE knowledge_sources SET observed_from=100,observed_through=100 WHERE source_ref='previous'",[]).unwrap();
+    assert_eq!(
+        call("knowledge.source.reindex", edit(2, "queue", None))["ok"],
+        false
+    );
+    lab.owner
+        .execute("DELETE FROM knowledge_curators", [])
+        .unwrap();
+    lab.owner
+        .execute(
+            "INSERT INTO knowledge_operators VALUES ('person','tenant','project')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        call(
+            "knowledge.source.archive",
+            edit(2, "bad-role", Some("ARCHIVE previous"))
+        )["ok"],
+        false
+    );
+    let queued = call("knowledge.source.reindex", edit(2, "queue", None));
+    let id = &queued["result"]["job"];
+    let run = json!({"job":id,"expected_revision":1,"idempotency_key":"run","preview":false});
+    assert_eq!(
+        call("knowledge.reindex.status", json!({"job":id}))["result"]["state"],
+        "queued",
+        "{queued}"
+    );
+    let invalid = lab.api(
+        &lab.root.join("wrong"),
+        "knowledge.reindex.run",
+        run.clone(),
+    );
+    assert_eq!(invalid["ok"], false);
+    assert_eq!(
+        call("knowledge.reindex.status", json!({"job":id}))["result"]["state"],
+        "building"
+    );
+    let rebuilt = call("knowledge.reindex.run", run.clone());
+    assert_eq!(rebuilt["result"]["state"], "indexed", "{rebuilt}");
+    assert_eq!(rebuilt["result"]["result"]["documents"], 2);
+    assert_eq!(rebuilt, call("knowledge.reindex.run", run));
+    let next = call("knowledge.source.reindex", edit(3, "queue-cancel", None));
+    let cancel = call(
+        "knowledge.reindex.cancel",
+        json!({"job":next["result"]["job"],"expected_revision":1,"idempotency_key":"cancel","preview":false}),
+    );
+    assert_eq!(cancel["result"]["state"], "cancelled", "{cancel}");
+    let origin = lab.root.join("previous.md");
+    fs::write(&origin, "renewed runbook").unwrap();
+    let mut cmd = Command::new("python3");
+    lab.configure(&mut cmd, &lab.baseline);
+    let output = cmd
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../knowledge_import.py"))
+        .arg(&origin)
+        .args([
+            "--source",
+            "previous",
+            "--version",
+            "v2",
+            "--refresh",
+            "previous",
+            "--tenant",
+            "tenant",
+            "--project",
+            "project",
+            "--management",
+            env!("CARGO_BIN_EXE_writ-manage-local"),
+        ])
+        .arg("--management-db")
+        .arg(lab.root.join("management.db"))
+        .arg("--credential")
+        .arg(lab.root.join("token"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let staged = &receipt["job"]["result"];
+    let path = lab.stages.join(staged["slot"].as_str().unwrap());
+    let new = DurableCatalog::open(&path).unwrap().snapshot().unwrap();
+    assert!(new
+        .catalog()
+        .resolve_all(scope, &[previous.as_str()])
+        .is_err());
+    let same = new
+        .catalog()
+        .resolve_all(scope, &[shared.as_str()])
+        .unwrap();
+    assert_eq!(same[0].observations().len(), 1);
+    assert_eq!(
+        same[0].observations().first().unwrap().source_ref,
+        "alternate"
+    );
+    assert_eq!(
+        catalog.snapshot().unwrap().checkpoint_digest(),
+        base.checkpoint_digest()
+    );
+    lab.policy.execute("UPDATE knowledge_publications SET checkpoint_revision=?,checkpoint_digest=?,generation=?",params![staged["checkpoint_revision"].as_str(),staged["checkpoint_digest"].as_str(),staged["generation"].as_str()]).unwrap();
+    lab.policy
+        .execute(
+            "INSERT INTO knowledge_sources VALUES('tenant','project',?,?,?)",
+            params![
+                staged["source_ref"].as_str(),
+                staged["observed_at"].as_i64(),
+                staged["observed_at"].as_i64()
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        lab.api(&path, "knowledge.search", json!({"query":"renewed"}))["result"]["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    lab.owner
+        .execute(
+            "INSERT INTO knowledge_curators VALUES ('person','tenant','project')",
+            [],
+        )
+        .unwrap();
+    let archived = lab.api(
+        &path,
+        "knowledge.source.archive",
+        edit(4, "all-versions", Some("ARCHIVE previous")),
+    );
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert_eq!(
+        lab.api(&path, "knowledge.search", json!({"query":"renewed"}))["result"]["matches"],
+        json!([])
+    );
+    assert_eq!(
+        lab.policy
+            .query_row("SELECT count(*) FROM knowledge_purge_receipts", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
     );
 }

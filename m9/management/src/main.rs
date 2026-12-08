@@ -84,7 +84,8 @@ fn run() -> Result<(Vec<u8>, bool)> {
         || command == "curate"
             && (request.manages_source_metadata()
                 || request.manages_import()
-                || request.manages_knowledge_health())
+                || request.manages_knowledge_health()
+                || request.manages_knowledge_lifecycle())
         || command == "audit" && request.reads_grant_history()
         || command == "memory" && request.reads_memory())
     {
@@ -97,6 +98,18 @@ fn run() -> Result<(Vec<u8>, bool)> {
     let service = Service::new(&store, Some(&identity));
     let response = if command == "audit" {
         output(service, &token, request, html)?
+    } else if command == "curate" && request.manages_knowledge_lifecycle() {
+        let owner = writ_local_management::source_lifecycle::LifecycleOwner {
+            policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,
+            catalog: env::var_os("WRIT_KNOWLEDGE_CATALOG").map(PathBuf::from),
+            stages: env::var_os("WRIT_KNOWLEDGE_STAGES").map(PathBuf::from),
+        };
+        output(
+            service.with_knowledge_lifecycle(&owner),
+            &token,
+            request,
+            html,
+        )?
     } else if command == "curate" && request.manages_knowledge_health() {
         let owner = writ_local_management::health::HealthOwner {
             policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,

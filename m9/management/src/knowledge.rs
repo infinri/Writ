@@ -18,7 +18,9 @@ pub const POLICY_SCHEMA: &str = concat!(
     "\n",
     include_str!("imports.sql"),
     "\n",
-    include_str!("source_health.sql")
+    include_str!("source_health.sql"),
+    "\n",
+    include_str!("source_lifecycle.sql")
 );
 
 pub struct KnowledgeReader {
@@ -83,7 +85,7 @@ impl KnowledgeReader {
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::Unavailable)?;
         // Rollback journaling orders the result against policy replacement or revocation.
         if metadata.0 != 1464553521
-            || !matches!(metadata.1, 1 | 2)
+            || !matches!(metadata.1, 1..=3)
             || !matches!(metadata.2.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -100,7 +102,7 @@ impl KnowledgeReader {
         let mut filter = Vec::new();
         let mut metadata_by_source = json::Map::new();
         {
-            let select = if metadata.1 == 2 {
+            let select = if metadata.1 >= 2 {
                 "SELECT s.source_ref,s.observed_from,s.observed_through,r.revision,r.metadata
                  FROM knowledge_sources s LEFT JOIN knowledge_metadata_revisions r
                  ON r.tenant=s.tenant AND r.project=s.project AND r.source_ref=s.source_ref
@@ -114,6 +116,16 @@ impl KnowledgeReader {
             } else {
                 "SELECT source_ref,observed_from,observed_through,NULL,NULL FROM knowledge_sources
                  WHERE tenant=?1 AND project=?2 ORDER BY source_ref LIMIT 129"
+            };
+            let lifecycle_sql;
+            let select = if metadata.1 == 3 {
+                lifecycle_sql = select.replace(
+                    "FROM knowledge_sources s",
+                    "FROM knowledge_served_windows s",
+                );
+                &lifecycle_sql
+            } else {
+                select
             };
             let mut stmt = tx.prepare(select).map_err(|_| Error::Unavailable)?;
             let sources = stmt

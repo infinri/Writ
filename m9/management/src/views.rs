@@ -513,6 +513,27 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             graph(&mut details, &data)?;
             "Memory neighborhood"
         }
+        "knowledge.source.inspect" | "knowledge.source.preview" | "knowledge.reindex.status" => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("source", "Source"),
+                ("source_ref", "Observation source"),
+                ("source_kind", "Source type"),
+                ("action", "Operation"),
+                ("state", "State"),
+                ("revision", "Revision"),
+                ("windows", "Published windows"),
+                ("policy_digest", "Policy digest"),
+                ("job", "Reindex job"),
+                ("confirmation", "Typed confirmation"),
+            ] {
+                if data.get(key).is_some() {
+                    item(&mut details, label, &value(&data, key)?);
+                }
+            }
+            details.push_str("</dl>");
+            "Knowledge source lifecycle"
+        }
         "knowledge.health" => {
             health(&mut details, &data)?;
             "Knowledge health"

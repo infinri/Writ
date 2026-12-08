@@ -5,6 +5,7 @@ use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 use std::{
+    collections::BTreeSet,
     fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
@@ -110,7 +111,9 @@ fn get(tx: &Transaction<'_>, scope: &Scope, subject: &str, id: &str) -> Result<J
     tx.query_row(
         "SELECT job, source, source_version, state, revision, expected_files,
                 expected_bytes, started, base_checkpoint, base_digest, base_generation,
-                result, chunk_limit FROM knowledge_import_jobs WHERE job=? AND tenant=? AND project=?
+                result, chunk_limit
+            FROM knowledge_import_jobs
+            WHERE job=? AND tenant=? AND project=?
                 AND subject=?",
         params![id, scope.tenant, scope.project, subject],
         |r| {
@@ -246,7 +249,8 @@ fn start(
     tx.execute(
         "INSERT INTO knowledge_import_jobs(job, tenant, project, subject, source,
                 source_version, kind, expected_files, expected_bytes, started, state,
-                revision, chunk_limit, base_checkpoint, base_digest, base_generation) VALUES(?, ?, ?,
+                revision, chunk_limit, base_checkpoint, base_digest, base_generation)
+            VALUES(?, ?, ?,
                 ?, ?, ?, ?, ?, ?, unixepoch(),'uploading',1, ?, ?, ?, ?)",
         params![
             job,
@@ -402,7 +406,7 @@ fn contents(tx: &Transaction<'_>, job: &Job) -> Result<Vec<(Vec<u8>, Observation
     Ok(records)
 }
 
-fn private_directory(path: &Path) -> Result<()> {
+pub(crate) fn private_directory(path: &Path) -> Result<()> {
     let m = fs::symlink_metadata(path).map_err(|_| Error::Unavailable)?;
     if !path.is_absolute()
         || !m.is_dir()
@@ -437,6 +441,61 @@ impl From<DurableError> for IndexFailure {
         };
         Self(Error::Unavailable, code)
     }
+}
+
+fn refresh_sources(
+    tx: &Transaction<'_>,
+    scope: &Scope,
+    id: &str,
+    reference: &str,
+    source: &str,
+    kind: &str,
+) -> Result<()> {
+    let row: Option<(String, String)> = tx
+        .query_row(
+            "SELECT source_kind,source
+            FROM knowledge_served_windows
+            WHERE tenant=? AND project=? AND source_ref=?",
+            params![scope.tenant, scope.project, reference],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(database)?;
+    let (source_kind, current) = row.ok_or(Error::NotFound)?;
+    if current != source {
+        return Err(Error::RevisionConflict);
+    }
+    if let Some(predecessor) = reference
+        .strip_prefix("import/")
+        .filter(|v| ids::is_digest(v))
+    {
+        let old_kind: Option<String> = tx
+            .query_row(
+                "SELECT kind FROM knowledge_import_jobs WHERE job=? AND tenant=? AND project=?",
+                params![predecessor, scope.tenant, scope.project],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(database)?;
+        if old_kind.is_some_and(|k| k != kind) {
+            return Err(Error::RevisionConflict);
+        }
+    }
+    tx.execute(
+        "INSERT INTO knowledge_refresh_roots VALUES(?,?,?,?)",
+        params![id, source_kind, source, reference],
+    )
+    .map_err(database)?;
+    tx.execute("INSERT INTO knowledge_refresh_sources(job,source_ref)
+        SELECT ?, 'import/' || j.job
+        FROM knowledge_import_jobs j
+        LEFT JOIN knowledge_refresh_roots v ON j.job=v.job
+        WHERE j.tenant=? AND j.project=? AND j.source=? AND j.state='indexed' AND coalesce(v.source_kind,'import')=?",
+        params![id,scope.tenant,scope.project,source,source_kind]).map_err(database)?;
+    if source_kind == "legacy" {
+        tx.execute("INSERT INTO knowledge_refresh_sources VALUES(?,?) ON CONFLICT(job,source_ref) DO NOTHING",params![id,source]).map_err(database)?;
+    }
+    Ok(())
 }
 
 impl ImportOwner {
@@ -505,8 +564,30 @@ impl ImportOwner {
             (None, None, None) => None,
             _ => return Err(Error::Unavailable.into()),
         };
-        let (revision, digest, generation) =
-            DurableCatalog::prepare_import(&directory, scope, base, records, MAX_CHUNK)?;
+        let mut retired = BTreeSet::new();
+        let available: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1
+            FROM sqlite_schema
+            WHERE type='table' AND name='knowledge_refresh_sources')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(database)?;
+        if available {
+            let mut query = tx
+                .prepare("SELECT source_ref FROM knowledge_refresh_sources WHERE job=?")
+                .map_err(database)?;
+            let list = query
+                .query_map([&job.id], |row| row.get::<_, String>(0))
+                .map_err(database)?;
+            for item in list {
+                retired.insert(item.map_err(database)?);
+            }
+        }
+        let (revision, digest, generation) = DurableCatalog::prepare_source_version(
+            &directory, scope, base, records, MAX_CHUNK, &retired,
+        )?;
         fs::File::open(&self.stages)
             .and_then(|f| f.sync_all())
             .map_err(|_| Error::Unavailable)?;
@@ -551,13 +632,24 @@ impl ImportBoundary for ImportOwner {
         guard: &dyn PinnedPrincipal,
         request: ImportRequest,
     ) -> Result<Value> {
+        let refresh = request.operation.starts_with("knowledge.refresh.");
+        let action = request
+            .operation
+            .rsplit('.')
+            .next()
+            .ok_or(Error::InvalidRequest)?;
+        let required_role = if refresh {
+            Role::Operator
+        } else {
+            Role::KnowledgeCurator
+        };
         let principal = guard.principal();
         if principal.realm != Realm::Management
             || !guard.still_valid()
             || !principal
                 .grants
                 .iter()
-                .any(|g| g.scope == *scope && g.role == Role::KnowledgeCurator)
+                .any(|g| g.scope == *scope && g.role == required_role)
         {
             return Err(Error::Unauthorized);
         }
@@ -587,7 +679,7 @@ impl ImportBoundary for ImportOwner {
             )
             .map_err(database)?;
         if app != 1464553521
-            || version != 2
+            || !matches!(version, 2 | 3)
             || !matches!(mode.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -598,10 +690,31 @@ impl ImportBoundary for ImportOwner {
             ("project", json::s(&scope.project)),
         ]);
         let mut fields = request.fields;
-        if request.operation == "knowledge.import.status" {
+        if refresh && version != 3 {
+            return Err(Error::Unavailable);
+        }
+        let purpose = |job: &str| -> Result<()> {
+            let is_refresh = if version == 3 {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM knowledge_refresh_sources WHERE job=?)",
+                    [job],
+                    |r| r.get(0),
+                )
+                .map_err(database)?
+            } else {
+                false
+            };
+            if is_refresh == refresh {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        };
+        if action == "status" {
             let id = digest(&mut fields, "job")?;
             empty(&fields)?;
             let job = get(&tx, scope, subject, &id)?;
+            purpose(&id)?;
             return Ok(json::obj([
                 ("advisory", Value::Bool(true)),
                 ("scope", scope_value),
@@ -643,10 +756,26 @@ impl ImportBoundary for ImportOwner {
                 return json::parse(receipt.as_bytes()).map_err(|_| Error::Unavailable);
             }
         }
-        let id = if request.operation == "knowledge.import.start" {
+        let id = if action == "start" {
             if expected != 0 {
                 return Err(Error::RevisionConflict);
             }
+            let predecessor = if refresh {
+                let reference = take_text(&mut fields, "predecessor_ref", 4096)?;
+                let source = fields
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::InvalidRequest)?
+                    .to_owned();
+                let kind = fields
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::InvalidRequest)?
+                    .to_owned();
+                Some((reference, source, kind))
+            } else {
+                None
+            };
             start(
                 self.current_catalog.as_deref(),
                 &tx,
@@ -655,18 +784,22 @@ impl ImportBoundary for ImportOwner {
                 binding.as_str(),
                 &mut fields,
             )?;
+            if let Some((reference, source, kind)) = predecessor {
+                refresh_sources(&tx, scope, binding.as_str(), &reference, &source, &kind)?;
+            }
             binding.to_string()
         } else {
             let id = digest(&mut fields, "job")?;
             let job = get(&tx, scope, subject, &id)?;
+            purpose(&id)?;
             if job.revision != expected || job.state != "uploading" {
                 return Err(Error::RevisionConflict);
             }
-            match request.operation.as_str() {
-                "knowledge.import.upload" => {
+            match action {
+                "upload" => {
                     upload(&tx, &job, &mut fields)?;
                 }
-                "knowledge.import.cancel" => {
+                "cancel" => {
                     empty(&fields)?;
                     self.cancel(&tx, &job, request.preview)?;
                     tx.execute(
@@ -675,18 +808,25 @@ impl ImportBoundary for ImportOwner {
                     )
                     .map_err(database)?;
                 }
-                "knowledge.import.finish" => {
+                "finish" => {
                     empty(&fields)?;
                     let staged = match self.finish(&tx, scope, &job, request.preview) {
                         Ok(staged) => staged,
                         Err(IndexFailure(error, code)) => {
                             if !request.preview && guard.still_valid() {
-                                let available: bool = tx.query_row(
-                                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_index_failures')",
-                                    [], |row| row.get(0)).map_err(database)?;
+                                let available: bool = tx
+                                    .query_row(
+                                        "SELECT EXISTS(SELECT 1
+                                        FROM sqlite_schema
+                                        WHERE type='table' AND name='knowledge_index_failures')",
+                                        [],
+                                        |row| row.get(0),
+                                    )
+                                    .map_err(database)?;
                                 if available {
                                     tx.execute("INSERT INTO knowledge_index_failures(job,revision,at,error,request_digest)
-                                        VALUES(?,?,unixepoch(),?,?) ON CONFLICT(job,revision,request_digest,error) DO NOTHING",
+                                        VALUES(?,?,unixepoch(),?,?)
+                                        ON CONFLICT(job,revision,request_digest,error) DO NOTHING",
                                         params![id,job.revision,code,binding.as_str()]).map_err(database)?;
                                     tx.commit().map_err(database)?;
                                 }

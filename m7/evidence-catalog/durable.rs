@@ -166,6 +166,11 @@ impl<'a> ScopedReader<'a> {
         Ok(BrowsePage { items, next_after })
     }
 
+    /// Document count and term-document entries in the actual selected index.
+    pub fn index_size(&self) -> (usize, usize) {
+        self.index.size()
+    }
+
     pub fn selected_observations(
         &self,
         digest: &str,

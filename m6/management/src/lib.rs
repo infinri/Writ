@@ -73,6 +73,7 @@ pub enum Role {
     SecurityAuditor,
     MemorySteward,
     KnowledgeCurator,
+    Operator,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +229,7 @@ pub struct Service<'a> {
     source_metadata: Option<&'a dyn knowledge::MetadataBoundary>,
     imports: Option<&'a dyn knowledge::ImportBoundary>,
     knowledge_health: Option<&'a dyn knowledge::HealthBoundary>,
+    knowledge_lifecycle: Option<&'a dyn knowledge::LifecycleBoundary>,
     memory: Option<&'a memory::MemoryReader>,
     memory_lifecycle: Option<&'a dyn memory::MemoryLifecycle>,
     memory_graph: Option<&'a dyn memory::MemoryGraph>,
@@ -250,6 +252,7 @@ impl<'a> Service<'a> {
             source_metadata: None,
             imports: None,
             knowledge_health: None,
+            knowledge_lifecycle: None,
             memory: None,
             memory_lifecycle: None,
             memory_graph: None,
@@ -272,6 +275,11 @@ impl<'a> Service<'a> {
         records: &'a comparison::RecordedTransitions,
     ) -> Self {
         self.records = Some(records);
+        self
+    }
+
+    pub fn with_knowledge_lifecycle(mut self, owner: &'a dyn knowledge::LifecycleBoundary) -> Self {
+        self.knowledge_lifecycle = Some(owner);
         self
     }
 
@@ -646,6 +654,14 @@ impl<'a> Service<'a> {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
             }
+            Operation::KnowledgeLifecycle(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.knowledge_lifecycle
+                        .ok_or(Error::Unavailable)?
+                        .execute(&scope, guard, request)?,
+                )
+            }
             Operation::KnowledgeHealth(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -866,6 +882,40 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
+        Operation::KnowledgeLifecycle(request) => {
+            let allowed = |role| match request.operation.as_str() {
+                "knowledge.source.inspect" => {
+                    matches!(role, Role::KnowledgeCurator | Role::Operator)
+                }
+                "knowledge.source.reindex"
+                | "knowledge.reindex.run"
+                | "knowledge.reindex.cancel"
+                | "knowledge.reindex.status" => role == Role::Operator,
+                _ => role == Role::KnowledgeCurator,
+            };
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|g| g.scope == *scope && allowed(g.role))
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
+        Operation::KnowledgeImport(req) if req.operation.starts_with("knowledge.refresh.") => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|g| g.scope == *scope && g.role == Role::Operator)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
         Operation::KnowledgeMetadata(_)
         | Operation::KnowledgeImport(_)
         | Operation::KnowledgeHealth(_) => {
@@ -901,10 +951,9 @@ fn authorize_resource(
         | Operation::Memory(_)
         | Operation::MemoryGraph(_) => {
             if principal.realm == Realm::Management
-                && principal
-                    .grants
-                    .iter()
-                    .any(|grant| grant.scope == *scope && grant.role == Role::Viewer)
+                && principal.grants.iter().any(|grant| {
+                    grant.scope == *scope && matches!(grant.role, Role::Viewer | Role::Operator)
+                })
             {
                 Ok(())
             } else {

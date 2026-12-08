@@ -31,6 +31,27 @@ impl DurableCatalog {
         records: Vec<(Vec<u8>, Observation)>,
         initial_payload_limit: usize,
     ) -> Result<(u64, Digest, u64), DurableError> {
+        Self::prepare_source_version(
+            destination,
+            scope,
+            base,
+            records,
+            initial_payload_limit,
+            &BTreeSet::new(),
+        )
+    }
+
+    /// Build a newer source version while preserving shared content and
+    /// dropping superseded observations from this separate scoped candidate.
+    /// The original pinned store retains its history and rollback membership.
+    pub fn prepare_source_version(
+        destination: &Path,
+        scope: Scope<'_>,
+        base: Option<(&Path, ReadPin<'_, &str>)>,
+        records: Vec<(Vec<u8>, Observation)>,
+        initial_payload_limit: usize,
+        superseded: &BTreeSet<String>,
+    ) -> Result<(u64, Digest, u64), DurableError> {
         Self::validate_batch(scope, &records)?;
         let target = Self::at(destination)?;
         let (mut catalog, previous, revision) = if let Some((source, pin)) = base {
@@ -90,6 +111,24 @@ impl DurableCatalog {
                     .cloned(),
             );
         }
+        if !superseded.is_empty() {
+            let entries = catalog
+                .tenants
+                .get_mut(scope.tenant)
+                .and_then(|projects| projects.get_mut(scope.project))
+                .ok_or(DurableError::InvalidCheckpoint)?;
+            entries.retain(|digest, record| {
+                record
+                    .observations
+                    .retain(|obs| !superseded.contains(&obs.source_ref));
+                if record.observations.is_empty() {
+                    members.remove(digest);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         members.extend(
             Self::apply_batch(&mut catalog, scope, records)?
                 .into_iter()
@@ -99,6 +138,11 @@ impl DurableCatalog {
         let generation = catalog
             .refresh_generation(scope, previous, &manifest)
             .map_err(DurableError::Generation)?;
+        if let Some(old) = previous.filter(|_| !superseded.is_empty()) {
+            catalog
+                .retire_generation(scope, generation, old)
+                .map_err(DurableError::Generation)?;
+        }
         let _lock = target.lock()?;
         let (_, digest) = codec::encode(revision, &catalog)?;
         if target.directory.join(CHECKPOINT).try_exists()? {

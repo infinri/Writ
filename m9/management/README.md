@@ -114,6 +114,47 @@ job, importer, file and chunk digests and offsets. For a continuation pass
 `next_offset` as `offset` with the returned `selection_digest`. Legacy
 evidence without retained import records has no reported import provenance.
 
+### Archive, restore, refresh and reindex sources
+
+On an existing v2 knowledge policy database, install the import, source
+health and [source lifecycle schema](src/source_lifecycle.sql) in that
+order, applying each missing schema in an owner transaction. The lifecycle
+schema advances the database to v3. Install the
+[Operator grant schema](../../m6/management/src/knowledge_operators.sql)
+on existing identity catalogs. Grant the human the role in the exact tenant
+and project. Both roles use the authenticated `curate` command.
+
+A Knowledge curator or Operator can read `knowledge.source.inspect` with
+`source_ref`. A curator can submit `knowledge.source.archive` or
+`knowledge.source.restore` with that reference, the current `policy_digest`
+and `expected_revision`, an `idempotency_key` and `preview`. A preview
+returns the typed confirmation required for the commit. Archive excludes
+the logical source across its versions from scoped retrieval. Restore
+evaluates the current source windows and classification admissions.
+
+An Operator can add `--refresh PREDECESSOR_REF` to the local uploader and
+supply the same source name and a new version. Use the `knowledge.refresh`
+job operations to inspect, resume or cancel that refresh. The staged catalog
+supersedes prior observations from that logical source and retains other
+sources' observations of shared content. The original catalog remains
+available for rollback under its own publication.
+
+An Operator can submit `knowledge.source.reindex` with the same reference,
+policy, revision, idempotency and preview fields. The receipt identifies
+a durable queued job. Use `knowledge.reindex.status` with its job digest.
+Run or cancel it with `knowledge.reindex.run` or `knowledge.reindex.cancel`,
+including its current `expected_revision`, an `idempotency_key` and `preview`.
+Repeat the exact run after interruption. The worker rebuilds the M7 index
+from the pinned catalog and source windows. Its receipt identifies the
+staged generation and verified document and posting counts. Refresh and
+reindex both require the independent publisher to admit a new checkpoint.
+
+Hard deletion remains open under CC-K05. The destructive owner must obtain
+fresh human step-up and authoritative eligibility for legal holds and open
+task/approval references, enforce grace and undo, and reconcile all content,
+derived data, dependent memories and surviving decision-audit references.
+Only that owner can issue a committed purge receipt.
+
 ### Inspect knowledge health
 
 A scoped human curator can submit `knowledge.health` to the `curate` command,

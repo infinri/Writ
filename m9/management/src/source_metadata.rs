@@ -53,7 +53,7 @@ impl MetadataBoundary for MetadataOwner {
             )
             .map_err(|_| Error::Unavailable)?;
         if app != 1464553521
-            || version != 2
+            || !matches!(version, 2 | 3)
             || !matches!(mode.as_str(), "delete" | "persist" | "truncate")
         {
             return Err(Error::Unavailable);

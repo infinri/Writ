@@ -23,6 +23,7 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    KnowledgeLifecycle(crate::knowledge::SourceRequest),
     KnowledgeHealth(crate::knowledge::SourceRequest),
     KnowledgeProvenance(crate::knowledge::ProvenancePage),
     KnowledgeImport(crate::knowledge::ImportRequest),
@@ -112,11 +113,22 @@ impl RequestV1 {
 
     pub(crate) fn is_observation(&self) -> bool {
         match &self.operation {
+            Operation::KnowledgeLifecycle(op) => {
+                op.preview
+                    || matches!(
+                        op.operation.as_str(),
+                        "knowledge.source.inspect" | "knowledge.reindex.status"
+                    )
+            }
             Operation::KnowledgeHealth(request) => {
                 request.preview || request.operation == "knowledge.health"
             }
             Operation::KnowledgeImport(request) => {
-                request.preview || request.operation == "knowledge.import.status"
+                request.preview
+                    || matches!(
+                        request.operation.as_str(),
+                        "knowledge.import.status" | "knowledge.refresh.status"
+                    )
             }
             Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Edit(request)) => {
                 request.preview
@@ -172,11 +184,23 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::KnowledgeLifecycle(op) if op.operation == "knowledge.source.inspect" => {
+                "knowledge.source.inspect"
+            }
+            Operation::KnowledgeLifecycle(op) if op.operation == "knowledge.reindex.status" => {
+                "knowledge.reindex.status"
+            }
+            Operation::KnowledgeLifecycle(op) if op.preview => "knowledge.source.preview",
             Operation::KnowledgeHealth(op) if op.operation == "knowledge.health" => {
                 "knowledge.health"
             }
             Operation::KnowledgeHealth(op) if op.preview => "knowledge.conflict.preview",
-            Operation::KnowledgeImport(op) if op.operation == "knowledge.import.status" => {
+            Operation::KnowledgeImport(op)
+                if matches!(
+                    op.operation.as_str(),
+                    "knowledge.import.status" | "knowledge.refresh.status"
+                ) =>
+            {
                 "knowledge.import.status"
             }
             Operation::KnowledgeImport(op) if op.preview => "knowledge.import.preview",
@@ -211,6 +235,10 @@ impl RequestV1 {
             _ => return None,
         };
         Some((&self.scope, operation))
+    }
+
+    pub fn manages_knowledge_lifecycle(&self) -> bool {
+        matches!(self.operation, Operation::KnowledgeLifecycle(_))
     }
 
     pub fn manages_knowledge_health(&self) -> bool {
@@ -514,6 +542,29 @@ impl RequestV1 {
                 };
                 Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
             }
+            "knowledge.source.inspect"
+            | "knowledge.source.archive"
+            | "knowledge.source.restore"
+            | "knowledge.source.reindex"
+            | "knowledge.reindex.run"
+            | "knowledge.reindex.status"
+            | "knowledge.reindex.cancel" => {
+                let preview = if matches!(
+                    operation.as_str(),
+                    "knowledge.source.inspect" | "knowledge.reindex.status"
+                ) {
+                    false
+                } else {
+                    take(&mut fields, "preview", "/preview")?
+                        .as_bool()
+                        .ok_or_else(|| invalid("/preview"))?
+                };
+                Operation::KnowledgeLifecycle(crate::knowledge::SourceRequest {
+                    operation,
+                    fields: std::mem::take(&mut fields),
+                    preview,
+                })
+            }
             "knowledge.health" | "knowledge.conflict.open" | "knowledge.conflict.resolve" => {
                 let preview = if operation == "knowledge.health" {
                     false
@@ -532,8 +583,16 @@ impl RequestV1 {
             | "knowledge.import.upload"
             | "knowledge.import.cancel"
             | "knowledge.import.finish"
-            | "knowledge.import.status" => {
-                let preview = if operation == "knowledge.import.status" {
+            | "knowledge.import.status"
+            | "knowledge.refresh.start"
+            | "knowledge.refresh.upload"
+            | "knowledge.refresh.finish"
+            | "knowledge.refresh.cancel"
+            | "knowledge.refresh.status" => {
+                let preview = if matches!(
+                    operation.as_str(),
+                    "knowledge.import.status" | "knowledge.refresh.status"
+                ) {
                     false
                 } else {
                     take(&mut fields, "preview", "/preview")?

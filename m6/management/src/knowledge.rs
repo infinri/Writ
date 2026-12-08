@@ -36,6 +36,15 @@ pub struct SourceRequest {
 
 pub type ImportRequest = SourceRequest;
 
+pub trait LifecycleBoundary {
+    fn execute(
+        &self,
+        scope: &Scope,
+        guard: &dyn crate::PinnedPrincipal,
+        request: SourceRequest,
+    ) -> Result<Value>;
+}
+
 pub trait HealthBoundary {
     fn execute(
         &self,

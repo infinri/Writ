@@ -114,6 +114,13 @@ impl Catalog {
 }
 
 impl<'a> ActiveLexicalIndex<'a> {
+    pub fn size(&self) -> (usize, usize) {
+        (
+            self.documents.len(),
+            self.postings.values().map(Vec::len).sum(),
+        )
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
