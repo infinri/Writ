@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use writ_kernel::json::{self, obj, s, Digest, Value};
+use crate::writ_kernel::json::{self, obj, s, Digest, Value};
 
 #[path = "delegation_lifecycle.rs"]
 pub mod lifecycle;
@@ -11,24 +11,33 @@ const CONTRACT: &str = "writ-delegation-chain/2";
 const MAX_MEMBERS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Tenant and project shared by a lineage.
 pub struct SessionScope<'a> {
+    /// Tenant identity.
     pub tenant: &'a str,
+    /// Project within the tenant.
     pub project: &'a str,
 }
 
 /// Exact reference to one generation of a trusted session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRef<'a> {
+    /// Stable session identifier.
     pub id: &'a str,
+    /// Exact nonzero issuance generation.
     pub generation: u32,
 }
 
 /// Binding of a session admitted by the trusted service boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionBinding<'a> {
+    /// Admitted tenant and project.
     pub scope: SessionScope<'a>,
+    /// Exact admitted session.
     pub session: SessionRef<'a>,
+    /// Principal in the ingress realm.
     pub principal: &'a str,
+    /// Agent in the ingress realm.
     pub agent: &'a str,
 }
 
@@ -37,20 +46,27 @@ pub struct SessionBinding<'a> {
 /// Rebinding either requires a new generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRecord<'a> {
+    /// Identity recorded by the session issuer.
     pub binding: SessionBinding<'a>,
+    /// Exact generation of the parent session, if any.
     pub parent: Option<SessionRef<'a>>,
+    /// Whether the generation remains open.
     pub active: bool,
 }
 
 /// The connection's session is the only anchor. Every ancestor comes from
 /// the same trusted snapshot. A failed or ambiguous lookup returns None.
 pub trait SessionSnapshot {
+    /// Read the current generation, refusing missing or ambiguous sessions.
     fn lookup(&self, session: &str) -> Option<SessionRecord<'_>>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
+/// Result of deriving the complete active chain.
 pub enum Delegation<'a> {
+    /// At least one required binding could not be verified.
     Unavailable,
+    /// Complete root-to-leaf membership.
     Available(DelegationChain<'a>),
 }
 
@@ -63,15 +79,18 @@ pub struct DelegationChain<'a> {
 }
 
 impl<'a> DelegationChain<'a> {
+    /// Members in authenticated parent order.
     pub fn members(&self) -> &[SessionRecord<'a>] {
         &self.members
     }
 
+    /// Canonical commitment to the ordered member records.
     pub fn fingerprint(&self) -> &Digest {
         &self.fingerprint
     }
 }
 
+/// Derive the complete chain from the admitted connection and one consistent view.
 pub fn derive_delegation<'a>(
     connection: SessionBinding<'_>,
     snapshot: &'a impl SessionSnapshot,
@@ -146,7 +165,7 @@ fn derive_chain<'a>(
     })
 }
 
-fn record_value(record: &SessionRecord<'_>) -> Value {
+pub(crate) fn record_value(record: &SessionRecord<'_>) -> Value {
     obj([
         ("session", session_value(record.binding.session)),
         ("principal", s(record.binding.principal)),
@@ -155,17 +174,18 @@ fn record_value(record: &SessionRecord<'_>) -> Value {
     ])
 }
 
-fn session_value(session: SessionRef<'_>) -> Value {
+pub(crate) fn session_value(session: SessionRef<'_>) -> Value {
     obj([
         ("id", s(session.id)),
         ("generation", Value::Int(i64::from(session.generation))),
     ])
 }
 
-fn valid_label(value: &str) -> bool {
+pub(crate) fn valid_label(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "delegation_tests.rs"]
 mod tests;

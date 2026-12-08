@@ -344,6 +344,16 @@ pub fn verify_ingress_keyed(
     if !verified_by_matches(request, &seal.adapter_id) {
         return Err(refuse);
     }
+    // M5 J-6: ordinary keyed ActionRequest/2.0 has no authenticated
+    // agent or parent. A lifecycle-bound request seals a different document;
+    // stripping that envelope must never turn it into ordinary ingress.
+    if request.get("contract_version").and_then(Value::as_str) == Some("2.0")
+        && ["agent_id", "parent_session_id"]
+            .into_iter()
+            .any(|name| request.get(name).is_some_and(|value| value != &Value::Null))
+    {
+        return Err(refuse);
+    }
     let fingerprint = RequestFingerprint::of(request).ok_or(refuse)?;
     Ok(VerifiedRequest {
         fingerprint,

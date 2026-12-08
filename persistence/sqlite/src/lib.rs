@@ -83,13 +83,12 @@
 //! and effects live in the controlled effect adapter's own store, [`SqliteEffectStore`]
 //! (module `effects`), which is bound to this ledger's [`LedgerId`].
 //!
-//! **Schema versions:** a new ledger is `writ-ledger-6` (`schema.sql`, `schema_v4.sql`,
-//! `schema_v5.sql`, then `schema_v6.sql`, plus a random `ledger_id`). [`SqliteLedger::open`]
-//! accepts only `writ-ledger-6`. D-053 disposable ledgers use an explicit profile. [`SqliteLedger::upgrade`] is the explicit operator upgrade of
-//! an exact `writ-ledger-3`, `writ-ledger-4` or `writ-ledger-5` ledger: it adds the missing
+//! **Schema versions:** a new ledger is `writ-ledger-7` (`schema.sql`, `schema_v4.sql`,
+//! `schema_v5.sql`, then the M4 and session journal additions, plus a random `ledger_id`). [`SqliteLedger::open`]
+//! accepts exact versions 6 and 7. D-053 disposable ledgers use an explicit profile. [`SqliteLedger::upgrade`] is the explicit operator upgrade of
+//! an exact version 3, 4, 5 or 6 ledger: it adds the missing
 //! tables in one transaction and keeps every row; grants carried over from `writ-ledger-3` have
-//! no provenance and stay non-executable (D-035 item 5), and every grant that existed before
-//! the upgrade gets the O-14 `legacy_grants` marker (non-executable; nothing rewritten or
+//! no provenance and stay non-executable (D-035 item 5), and every pre-M4 grant gets the O-14 `legacy_grants` marker (non-executable; nothing rewritten or
 //! deleted; reservations, uses and receipts kept, so dispatched or completed receipts keep
 //! reconciliation and replay).
 //!
@@ -149,6 +148,17 @@ use writ_broker::refusal::Refusal;
 use writ_broker::store::Timestamp;
 pub use writ_broker::store::{ExecuteLedger, GrantLedger, LedgerStore, StoreError};
 
+use writ_broker::writ_kernel;
+
+/// Session lineage derived exclusively from a scoped lifecycle snapshot.
+#[path = "../../../m5/host-contracts/delegation.rs"]
+pub mod delegation;
+/// Verify current issuer-bound session history and per-member separation in SQLite.
+pub mod delegation_authority;
+/// Scoped session journal and verification against a separately admitted issuer.
+#[path = "../../../m5/host-contracts/delegation_store.rs"]
+pub mod delegation_store;
+
 mod approval_store;
 mod effects;
 mod fs_journal;
@@ -197,14 +207,25 @@ pub const SCHEMA_V5: &str = concat!(
     include_str!("schema_v5.sql")
 );
 /// The production schema, applied once to a newly created ledger inside one transaction.
-pub const SCHEMA: &str = concat!(
+pub const SCHEMA_V6: &str = concat!(
     include_str!("schema.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql")
 );
-/// The schema version this crate writes and accepts.
-pub const SCHEMA_VERSION: &str = "writ-ledger-6";
+/// Local production schema with co-located authenticated lifecycle state.
+pub const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    include_str!("schema_v4.sql"),
+    include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
+    include_str!("schema_delegation.sql"),
+    "UPDATE meta SET value='writ-ledger-7' WHERE key='schema_version';"
+);
+/// Current local schema. Creation leaves every lifecycle authority unprovisioned.
+pub const SCHEMA_VERSION: &str = "writ-ledger-7";
+/// Pre-delegation production schema, supported by the ordinary open path.
+pub const SCHEMA_VERSION_V6: &str = "writ-ledger-6";
 const EVALUATOR_LAB_SCHEMA_VERSION: &str = "writ-ledger-6-evaluator-lab";
 const QUORUM_SCHEMA_VERSION: &str = "writ-ledger-quorum-lab/1";
 const QUORUM_SCHEMA: &str = concat!(
@@ -217,7 +238,7 @@ const QUORUM_SCHEMA: &str = concat!(
 const WAIVER_SCHEMA_VERSION: &str = "writ-ledger-waiver-lab/1";
 
 fn waiver_schema() -> Result<String, StoreError> {
-    let mut schema = SCHEMA.to_owned();
+    let mut schema = SCHEMA_V6.to_owned();
     for (tail, additional) in [
         (
             "'read_session', 'key_revocation'",
@@ -587,6 +608,18 @@ fn bump_epoch(conn: &mut Connection) -> Result<u64, StoreError> {
     Ok(next)
 }
 
+fn verify_production(conn: &Connection) -> Result<&'static str, StoreError> {
+    // A missing or damaged meta table falls through to exact schema verification,
+    // which reports the original SQLite or schema error without mutation.
+    let version = meta_value(conn, "schema_version").ok().flatten();
+    let (schema, version) = match version.as_deref() {
+        Some(SCHEMA_VERSION_V6) => (SCHEMA_V6, SCHEMA_VERSION_V6),
+        _ => (SCHEMA, SCHEMA_VERSION),
+    };
+    verify(conn, schema, version)?;
+    Ok(version)
+}
+
 fn finish(
     mut conn: Connection,
     lock: OwnerLock,
@@ -708,7 +741,7 @@ impl SqliteLedger {
 
     /// Create an evaluator fixture ledger that ordinary ownership entry points refuse.
     pub fn create_evaluator_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
-        Self::create_with_schema(path, SCHEMA, EVALUATOR_LAB_SCHEMA_VERSION)
+        Self::create_with_schema(path, SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)
     }
 
     /// Create a new disposable D-053 waiver ledger using its distinct schema.
@@ -807,12 +840,16 @@ impl SqliteLedger {
     /// the epoch increment cannot occur in this implementation; epochs are monotonic and
     /// gaps from failed starts are harmless.
     pub fn open(path: &Path) -> Result<SqliteLedger, StoreError> {
-        Self::open_with_schema(path, SCHEMA, SCHEMA_VERSION)
+        let canonical = existing_identity(path)?;
+        let lock = take_ownership(&canonical)?;
+        let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let version = verify_production(&conn)?;
+        finish(conn, lock, version)
     }
 
     /// Open an explicitly provisioned evaluator fixture ledger.
     pub fn open_evaluator_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
-        Self::open_with_schema(path, SCHEMA, EVALUATOR_LAB_SCHEMA_VERSION)
+        Self::open_with_schema(path, SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)
     }
 
     /// Reopen an explicitly provisioned D-053 disposable ledger.
@@ -861,8 +898,7 @@ impl SqliteLedger {
         let _ = self.channel.set(channel);
     }
 
-    /// Explicit operator upgrade of an existing `writ-ledger-3`, `writ-ledger-4` or
-    /// `writ-ledger-5` ledger at `path` to the current schema, then take ownership of it
+    /// Explicit operator upgrade of a version 3, 4, 5 or 6 ledger at `path` to the current schema, then take ownership of it
     /// (D-035 item 5, D-036, D-040 O-14).
     ///
     /// Order: canonical identity; ownership lock; read-only verification of the exact
@@ -874,25 +910,21 @@ impl SqliteLedger {
     /// recovery), carried-over `dispatched` receipts get no permit number (their
     /// uncertainty is retained by reconciliation), and there are no workflows until an
     /// operator creates them. Every carried-over grant gets the O-14 `legacy_grants`
-    /// marker (never executable again; no approval request, subject or role is invented).
+    /// marker for pre-M4 grants. A version-6 upgrade preserves authenticated M4 grants
+    /// and initializes an empty lifecycle authority table.
     pub fn upgrade(path: &Path) -> Result<SqliteLedger, StoreError> {
         let canonical = existing_identity(path)?;
         let lock = take_ownership(&canonical)?;
         let mut conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let older = [
-            (SCHEMA_V3, SCHEMA_VERSION_V3),
-            (SCHEMA_V4, SCHEMA_VERSION_V4),
-        ]
-        .into_iter()
-        .find(|(schema, version)| verify(&conn, schema, version).is_ok())
-        .map(|(_, version)| version);
-        let from = match older {
-            Some(version) => version,
-            None => {
-                verify(&conn, SCHEMA_V5, SCHEMA_VERSION_V5)?;
-                SCHEMA_VERSION_V5
-            }
+        let version = meta_value(&conn, "schema_version")
+            .map_err(|e| unavailable("upgrade", code_name(&e)))?;
+        let (schema, from) = match version.as_deref() {
+            Some(SCHEMA_VERSION_V3) => (SCHEMA_V3, SCHEMA_VERSION_V3),
+            Some(SCHEMA_VERSION_V4) => (SCHEMA_V4, SCHEMA_VERSION_V4),
+            Some(SCHEMA_VERSION_V6) => (SCHEMA_V6, SCHEMA_VERSION_V6),
+            _ => (SCHEMA_V5, SCHEMA_VERSION_V5),
         };
+        verify(&conn, schema, from)?;
         let sql = |e: rusqlite::Error| unavailable("upgrade", code_name(&e));
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -905,15 +937,24 @@ impl SqliteLedger {
             )
             .map_err(sql)?;
         }
-        if from != SCHEMA_VERSION_V5 {
+        if from == SCHEMA_VERSION_V3 || from == SCHEMA_VERSION_V4 {
             tx.execute_batch(SCHEMA_V5_ADDITIONS).map_err(sql)?;
         }
-        tx.execute_batch(SCHEMA_V6_ADDITIONS).map_err(sql)?;
-        // O-14: every grant that exists before M4 becomes non-executable by a marker;
-        // the grant rows, their provenance, uses, reservations and receipts are kept.
+        if from != SCHEMA_VERSION_V6 {
+            tx.execute_batch(SCHEMA_V6_ADDITIONS).map_err(sql)?;
+            // O-14: every grant that exists before M4 becomes non-executable by a marker;
+            // the grant rows, their provenance, uses, reservations and receipts are kept.
+            tx.execute(
+                "INSERT INTO legacy_grants (label, upgraded_from) SELECT label, ?1 FROM grants",
+                [from],
+            )
+            .map_err(sql)?;
+        }
+        tx.execute_batch(include_str!("schema_delegation.sql"))
+            .map_err(sql)?;
         tx.execute(
-            "INSERT INTO legacy_grants (label, upgraded_from) SELECT label, ?1 FROM grants",
-            [from],
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [SCHEMA_VERSION],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
@@ -1128,7 +1169,7 @@ impl LedgerStore for SqliteLedger {
 }
 
 impl GrantLedger for SqliteLedger {
-    /// D-042 X1 (finding S1): `writ-ledger-6` (the only schema this ledger opens) mints
+    /// D-042 X1 (finding S1): production ledgers mint
     /// executable grants only inside its own approval ceremony
     /// (`ApprovalLedger::finish_ceremony`), so this path refuses every grant, whatever its
     /// provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) or
@@ -1865,14 +1906,14 @@ mod tests {
     }
 
     #[test]
-    fn new_ledger_is_writ_ledger_6_with_an_identity_and_without_a_floor() {
+    fn new_ledger_has_the_current_schema_an_identity_and_no_floor() {
         let db = tmp("v4");
         let l = SqliteLedger::create(&db).unwrap();
         assert_eq!(
             meta_value(&l.db().conn, "schema_version")
                 .unwrap()
                 .as_deref(),
-            Some("writ-ledger-6")
+            Some(SCHEMA_VERSION)
         );
         let id = meta_value(&l.db().conn, "ledger_id").unwrap().unwrap();
         assert_eq!(LedgerId::parse(&id).as_ref(), Some(l.ledger_id()));

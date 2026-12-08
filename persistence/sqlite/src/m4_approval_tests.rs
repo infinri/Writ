@@ -2038,9 +2038,12 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     let id = ledger.ledger_id().clone();
     drop(effects);
     drop(ledger);
-    // Turn it into an exact writ-ledger-5 ledger (drop the writ-ledger-6 tables).
+    // Turn it into an exact writ-ledger-5 ledger by removing later tables.
     let c = rusqlite::Connection::open(&path).unwrap();
     for t in [
+        "delegation_events",
+        "delegation_scopes",
+        "delegation_authorities",
         "key_revocations",
         "key_registry",
         "approval_events",

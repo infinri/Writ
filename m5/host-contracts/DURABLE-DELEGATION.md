@@ -1,4 +1,4 @@
-# Scoped SQLite lifecycle candidate
+# Scoped SQLite lifecycle journal
 
 The isolated store commits an append-only event and its scope high-water mark
 in the same immediate SQLite transaction. It requires an exact expected
@@ -43,8 +43,51 @@ rustc --edition 2021 -D warnings --test m5/host-contracts/delegation_store_bound
 "$store_target/delegation-store-tests"
 ```
 
-The candidate takes a caller-owned SQLite connection on disposable stores.
-Production adoption needs a reviewed choice of ledger placement and migration,
-the service ownership and durability settings, authenticated lifecycle
-writers, and use-time binding in the request proof, grants, approvals and
-transitions.
+## Owner-fenced lifecycle writes
+
+The local ledger v7 stores the session events, current scoped revision and
+admitted lifecycle authority together. Exact v6 opens for existing operations.
+The explicit upgrade keeps existing M4 decisions, grants and history. It creates
+empty lifecycle tables. Creation and upgrade confer no writer authority.
+
+The service's in-process writer requires a verified deployment and the matching
+configured adapter, tenant, project, ledger and host ingress key. It takes time
+from the service clock and keys from the service registry. The owning ledger
+checks its epoch, registered and unrevoked issuer key, issuer generation, realm,
+current history and issuer-signed successor head. One transaction appends the
+event and advances the authority head. The exact latest update can replay after
+a restart. For an older revision the caller must reconcile the retained history.
+
+`writ-session-history/1` binds the initial ledger, issuer, realm, scope and
+issuer generation. `writ-session-event/1` binds the previous digest and exact
+next event. `writ-session-head/1` attests the resulting digest and revision
+with an independent lifecycle key. `writ-delegated-action/1` wraps the complete
+ActionRequest and exact session generation under the host ingress key.
+`writ-delegated-request/1` binds its fingerprint and the canonical member chain
+under the lifecycle key. Extracting the nested request invalidates the host
+seal. Bare J-3 requests continue to exclude authoritative agent and parent
+identities under J-6.
+
+The SQLite separation lookup reads the admitted mapping and matches it to the
+ledger ID and separately current head. It verifies both keys and their
+revocations, replays every active member including each parent generation, and
+reads current human enrollment and linked identities in the relying transaction.
+It returns the leaf and a scope-, generation- and issuer-bound digest for
+exact grant matching. Application code must verify the human ceremony and
+consume this binding inside the same committing transaction.
+
+The focused regression uses independently keyed synthetic identities. It covers
+v6 migration with historical records, refusal before issuer admission, a real
+owner's append and exact replay after restart, individual ancestor and leaf
+exclusions, revocation, request substitution and parent reissue.
+
+```sh
+cargo test --offline --locked -p writ-ledger-sqlite --test delegation_authority
+```
+
+The installed writer and externally current issuer head need the verified
+M5b-03 and M5a-05 inputs and proof review. The production approval and signoff
+contexts currently record `unavailable`. The broker still needs to carry the
+versioned delegated request and lineage binding into its own use-time decisions,
+approval and signoff contexts, grant reservation and dispatch, and promotion.
+The service writer introduces no host or admin socket operation.

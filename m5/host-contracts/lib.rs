@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+extern crate writ_kernel;
+
 mod claude;
 mod cli;
 pub mod delegation;

@@ -28,7 +28,7 @@ use writ_broker::writ_kernel::{ids, json};
 use crate::approval_store::{consume_signoffs, next_seq, signoff_use};
 use crate::{
     code_name, connect, existing_identity, stored_grant, unavailable, verify, BodyError, End,
-    SqliteLedger, EVALUATOR_LAB_SCHEMA_VERSION, SCHEMA,
+    SqliteLedger, EVALUATOR_LAB_SCHEMA_VERSION,
 };
 
 pub(crate) fn read_workflow(
@@ -260,7 +260,7 @@ impl EvaluatorRegistryReader {
             .0
             .unchecked_transaction()
             .map_err(|e| unavailable(name, code_name(&e)))?;
-        verify(&tx, SCHEMA, EVALUATOR_LAB_SCHEMA_VERSION)?;
+        verify(&tx, super::SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)?;
         let result = body(&tx).map_err(|error| match error {
             BodyError::Sql(error) => unavailable(name, code_name(&error)),
             _ => unavailable(name, "integrity"),
@@ -346,7 +346,7 @@ impl EvaluatorRegistryReader {
             db.transaction_with_behavior(if commit { Immediate } else { Deferred })
                 .map_err(|e| unavailable("pack evaluator snapshot", code_name(&e)))?,
         );
-        verify(&snapshot.0, SCHEMA, EVALUATOR_LAB_SCHEMA_VERSION)?;
+        verify(&snapshot.0, super::SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)?;
         Ok(use_snapshot(&snapshot))
     }
 }

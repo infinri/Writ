@@ -6,42 +6,30 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use crate::delegation::lifecycle::{ReplayError, Row, Snapshot, Transition};
 use crate::delegation::{SessionBinding, SessionRef, SessionScope};
 
-const MAX_REVISIONS: u64 = 4096;
+pub(crate) const MAX_REVISIONS: u64 = 4096;
 
-const SCHEMA: &str = r#"
-CREATE TABLE delegation_scopes (
-    tenant TEXT NOT NULL,
-    project TEXT NOT NULL,
-    through INTEGER NOT NULL CHECK (through BETWEEN 1 AND 4096),
-    PRIMARY KEY (tenant, project)
-) STRICT, WITHOUT ROWID;
-
-CREATE TABLE delegation_events (
-    tenant TEXT NOT NULL,
-    project TEXT NOT NULL,
-    revision INTEGER NOT NULL CHECK (revision BETWEEN 1 AND 4096),
-    session TEXT NOT NULL CHECK (length(CAST(session AS BLOB)) BETWEEN 1 AND 256),
-    generation INTEGER NOT NULL CHECK (generation BETWEEN 1 AND 4294967295),
-    principal TEXT CHECK (length(CAST(principal AS BLOB)) BETWEEN 1 AND 256),
-    agent TEXT CHECK (length(CAST(agent AS BLOB)) BETWEEN 1 AND 256),
-    parent TEXT CHECK (length(CAST(parent AS BLOB)) BETWEEN 1 AND 256),
-    parent_generation INTEGER CHECK (parent_generation BETWEEN 1 AND 4294967295),
-    CHECK ((parent IS NULL) = (parent_generation IS NULL)),
-    CHECK (
-        (principal IS NOT NULL AND agent IS NOT NULL) OR
-        (principal IS NULL AND agent IS NULL AND parent IS NULL)
-    ),
-    PRIMARY KEY (tenant, project, revision)
-) STRICT, WITHOUT ROWID;
-"#;
+const SCHEMA: &str = include_str!("../../persistence/sqlite/src/schema_delegation.sql");
 
 #[derive(Debug)]
+/// Failure operating on the scoped session store.
 pub enum StoreError {
+    /// SQLite refused a read or write.
     Sqlite(rusqlite::Error),
+    /// Commit returned an error and requires reconciliation.
     Commit(rusqlite::Error),
+    /// The lifecycle history did not replay.
     Replay(ReplayError),
-    RevisionConflict { current: u64 },
+    /// The retained high-water mark differs from the expected revision.
+    RevisionConflict {
+        /// Verified revision in the store.
+        current: u64,
+    },
+    /// SQLite did not retain the exact validated rows.
     InvalidRow,
+    /// An authenticated issuer, current head or request binding is unavailable.
+    Authority,
+    /// The human or a linked identity is excluded from this operation.
+    Separation,
 }
 
 impl StoreError {
@@ -105,7 +93,7 @@ pub fn append_in_transaction(
     Ok(revision)
 }
 
-fn append_checked(
+pub(crate) fn append_checked(
     db: &Connection,
     scope: SessionScope<'_>,
     expected_revision: u64,
@@ -138,7 +126,9 @@ fn append_checked(
 /// Outcome of importing an exact ordered history into the isolated store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Import {
+    /// The history was committed.
     Applied,
+    /// The supplied prefix is already present.
     AlreadyPresent,
 }
 
@@ -314,17 +304,20 @@ fn read_view<T>(
     Ok(result)
 }
 
-struct ScopedLog {
-    through: u64,
+pub(crate) struct ScopedLog {
+    pub(crate) through: u64,
     events: Vec<Event>,
 }
 
 impl ScopedLog {
-    fn rows<'a>(&'a self, scope: SessionScope<'a>) -> impl Iterator<Item = Row<'a>> {
+    pub(crate) fn rows<'a>(&'a self, scope: SessionScope<'a>) -> impl Iterator<Item = Row<'a>> {
         self.events.iter().map(move |event| event.borrow(scope))
     }
 
-    fn snapshot<'a>(&'a self, scope: SessionScope<'a>) -> Result<Snapshot<'a>, ReplayError> {
+    pub(crate) fn snapshot<'a>(
+        &'a self,
+        scope: SessionScope<'a>,
+    ) -> Result<Snapshot<'a>, ReplayError> {
         Snapshot::replay(scope, self.through, MAX_REVISIONS, self.rows(scope))
     }
 }
@@ -371,7 +364,7 @@ impl Event {
     }
 }
 
-fn load(db: &Connection, scope: SessionScope<'_>) -> Result<ScopedLog, StoreError> {
+pub(crate) fn load(db: &Connection, scope: SessionScope<'_>) -> Result<ScopedLog, StoreError> {
     let through = db
         .query_row(
             "SELECT through FROM delegation_scopes WHERE tenant = ?1 AND project = ?2",
@@ -419,5 +412,6 @@ fn load(db: &Connection, scope: SessionScope<'_>) -> Result<ScopedLog, StoreErro
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "delegation_store_tests.rs"]
 mod tests;

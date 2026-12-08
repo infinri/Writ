@@ -63,8 +63,8 @@ use writ_broker::writ_kernel::time::Timestamp;
 use crate::waiver_store;
 use crate::workflow::read_workflow;
 use crate::{
-    code_name, connect, existing_identity, stored_grant, take_ownership, unavailable, verify,
-    BodyError, End, SqliteLedger, SCHEMA, SCHEMA_VERSION,
+    code_name, connect, existing_identity, stored_grant, take_ownership, unavailable, BodyError,
+    End, SqliteLedger,
 };
 
 /// A transaction body's answer: a refusal rolls back, a store failure fails closed.
@@ -3040,7 +3040,7 @@ impl SqliteLedger {
         let canonical = existing_identity(path)?;
         let _lock = take_ownership(&canonical)?;
         let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        verify(&conn, SCHEMA, SCHEMA_VERSION)?;
+        super::verify_production(&conn)?;
         conn.query_row(
             "SELECT s.seq FROM ledger_sequence s JOIN approval_events e ON e.ledger_seq = s.seq
                  WHERE s.kind = 'bootstrap' AND e.kind = 'bootstrap'

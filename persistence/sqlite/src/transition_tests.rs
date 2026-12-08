@@ -1393,7 +1393,7 @@ fn a_writ_ledger_4_ledger_is_upgraded_explicitly_keeping_its_identity_and_rows()
         "no grants to mark"
     );
     assert_eq!(
-        one("SELECT count(*) FROM meta WHERE key = 'schema_version' AND value = 'writ-ledger-6'"),
+        one("SELECT count(*) FROM meta WHERE key = 'schema_version' AND value = 'writ-ledger-7'"),
         1
     );
     drop(l);

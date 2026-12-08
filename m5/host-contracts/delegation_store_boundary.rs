@@ -2,5 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-mod delegation;
-mod delegation_store;
+extern crate writ_kernel;
+
+pub mod delegation;
+pub mod delegation_store;

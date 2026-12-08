@@ -11,28 +11,42 @@ use super::{
 /// One lifecycle record, scoped and ordered by the trusted store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row<'a> {
+    /// One-based scope revision.
     pub revision: u64,
+    /// Issuer-assigned scope.
     pub scope: SessionScope<'a>,
+    /// Lifecycle change at this revision.
     pub transition: Transition<'a>,
 }
 
 /// Register an exact generation or close that same generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transition<'a> {
+    /// Open a new session generation.
     Open {
+        /// Exact session identity.
         binding: SessionBinding<'a>,
+        /// Parent generation required to be active on opening.
         parent: Option<SessionRef<'a>>,
     },
+    /// Close the indicated active generation.
     Close(SessionRef<'a>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
+/// Reason an ordered session history cannot form a snapshot.
 pub enum ReplayError {
+    /// A row or binding belongs to a different scope.
     Scope,
+    /// Revisions are incomplete or out of order.
     Revision,
+    /// Replay exceeds the independent event budget.
     Capacity,
+    /// The session binding is malformed.
     Binding,
+    /// The requested generation cannot open or close in this state.
     Transition,
+    /// The exact parent lineage is unavailable.
     Parent,
 }
 
@@ -139,5 +153,6 @@ impl SessionSnapshot for Snapshot<'_> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "delegation_lifecycle_tests.rs"]
 mod tests;

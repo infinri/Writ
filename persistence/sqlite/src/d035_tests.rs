@@ -760,7 +760,7 @@ fn the_explicit_upgrade_keeps_legacy_data_and_legacy_grants_stay_non_executable(
             "schema_version"
         )
         .as_deref(),
-        Some("writ-ledger-6")
+        Some(crate::SCHEMA_VERSION)
     );
     // O-14: both carried-over grants are marked non-executable; nothing else changes.
     assert_eq!(
