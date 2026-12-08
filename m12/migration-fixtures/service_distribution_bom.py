@@ -1,14 +1,12 @@
 """Bind a Linux service executable to reviewed Cargo/link and installed ELF inventories."""
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 
+from install_inputs import binary_digest
 from migration_plan import unique_fields
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
@@ -82,20 +80,6 @@ def distribute(build_raw, runtime_raw, *, binary_sha256, source_commit, target, 
            "components": build["components"] + runtime["components"],
            "dependencies": [{"ref": ref, "dependsOn": sorted(dependencies[ref])} for ref in sorted(dependencies)]}
     return (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
-
-
-def binary_digest(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode):
-            raise ValueError("expected a regular service executable")
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        after = os.fstat(fd)
-        if (not os.path.samestat(after, os.stat(path, follow_symlinks=False))
-                or (before.st_size, before.st_ctime_ns) != (after.st_size, after.st_ctime_ns)):
-            raise ValueError("service executable changed during inventory")
-    return digest
 
 
 if __name__ == "__main__":

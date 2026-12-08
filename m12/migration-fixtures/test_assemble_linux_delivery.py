@@ -43,6 +43,7 @@ class NativeDelivery(unittest.TestCase):
             (source / "legacy-approval-operator-files.json").write_text(json.dumps({
                 "m12/migration-fixtures/compact_local_ceremonies.py": {"sha256": sha256((source / "compact_local_ceremonies.py").read_bytes()), "mode": "0644"},
                 "m12/migration-fixtures/recover_local_stores.py": {"sha256": sha256((source / "recover_local_stores.py").read_bytes()), "mode": "0644"},
+                "m12/migration-fixtures/management_recovery.py": {"sha256": sha256((source / "management_recovery.py").read_bytes()), "mode": "0644"},
                 local_audit: {"sha256": sha256((repo / local_audit).read_bytes()), "mode": "0644"},
                 static: {"sha256": sha256((repo / static).read_bytes()), "mode": "0644"}}))
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True)

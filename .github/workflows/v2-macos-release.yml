@@ -418,7 +418,7 @@ jobs:
           sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
           export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
           WRIT_TEST_NATIVE_DELIVERY="$install" CARGO_TARGET_DIR="$RUNNER_TEMP/writ-linux" RUSTUP_TOOLCHAIN=1.99.1 \
-            cargo test --locked --manifest-path m9/management/Cargo.toml --test memory_lifecycle --test audit_read --test grant_history
+            cargo test --locked --manifest-path m9/management/Cargo.toml --test memory_lifecycle --test audit_read --test grant_history --test knowledge_read
           run_checked "Installed approval channel production contents" approval/browser-tests/check-release-binary.sh "$install/bin/writ-approval-server"
           status=0
           "$install/bin/writ-approval-server" > "$RUNNER_TEMP/approval.out" 2> "$RUNNER_TEMP/approval.err" || status=$?
@@ -427,6 +427,10 @@ jobs:
           grep -q '^writ-approval-server: configuration refused:' "$RUNNER_TEMP/approval.err"
           WRIT_TEST_NATIVE_DELIVERY="$install" WRIT_TEST_MANAGEMENT="$install/bin/writ-manage-local" \
             run_checked "Installed browser management" python3 -B -m unittest discover -s m9 -p test_browser_management.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" WRIT_TEST_MANAGEMENT="$install/bin/writ-manage-local" \
+            run_checked "Installed operations collection and reporting" python3 -B -m unittest discover -s m9 -p test_collect_operations.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed scoped project and account administration" \
+            python3 -B -m unittest discover -s m9 -p test_installation_admin.py -v
           WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed backup verification and restore staging" \
             python3 -B -m unittest discover -s m9 -p test_check_backup.py -v
           WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed encrypted recovery" \

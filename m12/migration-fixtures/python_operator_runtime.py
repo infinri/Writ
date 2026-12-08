@@ -24,8 +24,7 @@ RESTORE_FILES = tuple("m9/" + name for name in (
 RECEIVER_FILES = tuple("m12/migration-fixtures/" + name for name in (
     "assemble_distribution.py", "assemble_profile.py", "distribution_provenance.py",
     "installed_release.py", "native_distribution_stage.py", "native_image.py", "release_bom.py",
-    "release_evidence.py", "release_review.py", "runtime_bom.py", "service_cargo_bom.py",
-    "service_distribution_bom.py", "service_runtime_bom.py", "staged_bom.py",
+    "release_evidence.py", "release_review.py", "runtime_bom.py", "staged_bom.py",
 ))
 ENTERPRISE_COMMANDS = tuple("m10/postgres/" + name for name in (
     "load_sqlite_archive.py", "controlled_history.py", "convert_receipts.py",
@@ -39,12 +38,15 @@ COMMANDS = (
     "m12/migration-fixtures/local_audit_segment.py",
     "m12/migration-fixtures/compact_local_ceremonies.py",
     "m12/migration-fixtures/recover_local_stores.py",
+    "m12/migration-fixtures/management_recovery.py",
     "m12/migration-fixtures/stage_legacy_collision.py",
     "m9/access_review.py",
     "m9/browser_management.py",
     "m9/check_backup.py",
     "m9/check_config.py",
     "m9/stage_restore.py",
+    "m9/collect_operations.py",
+    "m9/installation_admin.py",
     "m9/knowledge_import.py",
 )
 

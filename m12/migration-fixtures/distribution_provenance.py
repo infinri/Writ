@@ -13,7 +13,7 @@ from installed_release import _ArchiveHash
 from native_distribution_stage import _stage_native
 from release_evidence import Candidate, sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
-from service_distribution_bom import binary_digest
+from install_inputs import binary_digest
 
 SOURCE = "git+https://github.com/infinri/Writ.git"
 BUILD_TYPE = "https://github.com/infinri/Writ#distribution-assembly/v1"

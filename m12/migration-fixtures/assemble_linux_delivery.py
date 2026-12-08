@@ -29,12 +29,12 @@ from service_distribution_bom import unpack
 # These are definitions for the trusted store owners, with no deployment grants.
 MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
     "store.sql", "audit_replica.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
-    "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
+    "local_administration.sql", "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
 )) + tuple("m9/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
     "source_lifecycle.sql", "source_deletion.sql", "source_deletion_authority.sql", "source_purge.sql",
-    "browser_session.sql", "installation_logging.sql", "operations_catalog.sql",
-))
+    "browser_session.sql", "installation_logging.sql", "operations_catalog.sql", "operations_observations.sql",
+)) + ("m9/administration_authority.sql", "m6/publication/src/store.sql", "m6/publication/src/management.sql")
 
 # Product controls and operating procedures shipped to self-hosted recipients.
 OPERATING_GUIDES = (
@@ -193,9 +193,14 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
             destination = stage / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
-        for path in (*distribution_licences(repo, commit), *RECALL_FILES, *RESTORE_FILES, *RECEIVER_FILES, *MANAGEMENT_SCHEMAS, *OPERATING_GUIDES, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md", "requirements-v2-docs.txt", "m12/migration-fixtures/install_policy_compiler.py",
-                     "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/browser_management.py", "m9/knowledge_import.py",
-                     "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css"):
+        sources = (
+            *distribution_licences(repo, commit), *COMMANDS, *RECALL_FILES, *RESTORE_FILES, *RECEIVER_FILES,
+            *MANAGEMENT_SCHEMAS, *OPERATING_GUIDES, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md",
+            "requirements-v2-docs.txt", "m12/migration-fixtures/install_inputs.py",
+            "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "approval-server/README.md",
+            "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css",
+        )
+        for path in sorted(set(sources) - members.keys()):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             with (stage / path).open("xb") as item:
