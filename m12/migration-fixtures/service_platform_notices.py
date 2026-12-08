@@ -192,7 +192,7 @@ def distribution_notices(runtime, *, batch=False):
         owner = ownership[str(path)]
         if owner not in packages:
             status = subprocess.check_output(
-                ["dpkg-query", "-W", "-f=${Status}\\t${Version}\\t${Architecture}", owner], text=True)
+                ["dpkg-query", "-W", "-f=${Status}\\t${Version}\\t${Architecture}\\t${source:Package}\\t${source:Version}", owner], text=True)
             state, version, arch, source_package, source_version = status.split("\t")
             if state != "install ok installed" or not all((version, arch, source_package, source_version)):
                 raise ValueError(f"incomplete package status for {owner}")
