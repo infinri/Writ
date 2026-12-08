@@ -550,15 +550,25 @@ The archive includes the Python stopped-ledger staging and lookup prerequisites
 at their reviewed relative paths, the compiler installer, scoped access-review
 exporter, the two operator procedures, project licence and third-party notices.
 The service's existing distribution SBOM and corresponding source and platform
-notice archive are installed under `share/writ/`. The assembler checks the source,
+notice archive are installed under `share/writ/`. The adjacent
+`operator-notices.tar` binds each of the other three executables to its own
+native Cargo units, link-map digest, exact workspace lock, installed ELF files
+and resolved dependency edges. It references corresponding sources already
+in the service notice archive by package identity and checksum. For additional
+registry packages it includes the locked source archive, the crate's declared
+licence and its readable notice files. SQLite object identity and Rust sysroot
+hashes bind the shared platform notices. Additional installed library files
+carry the native Debian package version and applicable licence texts.
+
+The assembler checks the source,
 target and release profile, binds the notice indexes to those same build and
 installation inventories and checks every delivered byte against its digest.
 The native run extracts the archive, exercises the installed commands, rebuilds
 the archive commitment from `files.json` and retains the unsigned in-toto statement.
 
 These files cover the listed operators and native service. Closure of ENT-04
-still requires the corresponding licence and runtime inventory of the other
-executables and the system Python runtime, the complete supported Control
+still requires disposition of the licence obligations, the supported system
+Python runtime and late-loaded platform inputs, the complete supported Control
 Center and authenticated host/service installation, protected release
 builder and signer, and patch and rollback evidence for the selected
 distribution. The enterprise deployment additionally depends on the admitted

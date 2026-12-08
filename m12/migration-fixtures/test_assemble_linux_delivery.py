@@ -57,6 +57,14 @@ class NativeDelivery(unittest.TestCase):
             files = {"bom": "service-distribution.cdx.json", "notices": "service-cargo-notices.tar",
                      "compiler": "writ-policy-compile", "lookup": "writ-legacy-approval-lookup", "management": "writ-manage-local"}
             pins = {key: sha256((root / path).read_bytes()) for key, path in files.items()}
+            with tarfile.open(root / "operator-notices.tar", "w") as tar:
+                raw = json.dumps({"source_commit": commit, "target": target, "service_notices_sha256": pins["notices"],
+                                  "operators": {files[key]: {"binary_sha256": pins[key]}
+                                                for key in ("compiler", "lookup", "management")}}).encode()
+                member = tarfile.TarInfo("index.json")
+                member.size = len(raw)
+                tar.addfile(member, BytesIO(raw))
+            pins["operator-notices"] = sha256((root / "operator-notices.tar").read_bytes())
             payload = root / "service.tar"
             manifest = json.loads(assemble_native(repo, commit, target, root, root, pins, payload))
             with tarfile.open(payload) as archive:

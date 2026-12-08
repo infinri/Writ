@@ -309,6 +309,7 @@ jobs:
         id: operators
         shell: bash
         env:
+          SERVICE_NOTICES: ${{ steps.notices.outputs.sha256 }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/writ-linux
           RUSTUP_TOOLCHAIN: 1.99.1
         run: |
@@ -318,11 +319,20 @@ jobs:
           sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
           export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
           dir="$CARGO_TARGET_DIR/$NATIVE_TARGET/release"
-          cargo build --locked --release --target "$NATIVE_TARGET" -p writ-ledger-sqlite \
-            --features legacy-collision-review --bin writ-legacy-approval-lookup
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          for name in writ-legacy-approval-lookup writ-manage-local; do
+            python3 -B m12/migration-fixtures/service_cargo_bom.py --source-commit "$GITHUB_SHA" --target "$NATIVE_TARGET" \
+              --binary "$name" --evidence-dir "$evidence/$name" > /dev/null
+          done
           python3 -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" \
-            --output "$dir/writ-policy-compile"
-          cargo build --locked --release --target "$NATIVE_TARGET" --manifest-path m9/management/Cargo.toml --bin writ-manage-local
+            --output "$dir/writ-policy-compile" --link-evidence "$evidence/writ-policy-compile"
+          cache=("${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*)
+          args=()
+          for directory in "${cache[@]}"; do args+=(--crate-dir "$directory"); done
+          python3 -B m12/migration-fixtures/operator_notices.py --source-commit "$GITHUB_SHA" --target "$NATIVE_TARGET" \
+            --binaries "$dir" --evidence "$evidence" --service-notices-sha256 "$SERVICE_NOTICES" "${args[@]}" \
+            --output "$evidence/operator-notices.tar"
+          printf 'notices=%s\n' "$(sha256sum "$evidence/operator-notices.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           printf 'management=%s\n' "$(sha256sum "$dir/writ-manage-local" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           printf 'lookup=%s\n' "$(sha256sum "$dir/writ-legacy-approval-lookup" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           printf 'compiler=%s\n' "$(sha256sum "$dir/writ-policy-compile" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -332,6 +342,7 @@ jobs:
           LOOKUP: ${{ steps.operators.outputs.lookup }}
           COMPILER: ${{ steps.operators.outputs.compiler }}
           MANAGEMENT: ${{ steps.operators.outputs.management }}
+          OPERATOR_NOTICES: ${{ steps.operators.outputs.notices }}
           BOM: ${{ steps.distribution.outputs.sha256 }}
           NOTICES: ${{ steps.notices.outputs.sha256 }}
         run: |
@@ -344,7 +355,7 @@ jobs:
           python3 -B m12/migration-fixtures/assemble_linux_delivery.py --source-commit "$GITHUB_SHA" \
             --target "$NATIVE_TARGET" --binaries "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release" --evidence "$evidence" \
             --lookup-sha256 "$LOOKUP" --compiler-sha256 "$COMPILER" --management-sha256 "$MANAGEMENT" \
-            --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" \
+            --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" --operator-notices-sha256 "$OPERATOR_NOTICES" \
             --output "$archive" > "$delivery/files.json"
           tar -xf "$archive" -C "$install"
           digest="$(sha256sum "$archive" | cut -d' ' -f1)"

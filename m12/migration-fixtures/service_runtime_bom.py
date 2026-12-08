@@ -80,9 +80,9 @@ def traced_files(lines, architecture, installed, evidence):
     return files
 
 
-def dependency_graph(dynamic, installed, files, loader):
+def dependency_graph(dynamic, installed, files, loader, binary_name="writ-serviced"):
     """Resolve each file's declared ELF edges to this loader's exact file set."""
-    refs = {str(installed): "writ-serviced", **{path: path for path in files}}
+    refs = {str(installed): binary_name, **{path: path for path in files}}
     aliases = {path: path for path in files}
     needed = {}
     current = None
@@ -115,7 +115,7 @@ def dependency_graph(dynamic, installed, files, loader):
         raise ValueError("resolved service files do not cover ELF DT_NEEDED dependencies") from error
 
 
-def runtime_inventory(installed, architecture, commit, expected_sha256):
+def runtime_inventory(installed, architecture, commit, expected_sha256, *, binary_name="writ-serviced"):
     if not re.fullmatch("[a-f0-9]{40}", commit):
         raise ValueError("expected an exact source commit")
     env = {"PATH": os.defpath, "LC_ALL": "C"}
@@ -130,8 +130,8 @@ def runtime_inventory(installed, architecture, commit, expected_sha256):
     # Verify that the traced file set accounts for each ELF DT_NEEDED name,
     # including transitive dependencies and the interpreter's SONAME.
     dynamic = subprocess.check_output(["readelf", "-Wd", installed, *files], text=True, env=env)
-    dependencies = dependency_graph(dynamic, installed, files, loader)
-    service = component("writ-serviced", installed)
+    dependencies = dependency_graph(dynamic, installed, files, loader, binary_name)
+    service = component(binary_name, installed)
     if service["hashes"][0]["content"] != expected_sha256:
         raise ValueError("installed service changed during runtime inventory")
     return {
@@ -139,7 +139,8 @@ def runtime_inventory(installed, architecture, commit, expected_sha256):
         "metadata": {"component": service, "properties": [
             {"name": "writ:source:commit", "value": commit},
             {"name": "writ:target:architecture", "value": architecture},
-            {"name": "writ:runtime:coverage", "value": "installed-service-and-resolved-elf-files"},
+            {"name": "writ:runtime:coverage", "value": ("installed-service-and-resolved-elf-files" if binary_name == "writ-serviced"
+                                                        else "installed-operator-and-resolved-elf-files")},
         ]},
         "components": [component(path, Path(path)) for path in sorted(files)],
         "dependencies": dependencies,

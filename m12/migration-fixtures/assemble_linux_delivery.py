@@ -98,12 +98,25 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             copy_input(binaries / name, stage / "bin" / name, elf_machine=TRIPLES[target])
             members["bin/" + name] = {"mode": "0755", "sha256": _pin(digest)}
         (stage / "share/writ").mkdir(parents=True)
-        for name, pin in [("service-distribution.cdx.json", pins["bom"]), ("service-cargo-notices.tar", pins["notices"])]:
+        for name, pin in [("service-distribution.cdx.json", pins["bom"]), ("service-cargo-notices.tar", pins["notices"]),
+                          ("operator-notices.tar", pins["operator-notices"])]:
             path = "share/writ/" + name
             copy_input(evidence / name, stage / path)
             members[path] = {"mode": "0644", "sha256": _pin(pin)}
         verify_notices(stage / "share/writ/service-cargo-notices.tar", commit, target,
                        _pin(properties["writ:inventory:build-sha256"]), _pin(properties["writ:inventory:installed-sha256"]))
+        with tarfile.open(stage / "share/writ/operator-notices.tar", "r:") as archive:
+            indexes = [entry for entry in archive if entry.name == "index.json"]
+            if len(indexes) != 1 or not indexes[0].isfile() or indexes[0].size > BOM_LIMIT:
+                raise ValueError("missing or ambiguous operator notice index")
+            with archive.extractfile(indexes[0]) as stream:
+                operators = json.load(stream, object_pairs_hook=unique_fields)
+        if (operators["source_commit"] != commit or operators["target"] != target
+                or operators["service_notices_sha256"] != pins["notices"]
+                or {name: report["binary_sha256"] for name, report in operators["operators"].items()} != {
+                    "writ-legacy-approval-lookup": pins["lookup"], "writ-policy-compile": pins["compiler"],
+                    "writ-manage-local": pins["management"]}):
+            raise ValueError("operator notices differ from the delivered binaries or platform")
         files = (json.dumps(members, sort_keys=True, indent=2) + "\n").encode()
         assemble(stage, files, output)
         return files
@@ -116,12 +129,12 @@ if __name__ == "__main__":
     cli.add_argument("--target", required=True, choices=TRIPLES)
     cli.add_argument("--binaries", required=True, type=Path)
     cli.add_argument("--evidence", required=True, type=Path)
-    for name in ("bom", "notices", "lookup", "compiler", "management"):
+    for name in ("bom", "notices", "lookup", "compiler", "management", "operator-notices"):
         cli.add_argument("--" + name + "-sha256", required=True)
     cli.add_argument("--output", required=True, type=Path)
     args = cli.parse_args()
     try:
-        pins = {key: getattr(args, key + "_sha256") for key in ("bom", "notices", "lookup", "compiler", "management")}
+        pins = {key: getattr(args, key.replace("-", "_") + "_sha256") for key in ("bom", "notices", "lookup", "compiler", "management", "operator-notices")}
         sys.stdout.buffer.write(assemble_native(args.repo, args.source_commit, args.target, args.binaries,
                                                args.evidence, pins, args.output))
     except (ValueError, OSError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as exc:

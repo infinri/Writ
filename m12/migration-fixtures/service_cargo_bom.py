@@ -20,8 +20,8 @@ def prop(name, value):
     return {"name": "writ:" + name, "value": value}
 
 
-def output(cmd, repo):
-    return subprocess.check_output(cmd, cwd=repo, text=True, encoding="utf-8")
+def output(cmd, repo, env=None):
+    return subprocess.check_output(cmd, cwd=repo, env=env, text=True, encoding="utf-8")
 
 
 def allocated_sections(section_headers):
@@ -108,16 +108,17 @@ def package_identity(artifact, repo, lock):
     return name, version, f"{origin}#{name}@{version}", pins
 
 
-def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commit, compiler, sysroot_lib):
+def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commit, compiler, sysroot_lib,
+              *, binary_name="writ-serviced", manifest="service/Cargo.toml"):
     if not messages or messages[-1] != {"reason": "build-finished", "success": True}:
         raise ValueError("missing successful Cargo build completion")
     artifacts = [m for m in messages if m.get("reason") == "compiler-artifact"]
     bins = [m for m in artifacts if m.get("executable") and m["target"]["kind"] == ["bin"]
-            and m["target"]["name"] == "writ-serviced" and Path(m["manifest_path"]) == repo / "service/Cargo.toml"]
+            and m["target"]["name"] == binary_name and Path(m["manifest_path"]) == repo / manifest]
     if len(bins) != 1 or bins[0]["fresh"]:
         raise ValueError("expected a fresh final service link")
     binary = Path(bins[0]["executable"]).resolve()
-    if binary.parent.parent.name != triple or binary.name != "writ-serviced":
+    if binary.parent.parent.name != triple or binary.name != binary_name:
         raise ValueError("native executable differs from the explicit Cargo target")
     with binary.open("rb") as f:
         header = f.read(20)
@@ -177,7 +178,7 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
                 components.append(record)
     with link_map.open("rb") as f:
         map_hash = hashlib.file_digest(f, "sha256").hexdigest()
-    root = component("writ-serviced", binary)
+    root = component(binary_name, binary)
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1,
             "metadata": {"component": root, "properties": [
                 prop("source:commit", commit), prop("cargo:target", triple), prop("cargo:profile", profile),
@@ -194,34 +195,53 @@ def verify_source(repo, commit):
         raise ValueError("requires an exact clean source checkout")
 
 
-def build(repo, triple, profile, commit, evidence_dir):
+# Each binary retains the workspace lock and feature set of its installed build.
+NATIVE_INPUTS = {
+    "writ-serviced": ("service/Cargo.toml", "Cargo.lock", "writ-service", []),
+    "writ-legacy-approval-lookup": ("persistence/sqlite/Cargo.toml", "Cargo.lock", "writ-ledger-sqlite",
+                                    ["--features", "legacy-collision-review"]),
+    "writ-manage-local": ("m9/management/Cargo.toml", "m9/management/Cargo.lock", "writ-local-management", []),
+    "writ-policy-compile": ("m6/compiler/Cargo.toml", "m6/compiler/Cargo.lock", "writ-policy-compile", []),
+}
+
+
+def build(repo, triple, profile, commit, evidence_dir, binary_name="writ-serviced", *, compiler_workspace=False):
     repo = repo.resolve()
     compiler = output(["rustc", "-vV"], repo)
     if (triple not in TRIPLES or f"host: {triple}" not in compiler.splitlines()
             or "release: 1.99.1" not in compiler.splitlines()):
         raise ValueError("requires the pinned native Linux compiler")
-    verify_source(repo, commit)
+    # The compiler distribution builder supplies its verified git archive after
+    # moving both packages into one workspace to stabilize Cargo's path identities.
+    if compiler_workspace and binary_name != "writ-policy-compile":
+        raise ValueError("unexpected exported compilation workspace")
+    if not compiler_workspace:
+        verify_source(repo, commit)
     evidence_dir = evidence_dir.resolve()
     if evidence_dir.exists():
         raise ValueError("evidence directory already exists")
-    lock_bytes = (repo / "Cargo.lock").read_bytes()
-    args = ["--locked", "--target", triple, "-p", "writ-service"]
+    manifest, lock, package, features = NATIVE_INPUTS[binary_name]
+    lock_bytes = (repo / lock).read_bytes()
+    args = ["--locked", "--target", triple, "--manifest-path", manifest, "-p", package, *features]
     tree = output(["cargo", "tree", *args, "-e", "normal,build,features", "--charset", "ascii",
                    "--format", "{p} [{f}]"], repo).replace(str(repo) + "/", "./")
     with TemporaryDirectory(prefix="writ-native-link-", dir=evidence_dir.parent) as tmp:
         link_map = Path(tmp) / "link.map"
-        raw = output(["cargo", "rustc", *args, "--profile", profile, "--bin", "writ-serviced",
-                      "--message-format=json", "--", "-C", f"link-arg=-Wl,-Map={link_map}"], repo)
+        raw = output(["cargo", "rustc", *args, "--profile", profile, "--bin", binary_name,
+                      "--message-format=json", "--", "-C", f"link-arg=-Wl,-Map={link_map}"], repo,
+                     {**os.environ, "CARGO_TARGET_DIR": str(repo / "target")} if compiler_workspace else None)
         messages = [json.loads(line) for line in raw.splitlines()]
-        if (repo / "Cargo.lock").read_bytes() != lock_bytes:
+        if (repo / lock).read_bytes() != lock_bytes:
             raise ValueError("Cargo.lock changed during inventory")
         sysroot_lib = Path(output(["rustc", "--print", "target-libdir", "--target", triple], repo).strip()).resolve()
-        result = inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commit, compiler, sysroot_lib)
+        result = inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commit, compiler, sysroot_lib,
+                           binary_name=binary_name, manifest=manifest)
         raw_bytes = raw.encode("utf-8")
         result["metadata"]["properties"].append(prop("cargo:messages-sha256", hashlib.sha256(raw_bytes).hexdigest()))
-        verify_source(repo, commit)
+        if not compiler_workspace:
+            verify_source(repo, commit)
         (link_map.parent / "cargo-build.jsonl").write_bytes(raw_bytes)
-        (link_map.parent / "service.cdx.json").write_text(
+        (link_map.parent / ("service.cdx.json" if binary_name == "writ-serviced" else binary_name + ".cdx.json")).write_text(
             json.dumps(result, sort_keys=True, separators=(",", ":")) + "\n")
         link_map.parent.rename(evidence_dir)
         return result
@@ -234,6 +254,7 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=["dev", "release"], default="release")
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--binary", choices=("writ-serviced", "writ-manage-local", "writ-legacy-approval-lookup"), default="writ-serviced")
     args = parser.parse_args()
-    print(json.dumps(build(args.repo, args.target, args.profile, args.source_commit, args.evidence_dir),
+    print(json.dumps(build(args.repo, args.target, args.profile, args.source_commit, args.evidence_dir, args.binary),
                      sort_keys=True, separators=(",", ":")))

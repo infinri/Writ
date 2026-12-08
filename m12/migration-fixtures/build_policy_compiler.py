@@ -51,7 +51,7 @@ def prepare(repo, commit, directory, target):
         raise ValueError("distribution graph differs from the isolated compiler graph")
 
 
-def build(repo, commit, output):
+def build(repo, commit, output, evidence=None):
     compiler = subprocess.check_output(["rustc", "-vV"], text=True).splitlines()
     if "release: 1.99.1" not in compiler:
         raise ValueError("expected the pinned Rust 1.99.1 compiler")
@@ -59,8 +59,12 @@ def build(repo, commit, output):
     with TemporaryDirectory(prefix="writ-compiler-dist-") as scratch:
         root = Path(scratch)
         prepare(repo, commit, root, target)
-        subprocess.run(["cargo", "build", "--locked", "--release", "-p", "writ-policy-compile", "--target", target],
-                       cwd=root, env={**os.environ, "CARGO_TARGET_DIR": str(root / "target")}, check=True)
+        if evidence is None:
+            subprocess.run(["cargo", "build", "--locked", "--release", "-p", "writ-policy-compile", "--target", target],
+                           cwd=root, env={**os.environ, "CARGO_TARGET_DIR": str(root / "target")}, check=True)
+        else:
+            from service_cargo_bom import build as inventory_build
+            inventory_build(root, target, "release", commit, evidence, "writ-policy-compile", compiler_workspace=True)
         binary = root / "target" / target / "release/writ-policy-compile"
         with output.open("xb") as destination, binary.open("rb") as source:
             try:
@@ -78,5 +82,6 @@ if __name__ == "__main__":
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--source-commit", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--link-evidence", type=Path, help="retain native Linux build units and link map")
     args = parser.parse_args()
-    build(args.repo, args.source_commit, args.output)
+    build(args.repo, args.source_commit, args.output, args.link_evidence)
