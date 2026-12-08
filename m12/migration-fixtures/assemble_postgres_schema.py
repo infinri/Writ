@@ -9,6 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from assemble_distribution import read_members
 from assemble_profile import INVENTORY, add_product_bom, assemble_profile
 from release_evidence import sha256
 
@@ -31,20 +32,29 @@ def assemble_schema(repo, commit, destination):
     git = ["git", "-C", repo]
     stamp = subprocess.check_output([*git, "show", "-s", "--format=%ct", commit])
     created = datetime.fromtimestamp(int(stamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    groups = {"coordinator-schema": COORDINATOR, "migration-statements": STAGING, "effect-sink-schema": ("effect_sink",)}
+    manifest = "m12/migration-fixtures/legacy-approval-operator-files.json"
+    stopped = read_members(subprocess.check_output([*git, "show", commit + ":" + manifest]))
+    groups = {
+        "coordinator-schema": [f"m10/postgres/{name}.sql" for name in COORDINATOR] + ["LICENSE", "m10/postgres/README.md"],
+        "migration-statements": [f"m10/postgres/{name}.sql" for name in STAGING],
+        "effect-sink-schema": ["m10/postgres/effect_sink.sql"],
+        "stopped-ledger-operators": sorted(stopped),
+        "enterprise-operators": ["m10/postgres/" + name for name in (
+            "load_sqlite_archive.py", "controlled_history.py", "convert_receipts.py", "verify_audit_tombstone.py",
+        )],
+    }
     components = {}
     with TemporaryDirectory(prefix="writ-postgres-schema-") as temp:
         stage = Path(temp)
-        for owner, scripts in groups.items():
+        for owner, paths in groups.items():
             members = {}
-            paths = [f"m10/postgres/{name}.sql" for name in scripts]
-            if owner == "coordinator-schema":
-                paths.extend(["LICENSE", "m10/postgres/README.md"])
             for path in paths:
                 entry = subprocess.check_output([*git, "ls-tree", commit, "--", path]).split(b"\t")
                 if len(entry) != 2 or entry[0].split()[:2] != [b"100644", b"blob"] or entry[1].rstrip(b"\n") != path.encode():
                     raise ValueError("missing regular schema package input: " + path)
                 raw = subprocess.check_output([*git, "cat-file", "blob", entry[0].split()[2]])
+                if path in stopped and stopped[path] != {"mode": "0644", "sha256": sha256(raw)}:
+                    raise ValueError("stopped-ledger operator differs from the reviewed file list")
                 target = stage / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)

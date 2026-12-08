@@ -514,8 +514,10 @@ emits the delivery list. Its profile inventory identifies the coordinator
 DDL, migration statements and independent effect-sink DDL separately. Each
 has its own file SBOM. The recipe selects specific SQL source files and the
 project licence. The deployment owner supplies PostgreSQL and its operational
-roles. The TLS campaign exercises the staged coordinator schema on a disposable
-database. Installed services, identity providers, key custody, release approval
+roles. The archive also ships the receipt conversion, stopped-ledger, controlled-effect
+history and independent tombstone verification operators with their pinned
+modules and schemas. The TLS campaign runs the staged operators and schema
+against a disposable database. Installed services, identity providers, key custody, release approval
 and sink admission have their own deployment evidence.
 
 For a private offline installation image, stage a signed profile package as

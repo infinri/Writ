@@ -8,6 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
+PRODUCT = Path(os.environ.get("WRIT_TEST_PG_SCHEMA_DIR", Path(__file__).resolve().parent))
+
 T, P = "retention", "project"
 C, H, V = "retention_custodian", "retention_holder", "retention_verifier"
 S, G = "a" * 64, "b" * 64
@@ -59,7 +61,7 @@ def main():
             data = command(V,f"SELECT encode(writ_ledger.audit_expiry_statement({SCOPE}),'hex');")
             message.write_bytes(bytes.fromhex(data))
             subprocess.run(openssl + ["pkeyutl","-sign","-inkey",key,"-rawin","-in",message,"-out",sig],check=True)
-            cli = [sys.executable,"-B",Path(__file__).with_name("verify_audit_tombstone.py"),"--tenant",T,
+            cli = [sys.executable,"-B",(PRODUCT / "verify_audit_tombstone.py"),"--tenant",T,
                    "--project",P,"--after","0","--public-key",public,"--key-sha256",pin,"--signature",sig]
             signed = sig.read_bytes()
             sig.write_bytes(bytes([signed[0]^1])+signed[1:])

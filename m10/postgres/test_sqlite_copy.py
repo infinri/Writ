@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import io
+import os
 from pathlib import Path
 import json
 import shutil
@@ -17,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage-fixtures")
 from sqlite_copy_archive import publish
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES, identifier, inspect_source
 
+
+PRODUCT = Path(os.environ.get("WRIT_TEST_PG_SCHEMA_DIR", Path(__file__).resolve().parent))
 
 def verify_accounting(directory, converter, mapping_hash, stage_hash):
     account = directory / "accounting.json"
@@ -280,7 +283,7 @@ def main():
         with package.open("rb") as published:
             assert hashlib.file_digest(published, "sha256").hexdigest() == digest
 
-        loader = [sys.executable, "-B", str(Path(__file__).with_name("load_sqlite_archive.py").resolve()),
+        loader = [sys.executable, "-B", str((PRODUCT / "load_sqlite_archive.py").resolve()),
                   str(package), "--expected-archive", digest, "--expected-source-rows", before]
         def psql(statement):
             return subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1","-c",statement],
@@ -326,7 +329,7 @@ def main():
         assignments.chmod(0o600)
         converted = directory / "converted.tar"
         mapping_hash = hashlib.sha256(assignments.read_bytes()).hexdigest()
-        converter = [sys.executable, "-B", str(Path(__file__).with_name("convert_receipts.py")),
+        converter = [sys.executable, "-B", str((PRODUCT / "convert_receipts.py")),
                      str(package), str(assignments), str(converted), "--expected-archive", digest,
                      "--expected-source-rows", before, "--expected-stage", stage["staged_inventory_sha256"],
                      "--expected-assignments"]
@@ -465,7 +468,7 @@ def main():
                 (repeat('b',32),'tenant','dispatched','sha256:'||repeat('a',64),'project',4,44),
                 (repeat('b',32),'tenant','legacy','sha256:'||repeat('b',64),'project',NULL,NULL);""",
         ])
-        approval_sql = Path(__file__).with_name("stage_approval_requests.sql").read_text()
+        approval_sql = (PRODUCT / "stage_approval_requests.sql").read_text()
         for change, error in (
             ("DELETE FROM approval_events WHERE seq=1", "creation binding differ"),
             ("UPDATE approval_events SET project_id='other' WHERE seq=1", "creation binding differ"),
@@ -478,7 +481,7 @@ def main():
                                      input="\n".join([*sql,change+";",approval_sql]),capture_output=True,text=True)
             if failure.returncode == 0 or error not in failure.stderr:
                 raise AssertionError(f"expected {error} for approval source mismatch: {change}")
-        revocation_sql = Path(__file__).with_name("stage_revocations.sql").read_text()
+        revocation_sql = (PRODUCT / "stage_revocations.sql").read_text()
         for change in (
             "UPDATE subjects SET revoked_at=NULL WHERE subject='gone'",
             "UPDATE challenges SET status='issued' WHERE challenge_id='challenge-r'",
@@ -489,7 +492,7 @@ def main():
             failure = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory,
                                      input="\n".join([*sql,change+";",revocation_sql]),capture_output=True,text=True)
             assert failure.returncode and "source revocation provenance differs" in failure.stderr, failure.stderr
-        projection = Path(__file__).with_name("stage_execution_receipts.sql").read_text()
+        projection = (PRODUCT / "stage_execution_receipts.sql").read_text()
         # Each negative runs on the same verified input, in a fresh transaction.
         for mutation, error in [
             ("DELETE FROM receipt_events", "receipt_event_seq"),
