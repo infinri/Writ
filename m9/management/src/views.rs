@@ -1,4 +1,4 @@
-//! Server-rendered Control Center views of already authorized advisory API reads.
+//! Server-rendered Control Center views of authorized, scoped management responses.
 use std::collections::BTreeMap;
 use writ_kernel::json::Value;
 use writ_policy_management_lab::{Error, ResponseV1, Result, Scope};
@@ -513,9 +513,78 @@ fn steward_preview(out: &mut String, data: &Value, operation: &str) -> Result<&'
     Ok(title)
 }
 
+fn audit_event(out: &mut String, row: &Value) -> Result<()> {
+    out.push_str(&format!(
+        "<article><h2>{}</h2><dl>",
+        value(row, "event_id")?
+    ));
+    for (key, label) in [
+        ("sequence", "Sequence"),
+        ("event_type", "Event type"),
+        ("occurred_at", "Time"),
+        ("trace_id", "Trace"),
+        ("request_id", "Request"),
+        ("principal_id", "Principal"),
+        ("action_kind", "Action"),
+        ("status", "Recorded status"),
+        ("policy_version", "Policy version"),
+    ] {
+        if row.get(key).is_some() {
+            item(out, label, &value(row, key)?);
+        }
+    }
+    let explanation = field(row, "explanation")?
+        .as_obj()
+        .ok_or(Error::Unavailable)?;
+    for (key, entry) in explanation {
+        let label = escape(&key.replace('_', " "));
+        let displayed = match entry {
+            Value::Str(text) => escape(text),
+            Value::Null => "Unknown".into(),
+            entry => escape(&entry.to_json_text()),
+        };
+        item(out, &label, &displayed);
+    }
+    out.push_str("</dl></article>");
+    Ok(())
+}
+
+fn audit_view(operation: &str, data: &Value) -> Result<(&'static str, String)> {
+    let mut details = String::new();
+    let title = match operation {
+        "audit.explain" => {
+            audit_event(&mut details, data)?;
+            "Audit event"
+        }
+        "audit.search" | "audit.timeline" => {
+            let events = array(data, "events")?;
+            if events.is_empty() {
+                details.push_str("<p>No matching events.</p>");
+            }
+            for event in events {
+                audit_event(&mut details, event)?;
+            }
+            if let Some(next) = field(data, "next")?.as_int() {
+                details.push_str(&format!("<p>Continue after sequence {next}.</p>"));
+            }
+            if operation == "audit.timeline" {
+                "Event timeline"
+            } else {
+                "Audit search"
+            }
+        }
+        _ => return Err(Error::InvalidRequest),
+    };
+    Ok((title, details))
+}
+
 /// Render the authorized operation into a complete hybrid document. Callers supply
 /// the same scope and operation returned by the decoded request's advisory_view.
 pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<String> {
+    if let ResponseV1::Audit(data) = response {
+        let (title, details) = audit_view(operation, &data)?;
+        return Ok(document(scope, title, "Recorded events", &details));
+    }
     let ResponseV1::Metadata(data) = response else {
         return Err(Error::Unavailable);
     };
@@ -715,16 +784,21 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     };
     // The installed hybrid can serve its existing local stylesheet. The document
     // also works offline with browser-native disclosures and fragment navigation.
-    Ok(format!(
+    let status = if preview {
+        "Preview — awaiting confirmation"
+    } else if operation == "memory.receipt" {
+        "Committed operation"
+    } else {
+        "Advisory evidence"
+    };
+    Ok(document(scope, title, status, &details))
+}
+
+fn document(scope: &Scope, title: &str, status: &str, details: &str) -> String {
+    format!(
         include_str!("../../ui_assets/control-center.html"),
         heading = title,
-        status = if preview {
-            "Preview — awaiting confirmation"
-        } else if operation == "memory.receipt" {
-            "Committed operation"
-        } else {
-            "Advisory evidence"
-        },
+        status = status,
         navigation = "",
         script = "",
         security = r#"<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">"#,
@@ -734,5 +808,5 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             escape(&scope.project)
         ),
         content = details,
-    ))
+    )
 }

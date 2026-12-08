@@ -190,6 +190,10 @@ impl RequestV1 {
     pub fn manages_installation_logging(&self) -> bool {
         matches!(self.operation, Operation::InstallationLogging(_))
     }
+    pub fn reads_audit_events(&self) -> bool {
+        matches!(self.operation, Operation::Audit(..))
+    }
+
     pub fn reads_grant_history(&self) -> bool {
         matches!(self.operation, Operation::GrantHistory { .. })
     }
@@ -197,6 +201,11 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::Audit(kind, _) => match kind {
+                crate::audit::AuditOperation::Search => "audit.search",
+                crate::audit::AuditOperation::Timeline => "audit.timeline",
+                crate::audit::AuditOperation::Explain => "audit.explain",
+            },
             Operation::KnowledgeLifecycle(op) if op.operation == "knowledge.source.inspect" => {
                 "knowledge.source.inspect"
             }

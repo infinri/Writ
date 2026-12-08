@@ -21,6 +21,30 @@ management Viewer in the requested tenant and project. The service holds
 the credential and grant through the operation and checks expiry again
 before returning an observation.
 
+## Activity and audit
+
+Use `writ-manage-local audit MANAGEMENT_DB CREDENTIAL_FILE` for scoped
+`audit.search`, `audit.timeline` and `audit.explain`. A human Viewer or
+Security auditor in the requested tenant and project can read these events.
+Select exactly one source in the trusted launcher. Set
+`WRIT_MANAGEMENT_AUDIT_SOURCE=draft-owner` to read actual committed draft
+receipts in the management store, or set `WRIT_MANAGEMENT_AUDIT_DB` to the
+absolute path of the separately maintained read-only event replica. Its
+owner supplies the [replica schema](../../m6/management/src/audit_replica.sql)
+and scoped causal sequence. The draft owner records its own mutations only.
+
+```json
+{"version":"/manage/v1","scope":{"tenant":"team","project":"docs"},"operation":"audit.timeline","request_id":"request-7","limit":50}
+```
+
+Use `after` with the returned `next` sequence to continue a list. To inspect
+one record use `audit.explain` with its `event_id`. Add `--html` for the
+same redacted events, recorded effect states and explanations in the
+Control Center. The native distribution supplies its stylesheet at
+`m9/ui_assets/common.css` for the shell’s same-origin `/common.css` route.
+An interrupted dispatch shows `UNKNOWN_RECONCILE`. The
+separate `identity.grant-history` export still requires a Security auditor.
+
 ## Knowledge
 
 Set `WRIT_KNOWLEDGE_CATALOG` to the M7 catalog directory and

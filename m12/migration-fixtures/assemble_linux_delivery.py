@@ -24,7 +24,7 @@ from service_distribution_bom import unpack
 # Keep the original relative paths used by the installed management procedures.
 # These are definitions for the trusted store owners, with no deployment grants.
 MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
-    "store.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
+    "store.sql", "audit_replica.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
     "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
 )) + tuple("m9/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
@@ -162,7 +162,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination.write_bytes(raw)
         for path in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py",
-                     "m9/management/README.md"):
+                     "m9/management/README.md", "m9/ui_assets/common.css"):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
             with (stage / path).open("xb") as item:

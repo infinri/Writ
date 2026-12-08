@@ -109,7 +109,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
                 || request.manages_import()
                 || request.manages_knowledge_health()
                 || request.manages_knowledge_lifecycle())
-        || command == "audit" && request.reads_grant_history()
+        || command == "audit" && (request.reads_audit_events() || request.reads_grant_history())
         || command == "memory" && request.reads_memory())
     {
         return Err(Error::InvalidRequest);
@@ -127,6 +127,19 @@ fn run() -> Result<(Vec<u8>, bool)> {
             request,
             html,
         )?
+    } else if command == "audit" && request.reads_audit_events() {
+        use writ_policy_management_lab::audit::AuditReader;
+        let reader = match (
+            env::var_os("WRIT_MANAGEMENT_AUDIT_SOURCE"),
+            env::var_os("WRIT_MANAGEMENT_AUDIT_DB"),
+        ) {
+            (Some(mode), None) if mode == "draft-owner" => AuditReader::draft_owner(&store),
+            (None, Some(path)) if Path::new(&path).is_absolute() => {
+                AuditReader::new(Path::new(&path))
+            }
+            _ => return Err(Error::Unavailable),
+        };
+        output(service.with_audit(&reader), &token, request, html)?
     } else if command == "audit" {
         output(service, &token, request, html)?
     } else if command == "curate" && request.manages_knowledge_lifecycle() {

@@ -23,9 +23,10 @@ class NativeDelivery(unittest.TestCase):
             source.mkdir(parents=True)
             (repo / "m9/management").mkdir(parents=True)
             (repo / "m8").mkdir()
+            (repo / "m9/ui_assets").mkdir(parents=True)
             (repo / "m6/management/src").mkdir(parents=True)
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
-            for name in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+            for name in (*RECALL_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "m9/ui_assets/common.css", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
             for name in ("local_audit_segment.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
                 (source / name).write_text(name)
