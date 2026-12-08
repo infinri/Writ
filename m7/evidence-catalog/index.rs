@@ -1,5 +1,6 @@
 use super::{
-    terms, AdvisoryMatch, Catalog, CatalogError, Evidence, GenerationError, Scope, MAX_QUERY_BYTES,
+    lexical_tokens, terms, AdvisoryMatch, Catalog, CatalogError, Evidence, GenerationError, Scope,
+    MAX_QUERY_BYTES,
 };
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -31,12 +32,14 @@ impl Catalog {
                 continue;
             };
             let document = u32::try_from(index).map_err(|_| CatalogError::SizeLimit)?;
-            let vocabulary = terms(text);
-            remaining = remaining
-                .checked_sub(vocabulary.len())
-                .ok_or(CatalogError::SizeLimit)?;
-            for term in vocabulary {
-                postings.entry(term).or_default().push(document);
+            for term in lexical_tokens(text) {
+                let list = postings.entry(term).or_default();
+                // Documents arrive in ID order, so repeat occurrences already
+                // have this ID at the tail. Charge each term-document pair once.
+                if list.last() != Some(&document) {
+                    remaining = remaining.checked_sub(1).ok_or(CatalogError::SizeLimit)?;
+                    list.push(document);
+                }
             }
         }
         Ok(ActiveLexicalIndex {

@@ -265,11 +265,14 @@ fn rank_within_budget(
         .collect()
 }
 
-fn terms(text: &str) -> BTreeSet<String> {
+fn lexical_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|part| !part.is_empty())
         .map(str::to_lowercase)
-        .collect()
+}
+
+fn terms(text: &str) -> BTreeSet<String> {
+    lexical_tokens(text).collect()
 }
 
 #[cfg(test)]

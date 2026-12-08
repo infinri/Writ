@@ -57,7 +57,8 @@ A verified snapshot can build a reusable, project-local lexical index with
 member of the exact active generation and indexes distinct UTF-8 term and
 document pairs up to the caller's posting limit. Non-text evidence remains
 available by digest. A failed build returns an error without publishing an
-index. The index borrows the snapshot catalog, exposes the generation
+index. Indexing charges each new term-document pair as it reads the document
+and can refuse immediately when the posting cap is reached. The index borrows the snapshot catalog, exposes the generation
 revision, and uses the scan's score, digest tie-break, and query limits. It
 trades build time and memory for lower cost on repeated queries.
 

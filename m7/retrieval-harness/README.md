@@ -756,3 +756,17 @@ record and pinned held-out bytes. Serialize the returned dictionary to JSON
 and pass it to `evaluate.py score --reference`. No native retrieval result
 has been recorded from this adapter. End-to-end runtime compatibility and
 scoring require the original model pair, runtime closure and native graph.
+
+The December 7 authenticated dependency handoff contains no V1 model,
+tokenizer, runtime export or OCI layers. The recorded build used an
+unversioned model revision, an ephemeral exporter environment with unpinned
+PyTorch and Transformers and a range for Optimum. The build deleted the
+exporter and upstream model cache. Its log records output filenames and
+sizes. The retained V1 application freeze describes the serving environment
+and does not identify the exporter wheels. These records cannot authenticate
+an exact reconstruction from current upstream files. A matching original
+image or independently bound export remains necessary for the replay.
+Without recovery, equal-corpus native V1 quality parity remains unmeasured.
+Accepting different baseline evidence would require a formal owner amendment
+to the M7 parity gate. [Recorded build](../../docs/audit/m0/live-host/2026-11-06-sandbox-readiness/evidence/build2.log)
+· [M7 gate](../../docs/implementation/Writ-V2-sequencing-amendment.md)
