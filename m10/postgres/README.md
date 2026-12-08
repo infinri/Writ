@@ -389,3 +389,38 @@ survived. Existing workers received no new mutation privileges. The migrations
 retain historical ownership records. The target inventory must be recomputed
 and independently verified against the changed schema; activating a writer for
 that target requires the governed migration binding and recovery procedure.
+
+## Convert staged execution receipts
+
+Within a conversion transaction, load the 42 exact SQLite source tables as
+session-local tables and verify their COPY readback against the pinned source
+inventory. Load the independently verified receipt assignments in a temporary
+table with these columns.
+
+```sql
+CREATE TEMP TABLE receipt_assignment (
+    source_ledger text, tenant text, idempotency_key text, fingerprint text,
+    project text, source_permit bigint, target_permit bigint
+) ON COMMIT DROP;
+```
+
+Run `stage_execution_receipts.sql` in that transaction. It checks exact
+coverage, source ledger identity, receipt fingerprint and historical permit.
+A missing historical permit stays absent. Each row carries its original
+status and grant label into the target schema's receipt constraints. Duplicate
+tenant/key and target permit assignments abort the transaction. Read
+`pg_temp.staged_execution_receipt` before transaction completion to verify
+the projection and bind it to the target inventory.
+
+The migration coordinator supplies authenticated assignments and verifies
+permit uniqueness across source ledgers and existing effects. Writer
+admission, grant migration, global audit and clock scope assignment, durable
+target installation and independent inventory verification remain separate
+requirements.
+
+The same script cross-checks each historical grant-backed receipt against
+its grant-use event and the source grant's consumption count and limit.
+`pg_temp.staged_grant_use` retains each linked event's source sequence,
+label, scope and receipt key. Use this readback when binding the converted
+history. The protected ceremony and revocation records still govern whether
+a grant is currently executable.
