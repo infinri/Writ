@@ -482,3 +482,10 @@ stage. Concurrent exact loads serialize on the same stage. This schema
 contains source columns and preserves original COPY order. The verified
 scope and permit assignments, runtime transformation and protected admission
 are subsequent operations.
+
+The receipt projection also stages historical SQLite reconciliation records
+in `pg_temp.staged_reconciliation`. Each record carries its source sequence,
+matching receipt event sequence, mapped scope, both permit identities, outcome
+and original evidence classification. The transaction rejects missing event
+bindings, mismatched permits, invalid evidence and histories inconsistent with
+the final receipt. Historical source records carry no target writer epoch.

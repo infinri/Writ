@@ -91,3 +91,52 @@ BEGIN
       ON r.tenant = u.tenant_id AND r.idempotency_key = u.idempotency_key;
 END;
 $$;
+
+-- Retain source sequence numbers. The SQLite history predates the target
+-- writer epochs, so this projection never assigns an inferred epoch.
+CREATE TEMP TABLE staged_reconciliation (
+    source_seq bigint PRIMARY KEY,
+    receipt_event_seq bigint NOT NULL UNIQUE,
+    tenant text COLLATE "C" NOT NULL,
+    project text COLLATE "C" NOT NULL,
+    idempotency_key text COLLATE "C" NOT NULL,
+    status text NOT NULL CHECK (status IN ('unknown_reconcile','observed_success','observed_failure')),
+    evidence text NOT NULL CHECK (evidence IN ('adapter_record','none')),
+    source_permit bigint,
+    target_permit bigint,
+    CHECK ((status = 'unknown_reconcile') = (evidence = 'none')),
+    CHECK (evidence <> 'adapter_record' OR target_permit IS NOT NULL),
+    UNIQUE (tenant, idempotency_key, status),
+    FOREIGN KEY (tenant, idempotency_key) REFERENCES pg_temp.staged_execution_receipt
+) ON COMMIT DROP;
+
+DO $$
+BEGIN
+    INSERT INTO pg_temp.staged_reconciliation
+    SELECT h.seq, e.seq, a.tenant, a.project, a.idempotency_key, h.outcome, h.evidence,
+           h.permit_number, a.target_permit
+    FROM pg_temp.reconciliations AS h
+    LEFT JOIN pg_temp.receipt_assignment AS a
+      ON a.tenant COLLATE "C" = h.tenant_id AND a.idempotency_key COLLATE "C" = h.idempotency_key
+         AND a.source_permit IS NOT DISTINCT FROM h.permit_number
+    LEFT JOIN pg_temp.receipt_events AS e
+      ON e.tenant_id COLLATE "C" = h.tenant_id AND e.idempotency_key COLLATE "C" = h.idempotency_key
+         AND e.status COLLATE "C" = h.outcome AND e.cause = 'reconcile';
+
+    -- Reconciliation can progress from unknown to observed. A terminal
+    -- result cannot be followed by another reconciliation or be redispatched.
+    IF EXISTS (
+        SELECT FROM (
+            SELECT h.*, lead(source_seq) OVER history AS following,
+                   lag(receipt_event_seq) OVER history AS prior_event
+            FROM pg_temp.staged_reconciliation AS h
+            WINDOW history AS (PARTITION BY tenant, idempotency_key ORDER BY source_seq)
+        ) AS h JOIN pg_temp.staged_execution_receipt AS r USING (tenant, idempotency_key)
+        WHERE (h.following IS NULL AND h.status IS DISTINCT FROM r.status)
+           OR (h.following IS NOT NULL AND h.status <> 'unknown_reconcile')
+           OR h.prior_event >= h.receipt_event_seq
+    ) THEN
+        RAISE EXCEPTION 'inconsistent source reconciliation history';
+    END IF;
+END;
+$$;

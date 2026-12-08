@@ -42,6 +42,10 @@ def main():
             db.execute("INSERT INTO grant_uses (label, tenant_id, idempotency_key) "
                        "VALUES ('grant','tenant','dispatched')")
             db.execute("INSERT INTO receipt_permits VALUES ('tenant','dispatched',4)")
+            db.execute("INSERT INTO receipt_events (tenant_id,idempotency_key,status,cause) "
+                       "VALUES ('tenant','legacy','unknown_reconcile','reconcile')")
+            db.execute("INSERT INTO reconciliations (tenant_id,idempotency_key,outcome,evidence) "
+                       "VALUES ('tenant','legacy','unknown_reconcile','none')")
             db.execute("UPDATE counters SET value=4 WHERE name='next_permit'")
             db.commit()
 
@@ -156,6 +160,11 @@ def main():
         projection = Path(__file__).with_name("stage_execution_receipts.sql").read_text()
         # Each negative runs on the same verified input, in a fresh transaction.
         for mutation, error in [
+            ("DELETE FROM receipt_events", "receipt_event_seq"),
+            ("UPDATE reconciliations SET permit_number=9", "not-null constraint"),
+            ("UPDATE reconciliations SET evidence='adapter_record'", "check constraint"),
+            ("UPDATE receipts SET status='observed_success' WHERE idempotency_key='legacy'",
+             "inconsistent source reconciliation history"),
             ("UPDATE grants SET uses=2", "source grant consumption mismatch"),
             ("DELETE FROM grants", "source grant consumption mismatch"),
             ("DELETE FROM grant_uses", "source grant consumption mismatch"),
@@ -177,7 +186,26 @@ def main():
                                     input="\n".join([*sql, mutation + ";", projection]), capture_output=True, text=True)
             if failed.returncode == 0 or error not in failed.stderr:
                 raise AssertionError(f"invalid staged receipt projection did not fail with {error}")
+        # A later adapter observation resolves an earlier unknown outcome.
+        # Preserve both source orderings and remap the historic permit.
+        resolved_history = """
+            UPDATE receipts SET status='observed_success' WHERE idempotency_key='dispatched';
+            INSERT INTO receipt_events (seq, tenant_id, idempotency_key, status, cause)
+            VALUES (9,'tenant','dispatched','unknown_reconcile','reconcile'),
+                   (11,'tenant','dispatched','observed_success','reconcile');
+            INSERT INTO reconciliations (seq, tenant_id, idempotency_key, permit_number, outcome, evidence)
+            VALUES (7,'tenant','dispatched',4,'unknown_reconcile','none'),
+                   (8,'tenant','dispatched',4,'observed_success','adapter_record');
+        """
+        mapped = subprocess.run(["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"], cwd=directory,
+                                input="\n".join([*sql, resolved_history, projection,
+                                    "SELECT source_seq,receipt_event_seq,status,source_permit,target_permit "
+                                    "FROM staged_reconciliation WHERE idempotency_key='dispatched' ORDER BY source_seq;",
+                                    "ROLLBACK;"]), capture_output=True, text=True, check=True)
+        assert mapped.stdout.splitlines() == ["7|9|unknown_reconcile|4|44", "8|11|observed_success|4|44"]
         sql.append(projection)
+        sql.append("SELECT source_seq, receipt_event_seq, project, status, evidence, target_permit "
+                   "FROM staged_reconciliation;")
         sql.append("SELECT source_seq, label, project, idempotency_key FROM staged_grant_use;")
         sql.append("""SELECT project, idempotency_key, permit, grant_label, outstanding_charge
                       FROM staged_execution_receipt ORDER BY idempotency_key;""")
@@ -189,7 +217,7 @@ def main():
         ])
         run = subprocess.run(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], cwd=directory,
                              input="\n".join(sql) + "\n", capture_output=True, text=True, check=True)
-        if run.stdout.splitlines() != ["1|grant|project|dispatched", "project|dispatched|44|grant|t", "project|legacy|||t",
+        if run.stdout.splitlines() != ["1|1|project|unknown_reconcile|none|", "1|grant|project|dispatched", "project|dispatched|44|grant|t", "project|legacy|||t",
                                       "拒否", "-9223372036854775808", "0001ff|t"]:
             raise AssertionError("PostgreSQL did not retain the source field values")
         for table, ordinal in streams.items():
