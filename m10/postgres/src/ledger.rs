@@ -223,23 +223,26 @@ impl PostgresLedger {
         let mut keys = Vec::new();
         let mut fingerprints = Vec::new();
         let mut permits = Vec::new();
-        let mut outcomes = Vec::new();
+        let mut outcomes = vec![String::from("writ-reconciliation/2")];
         for resolution in resolutions {
             let receipt = resolution.receipt();
             if receipt.tenant_id != self.binding.tenant() {
                 return Err(TxFailure::new(TxStage::Body, conflict()));
             }
-            if let Some(status) = resolution.observed() {
-                let permit = receipt
-                    .permit_number
-                    .and_then(|n| i64::try_from(n).ok())
-                    .filter(|n| *n > 0)
-                    .ok_or_else(|| TxFailure::new(TxStage::Body, conflict()))?;
-                keys.push(receipt.idempotency_key.as_str());
-                fingerprints.push(receipt.fingerprint.as_str());
-                permits.push(permit);
-                outcomes.push(status.as_str());
+            let permit = receipt
+                .permit_number
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| TxFailure::new(TxStage::Body, conflict()))?;
+            let observed = resolution.observed();
+            if permit == Some(0) || (observed.is_some() && permit.is_none()) {
+                return Err(TxFailure::new(TxStage::Body, conflict()));
             }
+            keys.push(receipt.idempotency_key.as_str());
+            fingerprints.push(receipt.fingerprint.as_str());
+            permits.push(permit);
+            let outcome = observed.unwrap_or(ReceiptStatus::UnknownReconcile);
+            outcomes.push(format!("{}/{}", receipt.status.as_str(), outcome.as_str()));
         }
         let mut client = self
             .client

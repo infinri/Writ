@@ -67,8 +67,8 @@ INSERT INTO writ_ledger.audit_event (tenant,project,epoch,event_class,code)
 VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$project/enterprise_lifecycle.sql"
-owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text) TO fixture_previous_observer'
-owner_sql -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
+owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -281,13 +281,25 @@ INSERT INTO writ_ledger.scope_role VALUES ('observe-contest','project','fixture_
 INSERT INTO writ_ledger.tenant_quota VALUES ('observe-contest',1,0);
 INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
 VALUES ('observe-contest','project','item','sha256:' || repeat('e',64),'dispatched',10787);
+INSERT INTO writ_migration.writer_admission VALUES ('reconcile-race','project',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES ('reconcile-race','project','fixture_observer'::regrole);
+INSERT INTO writ_ledger.tenant_quota VALUES ('reconcile-race',2,0);
+INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
+VALUES ('reconcile-race','project','first','sha256:' || repeat('a',64),'dispatched',8781),
+       ('reconcile-race','project','later','sha256:' || repeat('b',64),'reserved',NULL);
 SQL
-observe_contest() (
+observer_case() (
     export PATH="$pgbin:$PATH" PGHOST=localhost PGPORT="$port" PGUSER=fixture_observer PGDATABASE=postgres
     export PGSSLMODE=verify-full PGSSLROOTCERT="$fixture/ca.pem" PGPASSWORD="$observer_password"
-    python3 -B "$project/test_observer_permit.py" "$1"
+    python3 -B "$project/$1" "$2"
 )
-observe_contest race
+observer_case test_observer_permit.py race
+observer_case test_reconciliation_scan.py scan
+# The competing lifecycle transaction commits between the independent scan and
+# resolution. Its receipt must remain eligible for its own terminal observation.
+owner_sql -c "UPDATE writ_ledger.execution_receipt SET status='dispatched', permit=8782
+    WHERE tenant='reconcile-race' AND idempotency_key='later';"
+observer_case test_reconciliation_scan.py stale
 cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
     --ignored --nocapture --skip restarted_server_retains_the_fence_audit_and_exact_time_floor \
     --skip live_admission_replay_contention_measurement
@@ -328,7 +340,13 @@ SQL
 fi
 
 pg pg_ctl -D "$fixture/data" -m fast -w restart -l "$fixture/server.log"
-observe_contest restart
+observer_case test_observer_permit.py restart
+observer_case test_reconciliation_scan.py restart
+test "$(owner_sql -Atc "SELECT q.outstanding=1 AND
+    (SELECT count(*) FROM writ_ledger.reconciliation_event WHERE tenant=q.tenant)=1 AND
+    (SELECT permit=8781 AND status='unknown_reconcile' AND evidence='none' FROM writ_ledger.reconciliation_event WHERE tenant=q.tenant) AND
+    (SELECT permit=8782 AND status='observed_success' FROM writ_ledger.observation_event WHERE tenant=q.tenant)
+    FROM writ_ledger.tenant_quota q WHERE tenant='reconcile-race'")" = t
 test "$(owner_sql -Atc "SELECT (r.status=e.status AND r.permit=10787 AND e.permit=r.permit AND q.outstanding=0)
   FROM writ_ledger.execution_receipt r JOIN writ_ledger.observation_event e USING (tenant,idempotency_key)
   JOIN writ_ledger.tenant_quota q USING (tenant) WHERE r.tenant='observe-contest' AND r.idempotency_key='item'")" = t

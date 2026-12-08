@@ -186,8 +186,9 @@ BEGIN
     LOOP
         BEGIN
             PERFORM writ_ledger.reconcile_execution('quota-test','first',source,staged,1,
-                ARRAY['resolve',result.key],ARRAY[fingerprint,result.digest],ARRAY[21,result.permit]::bigint[],
-                ARRAY['observed_success','observed_failure']);
+                ARRAY['resolve',result.key,'uncertain','legacy'],ARRAY[fingerprint,result.digest,fingerprint,fingerprint],
+                ARRAY[21,result.permit,23,NULL]::bigint[],ARRAY['writ-reconciliation/2','dispatched/observed_success',
+                'unknown_reconcile/observed_failure','dispatched/unknown_reconcile','unknown_reconcile/unknown_reconcile']);
             RAISE EXCEPTION 'mismatched or repeated reconciliation proof allowed';
         EXCEPTION WHEN SQLSTATE 'W0001' THEN NULL;
         END;
@@ -207,8 +208,9 @@ BEGIN
         RAISE EXCEPTION 'unauthorized project reconciled';
     END IF;
     SELECT * INTO STRICT result FROM writ_ledger.reconcile_execution('quota-test','first',source,staged,1,
-        ARRAY['resolve','recover'], ARRAY[fingerprint,fingerprint], ARRAY[21,22]::bigint[],
-        ARRAY['observed_success','observed_failure']);
+        ARRAY['resolve','recover','uncertain','legacy'], array_fill(fingerprint,ARRAY[4]), ARRAY[21,22,23,NULL]::bigint[],
+        ARRAY['writ-reconciliation/2','dispatched/observed_success','unknown_reconcile/observed_failure',
+              'dispatched/unknown_reconcile','unknown_reconcile/unknown_reconcile']);
     IF ROW(result.epoch,result.successes,result.failures,result.unknowns) IS DISTINCT FROM ROW(1::bigint,1::bigint,1::bigint,1::bigint)
        OR (SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant = 'quota-test') <> 3
        OR NOT EXISTS (SELECT FROM writ_ledger.execution_receipt WHERE tenant = 'quota-test'
@@ -222,7 +224,8 @@ BEGIN
         RAISE EXCEPTION 'scope, evidence, quota or outcomes changed incorrectly';
     END IF;
     SELECT * INTO STRICT result FROM writ_ledger.reconcile_execution('quota-test','first',source,staged,1,
-        ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::bigint[], ARRAY[]::text[]);
+        ARRAY['uncertain','legacy'], ARRAY[fingerprint,fingerprint], ARRAY[23,NULL]::bigint[],
+        ARRAY['writ-reconciliation/2','unknown_reconcile/unknown_reconcile','unknown_reconcile/unknown_reconcile']);
     IF result.unknowns IS DISTINCT FROM 0 OR result.successes IS DISTINCT FROM 0 OR result.failures IS DISTINCT FROM 0 THEN
         RAISE EXCEPTION 'repeat uncertainty scan reapplied a result';
     END IF;

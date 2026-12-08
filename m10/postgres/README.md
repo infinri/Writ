@@ -327,12 +327,14 @@ commit. These are synthetic takeover workloads on the shared development sandbox
 The Rust reconciliation scan requires the broker's exclusive hold. Its
 read-only PostgreSQL snapshot returns only dispatched and unresolved receipts
 in the admitted project, including historical receipts without a permit.
-The write transaction accepts broker-created resolutions and matches each
-evidenced outcome to the original tenant, project, request fingerprint,
-dispatch permit and pending receipt. A single mismatch aborts the batch.
-Remaining dispatched receipts in the project become unknown and retain their
-quota charges. Each transition records its evidence class and original permit.
-Repeating an empty batch preserves outstanding uncertainty.
+The write transaction checks the complete scanned key, fingerprint, status and
+permit set under the scope and tenant locks. Any intervening dispatch, stale
+status, partial list or repeated key aborts the whole transaction and requires
+a fresh scan. The version header also covers an empty scan and prevents
+mixed-version clients and databases from applying an older broad sweep.
+Broker-evidenced receipts become terminal. All other scanned dispatches become
+unknown and remain charged. Each transition records its evidence class and
+original permit. A repeat scan of unchanged uncertainty records no new events.
 
 The PostgreSQL 17.12 SQL cases exercise stale ownership, private projects,
 legacy missing permits, duplicate and mismatched proofs, whole-batch rollback,
@@ -374,17 +376,19 @@ complete, scope-bound audit record survived.
 
 ## Upgrade a verified staging copy
 
-Fresh stages install `writer_admission.sql`, `ledger_foundation.sql`,
-`enterprise_accounting.sql`, `enterprise_lifecycle.sql`, `observed_permit.sql` and
-`approval_requests.sql` in that order. The first three files match checkpoint
-`36eaca1`. On a verified, isolated copy of that checkpoint's database,
-apply just the last two, each once, as the staging schema owner. Each file
-runs in a transaction. After a failure, inspect the schema to identify which
-file committed before retrying. Earlier intermediate development schemas
-require separate inventory verification.
+Fresh stages start with `writer_admission.sql`, `ledger_foundation.sql` and
+`enterprise_accounting.sql`, which match checkpoint `36eaca1`. On a verified,
+isolated copy of that checkpoint's database, install `enterprise_lifecycle.sql`,
+`scanned_reconciliation.sql`, `observed_permit.sql` and `approval_requests.sql`
+as the staging schema owner to add the scoped execution and request transactions.
+Each file runs in a transaction. After a failure, inspect the schema to identify
+which file committed before retrying. The disposable installation in
+`tests/run-disposable.sh` also installs the key, reservation, policy and audit
+functions. Earlier intermediate development schemas require separate inventory
+verification.
 
 The PostgreSQL 17.12 fixture seeded prior receipts, quota, audit and explicit
-function privileges before applying the two migrations. Data and prior grants
+function privileges before applying the migrations. Data and prior grants
 survived. Existing workers received no new mutation privileges. The migrations
 retain historical ownership records. The target inventory must be recomputed
 and independently verified against the changed schema; activating a writer for
