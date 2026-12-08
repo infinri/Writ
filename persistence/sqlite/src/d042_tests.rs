@@ -746,4 +746,27 @@ fn anonymous_login_storage_admission_accounts_for_live_wal_and_recovers() {
             .unwrap();
     }
     assert_eq!(ledger.anonymous_login_available(), Ok(true));
+    let unregistered = human("unregistered");
+    let login = CeremonyOp::ReadSession {
+        subject: unregistered.clone(),
+        page_session: "test-page".into(),
+    };
+    assert_eq!(
+        m.begin(&unregistered, &login, "login").err(),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    let (seq, code, observed): (i64, String, String) = ledger
+        .lock("test")
+        .unwrap()
+        .conn
+        .query_row(
+            "SELECT a.seq, a.code, m.value FROM audit_refusals a JOIN meta m
+                    ON m.key='read-session-begin-denial-v1/'||a.seq ORDER BY a.seq DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!(seq > 0);
+    assert_eq!(code, "PERMISSION_MISSING");
+    assert_eq!(observed, m.now().at().to_string());
 }

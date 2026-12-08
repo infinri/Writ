@@ -3778,6 +3778,30 @@ impl SqliteLedger {
                 Err(refusal) => Ok(End::Rollback(Err(refusal))),
             }
         });
+        // An anonymous read-session begin has the broker's global scope. Only
+        // a plain pre-issuance denial can enter this expiry stream. Record
+        // its owner-observed time with the denial; never reconstruct it from
+        // an adjacent event or a client-supplied subject or scope.
+        if matches!(begin.op, CeremonyOp::ReadSession { .. })
+            && matches!(&result, Ok(Err(reason)) if *reason == ap(ApprovalCode::PermissionMissing))
+        {
+            let _ = self.write("audit", |tx| {
+                tx.execute(
+                    "INSERT INTO audit_refusals (code) VALUES ('PERMISSION_MISSING')",
+                    [],
+                )?;
+                let seq = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO meta VALUES (?1, ?2)",
+                    (
+                        format!("read-session-begin-denial-v1/{seq}"),
+                        begin.now.at().to_string(),
+                    ),
+                )?;
+                Ok(())
+            });
+            return result;
+        }
         self.audited(result)
     }
 

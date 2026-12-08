@@ -152,6 +152,60 @@ def candidates(db, p, kind, low, high):
         yield source_id, row
 
 
+def expire_read_session_denials(db, p, prefix, pin, args, keys):
+    require((p["tenant"], p["project"]) == ("*", "*"), "global read-session policy required")
+    require(all(isinstance(n, str) and re.fullmatch(r"0|[1-9][0-9]{0,18}", n)
+                for n in (args.after, args.through)), "invalid refusal range")
+    low, high = int(args.after), int(args.through)
+    require(0 < high - low <= WINDOW and high < 2**63, "range exceeds closure budget")
+    namespace = "read-session-begin-denial-v1/"
+    slot = prefix + "/tombstone/" + sha(json_bytes([args.stream, args.after, args.through]))
+    rows = db.execute("""SELECT a.seq,a.code,m.value,f.audit_seq FROM audit_refusals a
+                        LEFT JOIN meta m ON m.key=?||a.seq
+                        LEFT JOIN failure_records f ON f.audit_seq=a.seq
+                        WHERE a.seq>? AND a.seq<=? ORDER BY a.seq""", (namespace, low, high)).fetchall()
+    stored = get_meta(db, slot)
+    if stored is not None:
+        receipt = json.loads(stored)
+        body = receipt["message"].encode()
+        signed = json.loads(body)
+        require(not rows and signed["profile"] == pin and signed["stream"] == args.stream
+                and signed["after"] == low and signed["through"] == high, "tombstone residual differs")
+        sig = bytes.fromhex(receipt["signature"])
+        verify(keys["tombstone"], body, sig)
+        if args.mode == "compact":
+            require(sig == bounded_file(args.signature, 64), "signature differs")
+        return json_bytes(receipt) if args.mode == "read-tombstone" else body
+    require(args.mode != "read-tombstone" and len(rows) == high - low, "incomplete refusal range")
+    held = db.execute("SELECT 1 FROM meta WHERE key GLOB ? AND value='active' LIMIT 1",
+                      (prefix + "/case/*",)).fetchone()
+    require(held is None, "global read-session scope held")
+    floor = db.execute("SELECT floor_s,floor_ns FROM time_floor WHERE id=1").fetchone()
+    require(floor is not None, "no persisted trusted floor")
+    for seq, code, observed, failure in rows:
+        require(failure is None and code == "PERMISSION_MISSING" and isinstance(observed, str),
+                "range includes unbound or protected denial")
+        *parts, ns = ordered_time(observed)
+        seconds = calendar.timegm(tuple(parts) + (0, 0, 0))
+        require(floor >= (seconds + p["retention_days"] * 86400, ns), "inside minimum retention")
+    body = json_bytes({"contract": "writ-global-login-denial-tombstone/1", "profile": pin,
+                       "hold_revision": int(get_meta(db, prefix + "/revision") or "0"),
+                       "stream": args.stream, "after": low, "through": high,
+                       "code": "PERMISSION_MISSING", "rows_sha256": sha(json_bytes(rows))})
+    if args.mode == "prepare":
+        return body
+    sig = bounded_file(args.signature, 64)
+    verify(keys["tombstone"], body, sig)
+    db.executemany("DELETE FROM meta WHERE key=?", ((namespace + str(row[0]),) for row in rows))
+    deleted = db.execute("DELETE FROM audit_refusals WHERE seq>? AND seq<=?", (low, high))
+    require(deleted.rowcount == high - low, "owner range changed")
+    total = int(get_meta(db, namespace + "expired-total") or "0")
+    set_meta(db, namespace + "expired-total", str(total + deleted.rowcount))
+    db.execute("INSERT INTO meta VALUES (?,?)", (slot, json_bytes({
+        "message": body.decode(), "signature": sig.hex()}).decode()))
+    return body
+
+
 def compact(db, prefix, p, pin, args, keys):
     require(args.stream in ("challenge","registration") and args.after is not None and args.through is not None
             and args.after < args.through and len(args.through.encode()) <= 1024
@@ -230,6 +284,8 @@ def run(args):
             check()
             if args.mode in ("hold","prepare-hold"):
                 result = change_hold(db,prefix,pin,args,keys)
+            elif args.stream == "read-session-begin-denial":
+                result = expire_read_session_denials(db, p, prefix, pin, args, keys)
             else:
                 result = compact(db,prefix,p,pin,args,keys)
             check()
@@ -243,7 +299,7 @@ def main():
     command.add_argument("--profile",type=Path,required=True)
     command.add_argument("--profile-sha256",required=True)
     command.add_argument("--ledger",type=Path,required=True)
-    command.add_argument("--stream",choices=("registration","challenge"))
+    command.add_argument("--stream",choices=("registration","challenge","read-session-begin-denial"))
     command.add_argument("--after")
     command.add_argument("--through")
     command.add_argument("--case")

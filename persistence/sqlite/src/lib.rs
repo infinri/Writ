@@ -1112,7 +1112,8 @@ impl SqliteLedger {
         let n: i64 = self
             .lock("read")?
             .conn
-            .query_row("SELECT count(*) FROM audit_refusals", [], |r| r.get(0))
+            .query_row("SELECT count(*) + coalesce((SELECT CAST(value AS INTEGER) FROM meta
+                    WHERE key = 'read-session-begin-denial-v1/expired-total'), 0) FROM audit_refusals", [], |r| r.get(0))
             .map_err(|e| unavailable("read", code_name(&e)))?;
         u64::try_from(n).map_err(|_| unavailable("read", "schema"))
     }

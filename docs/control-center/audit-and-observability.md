@@ -244,3 +244,24 @@ and refused changed signatures, an active hold, an unadmitted policy,
 a live owner, a live challenge, a protected collision and an insufficient
 retention age. File-level erasure and recovery of old generations remain
 deployment obligations.
+
+### Local read-session denial segments
+
+A failed anonymous read-session begin with the broker's plain
+`PERMISSION_MISSING` code records its trusted observation time alongside
+the original denial sequence in the same SQLite transaction. This operation
+belongs to the broker's existing global read-session domain. It carries no
+tenant, named subject or project attribution. Historical denials without an
+owner-observed time remain ineligible.
+
+For this stream the policy owner admits the literal global scope
+(`tenant` and `project` both `*`). Use the same hold, signature and durable
+retry workflow above with `--stream read-session-begin-denial`. Bounds are
+canonical decimal denial sequence numbers, exclusive then inclusive. Every
+sequence in the interval must be present, explicitly recorded by that producer,
+past the configured minimum age, and free of a linked failure record. A
+global-domain hold blocks the transaction. The signed tombstone retains the
+complete contiguous sequence range, original shared denial code and a
+commitment over the ordered observations. Expiry preserves the broker's
+lifetime refusal count and SQLite's sequence allocator. Subsequent refusals
+cannot reuse expired sequence numbers.

@@ -136,6 +136,45 @@ class CeremonyRetention(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM audit_refusals").fetchone(),(1,))
             self.assertGreater(db.execute("PRAGMA freelist_count").fetchone()[0],0)
 
+    def test_global_read_session_denials_require_whole_bound_expired_range(self):
+        config = json.loads(self.profile.read_bytes())
+        config.update(tenant="*", project="*")
+        self.profile.write_bytes(json_bytes(config))
+        self.pin = hashlib.sha256(self.profile.read_bytes()).hexdigest()
+        self.prefix = "audit-retention-v1/" + hashlib.sha256(json_bytes([self.ident, "*", "*"])).hexdigest()
+        start, end = 1, 257
+        span = ["--stream", "read-session-begin-denial", "--after", str(start), "--through", str(end)]
+        with closing(sqlite3.connect(self.ledger)) as db:
+            db.execute("INSERT INTO meta VALUES(?,?)", (self.prefix + "/admission", self.pin))
+            for _ in range(start, end):
+                seq = db.execute("INSERT INTO audit_refusals(code) VALUES ('PERMISSION_MISSING')").lastrowid
+                db.execute("INSERT INTO meta VALUES (?,?)",
+                           (f"read-session-begin-denial-v1/{seq}", "2022-01-01T00:00:00Z"))
+            db.execute("UPDATE time_floor SET floor_s=1640995200")
+            db.commit()
+        self.run_command("prepare", *span, ok=False)
+        with closing(sqlite3.connect(self.ledger)) as db:
+            db.execute("UPDATE time_floor SET floor_s=2000000000")
+            db.commit()
+        self.run_command("prepare", "--stream", "read-session-begin-denial", "--after", "0", "--through", "2", ok=False)
+        case = ["--case", "review", "--revision", "0", "--action", "place"]
+        self.run_command("hold", *case, "--signature", self.sign(self.run_command("prepare-hold", *case), "hold"))
+        self.run_command("prepare", *span, ok=False)
+        release = ["--case", "review", "--revision", "1", "--action", "release"]
+        self.run_command("hold", *release, "--signature", self.sign(self.run_command("prepare-hold", *release), "hold"))
+        statement = self.run_command("prepare", *span)
+        sig = self.sign(statement, "tombstone")
+        self.assertEqual(self.run_command("compact", *span, "--signature", sig), statement)
+        self.assertEqual(self.run_command("compact", *span, "--signature", sig), statement)
+        self.assertEqual(json.loads(self.run_command("read-tombstone", *span))["message"].encode(), statement)
+        with closing(sqlite3.connect(self.ledger)) as db:
+            self.assertEqual(db.execute("SELECT seq,code FROM audit_refusals").fetchall(),
+                             [(1, "MISSING_HISTORICAL_SCOPE_AND_TIME")])
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='read-session-begin-denial-v1/expired-total'")
+                             .fetchone(), ("256",))
+            next_seq = db.execute("INSERT INTO audit_refusals(code) VALUES ('LATER')").lastrowid
+            self.assertEqual(next_seq, end + 1)
+
 
 if __name__=="__main__":
     unittest.main()

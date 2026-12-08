@@ -13,7 +13,7 @@
   },
   "m12/migration-fixtures/compact_local_ceremonies.py": {
     "mode": "0644",
-    "sha256": "12c171ef962dea75af20a0c5687d8a0b27aa8db8806f1a15bca80e034343d2b6"
+    "sha256": "384af8cbab94b2a69453333d59cc7dbc76149ecc46fadb59b7b3918e7952d7b4"
   },
   "m12/migration-fixtures/local_audit_segment.py": {
     "mode": "0644",
