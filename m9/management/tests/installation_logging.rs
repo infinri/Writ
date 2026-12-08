@@ -249,6 +249,58 @@ fn human_installation_admin_reviews_audits_replays_and_applies_component_logging
     // The final operational log write failed; the configuration audit and exact receipt committed.
     assert_eq!(response(&missing_sink)["ok"], true);
     assert_eq!(response(&change), receipt);
+    let review = root.join("review");
+    fs::create_dir(&review).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&review, fs::Permissions::from_mode(0o700)).unwrap();
+    let roster = |archive: &str| {
+        let file = review.join(archive);
+        let command = |verb: &str| {
+            let mut process = Command::new("python3");
+            process
+                .args([
+                    "-B",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/../access_review.py"),
+                    verb,
+                ])
+                .arg(&file)
+                .args(["--tenant", "tenant", "--project", "project"])
+                .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity);
+            process
+        };
+        let export = command("export")
+            .args([
+                "--manage",
+                env!("CARGO_BIN_EXE_writ-manage-local"),
+                "--management-db",
+            ])
+            .arg(&management)
+            .arg("--credential")
+            .arg(root.join("administrator"))
+            .output()
+            .unwrap();
+        assert!(export.status.success(), "{:?}", export.stderr);
+        let hash = String::from_utf8(export.stdout).unwrap();
+        let displayed = command("assignments")
+            .args(["--sha256", hash.trim()])
+            .output()
+            .unwrap();
+        assert!(displayed.status.success(), "{:?}", displayed.stderr);
+        let rows: Vec<Value> = String::from_utf8(displayed.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows[0]["contract"], "writ-access-review-assignments/2");
+        assert!(rows
+            .iter()
+            .any(|row| row["role"] == "security-auditor" && row.get("installation").is_none()));
+        rows.iter()
+            .filter(|row| row["role"] == "installation-admin")
+            .map(|row| row["installation"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(roster("before.jsonl"), ["elsewhere", "site"]);
     db.execute(
         "DELETE FROM installation_admins WHERE installation='site'",
         [],
@@ -256,5 +308,6 @@ fn human_installation_admin_reviews_audits_replays_and_applies_component_logging
     .unwrap();
     assert_eq!(response(&change)["ok"], false);
     assert_eq!(count("logging_versions"), 4);
+    assert_eq!(roster("after.jsonl"), ["elsewhere"]);
     fs::remove_dir_all(root).unwrap();
 }

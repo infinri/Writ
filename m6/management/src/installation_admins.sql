@@ -1,6 +1,7 @@
 -- Only the independent credential owner writes these explicit human grants.
 CREATE TABLE installation_admins (
-    installation TEXT NOT NULL, tenant TEXT NOT NULL, project TEXT NOT NULL,
+    installation TEXT NOT NULL CHECK(length(installation) BETWEEN 1 AND 64 AND installation NOT GLOB '*[^a-zA-Z0-9._-]*'),
+    tenant TEXT NOT NULL, project TEXT NOT NULL,
     subject TEXT NOT NULL REFERENCES principals(subject),
     PRIMARY KEY(installation,tenant,project,subject)
 ) STRICT;

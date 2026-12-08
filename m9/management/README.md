@@ -329,3 +329,11 @@ Recall, access-review and settings components. `error` records refusals and
 and outcome. On append the local journal rotates at 1,024 records and drops
 records older than 14 days. An operational sink failure preserves the
 command result. A settings audit failure refuses the change.
+
+Access-review pages that include installation-admin changes carry the
+installation ID on each such event. The verified assignment roster tracks
+that ID together with the subject and role, so revoking an administrator
+for one installation preserves their grants for other installations.
+Historical version-one pages and archives remain verifiable at their
+original digests. A historical installation-admin event lacking its
+installation identity cannot establish an exact installation roster.

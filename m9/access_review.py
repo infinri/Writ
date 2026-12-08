@@ -32,7 +32,7 @@ def validate(result, tenant, project, after, through):
     page = result["page"]
     if (type(page) is not dict or page.keys() != {
             "contract", "tenant", "project", "after", "through", "events", "next_after"}
-            or page["contract"] != "writ-scoped-grant-history/1"
+            or page["contract"] not in ("writ-scoped-grant-history/1", "writ-scoped-grant-history/2")
             or (page["tenant"], page["project"]) != (tenant, project)
             or not sequence(page["after"]) or page["after"] != after
             or not sequence(page["through"]) or page["through"] < after
@@ -44,7 +44,13 @@ def validate(result, tenant, project, after, through):
         raise ValueError("invalid access review page size")
     last = after
     for event in events:
-        if (type(event) is not dict or event.keys() != {"at", "sequence", "change", "subject", "role"}
+        fields = {"at", "sequence", "change", "subject", "role"}
+        if (type(event) is dict and page["contract"] == "writ-scoped-grant-history/2"
+                and event.get("role") == "installation-admin"):
+            fields.add("installation")
+            if type(event.get("installation")) is not str or not LABEL.fullmatch(event["installation"]):
+                raise ValueError("installation grant has no valid installation identity")
+        if (type(event) is not dict or event.keys() != fields
                 or not sequence(event["at"]) or not sequence(event["sequence"])
                 or not last < event["sequence"] <= page["through"]
                 or event["change"] not in ("grant.added", "grant.removed")
@@ -112,25 +118,31 @@ def assignments(args):
     # A temporary, private SQLite database bounds memory with large review histories.
     with closing(sqlite3.connect("")) as db:
         db.execute("""CREATE TABLE assignment (
-            subject TEXT, role TEXT, sequence INTEGER, at INTEGER,
-            PRIMARY KEY (subject, role)) WITHOUT ROWID""")
+            subject TEXT, role TEXT, installation TEXT, sequence INTEGER, at INTEGER,
+            PRIMARY KEY (subject, role, installation)) WITHOUT ROWID""")
 
         def apply(events):
             for event in events:
-                key = (event["subject"], event["role"])
+                if event["role"] == "installation-admin" and "installation" not in event:
+                    raise ValueError("historical installation grant lacks the identity required for a roster")
+                key = (event["subject"], event["role"], event.get("installation", ""))
                 if event["change"] == "grant.added":
-                    db.execute("INSERT OR REPLACE INTO assignment VALUES (?, ?, ?, ?)",
+                    db.execute("INSERT OR REPLACE INTO assignment VALUES (?, ?, ?, ?, ?)",
                                (*key, event["sequence"], event["at"]))
                 else:
-                    db.execute("DELETE FROM assignment WHERE subject=? AND role=?", key)
+                    db.execute("DELETE FROM assignment WHERE subject=? AND role=? AND installation=?", key)
 
         summary = verify(args, apply)
         # Emit only after verifying every page, scope and independently retained digest.
-        print(json.dumps({"contract": "writ-access-review-assignments/1", **summary}, sort_keys=True))
-        for subject, role, sequence_id, at in db.execute(
-                "SELECT subject, role, sequence, at FROM assignment ORDER BY subject, role"):
-            print(json.dumps({"subject": subject, "role": role, "granted_at": at,
-                              "grant_sequence": sequence_id}, sort_keys=True))
+        scoped_installations = db.execute("SELECT EXISTS(SELECT 1 FROM assignment WHERE installation != '')").fetchone()[0]
+        contract = "writ-access-review-assignments/2" if scoped_installations else "writ-access-review-assignments/1"
+        print(json.dumps({"contract": contract, **summary}, sort_keys=True))
+        for subject, role, installation, sequence_id, at in db.execute(
+                "SELECT subject, role, installation, sequence, at FROM assignment ORDER BY subject, role, installation"):
+            row = {"subject": subject, "role": role, "granted_at": at, "grant_sequence": sequence_id}
+            if installation:
+                row["installation"] = installation
+            print(json.dumps(row, sort_keys=True))
 
 
 if __name__ == "__main__":

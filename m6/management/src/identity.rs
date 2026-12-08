@@ -84,9 +84,22 @@ impl PinnedPrincipal for Session {
         if !(0..=json::MAX_SAFE_INTEGER).contains(&head) || end > head || after < 0 || after > end {
             return Err(Error::RevisionConflict);
         }
-        let mut query = transaction.prepare(
-            "SELECT seq,happened,change,subject,role FROM credential_audit WHERE tenant=? AND project=? AND seq>? AND seq<=?
-             AND change IN ('grant.added','grant.removed') ORDER BY seq LIMIT 101").map_err(|_| Error::Unavailable)?;
+        let has_installations: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='installation_grant_sources' AND type='table')",
+            [], |r| r.get(0)).map_err(|_| Error::Unavailable)?;
+        let from = if has_installations {
+            "SELECT a.seq,a.happened,a.change,a.subject,a.role,i.installation
+             FROM credential_audit a LEFT JOIN installation_grant_sources i ON i.seq=a.seq"
+        } else {
+            "SELECT a.seq,a.happened,a.change,a.subject,a.role,NULL FROM credential_audit a"
+        };
+        let select = format!(
+            "{from} WHERE a.tenant=? AND a.project=? AND a.seq>? AND a.seq<=?
+             AND a.change IN ('grant.added','grant.removed') ORDER BY a.seq LIMIT 101"
+        );
+        let mut query = transaction
+            .prepare(&select)
+            .map_err(|_| Error::Unavailable)?;
         let rows = query
             .query_map(
                 rusqlite::params![scope.tenant, scope.project, after, end],
@@ -97,6 +110,7 @@ impl PinnedPrincipal for Session {
                         r.get::<_, String>(2)?,
                         r.get::<_, String>(3)?,
                         r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 },
             )
@@ -104,11 +118,15 @@ impl PinnedPrincipal for Session {
         let mut events = Vec::new();
         let mut last = after;
         let mut next = Value::Null;
+        let mut includes_installation = false;
         for row in rows {
-            let (seq, at, change, subject, role) = row.map_err(|_| Error::Unavailable)?;
+            let (seq, at, change, subject, role, installation) =
+                row.map_err(|_| Error::Unavailable)?;
             if !(0..=json::MAX_SAFE_INTEGER).contains(&at)
                 || !valid_label(&subject)
                 || !valid_label(&role)
+                || (role == "installation-admin") != installation.is_some()
+                || installation.as_deref().is_some_and(|id| !valid_label(id))
             {
                 return Err(Error::Unavailable);
             }
@@ -116,17 +134,29 @@ impl PinnedPrincipal for Session {
                 next = Value::Int(last);
                 break;
             }
-            events.push(json::obj([
-                ("sequence", Value::Int(seq)),
-                ("at", Value::Int(at)),
-                ("change", json::s(&change)),
-                ("subject", json::s(&subject)),
-                ("role", json::s(&role)),
-            ]));
+            let mut event = json::Map::from([
+                ("sequence".into(), Value::Int(seq)),
+                ("at".into(), Value::Int(at)),
+                ("change".into(), json::s(&change)),
+                ("subject".into(), json::s(&subject)),
+                ("role".into(), json::s(&role)),
+            ]);
+            if let Some(id) = installation {
+                includes_installation = true;
+                event.insert("installation".into(), json::s(&id));
+            }
+            events.push(Value::Obj(event));
             last = seq;
         }
         let page = json::obj([
-            ("contract", json::s("writ-scoped-grant-history/1")),
+            (
+                "contract",
+                json::s(if includes_installation {
+                    "writ-scoped-grant-history/2"
+                } else {
+                    "writ-scoped-grant-history/1"
+                }),
+            ),
             ("tenant", json::s(&scope.tenant)),
             ("project", json::s(&scope.project)),
             ("after", Value::Int(after)),
