@@ -474,6 +474,9 @@ jobs:
           cargo fmt --manifest-path "$local_manifest" -- --check
           cargo clippy --locked --manifest-path "$local_manifest" --all-targets -- -D warnings
           m3/tools/run-with-clean-fds.sh cargo test --locked --manifest-path "$local_manifest"
+          phase='browser contract validation and guided management'
+          WRIT_TEST_MANAGEMENT="$PWD/m9/management/target/debug/writ-manage-local" \
+            "$WRIT_CONTRACT_PYTHON" -B -m unittest discover -s m9 -p test_browser_management.py -v
           phase='pack lifecycle'
           m3/tools/run-with-clean-fds.sh cargo test --manifest-path m6/management/Cargo.toml --features fixtures --locked --test pack_workflow complete_pack_lifecycle -- --exact --nocapture
           phase='broker ingress documentation tests'
