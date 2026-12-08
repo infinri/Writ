@@ -203,3 +203,44 @@ credentials are deployment inputs. The disposable PG17.12 run used
 separate logins and an independent test key; it exercised an actual
 concurrent hold, signature rejection, a stale release, atomic 256-event
 expiry and tombstone recovery.
+
+### Local transient verifier-state compaction
+
+The native Linux stopped-owner command `compact_local_ceremonies.py`
+prepares a bounded range of private verifier payloads and applies a detached
+Ed25519 tombstone. It checks the exact v6/v7 schema, ledger ID and current
+policy commitment provisioned in the ledger by the deployment owner. The
+operator has no enrollment command. For a configuration profile with contract
+`writ-local-ceremony-retention/1`, supply `ledger_id`, literal `tenant` and
+`project`, `policy`, integer `retention_days` (at least 365), and distinct
+`hold_public_der` and `tombstone_public_der` as lowercase hex RFC 8410
+Ed25519 public keys. The admission key in `meta` is
+`audit-retention-v1/H/admission`, where H is SHA-256 of the canonical
+ASCII JSON array of ledger ID, tenant and project; its value is the
+independently approved SHA-256 of the exact profile file.
+
+Use `prepare-hold --case ID --revision N --action place|release` to obtain
+the canonical bytes for the hold authority. Apply its signature using
+`hold` with the same arguments and `--signature FILE`. Every operation
+takes `--ledger PATH --profile FILE --profile-sha256 PIN`. Holds cover the
+literal scope and serialize with compaction under the actual owner lock and
+an immediate SQLite transaction. `prepare --stream challenge|registration
+--after EXCLUSIVE_ID --through INCLUSIVE_ID` returns the closed range's
+signature input without private ceremony data. It requires the persisted
+trusted floor to cover the complete retention period after each ceremony
+deadline. The tombstone signer signs those exact bytes. Use `compact` with
+the same inputs and its detached signature. `read-tombstone` revalidates
+the signed receipt and residual owner rows. Compaction keeps the receipt and
+clears the eligible payloads in one durable transaction.
+
+Only refused challenges without references from protected owners or a legacy
+label collision, and never-finished registrations with a scoped, consumed
+registration-start ceremony can qualify. The latter keep their issued
+status, creation options and replay links. Consumed challenges, expired
+challenges whose finish path still invokes the verifier, and unscoped
+historical refusals and bootstrap registrations retain their history.
+The 256-record closure exercise freed SQLite pages, preserved identifiers,
+and refused changed signatures, an active hold, an unadmitted policy,
+a live owner, a live challenge, a protected collision and an insufficient
+retention age. File-level erasure and recovery of old generations remain
+deployment obligations.
