@@ -281,7 +281,8 @@ INSERT INTO writ_migration.writer_admission VALUES ('observe-contest','project',
 INSERT INTO writ_ledger.scope_role VALUES ('observe-contest','project','fixture_observer'::regrole);
 INSERT INTO writ_ledger.tenant_quota VALUES ('observe-contest',1,0);
 INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
-VALUES ('observe-contest','project','item','sha256:' || repeat('e',64),'dispatched',10787);
+-- Observer permits stay outside the takeover workload's 10001..15000 range.
+VALUES ('observe-contest','project','item','sha256:' || repeat('e',64),'dispatched',8787);
 INSERT INTO writ_migration.writer_admission VALUES ('reconcile-race','project',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES ('reconcile-race','project','fixture_observer'::regrole);
 INSERT INTO writ_ledger.tenant_quota VALUES ('reconcile-race',2,0);
@@ -348,7 +349,7 @@ test "$(owner_sql -Atc "SELECT q.outstanding=1 AND
     (SELECT permit=8781 AND status='unknown_reconcile' AND evidence='none' FROM writ_ledger.reconciliation_event WHERE tenant=q.tenant) AND
     (SELECT permit=8782 AND status='observed_success' FROM writ_ledger.observation_event WHERE tenant=q.tenant)
     FROM writ_ledger.tenant_quota q WHERE tenant='reconcile-race'")" = t
-test "$(owner_sql -Atc "SELECT (r.status=e.status AND r.permit=10787 AND e.permit=r.permit AND q.outstanding=0)
+test "$(owner_sql -Atc "SELECT (r.status=e.status AND r.permit=8787 AND e.permit=r.permit AND q.outstanding=0)
   FROM writ_ledger.execution_receipt r JOIN writ_ledger.observation_event e USING (tenant,idempotency_key)
   JOIN writ_ledger.tenant_quota q USING (tenant) WHERE r.tenant='observe-contest' AND r.idempotency_key='item'")" = t
 server_pid=$(head -n 1 "$fixture/data/postmaster.pid")
