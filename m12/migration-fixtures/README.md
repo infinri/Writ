@@ -464,3 +464,26 @@ digest. The 247,333 bytes passed the official CycloneDX 1.6 schema. This
 covers the distributed Linux service executable. The five-file unsigned
 review archive has one `code-artifact` slot. It defines no complete
 multi-component product package set.
+
+## Multi-file distribution assembly
+
+Use `assemble_distribution.py --root STAGE --files FILES.json --output PAYLOAD.tar`
+to assemble the reviewed regular files into one reproducible unsigned product
+payload. The output fits the existing release review packet's `code_artifact`
+slot. The delivery list maps each relative installation path to its independent
+`sha256` and installation `mode` (`0644` for data or `0755` for an executable).
+Build the list from the artifacts and licenses reviewed for the selected
+profile. A digest mismatch aborts before publication. The command preserves
+existing destinations and excludes unlisted build files.
+
+The two retained Linux x86-64 build directories at the December 7 checkpoint
+each supplied the pinned service and compiler as distinct archive members.
+Both assembled archives hashed to
+`733e9a22a4d692ed8b91688bfe28e04e941227dabcdae12e7c7b48be83df863f`.
+This verifies the two-binary payload on the recorded inputs. The supported
+profile still needs its complete runtime set, shipped SBOM and signed provenance.
+
+Replace `--output` with `--inventory-for PAYLOAD_SHA256 --created UTC_TIMESTAMP`
+to emit a CycloneDX 1.6 file inventory. The command reads the reviewed
+inputs again and checks the digest of the complete reconstructed archive,
+including member paths and modes, before emitting the inventory.

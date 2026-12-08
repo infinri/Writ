@@ -13,10 +13,15 @@ from runtime_bom import BOM_LIMIT, CREATED, _read_regular
 
 def staged_bom(root, *, expected_package_sha256, created):
     """Bind the inventory to the exact source archive represented by the stage."""
+    files = staged_release_files(root, expected_package_sha256=expected_package_sha256)
+    return file_inventory_bom(files, expected_package_sha256, created)
+
+
+def file_inventory_bom(files, expected_package_sha256, created):
+    """Render the file inventory verified while reconstructing the pinned archive."""
     if type(created) is not str or CREATED.fullmatch(created) is None:
         raise ValueError("expected a UTC BOM creation timestamp")
     datetime.strptime(created, "%Y-%m-%dT%H:%M:%SZ")
-    files = staged_release_files(root, expected_package_sha256=expected_package_sha256)
     serial = uuid5(NAMESPACE_URL, "https://github.com/infinri/Writ/staged-bom/1/"
                                   f"{expected_package_sha256}/{created}")
     document = {
