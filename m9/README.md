@@ -298,3 +298,24 @@ SQLite integrity and foreign-key checks on both database images. CLI, API
 and native HTML report the result. A failed database check makes the
 operations overview unavailable. Cross-store consistency, audit continuity
 and restore activation retain their separate review requirements.
+
+
+### Export offline diagnostics
+
+With fixed configuration, backup or staging checks enabled, the installed
+hybrid Operations overview offers **Download redacted diagnostics**. The
+loopback API endpoint `GET /api/diagnostics` downloads the same canonical
+JSON that the installed command emits. For example:
+
+```sh
+python3 -B ui_comparison.py hybrid --config local-config.json --backup backup.zip backup-binding.json \
+  --page diagnostics --json > writ-diagnostics.json
+```
+
+The bundle reports only the configured offline checks, their fixed status
+and diagnostic codes, and available restore verification results. An
+unavailable check remains visible in a successfully exported bundle.
+Input paths, key material, database rows, logs and environment values are
+excluded. This supplies the offline support-bundle operation under CC-AD10,
+CC-SEC-05 and CC-UX-08; service and enterprise diagnostics still require
+their authenticated management boundaries.

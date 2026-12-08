@@ -7,6 +7,7 @@ from http.client import HTTPConnection
 from http.server import HTTPServer
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -18,7 +19,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from backup_fixture import BackupIdentity, SnapshotSources
-from benchmark_ui import prototype_package
+from benchmark_ui import prototype_package, start_process
 from check_backup import BINDING_CONTRACT, BackupCheck
 from durable_backup import capture_durable_backup
 from restore_workflow import Destination
@@ -77,6 +78,35 @@ class BackupCheckTests(unittest.TestCase):
             physical = json.loads(store_check.stdout)
             self.assertEqual(physical["checks"]["SQLite integrity and foreign keys"], "Passed")
             self.assertEqual(physical["checks"]["Audit continuity"], "Pending")
+            config = root / "private-config"
+            config.write_text('{"secret":"private-config-canary"}')
+            export_command = [sys.executable, "-B", str(installed / "ui_comparison.py"), "hybrid",
+                              "--config", str(config), "--backup", str(archive), str(binding),
+                              "--staging", str(stage), identity.tenant, identity.project, "offline",
+                              "--verify-stores"]
+            with patch.dict(os.environ, {"WRIT_DIAGNOSTICS_TEST_SECRET": "private-environment-canary"}):
+                exported = subprocess.run([*export_command, "--page", "diagnostics", "--json"],
+                                          capture_output=True, check=True, timeout=5)
+                with start_process(export_command, "--port={}") as (_, port):
+                    with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as client:
+                        client.request("GET", "/overview")
+                        self.assertIn(b'href="/api/diagnostics" download=', client.getresponse().read())
+                        client.request("GET", "/api/diagnostics", headers={"Host": "other.example"})
+                        refused = client.getresponse()
+                        self.assertEqual(refused.status, 400)
+                        refused.read()
+                        client.request("GET", "/api/diagnostics?path=/ignored")
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(response.getheader("Content-Disposition"),
+                                         'attachment; filename="writ-diagnostics.json"')
+                        self.assertEqual(response.read(), exported.stdout)
+            diagnostic_checks = json.loads(exported.stdout)["checks"]
+            self.assertEqual(diagnostic_checks["Configuration"],
+                             {"status": "unavailable", "diagnostic": "invalid-config-fields"})
+            self.assertEqual(diagnostic_checks["Backup"], {"status": "verified"})
+            self.assertEqual(diagnostic_checks["Restore staging"]["checks"], physical["checks"])
+            self.assertNotIn(b"private-", exported.stdout)
             wrong_target = check_stage.copy()
             wrong_target[wrong_target.index("--target") + 1] = "different"
             refused_check = subprocess.run(wrong_target, capture_output=True, timeout=5)
