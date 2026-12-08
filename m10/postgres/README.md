@@ -608,3 +608,28 @@ an already dispatched or uncertain receipt. New reservations and resumes
 remain unavailable until the PostgreSQL policy, promotion and approval facts
 can authorize them. No permit or effect is issued by a replay. Dispatch and
 promotion still require their own transactional key and authority checks.
+
+
+### Live acceptance requirements at reservation
+
+Install `acceptance_policy.sql` after the ledger foundation. The governed
+deployment must bind policy custodians to an admitted tenant/project in
+`acceptance_policy_custodian` and grant them the publish routine. Runtime
+workers need only the scoped prerequisite reader. The broker's
+`GrantService::activate_acceptance_policy` authenticates the existing
+`ActivateAcceptancePolicy` operation, validates its full kernel requirements
+and kind/state prerequisites, and supplies the current trusted time and
+operator provenance. Each revision records that evidence, SQL login and
+ownership epoch. A stale expected revision refuses, and repeating the exact
+successor reads back its original revision. An earlier revision cannot take
+effect again by replay after an intervening change.
+
+Fresh reserve and resume read the live prerequisite set in the same
+read-committed transaction as seal and receipt checks. Policy publication,
+ownership changes and consumers share the admitted scope lock. For a kind
+requiring a promotion, missing workflow, snapshot, digest or receipt bindings
+give the broker's `PROMOTION_RECEIPT_INVALID` refusal. Terminal replay keeps
+the recorded outcome. Complete promotion facts, distributed active
+authorization, current human grants and dispatch still require their own
+transactional producers and consumers. Historic migrations cannot populate
+the live revisions.

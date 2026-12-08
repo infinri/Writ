@@ -823,6 +823,89 @@ fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::
         reserve(&altered)?,
         Err(Refusal::LedgerUnavailable(_))
     ));
+    use writ_broker::workflow::{
+        AdminOperation, AdminPresentation, AdminRefusal, AdminRequest, AuthorizedOperator,
+        WorkflowAuthority,
+    };
+    struct PolicyOperator;
+    impl WorkflowAuthority for PolicyOperator {
+        fn authorize(
+            &self,
+            presentation: &AdminPresentation<'_>,
+            operation: AdminOperation,
+            tenant: &str,
+            project: &str,
+        ) -> Result<AuthorizedOperator, AdminRefusal> {
+            if presentation.credential != b"fixture-proof" {
+                return Err(AdminRefusal::Unauthenticated);
+            }
+            if operation != AdminOperation::ActivateAcceptancePolicy
+                || tenant != "fixture-tenant"
+                || project != "fixture-project"
+            {
+                return Err(AdminRefusal::Unauthorized);
+            }
+            Ok(AuthorizedOperator {
+                id: presentation.operator.into(),
+                channel: presentation.channel.into(),
+                issuer: "fixture-ops".into(),
+                evidence_ref: "fixture-approved-policy".into(),
+            })
+        }
+    }
+    let presentation = AdminPresentation {
+        channel: "integration",
+        operator: "fixture-operator",
+        credential: b"fixture-proof",
+    };
+    let requirements = json::parse(format!(r#"{{"acceptance_policy_id":"review","acceptance_policy_version":"1","acceptance_policy_bundle_sha":"sha256:{}","criteria":[{{"criterion_id":"build","required_class":"mechanical"}}]}}"#,"a".repeat(64)).as_bytes()).map_err(|_|fixture())?;
+    let change = |required: bool| AdminRequest::ActivateAcceptancePolicy {
+        tenant_id: "fixture-tenant".into(),
+        project_id: "fixture-project".into(),
+        requirements: requirements.clone(),
+        effect_prerequisites: if required {
+            vec![("file.write".into(), vec!["accepted".into()])]
+        } else {
+            vec![]
+        },
+    };
+    assert_eq!(
+        broker.activate_acceptance_policy(
+            &PolicyOperator,
+            &AdminPresentation {
+                credential: b"wrong",
+                ..presentation
+            },
+            0,
+            change(true)
+        ),
+        Err(Refusal::OperatorUnauthenticated)
+    );
+    assert_eq!(
+        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(true)),
+        Ok(1)
+    );
+    assert_eq!(
+        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(true)),
+        Ok(1)
+    );
+    assert_eq!(reserve(&altered)?, Err(Refusal::PromotionReceiptInvalid));
+    assert_eq!(
+        reserve(request)?,
+        Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
+    );
+    assert!(matches!(
+        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 0, change(false)),
+        Err(Refusal::RevisionConflict(_))
+    ));
+    assert_eq!(
+        broker.activate_acceptance_policy(&PolicyOperator, &presentation, 1, change(false)),
+        Ok(2)
+    );
+    assert!(matches!(
+        reserve(&altered)?,
+        Err(Refusal::LedgerUnavailable(_))
+    ));
     ledger
         .revoke_key_material(
             &digest,

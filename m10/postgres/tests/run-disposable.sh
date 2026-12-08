@@ -66,7 +66,7 @@ VALUES ('pre-upgrade','project','original','sha256:' || repeat('f',64),'reserved
 INSERT INTO writ_ledger.audit_event (tenant,project,epoch,event_class,code)
 VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
-owner_sql -f "$project/enterprise_lifecycle.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql"
+owner_sql -f "$project/enterprise_lifecycle.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql"
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
     JOIN writ_ledger.audit_event a USING (tenant,project)
@@ -167,11 +167,18 @@ GRANT EXECUTE ON FUNCTION writ_ledger.key_revoked(text,text,text,text,bigint,tex
 INSERT INTO writ_migration.writer_admission VALUES
     ('fixture-tenant','fixture-project',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_worker');
+INSERT INTO writ_migration.writer_admission VALUES ('integration','acceptance-test',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES
+    ('integration','acceptance-test','fixture_worker'), ('integration','acceptance-test','fixture_takeover');
+INSERT INTO writ_ledger.acceptance_policy_custodian VALUES
+    ('fixture-tenant','fixture-project','fixture_worker'), ('integration','acceptance-test','fixture_worker');
 INSERT INTO writ_ledger.tenant_quota VALUES ('fixture-tenant',3,0);
 -- D-012 fingerprint of the M0 golden base_request read by the broker test.
 INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
 VALUES ('fixture-tenant','fixture-project','idem-1',
         'sha256:887e121280c452dfb4ffb5387d03681562f929bd84cb824bac9ca474c4509c3e','observed_success',20);
+GRANT EXECUTE ON FUNCTION writ_ledger.publish_acceptance_policy(text,text,text,text,bigint,bigint,text,text,text,text,text,text,text),
+    writ_ledger.read_acceptance_prerequisites(text,text,text,text,bigint,text) TO fixture_worker, fixture_takeover;
 GRANT EXECUTE ON FUNCTION writ_ledger.read_sealed_receipt(text,text,text,text,bigint,text,text,text,text,text)
     TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.admit_key(text,text,text,text,bigint,text,text,text),
@@ -236,6 +243,7 @@ SQL
 (
     export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
     python3 -B "$project/test_key_order.py"
+    python3 -B "$project/test_policy_order.py"
 )
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"

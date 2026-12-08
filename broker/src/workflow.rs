@@ -1171,6 +1171,122 @@ impl AdminChange<'_> {
     }
 }
 
+fn authorize_operator(
+    authority: &dyn WorkflowAuthority,
+    presentation: &AdminPresentation<'_>,
+    operation: AdminOperation,
+    tenant: &str,
+    project: &str,
+) -> Result<AuthorizedOperator, Refusal> {
+    let operator = authority
+        .authorize(presentation, operation, tenant, project)
+        .map_err(|r| match r {
+            AdminRefusal::Unauthenticated => Refusal::OperatorUnauthenticated,
+            AdminRefusal::Unauthorized => Refusal::OperatorUnauthorized,
+        })?;
+    let ok = |s: &str| !s.is_empty() && s.chars().count() <= 256;
+    if operator.id != presentation.operator
+        || operator.channel != presentation.channel
+        || ![
+            &operator.id,
+            &operator.issuer,
+            &operator.channel,
+            &operator.evidence_ref,
+        ]
+        .iter()
+        .all(|f| ok(f))
+    {
+        return Err(Refusal::OperatorUnauthenticated);
+    }
+    Ok(operator)
+}
+
+fn validate_acceptance_policy(
+    requirements: &Value,
+    effect_prerequisites: &[(String, Vec<String>)],
+) -> Result<String, Refusal> {
+    AcceptanceRequirements::from_value(requirements).map_err(|_| Refusal::AdminRequestInvalid)?;
+    let states_ok = effect_prerequisites.iter().all(|(kind, states)| {
+        writ_kernel::ids::is_kind(kind)
+            && !states.is_empty()
+            && states.iter().all(|s| writ_kernel::ids::is_name(s))
+    });
+    if !states_ok {
+        return Err(Refusal::AdminRequestInvalid);
+    }
+    json::canonical(requirements).map_err(|_| Refusal::AdminRequestInvalid)
+}
+
+/// A store with a durable, scope-ordered acceptance policy for multiple workers.
+pub trait VersionedAcceptancePolicyLedger: crate::store::GrantLedger {
+    /// Publish the validated change if the current revision matches. Exact
+    /// replay of the successor returns that revision without another write.
+    fn publish_acceptance_policy(
+        &self,
+        expected: i64,
+        change: &AdminChange<'_>,
+    ) -> Result<Result<i64, Refusal>, TxFailure>;
+}
+
+impl<L: VersionedAcceptancePolicyLedger + ?Sized> crate::grants::GrantService<'_, L>
+where
+    for<'a> &'a L: LedgerStore,
+{
+    /// Activate the project's requirements through the same authenticated
+    /// operator and validation as workflow administration, with a durable CAS.
+    pub fn activate_acceptance_policy(
+        &self,
+        authority: &dyn WorkflowAuthority,
+        presentation: &AdminPresentation<'_>,
+        expected: i64,
+        request: AdminRequest,
+    ) -> Result<i64, Refusal> {
+        let result = (|| {
+            let AdminRequest::ActivateAcceptancePolicy {
+                tenant_id,
+                project_id,
+                requirements,
+                effect_prerequisites,
+            } = &request
+            else {
+                return Err(Refusal::AdminRequestInvalid);
+            };
+            let operator = authorize_operator(
+                authority,
+                presentation,
+                AdminOperation::ActivateAcceptancePolicy,
+                tenant_id,
+                project_id,
+            )?;
+            if expected < 0
+                || expected == i64::MAX
+                || !writ_kernel::ids::is_id(tenant_id)
+                || !writ_kernel::ids::is_id(project_id)
+            {
+                return Err(Refusal::AdminRequestInvalid);
+            }
+            let _hold = self.active.exclusive();
+            let at = self.observe()?.at();
+            let requirements_text = Some(validate_acceptance_policy(
+                requirements,
+                effect_prerequisites,
+            )?);
+            let change = AdminChange {
+                request,
+                operator,
+                at,
+                requirements_text,
+                registry_revision: None,
+                publisher: None,
+            };
+            self.ledger
+                .publish_acceptance_policy(expected, &change)
+                .map_err(|failure| Refusal::LedgerUnavailable(failure.error))?
+        })();
+        self.audited(result)
+    }
+}
+
 /// The workflow operations of a ledger (M3-05).
 pub trait WorkflowLedger: Sync {
     /// Whether this store has the disposable quorum audit and consumption fence.
@@ -2089,26 +2205,7 @@ where
         project: String,
         request: AdminRequest,
     ) -> Result<(), Refusal> {
-        let operator = authority
-            .authorize(presentation, operation, &tenant, &project)
-            .map_err(|r| match r {
-                AdminRefusal::Unauthenticated => Refusal::OperatorUnauthenticated,
-                AdminRefusal::Unauthorized => Refusal::OperatorUnauthorized,
-            })?;
-        let ok = |s: &str| !s.is_empty() && s.chars().count() <= 256;
-        if operator.id != presentation.operator
-            || operator.channel != presentation.channel
-            || ![
-                &operator.id,
-                &operator.issuer,
-                &operator.channel,
-                &operator.evidence_ref,
-            ]
-            .iter()
-            .all(|f| ok(f))
-        {
-            return Err(Refusal::OperatorUnauthenticated);
-        }
+        let operator = authorize_operator(authority, presentation, operation, &tenant, &project)?;
         let hold = self.grants().active.exclusive();
         let observed = self.grants().observe()?;
         let mut requirements_text = None;
@@ -2167,18 +2264,10 @@ where
                 effect_prerequisites,
                 ..
             } => {
-                AcceptanceRequirements::from_value(requirements)
-                    .map_err(|_| Refusal::AdminRequestInvalid)?;
-                let states_ok = effect_prerequisites.iter().all(|(kind, states)| {
-                    writ_kernel::ids::is_kind(kind)
-                        && !states.is_empty()
-                        && states.iter().all(|s| writ_kernel::ids::is_name(s))
-                });
-                if !states_ok {
-                    return Err(Refusal::AdminRequestInvalid);
-                }
-                requirements_text =
-                    Some(json::canonical(requirements).map_err(|_| Refusal::AdminRequestInvalid)?);
+                requirements_text = Some(validate_acceptance_policy(
+                    requirements,
+                    effect_prerequisites,
+                )?);
             }
             AdminRequest::RegisterEvaluator { entry } => {
                 RegistryEntry::validate(entry).map_err(|_| Refusal::AdminRequestInvalid)?;

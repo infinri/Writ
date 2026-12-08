@@ -72,6 +72,39 @@ impl GrantLedger for PostgresLedger {
                     outcome => return Ok(Finish::Rollback(outcome)),
                 }
             }
+            // Terminal outcomes above are immutable. A new or resumed use must
+            // see the current admission's independently published requirements.
+            let policy = tx
+                .query_one(
+                    "SELECT * FROM writ_ledger.read_acceptance_prerequisites($1,$2,$3,$4,$5,$6)",
+                    &[
+                        tenant,
+                        project,
+                        source,
+                        staged,
+                        epoch,
+                        &request.effect().kind,
+                    ],
+                )
+                .map_err(decode)?;
+            self.verify_epoch(policy.try_get("epoch").map_err(decode)?)?;
+            if let Some(required_states) = policy
+                .try_get::<_, Option<Vec<String>>>("states")
+                .map_err(decode)?
+            {
+                let effect = request.effect();
+                if !required_states.is_empty()
+                    && [
+                        effect.workflow_id,
+                        effect.artifact_snapshot_id,
+                        effect.artifact_digest,
+                        effect.promotion_receipt_id,
+                    ]
+                    .contains(&None)
+                {
+                    return Ok(Finish::Rollback(Err(Refusal::PromotionReceiptInvalid)));
+                }
+            }
             Err(unavailable(
                 CATEGORY,
                 "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
