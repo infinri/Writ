@@ -661,3 +661,36 @@ An accepted reservation has no permit. M4 grant issuance and consumption,
 governed workflow/promotion facts, cross-worker dispatch and controlled
 effect coordination remain required. Installed workers stay gated on the
 complete enterprise authority path and qualification.
+
+### Close and verify a scoped broker audit range
+
+Install `audit_segments.sql` after the failure and approval writers. The
+deployment authority can grant EXECUTE on `close_audit_segment` and
+`read_audit_segment` to the designated audit custodian. Both operations also
+require a matching per-project entry in `audit_segment_custodian`, an
+admitted SQL login, the current inventory digests and the ownership fence.
+
+Call the close routine in READ COMMITTED with tenant, project, source and
+staged digests, epoch, previous end sequence and previous digest. Start at
+sequence zero with 32 zero bytes. Retain the returned receipt independently.
+Each call closes up to 256 original audit rows. It holds the same project
+lock that writers acquire before allocating an event sequence. A retry from
+the same predecessor recomputes the stored range, including the immutable
+failure and approval creation details, and returns the original receipt.
+An empty next range returns SQL NULL.
+
+The read routine takes the same admission binding, previous end sequence and
+the expected **closed** digest. It checks the range again and returns the
+ordered sequence and exact UTF-8 event bytes. Start verification with
+SHA-256 of the previous digest concatenated with PostgreSQL's UTF-8
+`json_build_array` text for the contract `writ-pg-audit/1`, tenant, project,
+previous end sequence, recorded source and staged digests, closed epoch and
+closing login. For each row in ascending sequence, hash the running digest
+concatenated with SHA-256 of its payload. Compare the final digest, end
+sequence and count to the separately retained receipt.
+
+The latest database observation time is unknown for any segment containing a
+row from before the timestamp migration. The receipt covers the broker
+`audit_event` stream. Other owners' streams, independent anchors, trusted
+expiry time, legal holds, signing and governed retention have separate
+integration requirements. Neither SQL routine removes history.

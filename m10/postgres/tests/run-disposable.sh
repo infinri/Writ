@@ -84,6 +84,7 @@ test "$(owner_sql -Atc "
        AND NOT has_function_privilege('fixture_previous_worker',
         'writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)', 'EXECUTE')
        AND NOT has_table_privilege('fixture_previous_worker','writ_ledger.approval_request','INSERT')")" = t
+owner_sql -f "$project/audit_segments.sql" -f "$project/test_audit_segments.sql"
 owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_accounting.sql"
 (
     export PATH="$pgbin:$PATH" LC_ALL=C

@@ -67,9 +67,11 @@ age rule. It confers no signing authority. [Audit data model](../architecture/da
 - The SQLite approval ledger keeps challenge and ordering references for
   decisions, grants, revocations and signoffs. The PostgreSQL ledger
   appends scoped refusal and clock events under the current writer epoch.
-  Refusal events can lack an event timestamp. Neither ledger emits sealed
-  expirable audit segments. [SQLite references](../../persistence/sqlite/src/schema_v6.sql) ·
-  [PostgreSQL audit writer](../../m10/postgres/ledger_foundation.sql)
+  The PostgreSQL segment owner can close and export scoped ranges of
+  this stream. Historical rows can lack an observation time. The local
+  SQLite history still needs an eligible segment producer. [SQLite references](../../persistence/sqlite/src/schema_v6.sql) ·
+  [PostgreSQL audit writer](../../m10/postgres/ledger_foundation.sql) ·
+  [Segment publication](../../m10/postgres/audit_segments.sql)
 - The management audit reader exposes a read-only replica or a projection
   of draft mutations. The publication registry replays its complete
   hash-linked audit to recover its head. The scoped access-review export
