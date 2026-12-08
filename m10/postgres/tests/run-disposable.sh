@@ -38,6 +38,7 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
 hostssl fixture_effect fixture_observer,fixture_worker 127.0.0.1/32 scram-sha-256
 hostssl fixture_effect fixture_observer,fixture_worker ::1/128 scram-sha-256
+local replication fixture_owner peer map=writfixture
 local all fixture_owner,retention_custodian,retention_verifier,retention_holder peer map=writfixture
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
@@ -479,3 +480,5 @@ test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_target.changed t JOIN 
    AND p.outcome='applied'")" = 1
 test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_sink.permit p WHERE p.idempotency_key='declined-target'
  AND p.outcome='failed' AND NOT EXISTS (SELECT FROM writ_effect_target.changed t WHERE t.permit=p.permit)")" = 1
+
+PGPASSWORD="$worker_password" python3 -B "$project/tests/physical_failover.py" "$fixture" "$pgbin" "$port"

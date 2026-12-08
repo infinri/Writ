@@ -938,3 +938,22 @@ independent native restore, consistency check and semantic verification
 measured 19,797.60 ms. These are observations of one disposable cut, with
 the original deployment-wide RPO, RTO, service SLO, independent audit pins,
 protected restore and accountable operating exercises outstanding.
+
+The final phase of `tests/run-disposable.sh` takes a SHA-256-manifest
+physical base backup of the completed PostgreSQL fixture. A missing
+`pg_control` prevents both verification and startup. With the intact image
+it starts a second server, streams WAL and commits a current worker's audit
+event with synchronous remote apply. Immediate loss of the original
+postmaster interrupts a separate open TLS transaction. After standby
+promotion the committed event survives and the interrupted mutation is
+absent. The old endpoint stays offline, a stale epoch cannot append, and
+a new authenticated worker at the current epoch commits normally.
+
+The two governed fixture databases share this physical replication group.
+The promoted adapter recovers the original successful and failed outcomes
+with their exact permits and fingerprints and refuses both repeat claims.
+Readback checks one actual target mutation, the recorded quotas and a
+separate unresolved receipt. The PG17.12 exercise measured 372.85 ms from
+starting the primary shutdown to the checked successor. Deployment routing,
+independent failure domains, production interlocks and approved recovery
+objectives require the actual operators and topology.
