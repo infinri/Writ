@@ -4,7 +4,65 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
-### Requirements-driven implementation after D-064
+### Requirement closure from 31473ea (December 8)
+
+The starting branch and remote matched `31473ea717b513efc6afb19f4c2518849d304a9a`.
+Its six required hosted jobs and three native jobs passed. The protected Pages deployment failed separately.
+[Required run](https://github.com/infinri/Writ/actions/runs/48084775122) · [Native run](https://github.com/infinri/Writ/actions/runs/48084775159)
+
+| Named requirement | Stopping evidence and scope |
+| --- | --- |
+| CO-M7-01 | The broker resolves authenticated evaluation and runner contribution digests in the sealed scope and holds both admission and catalog fences through the SQLite promotion commit. A cross-crate rehearsal used the concrete M7 resolver and SQLite broker. Missing membership, a foreign scoped catalog containing both digests, and restoration of an older authentic checkpoint all refused with workflow revision 1 preserved. Admitting the exact complete generation allowed revision 2 and durable replay. The production root lock and D-051 labs retain their approved graphs. [Catalog](../../m7/evidence-catalog/README.md#evidence-at-protected-promotion-co-m7-01) |
+| V2-TEL | The built local lexical reader's process workload passed with zero proxy requests and zero transmitted packets in the isolated network namespace. Controls exercised the denied proxy and direct IPv4 and IPv6. Closure for this selected runtime additionally requires the named V2-TEL step to pass on the published source. [Egress gate](../../m7/evidence-catalog/check-egress.py) |
+| M5b-01 | Lead review accepted the proposed HostAdapter development contract on the pinned schemas and normalizer/kernel fixtures. Unknown tools, labels and attempted promotion meet §6.2. The live observed coverage matrix belongs to M5b-03/08. [M5b inventory](M5B-COMPLETION-INVENTORY.md) |
+| M5b-03 | The trusted create-only handler uses the registered root, admitted connection, verified snapshot and reconciled broker. Real SQLite exercises scoped receipts and replay. Running rejects missing, ambiguous and unverified routes. Completion requires integrating the verified M5a-04/05/09 service, keys and approved filesystem root, J-2/J-8 listener disposition and observed coverage on the pinned host. |
+| M5b-07 | Reviewed the staging preflight and evidence template. The dry-run tests hash the checkout and four staged inputs and refuse substitutions. Its next step is to rehearse the installed M5b-03 adapter with the admitted M5a-03 guest and actual pinned host artifacts. The row remains open for integration. |
+
+**M5a-12.** The inventory now has 42 implementation-complete and six partial rows.
+Zero are diagnostic-only or missing. All 48 await independent live qualification.
+The consumer checks signed observations against the independently admitted plan,
+parent and child attempt, and individual case. Publication requires the full
+48-row report and separate destruction, attribution and merge-blocking evidence.
+Governed cutover still requires the 44 readiness cases. The [row criteria](../../m5/containment-ci/guest/ROW-QUALIFICATION.md)
+and [specialist handoff](M5A-SME-QUALIFICATION.md) name the six outstanding producers.
+
+The 174-row inventory started at 107 sufficient and 18 ordinary. On a green
+exact-source V2-TEL step it becomes **110 sufficient, 14 ordinary, 16 integration,
+15 qualification, 10 independent, five decision, zero contract review and four
+conditional**. M5b-03 and M5b-07 move to integration. M5b-01 closes the previous
+contract review. The remaining ordinary rows appear below.
+
+| Rows from the original ordinary inventory | Stopping condition still open |
+| --- | --- |
+| ENT-02 | Integrate supported-profile SSO, privileged MFA, role revocation and tenant isolation. ENT-01 supplies deployment scope and accountable identities. |
+| ENT-03 | Integrate authorized audit export and key lifecycle with protected retention, holds and deletion. Exercise corruption, redaction and rotation with the designated authorities. |
+| ENT-04 | Assemble the entire selected distribution, cover shipped dependencies and licences, verify signed provenance and exercise patch and rollback under the protected release identity. |
+| ENT-05 | Complete operational controls and verify access/change reviews and recovery with accountable operators, recorded RPO, RTO, SLO and retention. |
+| ENT-06 | PostgreSQL needs the current approval decision, challenge, grant, revocation, ingress-key and promotion facts inside the broker's reserve and dispatch transactions. Staged historical streams cannot authorize use. Then qualify real multi-worker effects, fencing and recovery. |
+| CC-M7 | Complete authenticated knowledge administration and the CC-K01–K07 workflows, including current source, policy and generation controls. The independent original V1 retrieval inputs and judgments remain separate quality obligations. |
+| CC-M8 | The management service needs scoped memory-steward authorization held through commit, bounded graph/list views, sourced confidence with legacy handling, correction and archive lineage, and consent/retention-aware deletion that preserves referring audit history. Verify CC-M01–M04 and the designated security tests. |
+| CC-M9 | Deliver all applicable tier-B management workflows and local service integration. Authenticated operations, restore, all beta security tests and human usability observations remain. |
+| M5b-06, CO-M4X-01 | Bind a versioned request and proof to an admitted lifecycle issuer, realm and generation. Order grant, approval and signoff separation with every authenticated member at use time. Missing authority must continue to refuse. |
+| CO-M4X-03 | Enforce hold-aware retention of eligible data under the authorized audit expiry policy, with durable replay, denial, grant and ordering evidence. Verify bounded growth during sustained local load. |
+| CO-M4X-04 | Implement and review the versioned successor request/storage identity and all broker, ceremony, revocation and replay consumers. Rehearse the stopped-writer migration, independently authorized fresh ceremony, refusal replay and interruption without rewriting prior grants. |
+| CO-PROP-01 | The single-worker filesystem model is covered by M5a-10. Exercise per-operation effect-store failures, serialized recovery and distinguishing mutants against the M10 multi-worker broker/effect path once its transactions exist. |
+| CO-DEP-01 | Obtain a compatible reviewed upstream resolution for the remaining locked Chrono finding, or the separately reviewed authentication change, and pass the release dependency checker. |
+
+Owner operations include admitting the exact guest, source, observer and signer
+identities, assigning the console and exclusive physical authenticator, and
+providing the protected publisher, merge-block observation and rollback.
+The designated specialist owns the measurement methods and independent
+observations. Separate reviewers own the 26 oracle verdicts and 288 rule
+dispositions. Enterprise scope, real operator rehearsals and final release
+sign-off retain their assigned authorities.
+
+The integrated development dependency check passed with zero problems across
+the 274-package lock. Release mode found one problem, RUSTSEC-2026-0543 on
+locked Chrono 0.4.45. The local network rule denies index.crates.io. No registry
+exception, D-049 renewal or production admission was made. D-047, D-049,
+D-050, D-051, D-063, D-064 and the M11 deferral remain in force.
+
+### Prior checkpoint at 31473ea · requirements-driven implementation after D-064
 
 Starting point `00ba379baa0281a2df528eca70ce34ae170a9f9c`. The closure inventory contains 174 named rows. At this checkpoint the dispositions remain 107 sufficient, 18 ordinary engineering or conventional testing, 14 protected integration, 15 qualification or evidence packages, 10 independent review or observation, five decisions, one contract review and four conditional. The changes below close specific parts of those rows. No whole ledger row changes disposition.
 
