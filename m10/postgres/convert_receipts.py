@@ -36,7 +36,13 @@ APPROVAL_PROJECTIONS = {
                                 "source_seq"),
 }
 
-INTEGER_COLUMNS = {"permit", "source_seq", "receipt_event_seq", "source_permit", "target_permit", "source_effect_seq"}
+REVOCATION_TABLES = ("revocations", "subjects", "credentials", "role_assignments", "signoffs",
+                     "approval_grants", "ledger_sequence", "challenges")
+REVOCATION_COLUMNS = ("source_seq,source_ledger_seq,source_event_seq,target_kind,target_id,tenant,project,"
+                      "actor_issuer,actor_subject,credential_id,channel,effective,reason,use_state,"
+                      "challenge_id,operation,challenge_digest,context_fingerprint")
+
+INTEGER_COLUMNS = {"source_ledger_seq", "source_event_seq", "permit", "source_seq", "receipt_event_seq", "source_permit", "target_permit", "source_effect_seq"}
 
 
 ACCOUNTING = {
@@ -121,7 +127,7 @@ def prepare_accounting(directory, path, pin, stage, assignments):
 
 
 def convert(archive, archive_digest, source_digest, stage_digest, assignments, assignments_digest, output, accounting=None, accounting_digest=None,
-            *, include_approvals=False, controlled_effects=None, controlled_pin=None):
+            *, include_approvals=False, include_revocations=False, controlled_effects=None, controlled_pin=None):
     require(digest(stage_digest) and digest(assignments_digest), "invalid receipt migration commitments")
     with tempfile.TemporaryDirectory(prefix="writ-receipt-convert-") as scratch:
         directory = Path(scratch)
@@ -141,6 +147,11 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
                               "accounting_sql_sha256": hashlib.sha256(accounting_sql).hexdigest()}
             projections.update(ACCOUNTING)
 
+        if include_revocations:
+            include_approvals = True
+            revocations_sql = Path(__file__).with_name("stage_revocations.sql").read_bytes()
+            extra_manifest["revocation_sql_sha256"] = hashlib.sha256(revocations_sql).hexdigest()
+            projections["staged_revocation"] = (REVOCATION_COLUMNS, "source_seq")
         if include_approvals:
             approvals_sql = Path(__file__).with_name("stage_approval_requests.sql").read_bytes()
             extra_manifest["approval_sql_sha256"] = hashlib.sha256(approvals_sql).hexdigest()
@@ -200,6 +211,10 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
                 for table in ("approval_requests", "approval_events"):
                     exchange([f'CREATE TEMP VIEW {table} AS SELECT * FROM ONLY "{schema}".{table};'])
                 exchange([approvals_sql.decode("utf-8")])
+            if include_revocations:
+                for table in REVOCATION_TABLES:
+                    exchange([f'CREATE TEMP VIEW {table} AS SELECT * FROM ONLY "{schema}".{table};'])
+                exchange([revocations_sql.decode("utf-8")])
             if controlled_effects is not None:
                 shutil.move(directory / "controlled.copy", session_dir / "controlled.copy")
                 # owner_ledger has been parsed as a fixed lowercase hex ledger identity.
@@ -235,6 +250,8 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
         version = "3" if include_approvals else ("2" if accounting is not None else "1")
         if controlled_effects is not None:
             version = "4"
+        if include_revocations:
+            version = "5"
         manifest = {"contract": "writ-migration-receipt-projection/" + version, **result, **extra_manifest,
                     "assignment_sha256": assignments_digest, "projection_sql_sha256": hashlib.sha256(projection).hexdigest(),
                     "streams": {}}
@@ -263,6 +280,8 @@ if __name__ == "__main__":
         parser.add_argument("--expected-" + name, required=True)
     parser.add_argument("--include-approvals", action="store_true",
                         help="also map approval request state and its original creation audit")
+    parser.add_argument("--include-revocations", action="store_true",
+                        help="also map approvals and corroborated historical human revocations")
     parser.add_argument("--target-accounting", type=Path)
     parser.add_argument("--expected-target-accounting")
     parser.add_argument("--controlled-effects", type=Path)
@@ -274,6 +293,6 @@ if __name__ == "__main__":
         print(convert(args.archive, args.expected_archive, args.expected_source_rows, args.expected_stage,
                       args.assignments, args.expected_assignments, args.destination, args.target_accounting,
                       args.expected_target_accounting, include_approvals=args.include_approvals,
-                      controlled_effects=args.controlled_effects, controlled_pin=args.expected_controlled_effects))
+                      include_revocations=args.include_revocations, controlled_effects=args.controlled_effects, controlled_pin=args.expected_controlled_effects))
     except (OSError, ValueError, KeyError, TypeError, csv.Error, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError):
         parser.exit(1, "receipt projection could not be verified and published\n")

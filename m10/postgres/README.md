@@ -345,7 +345,8 @@ privileges and connecting the protected effect observer remain gated.
 
 ## Pending approval request transaction
 
-Apply `approval_requests.sql`, `ordinary_approval_context.sql` and `approval_expiry.sql` in order. The Rust
+Apply `approval_requests.sql`, `ordinary_approval_context.sql`, `approval_expiry.sql` and `approval_window.sql` in order. The writer accepts only canonical UTC creation and expiry times with a positive interval.
+A malformed historical window is excluded from ordinary pending replay and expiry, preserving its source and allowing other due requests to expire. The Rust
 `record_approval_request` entry binds the validated approval request to
 the connection's tenant, project, exact admission and ownership epoch.
 It stores the broker's canonical display context, its fingerprint and
@@ -401,7 +402,7 @@ complete, scope-bound audit record survived.
 Fresh stages start with `writer_admission.sql`, `ledger_foundation.sql` and
 `enterprise_accounting.sql`, which match checkpoint `36eaca1`. On a verified,
 isolated copy of that checkpoint's database, install `enterprise_lifecycle.sql`,
-`scanned_reconciliation.sql`, `observed_permit.sql`, `approval_requests.sql`, `ordinary_approval_context.sql` and `approval_expiry.sql`
+`scanned_reconciliation.sql`, `observed_permit.sql`, `approval_requests.sql`, `ordinary_approval_context.sql`, `approval_expiry.sql` and `approval_window.sql`
 as the staging schema owner to add the scoped execution and request transactions.
 Each file runs in a transaction. After a failure, inspect the schema to identify
 which file committed before retrying. The disposable installation in
@@ -769,3 +770,13 @@ each returned COPY stream. These remain historical records. A missing controlled
 record provides no outcome. Filesystem and runner effects retain their own
 observation procedures. Installing recovered outcomes on an admitted target
 still requires the governed migration and effect coordination.
+
+For a historical human revocation export, supply `--include-revocations` to
+the same pinned converter. Version 5 includes the approval streams and
+`staged_revocation`. The source target, scoped use state, committed time and
+reason are joined to the consumed challenge, actor credential, ceremony
+channel, original audit and ledger ordering rows. The projection covers
+ordinary revocation ceremonies and administrative role withdrawal. Subject
+and role revocation markers must match their original time. Credential
+revocation requires its stored revoked status. A missing source or conflicting
+scope aborts the export. These records carry no current enterprise authority.

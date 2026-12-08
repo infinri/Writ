@@ -6,7 +6,7 @@ WITH old AS (
 ), inserted AS (
     INSERT INTO writ_ledger.approval_request
     SELECT 'pre-lineage','integration','approval',body,
-           'sha256:' || encode(sha256(convert_to(body,'UTF8')),'hex'),'before','later','pending' FROM old
+           'sha256:' || encode(sha256(convert_to(body,'UTF8')),'hex'),'1970-01-01T00:00:00Z','1970-01-01T00:00:00.000000001Z','pending' FROM old
     RETURNING request_id
 ), event AS (
     INSERT INTO writ_ledger.audit_event(tenant,project,epoch,event_class,code)
@@ -19,7 +19,7 @@ DO $case$
 DECLARE
     plain jsonb := jsonb_build_object('context','writ.approval-request-context.v1',
         'delegation_chain','unavailable','request_id','ordinary-shape','tenant_id','integration',
-        'project_id','approval','created_at','before','expires_at','later',
+        'project_id','approval','created_at','1970-01-01T00:00:00Z','expires_at','1970-01-01T00:00:00.000000001Z',
         'request_fingerprint','request','policy_bundle_sha','policy');
     candidate text;
 BEGIN
@@ -32,7 +32,7 @@ BEGIN
         BEGIN
             PERFORM writ_ledger.record_approval_request('integration','approval',repeat('a',64),repeat('b',64),1,
                 'ordinary-shape',candidate,'sha256:' || encode(sha256(convert_to(candidate,'UTF8')),'hex'),
-                'before','later','request','policy');
+                '1970-01-01T00:00:00Z','1970-01-01T00:00:00.000000001Z','request','policy');
             RAISE EXCEPTION 'unexpected ordinary approval admission';
         EXCEPTION WHEN check_violation THEN
             IF SQLERRM <> 'ordinary pending approval context required' THEN RAISE; END IF;
@@ -42,7 +42,7 @@ BEGIN
     BEGIN
         PERFORM writ_ledger.record_approval_request('integration','approval',repeat('a',64),repeat('b',64),1,
             'pre-lineage',candidate,'sha256:' || encode(sha256(convert_to(candidate,'UTF8')),'hex'),
-            'before','later','request','policy');
+            '1970-01-01T00:00:00Z','1970-01-01T00:00:00.000000001Z','request','policy');
         RAISE EXCEPTION 'unexpected replay of historical lineage';
     EXCEPTION WHEN check_violation THEN
         IF SQLERRM <> 'stored approval requires its originating authority' THEN RAISE; END IF;

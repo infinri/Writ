@@ -234,6 +234,20 @@ def main():
                            request_fingerprint,policy_bundle_sha,provenance_version)
                            VALUES ('request_created',?,'tenant','project',?,'fingerprint','policy','writ-provenance-2')""",
                            (request_id,context["created_at"]))
+            db.executescript("""
+                INSERT INTO subjects VALUES ('issuer','operator','human','2026-12-01T00:00:00Z',NULL),
+                    ('issuer','gone','human','2026-12-01T00:00:00Z','2026-12-02T00:00:00Z');
+                INSERT INTO credentials VALUES ('operator-id','issuer','operator',x'00','active','2026-12-01T00:00:00Z','issuer','admin');
+                INSERT INTO ledger_sequence VALUES (1,'revocation','challenge-r');
+                INSERT INTO challenges VALUES ('challenge-r','challenge-digest',x'00','issuer','operator','["operator-id"]',
+                    'revoke','revoked','*','*','subject:6:issuer:gone','context-digest','none',0,
+                    '2026-12-01T00:00:00Z','2026-12-03T00:00:00Z','r-idem','localhost','https://localhost',
+                    'consumed',NULL,NULL);
+                INSERT INTO revocations VALUES (1,'subject','subject:6:issuer:gone','issuer','operator',
+                    '2026-12-02T00:00:00Z','offboard','challenge-r','not_applicable',1);
+                INSERT INTO approval_events VALUES (5,'revoked','subject:6:issuer:gone','*','*','issuer','operator',
+                    'operator-id','local','2026-12-02T00:00:00Z','challenge-r',NULL,NULL,'writ-provenance-2',1);
+            """)
             db.execute("UPDATE counters SET value=6 WHERE name='next_permit'")
             db.commit()
 
@@ -360,6 +374,15 @@ def main():
             assert [(r["request_id"],r["tenant"],r["project"],r["effective"]) for r in rows[1]] == [
                 (r["request_id"],r["tenant"],r["project"],r["created_at"]) for r in rows[0]]
             assert sorted(r["source_seq"] for r in rows[1]) == [1,2,3,4]
+        revoked_file = directory / "revoked.tar"
+        revocations = [*converter, mapping_hash, "--include-revocations"]
+        revocations[5] = str(revoked_file)
+        for _ in range(2):
+            subprocess.run(revocations, capture_output=True, text=True, check=True)
+        with tarfile.open(revoked_file) as package_file:
+            manifest = json.load(package_file.extractfile("manifest.json"))
+            assert manifest["contract"] == "writ-migration-receipt-projection/5"
+            assert b"subject:6:issuer:gone" in package_file.extractfile("staged_revocation.copy").read()
         verify_accounting(directory, converter, mapping_hash, stage["staged_inventory_sha256"])
         verify_current_source_stage(directory, source)
         original_csv = assignments.read_bytes()
@@ -455,6 +478,17 @@ def main():
                                      input="\n".join([*sql,change+";",approval_sql]),capture_output=True,text=True)
             if failure.returncode == 0 or error not in failure.stderr:
                 raise AssertionError(f"expected {error} for approval source mismatch: {change}")
+        revocation_sql = Path(__file__).with_name("stage_revocations.sql").read_text()
+        for change in (
+            "UPDATE subjects SET revoked_at=NULL WHERE subject='gone'",
+            "UPDATE challenges SET status='issued' WHERE challenge_id='challenge-r'",
+            "UPDATE approval_events SET actor_subject='other' WHERE seq=5",
+            "UPDATE ledger_sequence SET reference='other' WHERE seq=1",
+            "DELETE FROM revocations",
+        ):
+            failure = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"], cwd=directory,
+                                     input="\n".join([*sql,change+";",revocation_sql]),capture_output=True,text=True)
+            assert failure.returncode and "source revocation provenance differs" in failure.stderr, failure.stderr
         projection = Path(__file__).with_name("stage_execution_receipts.sql").read_text()
         # Each negative runs on the same verified input, in a fresh transaction.
         for mutation, error in [
