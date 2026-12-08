@@ -218,6 +218,28 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
                 .get("through"),
             Some(&Value::Int(end))
         );
+        #[cfg(target_os = "linux")]
+        let encrypted_review = |phase: &str| {
+            let result = Command::new(interpreter)
+                .args(["-E", "-s", "-S", "-B"])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/encrypted_grant_history.py"))
+                .arg(phase)
+                .arg(&review_script)
+                .arg(&management)
+                .arg(&root)
+                .arg(end.to_string())
+                .arg(digest)
+                .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        #[cfg(target_os = "linux")]
+        encrypted_review("authorized");
         // The ambient source has gained another grant, and the earlier copy misses the tail.
         let later = root.join("later.sqlite");
         db.execute("VACUUM INTO ?", [later.to_str().unwrap()])
@@ -319,6 +341,8 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         )
         .unwrap();
         assert_denied();
+        #[cfg(target_os = "linux")]
+        encrypted_review("revoked");
         db.execute(
             "INSERT INTO scoped_grants VALUES('reviewer','tenant','one','security-auditor')",
             [],

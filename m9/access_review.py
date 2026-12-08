@@ -1,6 +1,7 @@
 """Export and independently verify a complete scoped management grant-change history."""
 
 import argparse
+from copy import copy
 from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import time
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m10/storage-fixtures"))
 from sqlite_copy_archive import publish_private_archive
@@ -93,6 +95,90 @@ def export(args):
             raw, after, through = owner_page(args, after, through)
             stream.write(raw)
     return publish_private_archive(args.archive, write)
+
+
+def encrypted_review(args):
+    # The distributed native owner tools share the pinned OpenSSL CMS provider.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m12/migration-fixtures"))
+    from recover_local_stores import checked_file, copy_bounded, digest, openssl, require, sync
+    from migration_plan import unique_fields
+
+    checked_file(args.profile, 16384)
+    raw = args.profile.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == args.profile_sha256, "review profile differs")
+    profile = json.loads(raw, object_pairs_hook=unique_fields)
+    require(isinstance(profile, dict)
+            and profile.keys() == {"contract", "tenant", "project", "generation", "max_bytes", "recipient_sha256"}
+            and profile["contract"] == "writ-encrypted-grant-history/1"
+            and (profile["tenant"], profile["project"]) == (args.tenant, args.project)
+            and type(profile["generation"]) is int and profile["generation"] > 0
+            and type(profile["max_bytes"]) is int and 0 < profile["max_bytes"] < 2**63 - 65536
+            and isinstance(profile["recipient_sha256"], str)
+            and re.fullmatch("[0-9a-f]{64}", profile["recipient_sha256"]), "invalid review profile")
+    limit = profile["max_bytes"]
+    checked_file(args.recipient, 65536, private=False)
+    directory = args.scratch.lstat()
+    require(stat.S_ISDIR(directory.st_mode) and directory.st_uid == os.geteuid() and not directory.st_mode & 0o077,
+            "private review scratch required")
+    header = encode({"profile_sha256":args.profile_sha256}) + b"\n"
+    with TemporaryDirectory(dir=args.scratch) as tmp:
+        work = Path(tmp)
+        cert, opened, cipher = work / "recipient", work / "opened", work / "cipher"
+        cert.write_bytes(args.recipient.read_bytes())
+        require(digest(cert) == profile["recipient_sha256"], "review recipient differs")
+        if args.encrypted_action == "export":
+            hashed = hashlib.sha256()
+            count = 0
+            after, through = 0, args.through
+            with opened.open("xb") as out:
+                out.write(header)
+                while after is not None:
+                    page, after, through = owner_page(args, after, through)
+                    count += len(page)
+                    require(count <= limit, "review export exceeds configured budget")
+                    hashed.update(page)
+                    out.write(page)
+            openssl(["-encrypt", "-binary", "-aes-256-gcm", "-outform", "DER", "-in", opened, "-out", cipher,
+                     "-recip", cert, "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256"])
+            # Publish randomized ciphertext only under fresh live Security auditor
+            # authority. The receipt also carries the digest of the original history.
+            current = Path(os.environ.get("WRIT_MANAGEMENT_IDENTITY_DB", ""))
+            require(current.is_absolute(), "missing current management authority")
+            prior = current.lstat()
+            require(stat.S_ISREG(prior.st_mode), "invalid current management authority")
+            directory = args.archive.parent.lstat()
+            require(stat.S_ISDIR(directory.st_mode) and directory.st_uid == os.geteuid()
+                    and not directory.st_mode & 0o077, "private publication directory required")
+            with TemporaryDirectory(dir=args.archive.parent) as staged:
+                candidate = Path(staged) / "export.cms"
+                with cipher.open("rb") as src, candidate.open("xb") as dst:
+                    copy_bounded(src, dst, limit + 65536)
+                candidate.chmod(0o600)
+                sync(candidate)
+                with catalog_read(current, live=True):
+                    owner_page(args, 0, through, timeout=5)
+                    require(os.path.samestat(prior, current.lstat()) and os.path.samestat(directory, args.archive.parent.lstat()),
+                            "review authority or destination changed")
+                    os.link(candidate, args.archive)
+                    sync(args.archive.parent)
+            return {"sha256":hashed.hexdigest(), "cipher_sha256":digest(cipher),
+                    "profile_sha256":args.profile_sha256, "through":through}
+        checked_file(args.key, 65536)
+        checked_file(args.archive, limit + 65536)
+        with args.archive.open("rb") as src, cipher.open("xb") as dst:
+            copy_bounded(src, dst, limit + 65536)
+        require(digest(cipher) == args.cipher_sha256, "ciphertext differs from independent pin")
+        openssl(["-decrypt", "-binary", "-inform", "DER", "-in", cipher, "-out", opened, "-recip", cert, "-inkey", args.key])
+        with opened.open("rb") as source:
+            require(source.read(len(header)) == header and opened.stat().st_size <= len(header) + limit,
+                    "decrypted review binding differs")
+            if args.encrypted_action == "verify":
+                return verify(args, source=source)
+            recovered = copy(args)
+            recovered.archive = work / "history"
+            with recovered.archive.open("xb") as out:
+                copy_bounded(source, out, limit)
+        return verify_restored(recovered)
 
 
 @contextmanager
@@ -273,6 +359,26 @@ if __name__ == "__main__":
         command.add_argument("archive", type=Path)
         command.add_argument("--tenant", required=True)
         command.add_argument("--project", required=True)
+    for name in ("export", "verify", "verify-restored"):
+        protected = commands.add_parser(name + "-encrypted")
+        protected.set_defaults(run=encrypted_review, encrypted_action=name)
+        protected.add_argument("archive", type=Path)
+        for field in ("tenant", "project", "profile-sha256"):
+            protected.add_argument("--" + field, required=True)
+        for field in ("profile", "scratch", "recipient"):
+            protected.add_argument("--" + field, required=True, type=Path)
+        if name != "verify":
+            protected.add_argument("--manage", default="writ-manage-local")
+            protected.add_argument("--management-db", required=True)
+            protected.add_argument("--credential", required=True)
+        if name == "export":
+            protected.add_argument("--through", type=int)
+        else:
+            protected.add_argument("--key", required=True, type=Path)
+            protected.add_argument("--cipher-sha256", required=True)
+            protected.add_argument("--sha256", required=True)
+        if name == "verify-restored":
+            protected.add_argument("--identity-db", required=True, type=Path)
     args = parser.parse_args()
     try:
         if not all(LABEL.fullmatch(v) for v in (args.tenant, args.project)):
@@ -281,6 +387,8 @@ if __name__ == "__main__":
         if result is not None:
             print(result if isinstance(result, str) else json.dumps(result, sort_keys=True))
     except (ValueError, OSError, subprocess.SubprocessError, RecursionError, sqlite3.Error) as exc:
+        if args.run is encrypted_review:
+            parser.exit(1, "encrypted access review unavailable\n")
         if args.run is verify_restored:
             parser.exit(1, "restored grant history could not be verified\n")
         parser.exit(1, f"access review failed: {exc}\n")

@@ -329,6 +329,28 @@ python3 m9/access_review.py verify "$private/grants.jsonl" --tenant "$tenant" --
 The verifier returns the final sequence and event count. Pass that sequence
 as `--through` when repeating an export after subsequent grant changes.
 
+For recipient-encrypted evidence on Linux, use `export-encrypted` with the
+same scope, management and credential arguments and a fresh output path.
+Supply `--profile FILE --profile-sha256 PIN --recipient CERT --scratch DIR`.
+The private JSON profile names contract `writ-encrypted-grant-history/1`,
+literal `tenant` and `project`, positive integer `generation` and `max_bytes`,
+and `recipient_sha256` over the exact RSA recipient certificate file.
+The operator obtains the profile pin independently. Both scratch and output
+directories must be operator-private. Scratch temporarily contains plaintext
+and belongs on protected storage. The owner reauthenticates the auditor under
+the current catalog lock when publishing the CMS AES-256-GCM envelope with
+RSA-OAEP-SHA256 key transport.
+
+Retain the returned history, ciphertext and profile commitments separately.
+Use `verify-encrypted` with the profile, certificate, scratch and scope
+arguments plus `--cipher-sha256 PIN --sha256 HISTORY_PIN --key PRIVATE_KEY`.
+Use `verify-restored-encrypted` with the additional current credential,
+recovered identity and recovered management arguments described below.
+A new recipient generation creates a new profile commitment and envelope.
+Preserve custody of prior decryption keys while their retained evidence is
+required. Each generation verifies the underlying canonical grant history
+against its original independent commitment.
+
 During a restore drill, compare the recovered identity catalog's scoped
 grant-change history with the checkpoint retained for that recovery point.
 Configure `WRIT_MANAGEMENT_IDENTITY_DB` with the current management
