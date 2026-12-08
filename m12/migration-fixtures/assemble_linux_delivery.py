@@ -13,7 +13,8 @@ from tempfile import TemporaryDirectory
 
 from assemble_distribution import assemble, read_members
 from migration_plan import unique_fields
-from python_operator_runtime import COMMANDS, RECALL_FILES
+from python_operator_runtime import COMMANDS, PYTHON, RECALL_FILES
+from python_stdlib import INVENTORY_LIMIT, MEMBER as PYTHON_INVENTORY
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
 from service_cargo_bom import TRIPLES
@@ -63,6 +64,69 @@ def verify_notices(path, commit, target, build, installed):
             seen.add(member.name)
         if seen != set(expected):
             raise ValueError("missing service or platform notice index")
+
+
+def verify_python(archive, service_archive, python, commit, target):
+    def member_bytes(archive, name, limit):
+        matches = [item for item in archive.getmembers() if item.name == name]
+        if len(matches) != 1 or not matches[0].isfile() or not 0 < matches[0].size <= limit:
+            raise ValueError("missing or ambiguous Python notice member: " + name)
+        with archive.extractfile(matches[0]) as stream:
+            return stream.read()
+
+    pointer = python["supplied"]
+    raw = member_bytes(archive, PYTHON_INVENTORY, INVENTORY_LIMIT)
+    if pointer != {"path": PYTHON_INVENTORY, "sha256": sha256(raw)}:
+        raise ValueError("Python runtime inventory digest differs")
+    inventory = json.loads(raw, object_pairs_hook=unique_fields)
+    packages, files = inventory["packages"], inventory["files"]
+    stdlib = set(inventory["stdlib_files"])
+    roots = set(inventory["native_roots"])
+    native = inventory["native_needed"]
+    unavailable = inventory["unavailable_optional_extensions"]
+    observed = {path for command in python["commands"].values() for path in command["system_files"]}
+    if (inventory["source_commit"] != commit or inventory["target"] != target
+            or python["packages"] != packages or not stdlib or not roots.intersection(stdlib)
+            or python["interpreter"] != PYTHON or inventory["aliases"].get(PYTHON, PYTHON) != inventory["interpreter"]
+            or inventory["interpreter"] not in roots.intersection(observed) or not inventory["search_paths"]
+            or not roots <= stdlib | {inventory["interpreter"]}
+            or files.keys() != stdlib | native.keys() | observed
+            or python["files"] != {path: files[path] for path in observed}
+            or not roots.issubset(native.keys() | unavailable.keys())
+            or set(inventory["native_packages"]) != {files[p]["package"] for p in native.keys() | unavailable.keys()}
+            or any(path in native or path in observed or path not in roots or not detail["missing"]
+                   or not detail["needed"] or Path(path).parent.name != "lib-dynload"
+                   or not Path(path).name.startswith("_tkinter.") for path, detail in unavailable.items())
+            or not all(set(edges.values()) <= native.keys() for edges in native.values())):
+        raise ValueError("incomplete system Python runtime inventory")
+    architecture = {"x86_64": "amd64", "aarch64": "arm64"}[target.split("-", 1)[0]]
+    for path, details in files.items():
+        if (not Path(path).is_absolute() or ".." in Path(path).parts or details["package"] not in packages
+                or packages[details["package"]]["architecture"] not in (architecture, "all")):
+            raise ValueError("invalid installed Python package or file")
+        _pin(details["sha256"])
+    for path, cache in inventory["bytecode_caches"].items():
+        if not Path(path).is_absolute() or cache["source"] not in stdlib:
+            raise ValueError("unattributed Python bytecode")
+        _pin(cache["sha256"])
+    if not set(inventory["aliases"].values()) <= files.keys() | inventory["bytecode_caches"].keys():
+        raise ValueError("unattributed Python file alias")
+
+    notices = inventory["notices"]
+    required = set()
+    for owner, package in packages.items():
+        if (not package["version"] or package["copyright"] != "platform/debian/" + owner.replace(":", "/") + "/copyright"
+                or any(Path(name).parent != Path("platform/debian/common-licenses") for name in package["common_licenses"])):
+            raise ValueError("missing Python runtime package identity or licence")
+        required.update([package["copyright"], *package["common_licenses"]])
+    if notices.keys() != required:
+        raise ValueError("missing Python runtime licence commitment")
+    local = set(archive.getnames())
+    with tarfile.open(service_archive, "r:") as shared:
+        for name, digest in notices.items():
+            data = member_bytes(archive if name in local else shared, name, BOM_LIMIT)
+            if sha256(data) != _pin(digest):
+                raise ValueError("Python runtime licence text differs")
 
 
 def assemble_native(repo, commit, target, binaries, evidence, pins, output):
@@ -124,6 +188,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
                 raise ValueError("missing or ambiguous operator notice index")
             with archive.extractfile(indexes[0]) as stream:
                 operators = json.load(stream, object_pairs_hook=unique_fields)
+            verify_python(archive, stage / "share/writ/service-cargo-notices.tar", operators["system_python"], commit, target)
         if (operators["source_commit"] != commit or operators["target"] != target
                 or operators["service_notices_sha256"] != pins["notices"]
                 or {name: report["binary_sha256"] for name, report in operators["operators"].items()} != {

@@ -15,6 +15,7 @@ import tomllib
 from installed_release import _directory_sync
 from migration_plan import unique_fields
 from python_operator_runtime import installed_inputs
+from python_stdlib import MEMBER as PYTHON_INVENTORY
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _read_regular
 from service_cargo_bom import NATIVE_INPUTS, TRIPLES
@@ -194,7 +195,7 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                 add(out, "runtime/" + binary + ".cdx.json", encoded(runtime))
                 reports[binary] = {"binary_sha256": digest, "lock_path": lockfile, "lock_sha256": lock_sha,
                                    "build_sha256": sha256(raw), "runtime_sha256": sha256(encoded(runtime))}
-            python, python_files = installed_inputs(repo, commit, target)
+            python, supplied, python_files = installed_inputs(repo, commit, target)
             files, owners = distribution_notices({"components": [
                 {"bom-ref": path, "name": path, "hashes": [{"alg": "SHA-256", "content": digest}]}
                 for path, digest in sorted(python_files.items())
@@ -206,7 +207,13 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                 else:
                     add(out, name, data)
                     emitted[name] = sha256(data)
-            python.update(files=owners["elf_inputs"], packages=owners["packages"])
+            observed = {path for command in python["commands"].values() for path in command["system_files"]}
+            supplied.update(source_commit=commit, target=target, files=owners["elf_inputs"],
+                            packages=owners["packages"], notices={name: sha256(data) for name, data in files.items()})
+            raw = encoded(supplied)
+            add(out, PYTHON_INVENTORY, raw)
+            python.update(files={path: owners["elf_inputs"][path] for path in sorted(observed)},
+                          packages=owners["packages"], supplied={"path": PYTHON_INVENTORY, "sha256": sha256(raw)})
             add(out, "index.json", encoded({"source_commit": commit, "target": target,
                 "service_notices_sha256": notices_pin, "operators": reports, "packages": packages,
                 "system_python": python, "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))

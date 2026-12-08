@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from assemble_distribution import read_members
 from service_distribution_bom import binary_digest
+from python_stdlib import supplied_runtime
 
 PYTHON = "/usr/bin/python3"
 RECALL_FILES = tuple("m8/" + name for name in (
@@ -30,6 +31,7 @@ COMMANDS = (
 PROBE = """
 import contextlib, io, json, os, runpy, sys
 entry = sys.argv[1]
+search = list(sys.path)
 sys.path.insert(0, os.path.dirname(entry))
 sys.argv = [entry, '--help']
 with contextlib.redirect_stdout(io.StringIO()):
@@ -49,7 +51,7 @@ with open('/proc/self/maps') as maps:
         if 'x' in fields[1] and len(fields) == 6 and fields[5].startswith('/'):
             files.add(os.path.realpath(fields[5]))
 print(json.dumps({'architecture': os.uname().machine, 'version': sys.version,
-                  'files': sorted(files)}))
+                  'search': search, 'tag': sys.implementation.cache_tag, 'files': sorted(files)}))
 """
 
 
@@ -62,6 +64,7 @@ def installed_inputs(repo, commit, target):
     sources.update(name for name in stopped if name.endswith(".py"))
     files = {}
     commands = {}
+    platform = None
     with TemporaryDirectory(prefix="writ-python-operators-") as directory:
         root = Path(directory)
         for name in sorted(sources):
@@ -76,6 +79,10 @@ def installed_inputs(repo, commit, target):
             result = json.loads(probe)
             if result["architecture"] != target.split("-", 1)[0]:
                 raise ValueError("system Python does not match the delivery architecture")
+            identity = (result["version"], result["search"], result["tag"])
+            if platform is not None and platform != identity:
+                raise ValueError("command observations used different Python installations")
+            platform = identity
             loaded = {}
             system = []
             for origin in map(Path, result["files"]):
@@ -92,5 +99,11 @@ def installed_inputs(repo, commit, target):
                     system.append(str(origin))
             loaded[name] = binary_digest(root / name)
             commands[name] = {"delivery_files": loaded, "system_files": system}
+        supplied, digests = supplied_runtime(result["architecture"], PYTHON, result["search"], result["tag"],
+                                             [root / name for name in sorted(sources)], files)
+        for name, digest in files.items():
+            if name in digests and digests[name] != digest:
+                raise ValueError("system Python changed after command observation")
+            digests[name] = digest
     return ({"interpreter": PYTHON, "version": result["version"], "commands": commands,
-             "coverage": "isolated-command-startup-and-executable-mappings"}, files)
+             "coverage": "isolated-command-startup-and-executable-mappings"}, supplied, digests)

@@ -6,9 +6,23 @@ import unittest
 
 from operator_notices import record_crate
 from release_evidence import sha256
+from python_stdlib import optional_tk
 
 
 class OperatorSources(unittest.TestCase):
+    def test_only_unreachable_unobserved_tk_may_lack_a_library(self):
+        with TemporaryDirectory() as tmp:
+            operator = Path(tmp) / "command.py"
+            tk = "/usr/lib/python3.12/lib-dynload/_tkinter.cpython-312.so"
+            operator.write_text("pass")
+            self.assertTrue(optional_tk(tk, [operator], [], set()))
+            self.assertFalse(optional_tk(tk, [operator], [], {tk}))
+            self.assertFalse(optional_tk(tk.replace("_tkinter", "_sqlite3"), [operator], [], set()))
+            for source in ("def late_use(): import tkinter",
+                           "import importlib as i\ni.import_module('tkinter')"):
+                operator.write_text(source)
+                self.assertFalse(optional_tk(tk, [operator], [], set()))
+
     def test_licence_material_and_source_match_the_locked_published_crate(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -10,6 +10,7 @@ import unittest
 from assemble_linux_delivery import MANAGEMENT_SCHEMAS, assemble_native
 from release_evidence import sha256
 from python_operator_runtime import COMMANDS, RECALL_FILES
+from python_stdlib import MEMBER as PYTHON_INVENTORY
 
 
 class NativeDelivery(unittest.TestCase):
@@ -66,9 +67,30 @@ class NativeDelivery(unittest.TestCase):
             files = {"bom": "service-distribution.cdx.json", "notices": "service-cargo-notices.tar",
                      "compiler": "writ-policy-compile", "lookup": "writ-legacy-approval-lookup", "management": "writ-manage-local"}
             pins = {key: sha256((root / path).read_bytes()) for key, path in files.items()}
-            with tarfile.open(root / "operator-notices.tar", "w") as tar:
+            def operator_notices(tar, *, late_needed=None, actual_notice=None, substitute_pin=False):
+                interpreter = "/usr/bin/python3.12"
+                extension = "/usr/lib/python3.12/lib-dynload/_sqlite3.so"
+                package_name = "runtime-test"
+                notice_path = "platform/debian/runtime-test/copyright"
+                notice = b"test distribution terms"
+                system_file = {"package": package_name, "sha256": "a" * 64}
+                packages = {package_name: {"architecture": "amd64", "version": "1.0",
+                            "copyright": notice_path, "common_licenses": []}}
+                supply = json.dumps({"source_commit": commit, "target": target, "interpreter": interpreter,
+                                     "search_paths": ["/usr/lib/python3.12"], "stdlib_files": [extension],
+                                     "native_roots": [interpreter, extension], "native_packages": [package_name],
+                                     "native_needed": {interpreter: {}, extension: late_needed or {}},
+                                     "files": {interpreter: system_file, extension: system_file}, "packages": packages,
+                                     "notices": {notice_path: sha256(notice)}, "bytecode_caches": {}, "aliases": {"/usr/bin/python3": interpreter},
+                                     "unavailable_optional_extensions": {}}).encode()
+                for name, data in [(PYTHON_INVENTORY, supply), (notice_path, actual_notice or notice)]:
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    tar.addfile(member, BytesIO(data))
                 raw = json.dumps({"source_commit": commit, "target": target, "service_notices_sha256": pins["notices"],
-                                  "system_python": {"commands": {name: {"delivery_files": {
+                                  "system_python": {"interpreter": "/usr/bin/python3", "packages": packages, "files": {interpreter: system_file},
+                                      "supplied": {"path": PYTHON_INVENTORY, "sha256": sha256(b"other" if substitute_pin else supply)},
+                                      "commands": {name: {"system_files": [interpreter], "delivery_files": {
                                       name: sha256(subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo))
                                   }} for name in COMMANDS}},
                                   "operators": {files[key]: {"binary_sha256": pins[key]}
@@ -76,6 +98,8 @@ class NativeDelivery(unittest.TestCase):
                 member = tarfile.TarInfo("index.json")
                 member.size = len(raw)
                 tar.addfile(member, BytesIO(raw))
+            with tarfile.open(root / "operator-notices.tar", "w") as tar:
+                operator_notices(tar)
             pins["operator-notices"] = sha256((root / "operator-notices.tar").read_bytes())
             payload = root / "service.tar"
             manifest = json.loads(assemble_native(repo, commit, target, root, root, pins, payload))
@@ -104,6 +128,15 @@ class NativeDelivery(unittest.TestCase):
                 self.assertFalse(refused.exists())
             with self.assertRaises(ValueError):
                 assemble_native(repo, commit, "aarch64-unknown-linux-gnu", root, root, pins, refused)
+            for change, failure in [({"late_needed": {"liblate.so": "/usr/lib/missing.so"}}, "incomplete"),
+                                    ({"actual_notice": b"other terms"}, "licence text differs"),
+                                    ({"substitute_pin": True}, "runtime inventory digest differs")]:
+                with tarfile.open(root / "operator-notices.tar", "w") as tar:
+                    operator_notices(tar, **change)
+                altered_pin = sha256((root / "operator-notices.tar").read_bytes())
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, failure):
+                    assemble_native(repo, commit, target, root, root, {**pins, "operator-notices": altered_pin}, refused)
+                self.assertFalse(refused.exists())
             write_notices("0" * 40)
             with self.assertRaisesRegex(ValueError, "notices differ"):
                 assemble_native(repo, commit, target, root, root,

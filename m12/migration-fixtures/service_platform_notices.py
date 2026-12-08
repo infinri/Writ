@@ -85,11 +85,46 @@ def platform_notices(build, repo, commit, sqlite_archive, toolchain):
                      "mapped_sysroot": archives, "files": {k: sha256(v) for k, v in notices.items()}}
 
 
+def package_owners(paths):
+    """Find each exact installed path's unique Debian owner, including merged-/usr spellings."""
+    by_spelling = {}
+    found = {str(p): set() for p in paths}
+    for name in found:
+        path = Path(name)
+        if not path.is_absolute() or ".." in path.parts:
+            raise ValueError("invalid installed runtime path")
+        resolved = path.resolve(strict=True)
+        spellings = {name, str(resolved)}
+        if resolved.is_relative_to("/usr/lib") or resolved.is_relative_to("/usr/bin"):
+            legacy = Path("/") / resolved.relative_to("/usr")
+            if legacy.resolve() == resolved:
+                spellings.add(str(legacy))
+        for spelling in spellings:
+            by_spelling.setdefault(spelling, []).append(name)
+    spellings = sorted(by_spelling)
+    for offset in range(0, len(spellings), 128):
+        query = subprocess.run(["dpkg-query", "-S", *spellings[offset:offset + 128]], capture_output=True, text=True)
+        if query.returncode not in (0, 1):
+            raise ValueError("package ownership query failed")
+        for line in query.stdout.splitlines():
+            owner, sep, spelling = line.partition(": ")
+            if sep and spelling in by_spelling:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", owner):
+                    raise ValueError("ambiguous installed package owner: " + spelling)
+                for name in by_spelling[spelling]:
+                    found[name].add(owner)
+    for name, matches in found.items():
+        if len(matches) != 1:
+            raise ValueError("no unique installed package for " + name)
+    return {name: next(iter(matches)) for name, matches in found.items()}
+
+
 def distribution_notices(runtime):
     """Resolve the installed ELF inputs to their native Debian package notices."""
     notices = {}
     packages = {}
     files = {}
+    ownership = package_owners(item["bom-ref"] for item in runtime["components"])
     for item in runtime["components"]:
         path = Path(item["bom-ref"])
         if not path.is_absolute() or ".." in path.parts or str(path) != item["name"]:
@@ -98,24 +133,7 @@ def distribution_notices(runtime):
         digest = binary_digest(resolved)
         if item["hashes"] != [{"alg": "SHA-256", "content": digest}]:
             raise ValueError("installed runtime differs from its retained ELF input")
-        # The package database can use either spelling across a merged-/usr upgrade.
-        owners = set()
-        spellings = [str(resolved), str(path)]
-        if resolved.is_relative_to("/usr/lib") or resolved.is_relative_to("/usr/bin"):
-            legacy = Path("/") / resolved.relative_to("/usr")
-            if legacy.resolve() == resolved:
-                spellings.append(str(legacy))
-        for spelling in dict.fromkeys(spellings):
-            query = subprocess.run(["dpkg-query", "-S", spelling], capture_output=True, text=True)
-            if query.returncode not in (0, 1):
-                raise ValueError("package ownership query failed")
-            for line in query.stdout.splitlines():
-                owner, sep, found = line.partition(": ")
-                if sep and found == spelling and re.fullmatch(r"[a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?", owner):
-                    owners.add(owner)
-        if len(owners) != 1:
-            raise ValueError(f"no unique installed package for {path}")
-        owner, = owners
+        owner = ownership[str(path)]
         if owner not in packages:
             status = subprocess.check_output(
                 ["dpkg-query", "-W", "-f=${Status}\\t${Version}\\t${Architecture}", owner], text=True)
