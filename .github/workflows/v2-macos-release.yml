@@ -78,6 +78,61 @@ jobs:
           assert json.loads((stage / "refused.json").read_bytes())["status"] == "refused"
           PYTHON
           shasum -a 256 "$installed"
+      - uses: actions/checkout@v4
+        with:
+          ref: 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          path: prior-compiler-source
+          persist-credentials: false
+      - name: Upgrade and roll back the installed native advisory compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior_source="$GITHUB_WORKSPACE/prior-compiler-source"
+          test "$(git -C "$prior_source" rev-parse HEAD)" = 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          cargo +1.99.1 build --release --locked --manifest-path "$prior_source/m6/compiler/Cargo.toml" \
+            --target-dir "$RUNNER_TEMP/prior-native-build"
+          prior="$RUNNER_TEMP/prior-native-build/release/writ-policy-compile"
+          candidate="$RUNNER_TEMP/writ-native-install/bin/writ-policy-compile"
+          test "$(lipo -archs "$prior")" = x86_64
+          prior_digest="$(shasum -a 256 "$prior" | cut -d' ' -f1)"
+          candidate_digest="$(shasum -a 256 "$candidate" | cut -d' ' -f1)"
+          test "$prior_digest" != "$candidate_digest"
+          prefix="$RUNNER_TEMP/compiler-prefix"
+          evidence="$RUNNER_TEMP/compiler-install-evidence"
+          mkdir -m 700 "$prefix" "$evidence"
+          install_compiler() {
+            python -B m12/migration-fixtures/install_policy_compiler.py "$1" --root "$prefix" \
+              --sha256 "$2" --expected-current "$3"
+            test "$(shasum -a 256 "$prefix/writ-policy-compile" | cut -d' ' -f1)" = "$2"
+          }
+          verify_compiler() {
+            local fixtures="$1" step="$2"
+            "$prefix/writ-policy-compile" "$fixtures/deny.input.json" > "$evidence/$step.json"
+            python - "$evidence/$step.json" "$fixtures/deny.seal.json" <<'PYTHON'
+          import json
+          import sys
+
+          output, seal = [json.load(open(path)) for path in sys.argv[1:]]
+          assert output["status"] == "accepted_offline" and output["runtime_authority"] is False
+          assert output["bundle_digest"] == seal["bundle_digest"]
+          PYTHON
+          }
+          install_compiler "$prior" "$prior_digest" empty
+          verify_compiler "$prior_source/m6/compiler/fixtures" prior
+          install_compiler "$candidate" "$candidate_digest" "$prior_digest"
+          verify_compiler m6/compiler/fixtures candidate
+          otool -L "$prefix/writ-policy-compile" > "$evidence/candidate-load-commands.txt"
+          install_compiler "$prior" "$prior_digest" "$candidate_digest"
+          verify_compiler "$prior_source/m6/compiler/fixtures" restored
+          cmp "$evidence/prior.json" "$evidence/restored.json"
+          printf '%s %s\n' 'prior' "$prior_digest" 'candidate' "$candidate_digest" > "$evidence/binary-sha256.txt"
+          git rev-parse HEAD > "$evidence/candidate-source.txt"
+          git -C "$prior_source" rev-parse HEAD > "$evidence/prior-source.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m12-macos-intel-compiler-installation
+          path: ${{ runner.temp }}/compiler-install-evidence/
+          if-no-files-found: error
   m12-linux-arm64:
     name: M12 Linux ARM64 installed service
     if: github.event.repository.private == false

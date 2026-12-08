@@ -297,12 +297,17 @@ records the successful step. The public raw step-log URL returned HTTP 404.
 [Workflow](../../.github/workflows/v2-macos-release.yml)
 · [Hosted job](https://github.com/infinri/Writ/actions/runs/47918842095/job/146976020213)
 
-The Intel macOS staging job also installs the locked Rust offline policy
+The Intel macOS staging job now installs the locked Rust offline policy
 compiler in a private runner prefix, checks its Mach-O architecture and runs
 the installed program against the reviewed deny fixture and an invalid input.
-The output bundle digest must match the existing seal. Native macOS service
-installation still requires the service identity, socket and activation
-contracts on that platform.
+The output bundle digest must match the existing seal. Native macOS
+governed service installation would require a new supported platform decision.
+D-045 M5-D2 approves one Linux governed profile. Other platforms may ship
+accurately labeled advisory functionality and must refuse governed jobs and
+writes. The governed Linux service requires authenticated peer credentials,
+systemd socket activation, Linux process identity and the qualified host
+containment and filesystem contracts.
+[Approved scope](../../docs/implementation/DECISION-LOG.md)
 
 On native glibc Linux, the installed service rehearsal accepts
 `--source-commit` to emit a deterministic CycloneDX 1.6 inventory after
@@ -367,3 +372,31 @@ real build and map under that check produced a 220-component, 245,907-byte
 CycloneDX 1.6 inventory, validated against the official schema. The complete
 release inventory still needs the actual shipped
 packages, late-loaded inputs, license review and signed provenance.
+
+## Installing and rolling back the offline policy compiler
+
+The native advisory compiler is a single executable. Use a private,
+operator-owned installation directory and an independently reviewed
+executable digest. The same command supports first install, upgrade and
+rollback. For rollback, supply the retained prior executable and its digest,
+and use the currently installed candidate's digest as the expected current
+value. On first install, use `empty` as the expected current value.
+
+```sh
+python3 -B m12/migration-fixtures/install_policy_compiler.py "$REVIEWED_EXECUTABLE" \
+  --root "$PRIVATE_DIRECTORY" --sha256 "$REVIEWED_SHA256" --expected-current "$CURRENT_SHA256"
+```
+
+The installer serializes cooperating installers, hashes the staged bytes,
+syncs the replacement and its directory, and reads back the installed
+executable. A retry can confirm the expected bytes after directory sync was
+interrupted. The Intel macOS CI job exercises the prior compiler from
+`39fbd3fdc33d0b99c49802f016dd6295b937300d`, the current candidate and
+rollback. It retains the exact binary hashes, source revisions, compiler
+responses and candidate Mach-O load-command listing. The listing identifies
+declared dynamic library dependencies. Shared-cache contents and late-loaded
+components require separate runtime inventory evidence.
+
+The Linux x86-64 rehearsal installed both real release-profile executables
+and verified the rolled-back compiler returned the prior exact output.
+Qualification of an Intel Mach-O pair requires its own native job result.
