@@ -26,12 +26,8 @@ COORDINATOR = (
 STAGING = ("stage_approval_requests", "stage_revocations", "stage_execution_receipts", "stage_receipt_accounting")
 
 
-def assemble_schema(repo, commit, destination):
-    if not re.fullmatch("[0-9a-f]{40}", commit):
-        raise ValueError("expected exact source revision")
+def stage_enterprise_products(stage, repo, commit, created, shared):
     git = ["git", "-C", repo]
-    stamp = subprocess.check_output([*git, "show", "-s", "--format=%ct", commit])
-    created = datetime.fromtimestamp(int(stamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     manifest = "m12/migration-fixtures/legacy-approval-operator-files.json"
     stopped = read_members(subprocess.check_output([*git, "show", commit + ":" + manifest]))
     groups = {
@@ -45,25 +41,41 @@ def assemble_schema(repo, commit, destination):
         )],
     }
     components = {}
+    for owner, paths in groups.items():
+        members = {}
+        for path in paths:
+            entry = subprocess.check_output([*git, "ls-tree", commit, "--", path]).split(b"\t")
+            if len(entry) != 2 or entry[0].split()[:2] != [b"100644", b"blob"] or entry[1].rstrip(b"\n") != path.encode():
+                raise ValueError("missing regular schema package input: " + path)
+            raw = subprocess.check_output([*git, "cat-file", "blob", entry[0].split()[2]])
+            if path in stopped and stopped[path] != {"mode": "0644", "sha256": sha256(raw)}:
+                raise ValueError("stopped-ledger operator differs from the reviewed file list")
+            target = stage / path
+            if path in shared:
+                if shared[path] != {"mode": "0644", "sha256": sha256(raw)}:
+                    raise ValueError("shared operator differs from native inventory: " + path)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+            members[path] = {"mode": "0644", "sha256": sha256(raw)}
+        if not members:
+            continue
+        sbom = f"share/writ/{owner}.cdx.json"
+        add_product_bom(stage, members, sbom, created)
+        components[owner] = {"version": commit, "delivery": "shipped", "members": members, "sbom": sbom,
+                             "licence_materials": ["LICENSE"], "licence_disposition": "Writ source under the packaged MIT licence."}
+    return components
+
+
+def assemble_schema(repo, commit, destination):
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError("expected exact source revision")
+    git = ["git", "-C", repo]
+    stamp = subprocess.check_output([*git, "show", "-s", "--format=%ct", commit])
+    created = datetime.fromtimestamp(int(stamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with TemporaryDirectory(prefix="writ-postgres-schema-") as temp:
         stage = Path(temp)
-        for owner, paths in groups.items():
-            members = {}
-            for path in paths:
-                entry = subprocess.check_output([*git, "ls-tree", commit, "--", path]).split(b"\t")
-                if len(entry) != 2 or entry[0].split()[:2] != [b"100644", b"blob"] or entry[1].rstrip(b"\n") != path.encode():
-                    raise ValueError("missing regular schema package input: " + path)
-                raw = subprocess.check_output([*git, "cat-file", "blob", entry[0].split()[2]])
-                if path in stopped and stopped[path] != {"mode": "0644", "sha256": sha256(raw)}:
-                    raise ValueError("stopped-ledger operator differs from the reviewed file list")
-                target = stage / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(raw)
-                members[path] = {"mode": "0644", "sha256": sha256(raw)}
-            sbom = f"share/writ/{owner}.cdx.json"
-            add_product_bom(stage, members, sbom, created)
-            components[owner] = {"version": commit, "delivery": "shipped", "members": members, "sbom": sbom,
-                                 "licence_materials": ["LICENSE"], "licence_disposition": "Writ source under the packaged MIT licence."}
+        components = stage_enterprise_products(stage, repo, commit, created, {})
         review = {"contract": "writ-distribution-profile/1", "source_commit": commit, "profile": "enterprise",
                   "target": "postgresql-17", "components": components}
         raw = (json.dumps(review, sort_keys=True, indent=2) + "\n").encode()

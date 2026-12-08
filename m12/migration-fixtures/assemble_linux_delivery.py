@@ -14,6 +14,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 from assemble_distribution import read_members
+from assemble_postgres_schema import stage_enterprise_products
 from assemble_profile import INVENTORY as PROFILE_INVENTORY, add_product_bom, assemble_profile
 from migration_plan import unique_fields
 from python_operator_runtime import COMMANDS, PYTHON, RECALL_FILES, RESTORE_FILES
@@ -151,7 +152,9 @@ def verify_python(archive, service_archive, python, commit, target):
                 raise ValueError("Python runtime licence text differs")
 
 
-def assemble_native(repo, commit, target, binaries, evidence, pins, output):
+def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, deployment="local"):
+    if deployment not in ("local", "enterprise"):
+        raise ValueError("unsupported native deployment profile")
     if (target not in TRIPLES or len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit)
             or subprocess.check_output(["git", "rev-parse", "--verify", commit + "^{commit}"],
                                        cwd=repo, text=True).strip() != commit):
@@ -232,20 +235,23 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
         created = datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sbom_path = "share/writ/native-products.cdx.json"
         add_product_bom(stage, members, sbom_path, created)
-        profile = {"contract": "writ-distribution-profile/1", "source_commit": commit, "profile": "local",
+        profile = {"contract": "writ-distribution-profile/1", "source_commit": commit, "profile": deployment,
                    "target": target, "components": {"writ-linux-service-operators": {
                        "delivery": "shipped", "version": commit, "members": members, "sbom": sbom_path,
                        "licence_materials": ["LICENSE", "THIRD-PARTY-NOTICES.md",
                                             "share/writ/service-cargo-notices.tar", "share/writ/operator-notices.tar"],
                        "licence_disposition": "The accompanying archives record the selected source and system terms. "
                                               "This assembly is for release review."}}}
+        if deployment == "enterprise":
+            profile["components"].update(stage_enterprise_products(stage, repo, commit, created, members))
         review = (json.dumps(profile, sort_keys=True, indent=2) + "\n").encode()
         (stage / PROFILE_INVENTORY).write_bytes(review)
-        return assemble_profile(stage, output, expected=sha256(review), commit=commit, profile="local", target=target)
+        return assemble_profile(stage, output, expected=sha256(review), commit=commit, profile=deployment, target=target)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--profile", choices=("local", "enterprise"), default="local")
     cli.add_argument("--repo", type=Path, default=Path.cwd())
     cli.add_argument("--source-commit", required=True)
     cli.add_argument("--target", required=True, choices=TRIPLES)
@@ -258,6 +264,6 @@ if __name__ == "__main__":
     try:
         pins = {key: getattr(args, key.replace("-", "_") + "_sha256") for key in ("bom", "notices", "lookup", "compiler", "management", "operator-notices")}
         sys.stdout.buffer.write(assemble_native(args.repo, args.source_commit, args.target, args.binaries,
-                                               args.evidence, pins, args.output))
+                                               args.evidence, pins, args.output, deployment=args.profile))
     except (ValueError, OSError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as exc:
         cli.exit(1, f"Native delivery refused: {exc}\n")

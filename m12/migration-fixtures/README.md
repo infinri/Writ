@@ -514,7 +514,9 @@ emits the delivery list. Its profile inventory identifies the coordinator
 DDL, migration statements and independent effect-sink DDL separately. Each
 has its own file SBOM. The recipe selects specific SQL source files and the
 project licence. The deployment owner supplies PostgreSQL and its operational
-roles. The archive also ships the receipt conversion, stopped-ledger, controlled-effect
+roles. On native Linux, `assemble_linux_delivery.py --profile enterprise` includes these owner components beside the service, compiler and management operators. Shared files have one owner in the combined manifest and must agree by exact digest. The existing signed image selector checks the whole inventory at each software patch or rollback. PostgreSQL, Neo4j and provider credentials remain deployment inputs.
+
+The archive also ships the receipt conversion, stopped-ledger, controlled-effect
 history and independent tombstone verification operators with their pinned
 modules and schemas. The TLS campaign runs the staged operators and schema
 against a disposable database. Installed services, identity providers, key custody, release approval

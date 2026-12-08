@@ -365,6 +365,12 @@ jobs:
             --lookup-sha256 "$LOOKUP" --compiler-sha256 "$COMPILER" --management-sha256 "$MANAGEMENT" \
             --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" --operator-notices-sha256 "$OPERATOR_NOTICES" \
             --output "$archive" > "$delivery/files.json"
+          enterprise="$delivery/writ-enterprise-operators-$NATIVE_TARGET.tar"
+          run_checked "Enterprise delivery assembly" python3 -B m12/migration-fixtures/assemble_linux_delivery.py --profile enterprise --source-commit "$GITHUB_SHA" \
+            --target "$NATIVE_TARGET" --binaries "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release" --evidence "$evidence" \
+            --lookup-sha256 "$LOOKUP" --compiler-sha256 "$COMPILER" --management-sha256 "$MANAGEMENT" \
+            --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" --operator-notices-sha256 "$OPERATOR_NOTICES" \
+            --output "$enterprise" > "$delivery/enterprise-files.json"
           tar -xf "$archive" -C "$install"
           digest="$(sha256sum "$archive" | cut -d' ' -f1)"
           run_checked "Native delivery provenance" python3 -B m12/migration-fixtures/distribution_provenance.py --root "$install" --files "$delivery/files.json" \
@@ -426,6 +432,22 @@ jobs:
             </dev/null > "$RUNNER_TEMP/management.out" || status=$?
           test "$status" = 1
           cmp "$install/bin/writ-serviced" "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
+          enterprise_root="$RUNNER_TEMP/enterprise-unpacked"
+          enterprise_stage="$RUNNER_TEMP/enterprise-stage"
+          mkdir -m 700 "$enterprise_root" "$enterprise_stage"
+          tar -xf "$enterprise" -C "$enterprise_root"
+          epin="$(sha256sum "$enterprise" | cut -d' ' -f1)"
+          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          run_checked "Enterprise installation provenance" python3 -B m12/migration-fixtures/distribution_provenance.py \
+            --root "$enterprise_root" --files "$delivery/enterprise-files.json" --archive "$enterprise" --sha256 "$epin" \
+            --source-commit "$GITHUB_SHA" --profile enterprise --builder "$builder" prepare > "$delivery/enterprise.intoto.json"
+          selected="$(run_checked "Enterprise installation readback" python3 -B m12/migration-fixtures/test_distribution_provenance.py \
+            --files "$delivery/enterprise-files.json" --archive "$enterprise" --statement "$delivery/enterprise.intoto.json" \
+            --stage-root "$enterprise_stage" --target "$NATIVE_TARGET" --profile enterprise --sha256 "$epin" \
+            --source-commit "$GITHUB_SHA" --builder "$builder")"
+          /usr/bin/python3 -E -s -S -B "$selected/m10/postgres/native_recovery.py" --help > /dev/null
+          "$selected/bin/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/enterprise-policy.json"
+          cmp "$RUNNER_TEMP/delivery-policy.json" "$RUNNER_TEMP/enterprise-policy.json"
           mv "$delivery" "$evidence/native-delivery"
       - uses: actions/checkout@v4
         with:
