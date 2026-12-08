@@ -80,6 +80,9 @@ pub struct ProvenancePage {
 }
 
 pub trait KnowledgeBoundary {
+    fn search_sources(&self, _scope: &Scope, _term: &str, _limit: usize) -> Result<Vec<Value>> {
+        Err(Error::Unavailable)
+    }
     fn provenance(&self, _scope: &Scope, _page: ProvenancePage) -> Result<Value> {
         Err(Error::Unavailable)
     }

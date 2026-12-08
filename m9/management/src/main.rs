@@ -74,6 +74,37 @@ fn logging_owner() -> Result<writ_local_management::installation_logging::Loggin
     })
 }
 
+fn audit_owner(store: &Store) -> Result<writ_policy_management_lab::audit::AuditReader> {
+    use writ_policy_management_lab::audit::AuditReader;
+    match (
+        env::var_os("WRIT_MANAGEMENT_AUDIT_SOURCE"),
+        env::var_os("WRIT_MANAGEMENT_AUDIT_DB"),
+    ) {
+        (Some(mode), None) if mode == "draft-owner" => Ok(AuditReader::draft_owner(store)),
+        (None, Some(path)) if Path::new(&path).is_absolute() => {
+            Ok(AuditReader::new(Path::new(&path)))
+        }
+        _ => Err(Error::Unavailable),
+    }
+}
+
+fn recall_reader() -> Result<MemoryReader> {
+    let setting = |key| env::var(key).map_err(|_| Error::Unavailable);
+    Ok(MemoryReader {
+        python: configured_path("WRIT_RECALL_PYTHON")?,
+        modules: configured_path("WRIT_RECALL_MODULES")?,
+        database: configured_path("WRIT_RECALL_DB")?,
+        scope: Scope {
+            tenant: setting("WRIT_RECALL_TENANT")?,
+            project: setting("WRIT_RECALL_PROJECT")?,
+        },
+        generation: setting("WRIT_RECALL_GENERATION")?,
+        max_state_bytes: setting("WRIT_RECALL_MAX_STATE_BYTES")?
+            .parse()
+            .map_err(|_| Error::Unavailable)?,
+    })
+}
+
 fn run() -> Result<(Vec<u8>, bool)> {
     let arguments: Vec<_> = env::args_os().skip(1).take(5).collect();
     if arguments.len() == 1 && arguments[0] == "help" {
@@ -92,6 +123,8 @@ fn run() -> Result<(Vec<u8>, bool)> {
     };
     if command != "identity"
         && command != "contracts"
+        && command != "operations"
+        && command != "search"
         && command != "policy"
         && command != "settings"
         && command != "memory"
@@ -118,6 +151,14 @@ fn run() -> Result<(Vec<u8>, bool)> {
             && request
                 .advisory_view()
                 .is_some_and(|(_, v)| v.starts_with("contracts."))
+        || command == "operations"
+            && request
+                .advisory_view()
+                .is_some_and(|(_, op)| op == "control.health")
+        || command == "search"
+            && request
+                .advisory_view()
+                .is_some_and(|(_, op)| op == "control.search")
         || command == "policy" && request.manages_local_drafts()
         || command == "settings" && request.manages_installation_logging()
         || command == "knowledge" && request.reads_knowledge()
@@ -140,7 +181,43 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Store::open_without_recovery(Path::new(store))?
     };
     let service = Service::new(&store, Some(&identity));
-    let response = if command == "contracts" {
+    let observer = || {
+        Ok::<_, Error>(writ_local_management::operations::Observer {
+            path: configured_path("WRIT_OPERATIONS_DB")?,
+            identity: env::var("WRIT_OPERATIONS_OWNER").map_err(|_| Error::Unavailable)?,
+            generation: env::var("WRIT_OPERATIONS_GENERATION").map_err(|_| Error::Unavailable)?,
+        })
+    };
+    let response = if command == "operations" {
+        let owner = observer()?;
+        output(service.with_operations(&owner), &token, request, html)?
+    } else if command == "search" {
+        let audit = audit_owner(&store).ok();
+        let memory = recall_reader().ok();
+        let knowledge = configured_path("WRIT_KNOWLEDGE_CATALOG")
+            .and_then(|directory| {
+                Ok(KnowledgeReader {
+                    directory,
+                    policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,
+                })
+            })
+            .ok();
+        let inventory = observer().ok();
+        let mut service = service;
+        if let Some(inventory) = inventory.as_ref() {
+            service = service.with_operations(inventory);
+        }
+        if let Some(audit) = audit.as_ref() {
+            service = service.with_audit(audit);
+        }
+        if let Some(memory) = memory.as_ref() {
+            service = service.with_memory(memory);
+        }
+        if let Some(knowledge) = knowledge.as_ref() {
+            service = service.with_knowledge(knowledge);
+        }
+        output(service, &token, request, html)?
+    } else if command == "contracts" {
         use writ_policy_management_lab::contracts::{ContractValidator, ReleaseContracts};
         let validator = env::var_os("WRIT_CONTRACT_PYTHON")
             .map(PathBuf::from)
@@ -159,17 +236,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
             html,
         )?
     } else if command == "audit" && request.reads_audit_events() {
-        use writ_policy_management_lab::audit::AuditReader;
-        let reader = match (
-            env::var_os("WRIT_MANAGEMENT_AUDIT_SOURCE"),
-            env::var_os("WRIT_MANAGEMENT_AUDIT_DB"),
-        ) {
-            (Some(mode), None) if mode == "draft-owner" => AuditReader::draft_owner(&store),
-            (None, Some(path)) if Path::new(&path).is_absolute() => {
-                AuditReader::new(Path::new(&path))
-            }
-            _ => return Err(Error::Unavailable),
-        };
+        let reader = audit_owner(&store)?;
         output(service.with_audit(&reader), &token, request, html)?
     } else if command == "audit" {
         output(service, &token, request, html)?

@@ -47,6 +47,45 @@ impl PinnedPrincipal for Session {
                 (&self.principal.subject, &scope.tenant, &scope.project, installation), |r| r.get(0)).ok()).unwrap_or(false)
     }
 
+    fn search_subjects(
+        &self,
+        scope: &Scope,
+        term: &str,
+        limit: i64,
+    ) -> crate::Result<Vec<writ_kernel::json::Value>> {
+        use crate::{Error, Role};
+        use writ_kernel::json;
+        if !self.still_valid()
+            || self.principal.realm != Realm::Management
+            || !self
+                .principal
+                .grants
+                .iter()
+                .any(|g| g.scope == *scope && g.role == Role::SecurityAuditor)
+        {
+            return Err(Error::NotFound);
+        }
+        let mut db = self
+            .transaction
+            .try_borrow_mut()
+            .map_err(|_| Error::Unavailable)?;
+        let start = std::time::Instant::now();
+        db.progress_handler(
+            500,
+            Some(move || start.elapsed() >= std::time::Duration::from_secs(1)),
+        )
+        .map_err(|_| Error::Unavailable)?;
+        let mut query=db.prepare("SELECT DISTINCT p.subject FROM principals p JOIN (SELECT subject FROM scoped_grants WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM installation_admins WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM memory_stewards WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM knowledge_curators WHERE tenant=?1 AND project=?2 UNION SELECT subject FROM knowledge_operators WHERE tenant=?1 AND project=?2) g USING(subject) WHERE p.active=1 AND p.realm='management' AND instr(lower(p.subject),lower(?3))>0 ORDER BY p.subject LIMIT ?4").map_err(|_|Error::Unavailable)?;
+        let rows = query
+            .query_map(
+                rusqlite::params![scope.tenant, scope.project, term, limit],
+                |r| Ok(json::obj([("subject", json::s(&r.get::<_, String>(0)?))])),
+            )
+            .map_err(|_| Error::Unavailable)?;
+        rows.collect::<std::result::Result<_, _>>()
+            .map_err(|_| Error::Unavailable)
+    }
+
     fn grant_history(
         &self,
         scope: &Scope,

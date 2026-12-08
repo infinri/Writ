@@ -149,11 +149,15 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        if request["operation"] == "memory.list" {
+        if request["operation"] == "memory.list" || request["operation"] == "control.search" {
             request.as_object_mut().unwrap().remove("memory_id");
         }
         let mut child = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"))
-            .arg("memory")
+            .arg(if request["operation"] == "control.search" {
+                "search"
+            } else {
+                "memory"
+            })
             .arg(&management)
             .arg(&credential)
             .args(html.then_some("--html"))
@@ -205,6 +209,16 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         assert_eq!(hidden["result"]["binding"], missing["result"]["binding"]);
         assert!(hidden["result"]["memory"].is_null() && missing["result"]["memory"].is_null());
     }
+    let discovered = call(
+        &project,
+        "",
+        json!({"operation":"control.search","query":"m204"}),
+    );
+    assert_eq!(
+        discovered["result"]["groups"]["memories"]["matches"],
+        json!([{"memory_id":"m204"}]),
+        "{discovered}"
+    );
     let listing = call(&project, "", json!({"operation":"memory.list","limit":200}));
     assert_eq!(listing["ok"], true);
     assert!(

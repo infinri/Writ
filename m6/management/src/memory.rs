@@ -24,6 +24,7 @@ pub(crate) enum MemoryRead {
     List {
         limit: i64,
         cursor: Option<(String, i64)>,
+        query: Option<String>,
     },
 }
 
@@ -51,8 +52,15 @@ impl MemoryReader {
                 command.arg("--").arg(id);
                 "writ-recall-memory-inspection/1"
             }
-            MemoryRead::List { limit, cursor } => {
+            MemoryRead::List {
+                limit,
+                cursor,
+                query,
+            } => {
                 command.arg("--list").arg(limit.to_string());
+                if let Some(term) = query {
+                    command.arg(format!("--query={term}"));
+                }
                 if let Some((after, revision)) = cursor {
                     command
                         .arg("--after")

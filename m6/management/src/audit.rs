@@ -71,6 +71,18 @@ impl AuditReader {
             args.push(after.into());
             integer(&mut fields, "limit", 50, 1, 500)?
         };
+        if operation == AuditOperation::Search {
+            if let Some(term) = fields.remove("query") {
+                let term = term
+                    .as_str()
+                    .filter(|s| {
+                        !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+                    })
+                    .ok_or(Error::InvalidRequest)?;
+                sql.push_str(" AND (instr(lower(event_id),lower(?))>0 OR instr(lower(event_type),lower(?))>0 OR instr(lower(action_kind),lower(?))>0 OR instr(lower(trace_id),lower(?))>0 OR instr(lower(request_id),lower(?))>0)");
+                args.extend((0..5).map(|_| SqlValue::Text(term.to_owned())));
+            }
+        }
         let filters: &[(&str, &str)] = match operation {
             AuditOperation::Explain => &[("event_id", "event_id=?")],
             AuditOperation::Timeline => {

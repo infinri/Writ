@@ -22,6 +22,7 @@ pub mod pack_fixture;
 pub mod pack_registry;
 pub mod packs;
 mod publication;
+mod search;
 mod store;
 #[cfg(feature = "fixtures")]
 pub mod waiver_fixture;
@@ -122,6 +123,10 @@ pub trait PinnedPrincipal {
 
     /// Read an immutable page of scoped role changes from this credential snapshot.
     fn grant_history(&self, _scope: &Scope, _after: i64, _through: Option<i64>) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
+    fn search_subjects(&self, _scope: &Scope, _term: &str, _limit: i64) -> Result<Vec<Value>> {
         Err(Error::Unavailable)
     }
 
@@ -226,7 +231,19 @@ fn valid_label(label: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+pub trait OperationsBoundary {
+    fn integrations(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        term: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>>;
+    fn health(&self, scope: &Scope, guard: &dyn PinnedPrincipal) -> Result<Value>;
+}
+
 pub struct Service<'a> {
+    operations: Option<&'a dyn OperationsBoundary>,
     store: &'a Store,
     authority: Option<&'a dyn Authenticator>,
     publication: Option<&'a dyn PublicationBoundary>,
@@ -253,6 +270,7 @@ impl<'a> Service<'a> {
         Self {
             store,
             authority,
+            operations: None,
             publication: None,
             records: None,
             audit: None,
@@ -314,6 +332,11 @@ impl<'a> Service<'a> {
 
     pub fn with_knowledge(mut self, knowledge: &'a dyn knowledge::KnowledgeBoundary) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    pub fn with_operations(mut self, owner: &'a dyn OperationsBoundary) -> Self {
+        self.operations = Some(owner);
         self
     }
 
@@ -680,6 +703,17 @@ impl<'a> Service<'a> {
                         .visibility(&scope, guard, request)?,
                 )
             }
+            Operation::ComponentHealth => ResponseV1::Metadata(
+                self.operations
+                    .ok_or(Error::Unavailable)?
+                    .health(&scope, _identity_guard.ok_or(Error::Unauthorized)?)?,
+            ),
+            Operation::Search { term, limit } => ResponseV1::Metadata(self.search(
+                &scope,
+                _identity_guard.ok_or(Error::Unauthorized)?,
+                &term,
+                limit,
+            )?),
             Operation::InstallationLogging(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 if !guard.installation_admin(&scope, &request.installation) {
@@ -925,7 +959,9 @@ fn authorize_resource(
         }
         Operation::KnowledgeLifecycle(request) => {
             let allowed = |role| match request.operation.as_str() {
-                "knowledge.source.deletion_audit" | "knowledge.source.erasure_readback" => role == Role::SecurityAuditor,
+                "knowledge.source.deletion_audit" | "knowledge.source.erasure_readback" => {
+                    role == Role::SecurityAuditor
+                }
                 "knowledge.source.inspect" => {
                     matches!(role, Role::KnowledgeCurator | Role::Operator)
                 }
@@ -993,11 +1029,11 @@ fn authorize_resource(
         | Operation::KnowledgeInspect(..)
         | Operation::KnowledgeBrowse(_)
         | Operation::Memory(_)
-        | Operation::MemoryGraph(_) => {
+        | Operation::MemoryGraph(_) => authorize_viewer(principal, scope),
+        Operation::ComponentHealth => authorize_viewer(principal, scope),
+        Operation::Search { .. } => {
             if principal.realm == Realm::Management
-                && principal.grants.iter().any(|grant| {
-                    grant.scope == *scope && matches!(grant.role, Role::Viewer | Role::Operator)
-                })
+                && principal.grants.iter().any(|g| g.scope == *scope)
             {
                 Ok(())
             } else {
@@ -1032,6 +1068,18 @@ fn authorize_resource(
         | Operation::CompareActive(..)
         | Operation::CompareRecorded(..)
         | Operation::Compare { .. } => contract_author(principal, scope),
+    }
+}
+
+fn authorize_viewer(principal: &Principal, scope: &Scope) -> Result<()> {
+    if principal.realm == Realm::Management
+        && principal.grants.iter().any(|grant| {
+            grant.scope == *scope && matches!(grant.role, Role::Viewer | Role::Operator)
+        })
+    {
+        Ok(())
+    } else {
+        Err(Error::NotFound)
     }
 }
 

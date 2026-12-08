@@ -635,3 +635,23 @@ breadcrumb with a shareable URL. Opening the link authenticates the current
 browser session, checks its exact tenant/project and repeats the installed
 owner read. Change confirmations and submitted example/schema documents use
 POST. The gateway omits request URLs from its access log.
+
+Use `control.search` through the installed `search` family or its browser
+form to search visible audit identifiers and categories, draft IDs, release
+contract IDs, admitted source identifiers and titles, consent-visible memory
+IDs, scoped management account assignments and observed adapter registrations.
+A result identifies its data class. Each class reuses its owning read
+permission. Only Security Auditors search other scoped accounts. A missing or
+unavailable source is reported as unavailable. Search returns at most 50
+hits per class and signals additional matches.
+
+The optional observational owner maintains `operations_catalog.sql` in its
+private rollback-journal store. Configure the absolute `WRIT_OPERATIONS_DB`
+and its pinned `WRIT_OPERATIONS_OWNER` and `WRIT_OPERATIONS_GENERATION`.
+The owner updates scoped adapter registrations from actual installations
+with a bounded validity interval and retained observation digest.
+`control.health` in the `operations` family displays the kernel, broker,
+adapter, index and graph observations. A missing measurement or one older
+than twice the sampling interval displays UNKNOWN. A measured failure
+displays the owner's UNAVAILABLE state. This metadata grants no execution
+authority and makes no host coverage or governance claim.

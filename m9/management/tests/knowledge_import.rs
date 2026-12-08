@@ -129,19 +129,19 @@ impl Lab {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
         self.configure(&mut cmd, catalog);
         let mut child = cmd
-            .arg(
-                if op.starts_with("knowledge.import.")
-                    || op.starts_with("knowledge.source.")
-                    || op.starts_with("knowledge.refresh.")
-                    || op.starts_with("knowledge.reindex.")
-                    || op.starts_with("knowledge.conflict.")
-                    || op == "knowledge.health"
-                {
-                    "curate"
-                } else {
-                    "knowledge"
-                },
-            )
+            .arg(if op == "control.search" {
+                "search"
+            } else if op.starts_with("knowledge.import.")
+                || op.starts_with("knowledge.source.")
+                || op.starts_with("knowledge.refresh.")
+                || op.starts_with("knowledge.reindex.")
+                || op.starts_with("knowledge.conflict.")
+                || op == "knowledge.health"
+            {
+                "curate"
+            } else {
+                "knowledge"
+            })
             .arg(self.root.join("management.db"))
             .arg(self.root.join("token"))
             .args(html.then_some("--html"))
@@ -557,6 +557,16 @@ fn visibility_rebuild_and_refresh_use_scoped_owners_and_preserve_independent_adm
         )
         .unwrap();
     let pin = Digest::of_bytes(b"policy").to_string();
+    let discovery = lab.api(
+        &lab.baseline,
+        "control.search",
+        json!({"query":"alternate"}),
+    );
+    assert_eq!(
+        discovery["result"]["groups"]["knowledge"]["matches"],
+        json!([{"source_ref":"alternate"}]),
+        "{discovery}"
+    );
     let call = |name, fields| lab.api(&lab.baseline, name, fields);
     let edit = |expected, key, confirmation: Option<&str>| {
         let mut v = json!({"source_ref":"previous","policy_digest":pin,"expected_revision":expected,"idempotency_key":key,"preview":false});

@@ -16,6 +16,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from urllib.parse import urlencode
+from unittest.mock import patch
 
 SOURCE=Path(__file__).resolve().parents[1]
 DELIVERY=Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY", SOURCE))
@@ -59,7 +60,20 @@ class BrowserTest(unittest.TestCase):
             config=SimpleNamespace(cert=root/"cert",key=root/"key",issuer_db=root/"issuer",identity_db=root/"identity",
                     issuer="login",generation="local",management_db=root/"owner",management=Path(os.environ["WRIT_TEST_MANAGEMENT"]),
                     credentials=root,assets=DELIVERY/"m9/ui_assets",port=0)
-            with browser.server(config) as server:
+            observer=sqlite3.connect(root/"observations")
+            observer.executescript((DELIVERY/"m9/management/src/operations_catalog.sql").read_text())
+            observer.execute("INSERT INTO installation_observer VALUES(1,'monitor','head')")
+            sample_time=int(time.time())
+            attestation=browser.digest(b"scoped owner observation")
+            for project,adapter in [("project","trial-host"),("other","trial-private")]:
+                observer.execute("INSERT INTO observed_integrations VALUES('tenant',?,?,'local-host','release',?,?,?)",
+                                 (project,adapter,attestation,sample_time,sample_time+600))
+            observer.execute("INSERT INTO component_health VALUES('tenant','project','kernel','HEALTHY',?,2,?)",(sample_time-300,attestation))
+            observer.execute("INSERT INTO component_health VALUES('tenant','project','broker','HEALTHY',?,30,?)",(sample_time,attestation))
+            observer.commit()
+            settings={"WRIT_OPERATIONS_DB":str(root/"observations"),"WRIT_OPERATIONS_OWNER":"monitor",
+                      "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner"}
+            with patch.dict(os.environ,settings), browser.server(config) as server:
                 thread=threading.Thread(target=server.serve_forever,daemon=True)
                 thread.start()
                 try:
@@ -127,6 +141,30 @@ class BrowserTest(unittest.TestCase):
                     self.assertEqual(request("GET",link.replace("project=project","project=other"))[0],403)
                     self.assertEqual(request("GET",link.replace("id=trial","id=trial&id=foreign"))[0],403)
                     self.assertEqual(request("GET",link.replace("/view/draft?","/apply/draft-create?"))[0],403)
+                    code,_,matches=submit("/view/global",{"query":"trial","limit":"10"})
+                    self.assertEqual(code,200,matches)
+                    self.assertIn(b"trial-host",matches)
+                    self.assertIn(b"trial",matches)
+                    self.assertNotIn(b"trial-private",matches)
+                    self.assertNotIn(b"<h2>users</h2>",matches)
+                    health=body|{"operation":"control.health"}
+                    def components():
+                        code,_,payload=request("POST","/manage/v1/operations",json.dumps(health),**headers)
+                        self.assertEqual(code,200,payload)
+                        return {r["component"]:r["status"] for r in json.loads(payload)["result"]["components"]}
+                    states=components()
+                    self.assertEqual(states["kernel"],"UNKNOWN")
+                    self.assertEqual(states["broker"],"HEALTHY")
+                    self.assertEqual(states["graph"],"UNKNOWN")
+                    observer.execute("UPDATE component_health SET status='UNAVAILABLE' WHERE component='broker'")
+                    observer.commit()
+                    self.assertEqual(components()["broker"],"UNAVAILABLE")
+                    search=body|{"operation":"control.search","query":"reader"}
+                    db.execute("INSERT INTO scoped_grants VALUES('reader','tenant','project','security-auditor')")
+                    db.commit()
+                    code,_,payload=request("POST","/manage/v1/search",json.dumps(search),**headers)
+                    self.assertEqual(code,200,payload)
+                    self.assertEqual(json.loads(payload)["result"]["groups"]["users"]["matches"],[{"subject":"reader"}])
                     for overrides in [{"Origin":"https://foreign.example"},{"Host":"foreign.example"},
                                       {"X-Writ-CSRF":"incorrect"},{"Sec-Fetch-Site":"cross-site"}]:
                         self.assertEqual(request("POST",route,json.dumps(body),**(headers|overrides))[0],403)
@@ -143,6 +181,7 @@ class BrowserTest(unittest.TestCase):
                 finally:
                     server.shutdown()
                     thread.join(5)
+            observer.close()
             db.close()
             issuer.close()
 if __name__ == "__main__":

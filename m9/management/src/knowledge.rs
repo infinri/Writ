@@ -33,6 +33,7 @@ pub struct KnowledgeReader {
 }
 
 enum Selection<'a> {
+    SourceNames(&'a str, usize),
     Search {
         query: &'a str,
         page: Option<Browse>,
@@ -42,6 +43,14 @@ enum Selection<'a> {
 }
 
 impl KnowledgeBoundary for KnowledgeReader {
+    fn search_sources(&self, scope: &Scope, term: &str, limit: usize) -> Result<Vec<Value>> {
+        let value = self.selected(scope, Selection::SourceNames(term, limit))?;
+        value
+            .get("sources")
+            .and_then(Value::as_arr)
+            .map(<[Value]>::to_vec)
+            .ok_or(Error::Unavailable)
+    }
     fn read(&self, scope: &Scope, query: &str, inspect: bool) -> Result<Value> {
         let page = inspect.then_some(Browse {
             limit: 50,
@@ -83,6 +92,11 @@ impl KnowledgeReader {
             .map_err(|_| Error::Unavailable)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON")
             .map_err(|_| Error::Unavailable)?;
+        if matches!(operation, Selection::SourceNames(..)) {
+            let start = std::time::Instant::now();
+            db.progress_handler(500, Some(move || start.elapsed() >= Duration::from_secs(1)))
+                .map_err(|_| Error::Unavailable)?;
+        }
         let tx = db.transaction().map_err(|_| Error::Unavailable)?;
         let metadata: (i64,i64,String) = tx.query_row(
             "SELECT application_id,user_version,journal_mode FROM pragma_application_id,pragma_user_version,pragma_journal_mode",
@@ -131,9 +145,34 @@ impl KnowledgeReader {
             } else {
                 select
             };
+            let mut query_parameters = vec![
+                rusqlite::types::Value::Text(scope.tenant.clone()),
+                rusqlite::types::Value::Text(scope.project.clone()),
+            ];
+            let narrowed;
+            let select = if let Selection::SourceNames(term, limit) = operation {
+                let (order, predicate) = if metadata.1 >= 2 {
+                    ("ORDER BY s.source_ref LIMIT 129","AND (instr(lower(s.source_ref),lower(?3))>0 OR instr(lower(json_extract(r.metadata,'$.title')),lower(?3))>0) ORDER BY s.source_ref LIMIT ?4")
+                } else {
+                    (
+                        "ORDER BY source_ref LIMIT 129",
+                        "AND instr(lower(source_ref),lower(?3))>0 ORDER BY source_ref LIMIT ?4",
+                    )
+                };
+                narrowed = select.replace(order, predicate);
+                query_parameters.extend([
+                    rusqlite::types::Value::Text(term.into()),
+                    rusqlite::types::Value::Integer(
+                        i64::try_from(limit).map_err(|_| Error::InvalidRequest)?,
+                    ),
+                ]);
+                &narrowed
+            } else {
+                select
+            };
             let mut stmt = tx.prepare(select).map_err(|_| Error::Unavailable)?;
             let sources = stmt
-                .query_map(params, |r| {
+                .query_map(rusqlite::params_from_iter(query_parameters), |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,
@@ -223,6 +262,26 @@ impl KnowledgeReader {
                     Ok(stamp)
                 };
                 match operation {
+                    Selection::SourceNames(term, limit) => {
+                        let term = term.to_ascii_lowercase();
+                        let found = filter
+                            .iter()
+                            .filter_map(|row| {
+                                let name = row.get("source")?.as_str()?;
+                                let title = metadata_by_source
+                                    .get(name)
+                                    .and_then(|r| r.get("fields"))
+                                    .and_then(|r| r.get("title"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                (name.to_ascii_lowercase().contains(&term)
+                                    || title.to_ascii_lowercase().contains(&term))
+                                .then(|| json::obj([("source_ref", json::s(name))]))
+                            })
+                            .take(limit)
+                            .collect();
+                        fields.insert("sources".into(), Value::Arr(found));
+                    }
                     Selection::Provenance(page) => {
                         let stamp = selection_stamp(
                             page.selection.as_deref(),

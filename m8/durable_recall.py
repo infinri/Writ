@@ -648,8 +648,10 @@ class SQLiteRecall:
                 metadata["evidence_links"] = json.loads(memory.text)["evidence"]
             return {**report, "contract": "writ-recall-memory-inspection/1", "memory": metadata}
 
-    def list_memories(self, scope, at, *, limit, max_state_bytes, after=None, expected_revision=None):
+    def list_memories(self, scope, at, *, limit, max_state_bytes, after=None, expected_revision=None,query=None):
         """Page visible heads in identifier order, applying current visibility on each request."""
+        if query is not None and (type(query) is not str or not query.strip() or len(query.encode())>128):
+            raise ValueError("invalid memory query")
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("Recall page limit must be between 1 and 200")
         if after is not None:
@@ -661,7 +663,7 @@ class SQLiteRecall:
             if expected_revision is not None and state.revision != expected_revision:
                 raise GraphUnavailable("Recall list revision changed")
             visible = (memory_id for (owner, memory_id) in state._graph._heads if owner == scope
-                       and (after is None or memory_id > after) and state.get(memory_id, at) is not None)
+                       and (after is None or memory_id > after) and (query is None or query.casefold() in memory_id.casefold()) and state.get(memory_id, at) is not None)
             ids = nsmallest(limit + 1, visible)
             corrections = self._corrections(state)
             captures = {r["memory_id"]: r for r in state._capture_history}

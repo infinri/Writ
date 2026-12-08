@@ -7,3 +7,5 @@ pub mod recall;
 pub mod source_lifecycle;
 pub mod source_metadata;
 pub mod views;
+
+pub mod operations;

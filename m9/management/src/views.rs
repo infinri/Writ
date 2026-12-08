@@ -736,6 +736,70 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     let ResponseV1::Metadata(data) = response else {
         return Err(Error::Unavailable);
     };
+    if operation == "control.health" {
+        let mut details = String::new();
+        for row in array(&data, "components")? {
+            details.push_str(&format!(
+                "<section><h2>{}</h2><p>{}</p>",
+                value(row, "component")?,
+                value(row, "status")?
+            ));
+            if let Some(time) = field(row, "checked_at")?.as_int() {
+                details.push_str(&format!("<p>Last check (Unix seconds) {time}</p>"));
+            }
+            details.push_str("</section>");
+        }
+        return Ok(document(
+            scope,
+            "Component health",
+            "Current installation observations",
+            &details,
+        ));
+    }
+    if operation == "control.search" {
+        let groups = field(&data, "groups")?.as_obj().ok_or(Error::Unavailable)?;
+        let mut details = String::new();
+        for (kind, group) in groups {
+            details.push_str(&format!("<section><h2>{}</h2>", escape(kind)));
+            if group.get("available").and_then(Value::as_bool) != Some(true) {
+                details.push_str("<p>Source unavailable.</p>");
+            } else {
+                let hits = array(group, "matches")?;
+                if hits.is_empty() {
+                    details.push_str("<p>No matches.</p>");
+                } else {
+                    details.push_str("<ul>");
+                    for hit in hits {
+                        let values = hit
+                            .as_obj()
+                            .ok_or(Error::Unavailable)?
+                            .values()
+                            .map(|v| {
+                                escape(
+                                    v.as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| v.to_json_text())
+                                        .as_str(),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        details.push_str(&format!("<li>{}</li>", values.join(" · ")));
+                    }
+                    details.push_str("</ul>");
+                }
+                if group.get("more").and_then(Value::as_bool) == Some(true) {
+                    details.push_str("<p>More matches are available. Refine the search.</p>");
+                }
+            }
+            details.push_str("</section>");
+        }
+        return Ok(document(
+            scope,
+            "Search Control Center",
+            "Current scoped owners",
+            &details,
+        ));
+    }
     let preview = data.get("preview").and_then(Value::as_bool) == Some(true);
     if operation == "identity.credential" {
         let mut details = String::from("<dl>");

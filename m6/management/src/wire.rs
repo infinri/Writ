@@ -24,6 +24,11 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    ComponentHealth,
+    Search {
+        term: String,
+        limit: usize,
+    },
     KnowledgeLifecycle(crate::knowledge::SourceRequest),
     InstallationLogging(crate::settings::LoggingRequest),
     KnowledgeHealth(crate::knowledge::SourceRequest),
@@ -219,6 +224,8 @@ impl RequestV1 {
             Operation::Contract(ContractOperation::ValidateExample, _) => {
                 "contracts.validate-example"
             }
+            Operation::ComponentHealth => "control.health",
+            Operation::Search { .. } => "control.search",
             Operation::CredentialMetadata => "identity.credential",
             Operation::GrantHistory { .. } => "identity.grant-history",
             Operation::History { .. } => "draft.history",
@@ -439,6 +446,23 @@ impl RequestV1 {
             Vec::new()
         };
         let operation = match operation.as_str() {
+            "control.health" => Operation::ComponentHealth,
+            "control.search" => {
+                let term = take(&mut fields, "query", "/query")?;
+                let term = term
+                    .as_str()
+                    .filter(|s| {
+                        !s.trim().is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
+                    })
+                    .ok_or_else(|| invalid("/query"))?
+                    .to_owned();
+                let limit = if fields.contains_key("limit") {
+                    integer(&mut fields, "limit", "/limit", 1, 50)? as usize
+                } else {
+                    7
+                };
+                Operation::Search { term, limit }
+            }
             "admin.logging.inspect" | "admin.logging.configure" => {
                 let installation = label(&mut fields, "installation", "/installation")?;
                 let component = label(&mut fields, "component", "/component")?;
@@ -747,7 +771,11 @@ impl RequestV1 {
                 } else {
                     None
                 };
-                Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
+                Operation::Memory(crate::memory::MemoryRead::List {
+                    limit,
+                    cursor,
+                    query: None,
+                })
             }
             "knowledge.source.inspect"
             | "knowledge.source.delete_impact"
