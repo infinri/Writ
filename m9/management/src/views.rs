@@ -238,13 +238,85 @@ fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
     Ok(())
 }
 
+fn steward_preview(out: &mut String, data: &Value, operation: &str) -> Result<&'static str> {
+    let (title, verb, impact) = match operation {
+        "memory.archive" => ("Archive memory", "archive", "Exclude the current memory and incident relationships from advisory reads."),
+        "memory.restore" => ("Restore archived memory", "restore", "Restore visibility while the source evidence, consent and retention are current."),
+        "memory.delete" => ("Schedule memory deletion", "delete", "Exclude the memory immediately and start its seven-day undo window."),
+        "memory.undo_delete" => ("Undo scheduled deletion", "undo delete", "Restore the prior visibility before the grace deadline if consent and retention still permit it."),
+        "memory.finalize_delete" => ("Permanently delete memory", "permanently delete", "Remove stored lineage payloads and incident relationships. The removal history and reimport tombstone remain."),
+        "memory.correct" => ("Correct memory", "correct", "Publish the independently admitted successor and supersede the current head."),
+        _ => return Err(Error::InvalidRequest),
+    };
+    let memory = value(data, "memory_id")?;
+    out.push_str(&format!("<p>{impact}</p><dl>"));
+    item(out, "Memory", &memory);
+    item(
+        out,
+        "Expected authority revision",
+        &value(data, "expected_revision")?,
+    );
+    item(out, "Current head revision", &value(data, "head_revision")?);
+    item(
+        out,
+        "Current evidence digest",
+        &value(data, "evidence_sha256")?,
+    );
+    item(
+        out,
+        "Retained until (Unix seconds)",
+        &value(data, "retained_until")?,
+    );
+    if operation == "memory.correct" {
+        let source = field(data, "successor_evidence")?;
+        item(out, "New revision", &value(data, "successor_revision")?);
+        item(
+            out,
+            "New content digest",
+            &value(data, "successor_content_sha256")?,
+        );
+        item(out, "New source", &value(source, "source_id")?);
+        item(
+            out,
+            "New evidence digest",
+            &value(source, "evidence_sha256")?,
+        );
+        item(
+            out,
+            "Observed at (Unix seconds)",
+            &value(source, "observed_at")?,
+        );
+        item(out, "Consent admission", &value(data, "admission_id")?);
+        item(out, "New consent", &value(data, "consent_id")?);
+    } else if matches!(operation, "memory.archive" | "memory.restore") {
+        item(out, "Source", &value(data, "source_id")?);
+        item(out, "Consent", &value(data, "consent_id")?);
+    } else {
+        item(
+            out,
+            "Deletion eligible at (Unix seconds)",
+            &value(data, "delete_after")?,
+        );
+        item(out, "Stored revisions", &value(data, "payload_revisions")?);
+        item(
+            out,
+            "Incident relationships",
+            &value(data, "incident_edges")?,
+        );
+    }
+    out.push_str("</dl><h2>Confirm in the management command</h2>");
+    out.push_str(&format!("<p>Use the reviewed revision and evidence bindings and type <code>{verb} {memory}</code> in the confirmation field.</p>"));
+    Ok(title)
+}
+
 /// Render the authorized operation into a complete hybrid document. Callers supply
 /// the same scope and operation returned by the decoded request's advisory_view.
 pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<String> {
     let ResponseV1::Metadata(data) = response else {
         return Err(Error::Unavailable);
     };
-    if data.get("advisory").and_then(Value::as_bool) != Some(true) {
+    let preview = data.get("preview").and_then(Value::as_bool) == Some(true);
+    if !preview && data.get("advisory").and_then(Value::as_bool) != Some(true) {
         return Err(Error::Unavailable);
     }
     let binding = match operation {
@@ -277,6 +349,7 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             knowledge(&mut details, &data, true)?;
             "Retrieval inspection"
         }
+        _ if preview => steward_preview(&mut details, &data, operation)?,
         _ => return Err(Error::InvalidRequest),
     };
     // The installed hybrid can serve its existing local stylesheet. The document
@@ -284,7 +357,11 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     Ok(format!(
         include_str!("../../ui_assets/control-center.html"),
         heading = title,
-        status = "Advisory evidence",
+        status = if preview {
+            "Preview — awaiting confirmation"
+        } else {
+            "Advisory evidence"
+        },
         navigation = "",
         script = "",
         security = r#"<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">"#,

@@ -67,6 +67,16 @@ fn receipt(committed: SqliteOperationReceipt) -> Value {
     ])
 }
 
+fn reviewed_preview(mut preview: serde_json::Value, scope: &Scope) -> Result<Value> {
+    let body = preview.as_object_mut().ok_or(Error::Unavailable)?;
+    body.insert("preview".into(), serde_json::Value::Bool(true));
+    body.insert(
+        "scope".into(),
+        serde_json::json!({"tenant":scope.tenant,"project":scope.project}),
+    );
+    json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
+}
+
 impl MemoryLifecycle for RecallLifecycle {
     fn visibility(
         &self,
@@ -99,7 +109,7 @@ impl MemoryLifecycle for RecallLifecycle {
                     now(guard).map_err(map)?,
                 )
                 .map_err(map)?;
-            json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
+            reviewed_preview(preview, scope)
         }
     }
 
@@ -149,7 +159,7 @@ impl MemoryLifecycle for RecallLifecycle {
                         let preview = writer
                             .preview_correction(&successor, now(guard).map_err(map)?)
                             .map_err(map)?;
-                        json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
+                        reviewed_preview(preview, scope)
                     }
                 },
             )
@@ -188,7 +198,7 @@ impl MemoryLifecycle for RecallLifecycle {
             let preview = writer
                 .preview_removal(&request.memory_id, phase, now(guard).map_err(map)?)
                 .map_err(map)?;
-            json::parse(preview.to_string().as_bytes()).map_err(|_| Error::Unavailable)
+            reviewed_preview(preview, scope)
         }
     }
 }

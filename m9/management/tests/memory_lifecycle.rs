@@ -140,6 +140,14 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             [],
         )
         .unwrap();
+        let show = |fields: &str, phrase: &str| {
+            let output = raw("project", fields, true);
+            assert!(output.status.success());
+            let page = String::from_utf8(output.stdout).unwrap();
+            assert!(page.contains("awaiting confirmation"));
+            assert!(page.contains(&format!("<code>{phrase} memory</code>")));
+        };
+        show(preview, "archive");
         let shown = call("project", preview);
         let impact = shown.get("result").unwrap();
         assert_eq!(impact.get("head_revision"), Some(&Value::Int(1)));
@@ -167,6 +175,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
                 .get("memory"),
             Some(&Value::Null)
         );
+        show(&preview.replace("archive", "restore"), "restore");
         let restore = commit("restore", 2, "show");
         assert_eq!(
             call(
@@ -191,6 +200,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
                 .get("memory"),
             Some(metadata)
         );
+        show(&preview.replace("archive", "delete"), "delete");
         let scheduled = call("project", &commit("delete", 3, "pending"));
         assert_eq!(
             scheduled.get("result").unwrap().get("committed_revision"),
@@ -206,6 +216,13 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         let early = commit("finalize_delete", 4, "early")
             .replace("finalize_delete memory", "permanently delete memory");
         assert_eq!(call("project", &early).get("ok"), Some(&Value::Bool(false)));
+        show(&preview.replace("archive", "undo_delete"), "undo delete");
+        let early_final = raw(
+            "project",
+            &preview.replace("archive", "finalize_delete"),
+            true,
+        );
+        assert!(!early_final.status.success());
         let undo =
             commit("undo_delete", 4, "undo").replace("undo_delete memory", "undo delete memory");
         assert_eq!(
@@ -307,6 +324,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
                 .get("successor_revision"),
             Some(&Value::Int(2))
         );
+        show(&preview, "correct");
         let corrected = call("project", &correction);
         assert_eq!(
             corrected.get("result").unwrap().get("committed_revision"),
@@ -360,7 +378,10 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
         // This successor's explicit storage deadline remains in 2100.
         let sweep = importer.preview_retention(4).unwrap();
         let swept = importer.apply_cleanup(&sweep, "sweep-withdrawn").unwrap();
-        assert_eq!(importer.apply_cleanup(&sweep, "sweep-withdrawn"), Ok(swept));
+        assert_eq!(
+            importer.apply_cleanup(&sweep, "sweep-withdrawn"),
+            Ok(swept.clone())
+        );
         assert_eq!(
             call("project", inspect)
                 .get("result")
@@ -376,6 +397,39 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             call("project", &correction).get("ok"),
             Some(&Value::Bool(false))
         );
+        // The authority already owns this synthetic pending deletion. Its
+        // seven-day window predates the live service clock, so the real CLI
+        // can review an eligible finalization without overriding that clock.
+        let evidence = format!("sha256:{}", "a".repeat(64));
+        let scheduled = importer
+            .remove_memory(
+                &writ_neo4j::RemovalRequest {
+                    step: writ_neo4j::RemovalStep::Schedule,
+                    memory_id: "other",
+                    expected_revision: swept.binding.revision,
+                    head_revision: 1,
+                    evidence_sha256: &evidence,
+                },
+                "alice",
+                "older-removal",
+                &|| Ok(10),
+            )
+            .unwrap();
+        let final_preview =
+            r#""operation":"memory.finalize_delete","preview":true,"memory_id":"other""#;
+        let final_page = raw("project", final_preview, true);
+        assert!(final_page.status.success());
+        let page = String::from_utf8(final_page.stdout).unwrap();
+        assert!(page.contains("<code>permanently delete other</code>"));
+        assert!(page.contains("Incident relationships") && page.contains("Stored revisions"));
+        let finalize = format!(
+            r#""operation":"memory.finalize_delete","preview":false,"memory_id":"other","confirmation":"permanently delete other","expected_revision":{},"head_revision":1,"evidence_sha256":"{evidence}","idempotency_key":"final-other""#,
+            scheduled.binding.revision
+        );
+        assert!(!raw("project", &finalize, true).status.success());
+        let receipt = call("project", &finalize);
+        assert_eq!(receipt.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(call("project", &finalize), receipt);
         db.execute("DELETE FROM memory_stewards", []).unwrap();
         assert_eq!(
             call("project", &archive).get("ok"),

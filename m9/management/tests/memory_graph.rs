@@ -49,6 +49,8 @@ fn scoped_management_walk_uses_current_authority_and_bounded_topology() {
 import sys
 sys.path.insert(0,sys.argv[1])
 from hashlib import sha256
+from pathlib import Path
+from dataclasses import replace
 from durable_recall import SQLiteRecall
 from recall_fixture import Consent, Edge, Memory, Provenance, Scope
 scope = Scope('tenant', sys.argv[3])
@@ -61,6 +63,9 @@ for i in range(205):
 links = [(0,1),(1,2),(2,3)] + [(4,i) for i in range(5,205)]
 edges = [Edge(scope, f'm{origin}', 1, f'm{target}', 1, 'supports', source) for origin,target in links]
 SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
+for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Scope(scope.tenant,scope.project+'-neighbor'))]:
+    item = replace(rows[0], consent=replace(rows[0].consent, scope=other, memory_id='only-'+label))
+    SQLiteRecall.create(Path(sys.argv[2]).with_name(label),other,'generation').reconcile(0,[item])
 "#]).arg(&modules).arg(&database).arg(&project).status().unwrap().success());
     let identity = root.join("identity");
     let db = Connection::open(&identity).unwrap();
@@ -95,19 +100,39 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
         },
     )
     .unwrap();
-    let authority =
-        SqliteAuthority::new(&database, scope.clone(), "generation".into(), 1048576).unwrap();
+    let authorities = [
+        (database.clone(), scope.clone()),
+        (
+            root.join("tenant"),
+            Scope {
+                tenant: "neighbor".into(),
+                project: project.clone(),
+            },
+        ),
+        (
+            root.join("project"),
+            Scope {
+                tenant: "tenant".into(),
+                project: format!("{project}-neighbor"),
+            },
+        ),
+    ];
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
         graph.initialize_schema().await.unwrap();
-        let binding = authority.restore_checkpoint().unwrap().binding;
-        graph
-            .publish_authority_revision(&authority, &binding, 1, None)
-            .await
-            .unwrap();
+        for (path, database_scope) in &authorities {
+            let authority =
+                SqliteAuthority::new(path, database_scope.clone(), "generation".into(), 1048576)
+                    .unwrap();
+            let binding = authority.restore_checkpoint().unwrap().binding;
+            graph
+                .publish_authority_revision(&authority, &binding, 1, None)
+                .await
+                .unwrap();
+        }
     });
 
     let raw = |scope_project: &str, origin: &str, extra: Value, html: bool| {
@@ -117,14 +142,17 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
+        if request["operation"] == "memory.list" {
+            request.as_object_mut().unwrap().remove("memory_id");
+        }
         let mut child = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"))
             .arg("memory")
             .arg(&management)
             .arg(&credential)
             .args(html.then_some("--html"))
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
-            .env_remove("WRIT_RECALL_PYTHON")
-            .env_remove("WRIT_RECALL_MODULES")
+            .env("WRIT_RECALL_PYTHON", &python)
+            .env("WRIT_RECALL_MODULES", &modules)
             .env("WRIT_RECALL_DB", &database)
             .env("WRIT_RECALL_TENANT", "tenant")
             .env("WRIT_RECALL_PROJECT", &project)
@@ -156,6 +184,42 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
         [&project],
     )
     .unwrap();
+    // These foreign-only IDs exist in different authenticated SQLite stores
+    // and in the same live Neo4j database as the selected scope.
+    for foreign in ["only-tenant", "only-project"] {
+        assert_eq!(
+            call(&project, foreign, json!({})),
+            call(&project, "absent", json!({}))
+        );
+        let hidden = call(&project, foreign, json!({"operation":"memory.inspect"}));
+        let missing = call(&project, "absent", json!({"operation":"memory.inspect"}));
+        assert_eq!(hidden["ok"], true);
+        assert_eq!(hidden["result"]["binding"], missing["result"]["binding"]);
+        assert!(hidden["result"]["memory"].is_null() && missing["result"]["memory"].is_null());
+    }
+    let listing = call(&project, "", json!({"operation":"memory.list","limit":200}));
+    assert_eq!(listing["ok"], true);
+    assert!(
+        !listing.to_string().contains("only-tenant")
+            && !listing.to_string().contains("only-project")
+    );
+    for operation in ["memory.list", "memory.inspect", "memory.graph"] {
+        let query = |tenant: &str, project: &str| {
+            let mut extra =
+                json!({"operation":operation,"scope":{"tenant":tenant,"project":project}});
+            if operation == "memory.list" {
+                extra["limit"] = json!(1);
+            }
+            call(project, "m0", extra)
+        };
+        let absent_scope = query("absent", "absent");
+        assert_eq!(absent_scope["ok"], false);
+        assert_eq!(query("neighbor", &project), absent_scope);
+        assert_eq!(
+            query("tenant", &format!("{project}-neighbor")),
+            absent_scope
+        );
+    }
     let report = call(&project, "m0", json!({}));
     assert_eq!(report["ok"], true, "{report}");
     let html = raw(&project, "m0", json!({}), true);

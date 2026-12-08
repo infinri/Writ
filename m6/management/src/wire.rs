@@ -165,6 +165,19 @@ impl RequestV1 {
             Operation::Memory(crate::memory::MemoryRead::Inspect(_)) => "memory.inspect",
             Operation::Memory(crate::memory::MemoryRead::List { .. }) => "memory.list",
             Operation::MemoryGraph(_) => "memory.graph",
+            Operation::MemoryVisibility(action) if action.commit.is_none() => {
+                if action.archived {
+                    "memory.archive"
+                } else {
+                    "memory.restore"
+                }
+            }
+            Operation::MemoryRemoval(action) if action.commit.is_none() => match action.phase {
+                crate::memory::RemovalPhase::Schedule => "memory.delete",
+                crate::memory::RemovalPhase::Undo => "memory.undo_delete",
+                crate::memory::RemovalPhase::Finalize => "memory.finalize_delete",
+            },
+            Operation::MemoryCorrection(action) if action.commit.is_none() => "memory.correct",
             _ => return None,
         };
         Some((&self.scope, operation))
