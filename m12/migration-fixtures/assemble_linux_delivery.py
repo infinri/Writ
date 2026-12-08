@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from assemble_distribution import assemble, read_members
 from migration_plan import unique_fields
-from python_operator_runtime import COMMANDS
+from python_operator_runtime import COMMANDS, RECALL_FILES
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
 from service_cargo_bom import TRIPLES
@@ -85,7 +85,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination = stage / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
-        for path in ("LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
+        for path in (*RECALL_FILES, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
                      "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py",
                      "m6/management/src/identity_audit_order.sql", "m9/management/README.md"):
             raw = source(path)

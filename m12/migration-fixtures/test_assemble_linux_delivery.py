@@ -9,7 +9,7 @@ import unittest
 
 from assemble_linux_delivery import assemble_native
 from release_evidence import sha256
-from python_operator_runtime import COMMANDS
+from python_operator_runtime import COMMANDS, RECALL_FILES
 
 
 class NativeDelivery(unittest.TestCase):
@@ -21,8 +21,9 @@ class NativeDelivery(unittest.TestCase):
             source = repo / "m12/migration-fixtures"
             source.mkdir(parents=True)
             (repo / "m9/management").mkdir(parents=True)
+            (repo / "m8").mkdir()
             (repo / "m6/management/src").mkdir(parents=True)
-            for name in ("m6/management/src/identity_audit_order.sql", "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+            for name in (*RECALL_FILES, "m6/management/src/identity_audit_order.sql", "m9/access_review.py", "m9/knowledge_import.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
             for name in ("local_audit_segment.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
                 (source / name).write_text(name)

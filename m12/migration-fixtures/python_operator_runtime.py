@@ -10,7 +10,12 @@ from assemble_distribution import read_members
 from service_distribution_bom import binary_digest
 
 PYTHON = "/usr/bin/python3"
+RECALL_FILES = tuple("m8/" + name for name in (
+    "reconcile_source.py", "durable_recall.py", "manage_removal.py", "management_fixture.py",
+    "projection_fixture.py", "projection_snapshot.py", "recall_fixture.py",
+))
 COMMANDS = (
+    "m8/reconcile_source.py",
     "m12/migration-fixtures/install_policy_compiler.py",
     "m12/migration-fixtures/local_audit_segment.py",
     "m12/migration-fixtures/stage_legacy_collision.py",
@@ -52,7 +57,7 @@ def installed_inputs(repo, commit, target):
         return subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo)
 
     stopped = read_members(source("m12/migration-fixtures/legacy-approval-operator-files.json"))
-    sources = set(COMMANDS) | {"m12/migration-fixtures/install_inputs.py"}
+    sources = set(COMMANDS) | set(RECALL_FILES) | {"m12/migration-fixtures/install_inputs.py"}
     sources.update(name for name in stopped if name.endswith(".py"))
     files = {}
     commands = {}

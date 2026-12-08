@@ -593,7 +593,8 @@ installation inventories and checks every delivered byte against its digest.
 The native run extracts the archive, exercises the installed commands, rebuilds
 the archive commitment from `files.json` and retains the unsigned in-toto statement.
 
-The delivery includes the knowledge importer. Its operator notice index also identifies
+The delivery includes the knowledge importer and the Recall worker for committed
+source-erasure receipts, with their local modules. Its operator notice index identifies
 the target system CPython, the shipped source files imported by each Python command,
 the installed Python modules and executable mappings observed at startup, and their
 native package versions, file digests and licence texts. Each command runs in a
