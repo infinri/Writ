@@ -23,6 +23,7 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    KnowledgeMetadata(crate::knowledge::MetadataRequest),
     KnowledgeBrowse(crate::knowledge::Browse),
     Knowledge {
         query: String,
@@ -110,6 +111,9 @@ impl RequestV1 {
 
     pub(crate) fn is_observation(&self) -> bool {
         match &self.operation {
+            Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Edit(request)) => {
+                request.preview
+            }
             Operation::MemoryVisibility(request) => request.commit.is_none(),
             Operation::MemoryRemoval(request) => request.commit.is_none(),
             Operation::MemoryCorrection(request) => request.commit.is_none(),
@@ -161,6 +165,14 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Inspect(_)) => {
+                "knowledge.metadata.inspect"
+            }
+            Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Edit(op))
+                if op.preview =>
+            {
+                "knowledge.metadata.edit"
+            }
             Operation::KnowledgeBrowse(_) => "knowledge.browse",
             Operation::Knowledge { inspect: true, .. } => "knowledge.inspect",
             Operation::Knowledge { inspect: false, .. } => "knowledge.search",
@@ -183,6 +195,10 @@ impl RequestV1 {
             _ => return None,
         };
         Some((&self.scope, operation))
+    }
+
+    pub fn manages_source_metadata(&self) -> bool {
+        matches!(self.operation, Operation::KnowledgeMetadata(_))
     }
 
     pub fn reads_knowledge(&self) -> bool {
@@ -470,6 +486,64 @@ impl RequestV1 {
                     None
                 };
                 Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
+            }
+            "knowledge.metadata.inspect" => Operation::KnowledgeMetadata(
+                crate::knowledge::MetadataRequest::Inspect(knowledge_source(&mut fields)?),
+            ),
+            "knowledge.metadata.edit" => {
+                let source = knowledge_source(&mut fields)?;
+                let expected_revision = integer(
+                    &mut fields,
+                    "expected_revision",
+                    "/expected_revision",
+                    0,
+                    json::MAX_SAFE_INTEGER - 1,
+                )?;
+                let policy_digest = take(&mut fields, "policy_digest", "/policy_digest")?;
+                let policy_digest = policy_digest
+                    .as_str()
+                    .filter(|s| is_digest(s))
+                    .ok_or_else(|| invalid("/policy_digest"))?
+                    .to_owned();
+                let key = label(&mut fields, "idempotency_key", "/idempotency_key")?;
+                let Value::Bool(preview) = take(&mut fields, "preview", "/preview")? else {
+                    return Err(invalid("/preview"));
+                };
+                let title = take(&mut fields, "title", "/title")?;
+                if !title.as_str().is_some_and(|s| {
+                    !s.trim().is_empty() && s.len() <= 512 && !s.chars().any(char::is_control)
+                }) {
+                    return Err(invalid("/title"));
+                }
+                let tags = take(&mut fields, "tags", "/tags")?;
+                let values = tags.as_arr().ok_or_else(|| invalid("/tags"))?;
+                let mut unique = std::collections::BTreeSet::new();
+                if values.len() > 32
+                    || !values.iter().all(|v| {
+                        v.as_str()
+                            .is_some_and(|tag| valid_label(tag) && unique.insert(tag))
+                    })
+                {
+                    return Err(invalid("/tags"));
+                }
+                let level = label(&mut fields, "authority_level", "/authority_level")?;
+                let owner = label(&mut fields, "owner", "/owner")?;
+                let metadata = json::obj([
+                    ("title", title),
+                    ("tags", tags),
+                    ("authority_level", json::s(&level)),
+                    ("owner", json::s(&owner)),
+                ]);
+                Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Edit(
+                    crate::knowledge::MetadataEdit {
+                        source,
+                        expected_revision,
+                        policy_digest,
+                        metadata,
+                        key,
+                        preview,
+                    },
+                ))
             }
             "knowledge.browse" => {
                 let limit = integer(&mut fields, "limit", "/limit", 1, 50)? as usize;
@@ -1019,6 +1093,15 @@ fn object(value: Value, pointer: &'static str) -> DecodeResult<Map> {
         Value::Obj(fields) => Ok(fields),
         _ => Err(invalid(pointer)),
     }
+}
+
+fn knowledge_source(fields: &mut Map) -> DecodeResult<String> {
+    let value = take(fields, "source", "/source")?;
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
+        .map(str::to_owned)
+        .ok_or_else(|| invalid("/source"))
 }
 
 fn take(fields: &mut Map, field: &str, pointer: &'static str) -> DecodeResult<Value> {

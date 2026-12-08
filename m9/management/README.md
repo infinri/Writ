@@ -51,6 +51,41 @@ its `selection_digest`. A change to scope, catalog, generation, policy or
 actual source windows invalidates the cursor. Search remains ranked by the
 same scoped retrieval engine; its advanced detail shows matched-term scores.
 
+### Edit source metadata
+
+Run `writ-manage-local curate MANAGEMENT_DB CREDENTIAL_FILE` as the local
+knowledge owner with write access to `WRIT_KNOWLEDGE_POLICY`. The ordinary
+knowledge reader can continue to run with read-only file permissions. The
+identity owner grants the human the scoped Knowledge curator role. On an
+existing identity catalog, install the additive
+[curator grant schema](../../m6/management/src/knowledge_curators.sql).
+On an existing v1 knowledge catalog, its owner applies the
+[source metadata schema](src/source_metadata.sql) in a single transaction.
+This advances the knowledge policy database to v2. Old binaries refuse that
+version. New readers also serve the original v1 read-only catalogs.
+
+Use `knowledge.metadata.inspect` with `source` to obtain its current revision,
+metadata and publication binding, including after a classification withdrawal.
+Submit `knowledge.metadata.edit` with the usual tenant/project envelope,
+the exact admitted `source`, current `policy_digest`, `expected_revision`
+(zero for the first edit), `idempotency_key`, `title`, `tags`, `owner`,
+`authority_level` and `preview`. Metadata describes the source. The owner
+field grants no access. A preview returns the current and proposed fields
+and the effect on retrieval. Pass `--html` for its hybrid view. Set preview
+to false to commit. The same owner transaction writes an immutable revision
+and audit record with the authenticated actor, server time and bound request
+digest. Retrying an identical edit under the same grant returns its original
+audit sequence. A changed body under that key or a stale revision is refused.
+
+The first classification and each authority-level change immediately remove
+the source's retrieval window. The policy publisher independently evaluates
+the classification against its policy. If eligible, in one transaction it
+writes the reviewed classification revision and policy digest in
+`knowledge_classification_admissions` and republishes the exact source window.
+The curator command cannot publish an admission. Other metadata edits retain
+the acknowledged classification. Browsing returns admitted metadata, revision
+and current source evidence together.
+
 ## Recall
 
 The launcher supplies absolute `WRIT_RECALL_DB`, `WRIT_RECALL_PYTHON`

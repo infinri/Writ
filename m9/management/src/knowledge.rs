@@ -11,7 +11,11 @@ use writ_policy_management_lab::{
     Error, Result, Scope,
 };
 
-pub const POLICY_SCHEMA: &str = include_str!("knowledge_policy.sql");
+pub const POLICY_SCHEMA: &str = concat!(
+    include_str!("knowledge_policy.sql"),
+    "\n",
+    include_str!("source_metadata.sql")
+);
 
 pub struct KnowledgeReader {
     pub directory: PathBuf,
@@ -53,7 +57,7 @@ impl KnowledgeReader {
             [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| Error::Unavailable)?;
         // Rollback journaling orders the result against policy replacement or revocation.
         if metadata.0 != 1464553521
-            || metadata.1 != 1
+            || !matches!(metadata.1, 1 | 2)
             || !matches!(metadata.2.as_str(), "delete" | "truncate" | "persist")
         {
             return Err(Error::Unavailable);
@@ -68,30 +72,56 @@ impl KnowledgeReader {
         }
         let mut windows = SourceWindows::default();
         let mut filter = Vec::new();
+        let mut metadata_by_source = json::Map::new();
         {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT source_ref,observed_from,observed_through FROM knowledge_sources
-                WHERE tenant=?1 AND project=?2 ORDER BY source_ref LIMIT 129",
-                )
-                .map_err(|_| Error::Unavailable)?;
+            let select = if metadata.1 == 2 {
+                "SELECT s.source_ref,s.observed_from,s.observed_through,r.revision,r.metadata
+                 FROM knowledge_sources s LEFT JOIN knowledge_metadata_revisions r
+                 ON r.tenant=s.tenant AND r.project=s.project AND r.source_ref=s.source_ref
+                 AND r.revision=(SELECT max(h.revision) FROM knowledge_metadata_revisions h
+                    WHERE h.tenant=s.tenant AND h.project=s.project AND h.source_ref=s.source_ref)
+                 WHERE s.tenant=?1 AND s.project=?2 AND (r.revision IS NULL OR EXISTS (
+                    SELECT 1 FROM knowledge_classification_admissions a JOIN knowledge_publications p USING(tenant,project)
+                    WHERE a.tenant=s.tenant AND a.project=s.project AND a.source_ref=s.source_ref
+                    AND a.classification_revision=r.classification_revision AND a.policy_digest=p.policy_digest))
+                 ORDER BY s.source_ref LIMIT 129"
+            } else {
+                "SELECT source_ref,observed_from,observed_through,NULL,NULL FROM knowledge_sources
+                 WHERE tenant=?1 AND project=?2 ORDER BY source_ref LIMIT 129"
+            };
+            let mut stmt = tx.prepare(select).map_err(|_| Error::Unavailable)?;
             let sources = stmt
                 .query_map(params, |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,
                         r.get::<_, i64>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 })
                 .map_err(|_| Error::Unavailable)?;
             for source in sources {
-                let (name, first, last) = source.map_err(|_| Error::Unavailable)?;
+                let (name, first, last, version, metadata) =
+                    source.map_err(|_| Error::Unavailable)?;
                 if filter.len() == 128 {
                     return Err(Error::LimitExceeded);
                 }
                 windows
                     .insert(&name, unsigned(first)?, unsigned(last)?)
                     .map_err(|_| Error::Unavailable)?;
+                if let (Some(version), Some(metadata)) = (version, metadata) {
+                    metadata_by_source.insert(
+                        name.clone(),
+                        json::obj([
+                            ("revision", Value::Int(version)),
+                            (
+                                "fields",
+                                json::parse(metadata.as_bytes()).map_err(|_| Error::Unavailable)?,
+                            ),
+                        ]),
+                    );
+                }
                 filter.push(json::obj([
                     ("source", json::s(&name)),
                     ("from", json::s(&first.to_string())),
@@ -137,6 +167,10 @@ impl KnowledgeReader {
                         let mut selection = fields.clone();
                         selection.insert("contract".into(), json::s("writ-knowledge-browse/1"));
                         selection.insert("source_windows".into(), Value::Arr(filter));
+                        selection.insert(
+                            "source_metadata".into(),
+                            Value::Obj(metadata_by_source.clone()),
+                        );
                         let stamp =
                             json::Digest::of_bytes(Value::Obj(selection).to_json_text().as_bytes());
                         if request
@@ -159,6 +193,13 @@ impl KnowledgeReader {
                                 json::obj([
                                     ("digest", json::s(item.digest.as_str())),
                                     ("source", json::s(&item.source.source_ref)),
+                                    (
+                                        "source_metadata",
+                                        metadata_by_source
+                                            .get(&item.source.source_ref)
+                                            .cloned()
+                                            .unwrap_or(Value::Null),
+                                    ),
                                     (
                                         "observed_at",
                                         json::s(&item.source.observed_at_unix_secs.to_string()),

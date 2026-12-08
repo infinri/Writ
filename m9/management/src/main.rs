@@ -65,7 +65,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         [cmd, db, token, format] if format == "--html" => (cmd, db, token, true),
         _ => return Err(Error::InvalidRequest),
     };
-    if command != "memory" && command != "knowledge" && command != "audit" {
+    if command != "memory" && command != "knowledge" && command != "audit" && command != "curate" {
         return Err(Error::InvalidRequest);
     }
     let token = input(credential_file(Path::new(credential))?, MAX_CREDENTIAL)?;
@@ -76,6 +76,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Err(report) => return Ok((report, false)),
     };
     if !(command == "knowledge" && request.reads_knowledge()
+        || command == "curate" && request.manages_source_metadata()
         || command == "audit" && request.reads_grant_history()
         || command == "memory" && request.reads_memory())
     {
@@ -88,6 +89,11 @@ fn run() -> Result<(Vec<u8>, bool)> {
     let service = Service::new(&store, Some(&identity));
     let response = if command == "audit" {
         output(service, &token, request, html)?
+    } else if command == "curate" {
+        let owner = writ_local_management::source_metadata::MetadataOwner(configured_path(
+            "WRIT_KNOWLEDGE_POLICY",
+        )?);
+        output(service.with_source_metadata(&owner), &token, request, html)?
     } else if command == "knowledge" {
         let reader = KnowledgeReader {
             directory: configured_path("WRIT_KNOWLEDGE_CATALOG")?,

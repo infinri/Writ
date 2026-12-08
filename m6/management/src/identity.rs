@@ -6,10 +6,13 @@ use std::{cell::RefCell, path::PathBuf};
 use writ_kernel::json::Digest;
 
 pub const MEMORY_STEWARD_SCHEMA: &str = include_str!("memory_stewards.sql");
+pub const KNOWLEDGE_CURATOR_SCHEMA: &str = include_str!("knowledge_curators.sql");
 pub const CATALOG_SCHEMA: &str = concat!(
     include_str!("identity.sql"),
     "\n",
-    include_str!("memory_stewards.sql")
+    include_str!("memory_stewards.sql"),
+    "\n",
+    include_str!("knowledge_curators.sql")
 );
 
 pub struct CatalogAuthority(pub PathBuf);
@@ -189,17 +192,23 @@ impl CatalogAuthority {
         };
         let mut grants = Vec::new();
         {
-            let has_memory_grants: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='memory_stewards' AND type='table')",
-                [], |row| row.get(0),
-            ).ok()?;
-            let query = if has_memory_grants {
-                "SELECT tenant,project,role FROM scoped_grants WHERE subject=?1
-                 UNION ALL SELECT tenant,project,'memory-steward' FROM memory_stewards WHERE subject=?1 LIMIT 129"
-            } else {
-                "SELECT tenant,project,role FROM scoped_grants WHERE subject=?1 LIMIT 129"
-            };
-            let mut query = db.prepare(query).ok()?;
+            let mut grant_sql =
+                String::from("SELECT tenant, project, role, 0 FROM scoped_grants WHERE subject=?1");
+            for (table, role) in [
+                ("memory_stewards", "memory-steward"),
+                ("knowledge_curators", "knowledge-curator"),
+            ] {
+                let exists: bool = db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name=? AND type='table')",
+                    [table], |row| row.get(0)).ok()?;
+                if exists {
+                    grant_sql.push_str(&format!(
+                        " UNION ALL SELECT tenant, project, '{role}', 1 FROM {table} WHERE subject=?1"
+                    ));
+                }
+            }
+            grant_sql.push_str(" LIMIT 129");
+            let mut query = db.prepare(&grant_sql).ok()?;
             let mut rows = query.query([&subject]).ok()?;
             while let Some(row) = rows.next().ok()? {
                 let scope = Scope {
@@ -212,13 +221,15 @@ impl CatalogAuthority {
                 {
                     return None;
                 }
+                let extension: bool = row.get(3).ok()?;
                 let role = match row.get::<_, String>(2).ok()?.as_str() {
                     "viewer" => Role::Viewer,
                     "policy-author" => Role::PolicyAuthor,
                     "publisher" => Role::Publisher,
                     "waiver-operator" => Role::WaiverOperator,
                     "security-auditor" => Role::SecurityAuditor,
-                    "memory-steward" if has_memory_grants => Role::MemorySteward,
+                    "memory-steward" if extension => Role::MemorySteward,
+                    "knowledge-curator" if extension => Role::KnowledgeCurator,
                     _ => return None,
                 };
                 grants.push(Grant { scope, role });

@@ -72,6 +72,7 @@ pub enum Role {
     WaiverOperator,
     SecurityAuditor,
     MemorySteward,
+    KnowledgeCurator,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +225,7 @@ pub struct Service<'a> {
     records: Option<&'a comparison::RecordedTransitions>,
     audit: Option<&'a audit::AuditReader>,
     knowledge: Option<&'a dyn knowledge::KnowledgeBoundary>,
+    source_metadata: Option<&'a dyn knowledge::MetadataBoundary>,
     memory: Option<&'a memory::MemoryReader>,
     memory_lifecycle: Option<&'a dyn memory::MemoryLifecycle>,
     memory_graph: Option<&'a dyn memory::MemoryGraph>,
@@ -243,6 +245,7 @@ impl<'a> Service<'a> {
             records: None,
             audit: None,
             knowledge: None,
+            source_metadata: None,
             memory: None,
             memory_lifecycle: None,
             memory_graph: None,
@@ -265,6 +268,11 @@ impl<'a> Service<'a> {
         records: &'a comparison::RecordedTransitions,
     ) -> Self {
         self.records = Some(records);
+        self
+    }
+
+    pub fn with_source_metadata(mut self, owner: &'a dyn knowledge::MetadataBoundary) -> Self {
+        self.source_metadata = Some(owner);
         self
     }
 
@@ -624,6 +632,14 @@ impl<'a> Service<'a> {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
             }
+            Operation::KnowledgeMetadata(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.source_metadata
+                        .ok_or(Error::Unavailable)?
+                        .execute(&scope, guard, request)?,
+                )
+            }
             Operation::KnowledgeBrowse(request) => {
                 _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -804,6 +820,18 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
+        Operation::KnowledgeMetadata(_) => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|grant| grant.scope == *scope && grant.role == Role::KnowledgeCurator)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
         Operation::MemoryVisibility(_)
         | Operation::MemoryRemoval(_)
         | Operation::MemoryCorrection(_) => {
@@ -860,7 +888,7 @@ fn authorize_resource(
 fn authorize(principal: &Principal, scope: &Scope, author: bool) -> Result<()> {
     if principal.grants.iter().any(|grant| {
         grant.scope == *scope
-            && grant.role != Role::MemorySteward
+            && !matches!(grant.role, Role::MemorySteward | Role::KnowledgeCurator)
             && (!author || grant.role == Role::PolicyAuthor)
     }) {
         Ok(())

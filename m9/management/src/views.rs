@@ -184,6 +184,22 @@ fn graph(out: &mut String, data: &Value) -> Result<()> {
     Ok(())
 }
 
+fn metadata(out: &mut String, fields: &Value) -> Result<()> {
+    for (label, key) in [
+        ("Title", "title"),
+        ("Authority level", "authority_level"),
+        ("Owner", "owner"),
+    ] {
+        item(out, label, &value(fields, key)?);
+    }
+    let tags = array(fields, "tags")?
+        .iter()
+        .map(|tag| tag.as_str().map(escape).ok_or(Error::Unavailable))
+        .collect::<Result<Vec<_>>>()?;
+    item(out, "Tags", &tags.join(", "));
+    Ok(())
+}
+
 fn browse(out: &mut String, data: &Value) -> Result<()> {
     let documents = array(data, "documents")?;
     if documents.is_empty() {
@@ -204,6 +220,13 @@ fn browse(out: &mut String, data: &Value) -> Result<()> {
             &value(document, "observed_at")?,
         );
         item(out, "Payload bytes", &value(document, "payload_bytes")?);
+        if let Some(info) = document
+            .get("source_metadata")
+            .filter(|v| **v != Value::Null)
+        {
+            item(out, "Metadata revision", &value(info, "revision")?);
+            metadata(out, field(info, "fields")?)?;
+        }
         out.push_str("</dl></details></article>");
     }
     if let Some(after) = field(data, "next_after")?.as_str() {
@@ -372,6 +395,35 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         "memory.graph" => {
             graph(&mut details, &data)?;
             "Memory neighborhood"
+        }
+        "knowledge.metadata.inspect" => {
+            details.push_str(&format!("<h2>{}</h2><dl>", value(&data, "source")?));
+            item(&mut details, "Revision", &value(&data, "revision")?);
+            if *field(&data, "fields")? != Value::Null {
+                metadata(&mut details, field(&data, "fields")?)?;
+            }
+            details.push_str("</dl>");
+            "Source metadata"
+        }
+        "knowledge.metadata.edit" if preview => {
+            details.push_str(&format!("<h2>{}</h2>", value(&data, "source")?));
+            if *field(&data, "before")? != Value::Null {
+                details.push_str("<h3>Current metadata</h3><dl>");
+                metadata(&mut details, field(&data, "before")?)?;
+                details.push_str("</dl>");
+            }
+            details.push_str("<h3>Proposed metadata</h3><dl>");
+            metadata(&mut details, field(&data, "after")?)?;
+            item(
+                &mut details,
+                "Proposed revision",
+                &value(&data, "revision")?,
+            );
+            details.push_str("</dl>");
+            if field(&data, "withdraws_source_window")?.as_bool() == Some(true) {
+                details.push_str("<p>Retrieval will exclude this source until the policy owner reviews the authority level and republishes its source window.</p>");
+            }
+            "Edit source metadata"
         }
         "knowledge.browse" => {
             browse(&mut details, &data)?;

@@ -9,7 +9,7 @@ use std::{
     process::{Command, Stdio},
 };
 use writ_kernel::json::{self, Digest, Value};
-use writ_local_management::knowledge::POLICY_SCHEMA;
+use writ_local_management::source_metadata;
 use writ_policy_management_lab::{identity::CATALOG_SCHEMA, Store};
 
 #[test]
@@ -66,7 +66,8 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
         .unwrap();
     let policy = root.join("policy.db");
     let db = Connection::open(&policy).unwrap();
-    db.execute_batch(POLICY_SCHEMA).unwrap();
+    db.execute_batch(include_str!("../src/knowledge_policy.sql"))
+        .unwrap();
     let snapshot = catalog.snapshot().unwrap();
     db.execute(
         "INSERT INTO knowledge_publications VALUES ('tenant','project',?,?,?,?)",
@@ -103,7 +104,11 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     Store::create(&store).unwrap();
     let invoke = |operation: &str, project: &str, fields: serde_json::Value, html: bool| {
         let mut child = Command::new(program)
-            .arg("knowledge")
+            .arg(if operation.starts_with("metadata.") {
+                "curate"
+            } else {
+                "knowledge"
+            })
             .arg(&store)
             .arg(&credential)
             .args(html.then_some("--html"))
@@ -257,6 +262,119 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     assert_eq!(hit.get("digest"), rows[0].get("digest"));
     assert!(hit.get("text").is_none());
     assert_eq!(call("search", "other").get("ok"), Some(&Value::Bool(false)));
+    // The source owner pins the same identity. The separately authorized policy
+    // publisher must review a changed classification before restoring its window.
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db.execute_batch(source_metadata::SCHEMA).unwrap();
+    db.execute_batch("COMMIT").unwrap();
+    let policy_digest = Digest::of_bytes(b"scope policy");
+    let edit_request = serde_json::json!({"source":"manual","policy_digest":policy_digest.as_str(),
+        "expected_revision":0,"title":"<manual>","owner":"operator","tags":["reference"],
+        "authority_level":"external","idempotency_key":"first","preview":false});
+    let submit = |project, body| {
+        let result = invoke("metadata.edit", project, body, false);
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(submit("project", edit_request.clone())["ok"], false);
+    owner
+        .execute(
+            "INSERT INTO knowledge_curators VALUES ('user','tenant','project')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(submit("other", edit_request.clone())["ok"], false);
+    let mut preview = edit_request.clone();
+    preview["preview"] = true.into();
+    let output = invoke("metadata.edit", "project", preview, true);
+    assert!(output.status.success());
+    let html = String::from_utf8(output.stdout).unwrap();
+    assert!(html.contains("&lt;manual&gt;") && html.contains("exclude this source"));
+    let count = || {
+        db.query_row(
+            "SELECT count(*) FROM knowledge_metadata_revisions",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count(), 0);
+    let first = submit("project", edit_request.clone());
+    assert_eq!(first["result"]["revision"], 1, "{first}");
+    let withdrawn = invoke(
+        "metadata.inspect",
+        "project",
+        serde_json::json!({"source":"manual"}),
+        false,
+    );
+    assert!(withdrawn.status.success());
+    let withdrawn: serde_json::Value = serde_json::from_slice(&withdrawn.stdout).unwrap();
+    assert_eq!(withdrawn["result"]["fields"]["title"], "<manual>");
+    assert_eq!(withdrawn["result"]["revision"], 1);
+    assert_eq!(first, submit("project", edit_request.clone()));
+    assert_eq!(count(), 1);
+    let mut conflicting = edit_request.clone();
+    conflicting["owner"] = "other".into();
+    assert_eq!(submit("project", conflicting)["ok"], false);
+    assert_eq!(
+        page("project", serde_json::json!({"limit":50}))["result"]["documents"],
+        serde_json::json!([])
+    );
+    let restore_window = "INSERT INTO knowledge_sources VALUES ('tenant','project','manual',10,20)";
+    assert!(db.execute(restore_window, []).is_err());
+    db.execute(
+        "INSERT INTO knowledge_classification_admissions VALUES ('tenant','project','manual',1,?)",
+        [policy_digest.as_str()],
+    )
+    .unwrap();
+    db.execute(restore_window, []).unwrap();
+    let after = page("project", serde_json::json!({"limit":1}));
+    assert_eq!(
+        after["result"]["documents"][0]["source_metadata"]["fields"]["title"],
+        "<manual>"
+    );
+    assert_eq!(
+        after["result"]["documents"][0]["source_metadata"]["revision"],
+        1
+    );
+    let mut next = edit_request.clone();
+    next["idempotency_key"] = "second".into();
+    next["owner"] = "next-curator".into();
+    assert_eq!(submit("project", next.clone())["ok"], false);
+    next["expected_revision"] = 1.into();
+    db.execute_batch("CREATE TRIGGER stop_audit BEFORE INSERT ON knowledge_metadata_revisions BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;").unwrap();
+    assert_eq!(submit("project", next.clone())["ok"], false);
+    assert_eq!(count(), 1);
+    db.execute_batch("DROP TRIGGER stop_audit").unwrap();
+    let outcome = submit("project", next.clone());
+    assert_eq!(outcome["result"]["revision"], 2);
+    assert_eq!(outcome["result"]["classification_revision"], 1);
+    assert_eq!(count(), 2);
+    assert!(db
+        .execute(
+            "UPDATE knowledge_metadata_revisions SET subject='other'",
+            []
+        )
+        .is_err());
+    let after = page("project", serde_json::json!({"limit":1}));
+    assert_eq!(
+        after["result"]["documents"][0]["source_metadata"]["fields"]["owner"],
+        "next-curator"
+    );
+    assert_eq!(page("project", cursor.clone())["ok"], false);
+    let mut race = next.clone();
+    race["expected_revision"] = 2.into();
+    let outcomes = std::thread::scope(|threads| {
+        let mut first = race.clone();
+        first["idempotency_key"] = "third-a".into();
+        race["idempotency_key"] = "third-b".into();
+        let left = threads.spawn(|| submit("project", first));
+        let right = threads.spawn(|| submit("project", race));
+        [left.join().unwrap(), right.join().unwrap()]
+    });
+    assert_eq!(outcomes.iter().filter(|r| r["ok"] == true).count(), 1);
+    assert_eq!(count(), 3);
+    owner.execute("DELETE FROM knowledge_curators", []).unwrap();
+    assert_eq!(submit("project", next)["ok"], false);
     db.execute("DELETE FROM knowledge_sources", []).unwrap();
     assert_eq!(page("project", cursor.clone())["ok"], false);
     assert_eq!(

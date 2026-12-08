@@ -12,6 +12,31 @@ pub struct Browse {
     pub cursor: Option<BrowseCursor>,
 }
 
+/// A full metadata revision. The owning service verifies the admitted source,
+/// current grant, expected revision and replay key before committing.
+pub struct MetadataEdit {
+    pub source: String,
+    pub expected_revision: i64,
+    pub policy_digest: String,
+    pub metadata: Value,
+    pub key: String,
+    pub preview: bool,
+}
+
+pub enum MetadataRequest {
+    Inspect(String),
+    Edit(MetadataEdit),
+}
+
+pub trait MetadataBoundary {
+    fn execute(
+        &self,
+        scope: &Scope,
+        guard: &dyn crate::PinnedPrincipal,
+        request: MetadataRequest,
+    ) -> Result<Value>;
+}
+
 pub trait KnowledgeBoundary {
     fn browse(&self, _scope: &Scope, _request: Browse) -> Result<Value> {
         Err(Error::Unavailable)
