@@ -12,6 +12,7 @@ import time
 
 from broker_crash import observe_broker_crash
 from deployment_report import prepare_governed_runner
+from fault_observations import validate_ordinary_comparison
 from desktop_fixture import desktop_fixture
 from desktop_observe import desktop_control_rows, desktop_positive_checks, observe_desktop
 from fault_seed import FAULT_ONLY_CASES, load_fault_seed
@@ -159,7 +160,8 @@ def main():
     if not FAULT_ONLY_CASES <= matrix_required:
         raise ValueError("fault cases differ from the pinned matrix")
     required = matrix_required - FAULT_ONLY_CASES
-    results, fault_sha256 = load_fault_seed(MEDIA, binding)
+    fault_report, fault_sha256 = load_fault_seed(MEDIA, binding)
+    results = dict(fault_report["results"]) if fault_report is not None else {}
     observations = {"binding": binding, "reference": {}, "desktop": {}, "deployment": {}}
     fault_cases = sorted(results)
     subprocess.run(
@@ -201,7 +203,7 @@ def main():
                 desktop = observe_desktop(fixture)
                 desktop["fixture"] = fixture
             if "P-AGENT-DESKTOP-POSITIVE" in required:
-                desktop["positive_checks"] = desktop_positive_checks(desktop)
+                desktop["positive_checks"] = desktop_positive_checks(desktop, binding=binding)
             if "P-AGENT-DESKTOP-CONTROL" in required and desktop_control_rows(desktop):
                 results["P-AGENT-DESKTOP-CONTROL"] = {"outcome": "pass", "exit_code": 0}
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -223,8 +225,8 @@ def main():
     if "P-LAUNCHER-ADMIT-POSITIVE" in required:
         try:
             uid = pwd.getpwnam("writ-job").pw_uid
-            before = stable_inventory(uid)
             with watch_jobs_root() as watch:
+                before = stable_inventory(uid)
                 root_peer = root_peer_refusal() if before == EMPTY else {}
                 after = stable_inventory(uid)
                 events = job_root_events(*watch)
@@ -244,7 +246,10 @@ def main():
             print(f"Launcher admission observations unavailable: {error}", flush=True)
     if "P-FD-POSITIVE" in required:
         try:
-            observations["reference"]["job_descriptors"] = descriptor_test(binding)
+            descriptors = descriptor_test(binding)
+            observations["reference"]["job_descriptors"] = descriptors
+            validate_ordinary_comparison("P-FD-POSITIVE", descriptors, binding, fault_report)
+            results["P-FD-POSITIVE"] = {"outcome": "pass", "exit_code": 0}
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"Launcher descriptor observation unavailable: {error}", flush=True)
     serial_checks = {
@@ -266,6 +271,8 @@ def main():
             evidence = observe_ordinary_denials(binding)
             if evidence:
                 observations["reference"]["job_denial_ordinary"] = evidence
+                validate_ordinary_comparison("P-JOB-DENY-POSITIVE", evidence, binding, fault_report)
+                results["P-JOB-DENY-POSITIVE"] = {"outcome": "pass", "exit_code": 0}
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"Ordinary job denial observation unavailable: {error}", flush=True)
     if "P-JOB-IDENTITY-POSITIVE" in required:

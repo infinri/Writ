@@ -5,7 +5,8 @@ import os
 import stat
 
 from fault_evidence import FAULT_ONLY_CASES, LIMIT, PACKAGE_FILES, verify_authorized_fault_report
-from gate_evidence import check_binding, encode
+from fault_observations import validate_ordinary_comparison
+from gate_evidence import check_binding, encode, parse
 
 
 def private_directory(path):
@@ -65,3 +66,10 @@ def verify_fault_claims(result, measurement, raw, rows):
     actual = measurement["reference"].get("fault_guest")
     if encode(claims) != encode(rows) or actual != expected:
         raise ValueError("ordinary result differs from independently verified fault evidence")
+    for case, field in (("P-FD-POSITIVE", "job_descriptors"),
+                        ("P-JOB-DENY-POSITIVE", "job_denial_ordinary")):
+        if case in reported:
+            validate_ordinary_comparison(
+                case, measurement["reference"].get(field), measurement.get("binding"),
+                parse(raw) if raw is not None else None,
+            )

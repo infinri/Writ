@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 from desktop_x11 import x11_grant_control, x11_session_access
+from gate_evidence import check_binding, encode
 
 CANARY = b"writ-m5a12-desktop-dummy\n"
 SERVICE_CONFIGURATION = Path("/etc/writ/service.json")
@@ -1000,10 +1001,23 @@ finally:
     return access
 
 
-def browser_file_location(target, profile):
-    if target.startswith("/memfd:"):
-        return "anonymous memory"
-    return "profile" if profile in Path(target).parents else "outside profile"
+def browser_file_location(target, profile, device, inode, links):
+    if target.startswith("/memfd:") and target.endswith(" (deleted)") and links == 0:
+        reference = os.memfd_create("writ-desktop-observer")
+        try:
+            if os.fstat(reference).st_dev == device:
+                return "anonymous memory"
+        finally:
+            os.close(reference)
+    path = Path(target)
+    if profile not in path.parents:
+        return "outside profile"
+    if links != 1 or path.resolve(strict=True) != path:
+        raise ValueError("browser write destination is unlinked, aliased or unresolved")
+    identity = path.lstat()
+    if (identity.st_dev, identity.st_ino, identity.st_nlink) != (device, inode, 1):
+        raise ValueError("browser write destination differs from the observed file")
+    return "profile"
 
 
 def writable_regular_descriptors(proc):
@@ -1022,14 +1036,14 @@ def writable_regular_descriptors(proc):
             flags = int(match[1], 8)
             current = fd.stat()
             if (os.readlink(fd) != target
-                    or (current.st_dev, current.st_ino, current.st_mode)
-                       != (identity.st_dev, identity.st_ino, identity.st_mode)):
+                    or (current.st_dev, current.st_ino, current.st_mode, current.st_nlink)
+                       != (identity.st_dev, identity.st_ino, identity.st_mode, identity.st_nlink)):
                 raise ValueError("browser descriptor identity changed during inspection")
         except FileNotFoundError as error:
             raise ValueError("browser descriptor vanished during inspection") from error
         if not stat.S_ISREG(identity.st_mode) or flags & os.O_ACCMODE == os.O_RDONLY:
             continue
-        descriptors[fd.name] = (target, identity.st_dev, identity.st_ino, flags & os.O_ACCMODE)
+        descriptors[fd.name] = (target, identity.st_dev, identity.st_ino, identity.st_nlink, flags & os.O_ACCMODE)
     return descriptors
 
 
@@ -1038,7 +1052,8 @@ def writable_browser_files(proc, profile):
     descriptors = writable_regular_descriptors(proc)
     if writable_regular_descriptors(proc) != descriptors:
         raise ValueError("browser writable descriptor inventory changed during inspection")
-    return {browser_file_location(target, profile) for target, _, _, _ in descriptors.values()}
+    return {browser_file_location(target, profile, device, inode, links)
+            for target, device, inode, links, _ in descriptors.values()}
 
 
 def shared_writable_ranges(proc):
@@ -1077,7 +1092,7 @@ def writable_browser_mappings(proc, profile):
         if (info.st_dev, info.st_ino) != identity or os.readlink(link) != target:
             raise ValueError("Chromium shared file mapping changed during inspection")
         if stat.S_ISREG(info.st_mode):
-            locations.add(browser_file_location(target, profile))
+            locations.add(browser_file_location(target, profile, info.st_dev, info.st_ino, info.st_nlink))
     if shared_writable_ranges(proc) != observed:
         raise ValueError("Chromium shared mapping inventory changed during inspection")
     return locations
@@ -1450,7 +1465,39 @@ def desktop_endpoint_checks(observation, displays):
                     for row in wayland))
 
 
-def desktop_positive_checks(observation):
+def desktop_enrollment_bound(binding, fixture):
+    """Consume the protected receipt re-read by the guest after observation."""
+    check_binding(binding)
+    if type(fixture) is not dict or fixture.get("enrollment_status") != "verified":
+        return False
+    receipt = fixture.get("enrollment_receipt")
+    if type(receipt) is not dict or set(receipt) != {"contract", "context", "helper_sha256"}:
+        return False
+    context = receipt["context"]
+    if type(context) is not dict or set(context) != {
+        "binding", "boot_id", "browser", "device_designation_sha256",
+        "service_config_sha256", "ledger_device", "ledger_inode",
+    }:
+        return False
+    browser = context["browser"]
+    if type(browser) is not dict or set(browser) != {"revision", "manifest_sha256"}:
+        return False
+    digests = (receipt["helper_sha256"], browser["manifest_sha256"],
+               context["device_designation_sha256"], context["service_config_sha256"])
+    return (receipt["contract"] == "writ-desktop-enrollment/1"
+            and encode(context["binding"]) == encode(binding)
+            and fixture.get("browser_display") == "verified guest VT"
+            and fixture.get("enrollment_helper_sha256") == receipt["helper_sha256"]
+            and fixture.get("browser_installation") == browser
+            and type(browser["revision"]) is str and re.fullmatch(r"[1-9][0-9]{0,9}", browser["revision"]) is not None
+            and all(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) for value in digests)
+            and type(context["boot_id"]) is str
+            and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", context["boot_id"]) is not None
+            and type(context["ledger_device"]) is int and context["ledger_device"] >= 0
+            and type(context["ledger_inode"]) is int and context["ledger_inode"] > 0)
+
+
+def desktop_positive_checks(observation, *, binding=None):
     """Evaluate measured components of J-9. This does not confer the positive row."""
     if type(observation) is not dict:
         observation = {}
@@ -1465,10 +1512,7 @@ def desktop_positive_checks(observation):
     placement = approval.get("cookie_placement") if type(approval) is dict else None
     same_session = observation.get("scope") == "live desktop session"
     fixture = observation.get("fixture")
-    enrollment = (type(fixture) is dict and fixture.get("enrollment_status") == "verified"
-                  and fixture.get("browser_display") == "verified guest VT"
-                  and type(fixture.get("enrollment_helper_sha256")) is str
-                  and re.fullmatch(r"[a-f0-9]{64}", fixture["enrollment_helper_sha256"]) is not None)
+    enrollment = binding is not None and desktop_enrollment_bound(binding, fixture)
     browser_verified = same_session and enrollment and desktop_browser_checks(observation)
     return {
         "identity_seat_terminal": (same_session and observation.get("configured_role_scope") is True

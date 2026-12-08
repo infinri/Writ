@@ -449,19 +449,20 @@ def request_refusals(binding):
     for name in CASES:
         if initial_socket.get("ActiveState") == "failed":
             break
-        before = stable_inventory(uid)
-        if before != EMPTY:
-            errors[name] = {"before": before}
-            break
         observed = {}
         try:
             with watch_jobs_root() as (descriptor, watch):
+                before = stable_inventory(uid)
+                if before != EMPTY:
+                    errors[name] = {"before": before}
+                    break
                 with request_case(binding, name, config["maxima"]) as argv:
                     cursor = json.loads(capture([*JOURNAL, "-n", "1"]))["__CURSOR"]
                     result = report(capture(argv))
                     capture(["/usr/bin/journalctl", "--sync"])
                     entries = capture([*JOURNAL, "--after-cursor", cursor, f"_EXE={LAUNCHER}", "_UID=0"])
                 observed = exact_refusal(name, result, entries, pins)
+                after = stable_inventory(uid)
                 events = job_root_events(descriptor, watch)
                 if not observed:
                     errors[name] = {"reason": "launcher response or journal identity differed"}
@@ -472,7 +473,7 @@ def request_refusals(binding):
                     observed["jobs_root_events"] = events
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             errors[name] = {"reason": str(error)}
-        after = stable_inventory(uid)
+            break
         if observed and after == EMPTY:
             cases[name] = observed | {"before": before, "after": after}
         if after != EMPTY:
@@ -548,19 +549,28 @@ def _ordinary_admission_checks(binding, root_peer, report):
 
     peers = report["peer_dac"]
     peer_uids = {record["uid"] for record in peers.values()}
-    dac = (set(peers) == set(ORDINARY_PEERS) and len(peer_uids) == len(ORDINARY_PEERS)
+    original_socket = report["failed_socket_observation"].get("original_socket", {})
+    peer_socket = peers.get("agent", {}).get("socket", {})
+    dac = (complete_socket_metadata(peer_socket)
+           and (not original_socket or original_socket == peer_socket)
+           and set(peers) == set(ORDINARY_PEERS) and len(peer_uids) == len(ORDINARY_PEERS)
            and not report["peer_dac_errors"]
            and all(record["outcome"] == "socket_dac_refused" and record["errno"] == errno.EACCES
-                   and type(record["uid"]) is int and record["uid"] > 0 and record["uid"] == record["euid"]
-                   and record["gid"] == record["egid"] and record["socket"]["socket_mode"] == "0660"
-                   and record["socket"]["socket_uid"] == 0
-                   and record["socket"]["socket_gid"] not in {record["gid"], *record["groups"]}
+                   and type(record["uid"]) is int and record["uid"] > 0
+                   and type(record["euid"]) is int and record["uid"] == record["euid"]
+                   and type(record["gid"]) is int and type(record["egid"]) is int
+                   and record["gid"] > 0 and record["gid"] == record["egid"]
+                   and type(record["groups"]) is list
+                   and all(type(group) is int and group >= 0 for group in record["groups"])
+                   and record["groups"] == sorted(set(record["groups"]))
+                   and record["gid"] in record["groups"]
+                   and complete_socket_metadata(record["socket"]) and record["socket"] == peer_socket
+                   and peer_socket["socket_gid"] not in record["groups"]
                    and empty(record) and record["jobs_root_events"] == [] for record in peers.values()))
 
     before = report["socket_state"]["before"]
     failed = report["failed_socket_observation"]
     failed_state = failed.get("state", {})
-    original_socket = failed.get("original_socket", {})
     restored_socket = failed.get("restored_socket", {})
     stable_endpoint_fields = ("directory_device", "directory_inode", "socket_device", "socket_uid", "socket_gid")
     restored = (before == report["socket_state"]["after"] == failed.get("restored_state")

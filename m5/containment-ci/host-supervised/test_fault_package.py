@@ -12,7 +12,7 @@ from gate_evidence import DIGESTS, MANIFEST, REF, REPO
 
 
 class FaultPackageTests(unittest.TestCase):
-    case = "P-FD-CONTROL"
+    case = "P-NET-CONTROL"
     rows = {case: {"outcome": "pass", "exit_code": 0}}
     raw = b"verified report"
     provenance = {"report_sha256": hashlib.sha256(raw).hexdigest(), "cases": [case]}
@@ -28,7 +28,7 @@ class FaultPackageTests(unittest.TestCase):
             (result, {"reference": {}}, self.raw, self.rows),
             ({"results": {}}, measurement, self.raw, self.rows),
             (result, measurement, self.raw + b" ", self.rows),
-            ({"results": {**self.rows, "P-NET-CONTROL": self.rows[self.case]}},
+            ({"results": {**self.rows, "P-FD-CONTROL": self.rows[self.case]}},
              measurement, self.raw, self.rows),
         ):
             with self.assertRaisesRegex(ValueError, "independently verified"):

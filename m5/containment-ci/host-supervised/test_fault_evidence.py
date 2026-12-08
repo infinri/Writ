@@ -31,11 +31,18 @@ class FaultEvidenceTests(unittest.TestCase):
         self.child = {**facts, "run_id": "2" * 64, "issued": 101, "expires": 401,
                       "image_sha256": "b" * 64}
         self.artifacts = {"fault-launcher": "c" * 64, "fault-exec": "d" * 64}
-        self.cases = ("P-FD-CONTROL", "P-JOB-IDENTITY-CONTROL")
+        self.cases = ("P-NET-CONTROL", "P-JOB-IDENTITY-CONTROL")
         self.rows = {case: {"exit_code": 0, "outcome": "pass"} for case in self.cases}
         self.report = {"contract": MEASURED_CONTRACT, "parent_binding": self.parent,
                        "child_binding": self.child, "artifacts": self.artifacts, "results": self.rows,
                        "observations": {case: {"fixture": True} for case in self.cases}}
+
+    def test_paired_control_names_refuse_unmeasured_observations(self):
+        for case in ("P-FD-CONTROL", "P-JOB-DENY-CONTROL"):
+            report = self.report | {"results": {case: {"outcome": "pass", "exit_code": 0}},
+                                    "observations": {case: {"fixture": True}}}
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                self.verify(raw=encode(report), required_cases=[case])
 
     def signature(self, raw, role, namespace):
         signature = self.root / f"{role}-{namespace}.sig"
@@ -144,10 +151,10 @@ class FaultEvidenceTests(unittest.TestCase):
             {"parent_binding": self.parent | {"run_id": "5" * 64}},
             {"child_binding": self.child | {"run_id": "5" * 64}},
             {"artifacts": self.artifacts | {"fault-exec": "5" * 64}},
-            {"results": self.rows | {"P-NET-CONTROL": {"exit_code": 0, "outcome": "pass"}}},
-            {"results": {"P-FD-CONTROL": self.rows["P-FD-CONTROL"]}},
-            {"results": self.rows | {"P-FD-CONTROL": {"exit_code": False, "outcome": "pass"}}},
-            {"results": self.rows | {"P-FD-CONTROL": {"exit_code": 1, "outcome": "fail"}}},
+            {"results": self.rows | {"P-FD-CONTROL": {"exit_code": 0, "outcome": "pass"}}},
+            {"results": {"P-NET-CONTROL": self.rows["P-NET-CONTROL"]}},
+            {"results": self.rows | {"P-NET-CONTROL": {"exit_code": False, "outcome": "pass"}}},
+            {"results": self.rows | {"P-NET-CONTROL": {"exit_code": 1, "outcome": "fail"}}},
         ):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "fault report"):
                 self.verify(raw=encode(self.report | changes))

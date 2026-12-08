@@ -2,7 +2,7 @@
 
 **Review baseline:** verified owner provenance `f3e17050858ceab69ac50559e536abec00b3c5d1`, plus the reviewed candidate overlay. Before a live run, the owner records the exact candidate source and archive digests, control revision, sealed ordinary and fault image digests, and installed artifact hashes. The provenance base alone does not identify the candidate.
 
-The [pinned inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) records 42 implementation-complete rows, four partial rows and two diagnostic-only rows. All 48 await live qualification. M5a-07a remains partial, M5a-12 remains open, and M5b remains unaccepted.
+The [pinned inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) records 42 implementation-complete rows, five partial rows and one diagnostic-only row. All 48 await live qualification. M5a-07a remains partial, M5a-12 remains open, and M5b remains unaccepted.
 
 ## Scope and authority
 
@@ -22,12 +22,30 @@ The [pinned inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md) record
 
 The reviewed design trusts the owner admission authority, isolated host controller, independent observer, and publisher for their documented roles. The SME should record any shared writable state, authority overlap, or measurement dependency that changes those assumptions.
 
+## Ordinary evidence processing after D-064
+
+The descriptor positive moved from diagnostic-only to partial. Both the ordinary
+matrix and host-side stopped-report check now consume the exact job, attempt,
+artifact pins and complete status comparison. The baseline collector supplies
+the identity and teardown observations. The paired status observation producer
+is still missing. The two fault controls also have case-specific validation
+at report ingestion. A signed child report or destruction receipt alone cannot
+establish the job-denial trial subject, comparison targets and restoration.
+The consumer deliberately requires the separately obtained observations.
+
+Launcher request windows include both bounding storage samples. Desktop checks
+bind the enrollment receipt to the admitted boot and distinguish a bounded
+browser write snapshot from coverage over the entire session. These changes
+grant no live passes. The 44 readiness cases and 48 publication rows still
+require their measured inputs. The six current dispositions and outstanding
+producer responsibilities are recorded in the [row inventory](../../m5/containment-ci/guest/MATRIX-INVENTORY.md).
+
 ## Specialist review questions
 
 | Row | Candidate evidence | Needed for acceptance |
 | --- | --- | --- |
 | `P-FD-POSITIVE` and `P-FD-CONTROL` | The ordinary diagnostic binds live descriptor, launcher, exit and cleanup evidence to one invocation. A local synthetic extra-descriptor regression and reference status-pipe trial exist. | Review the paired exact-instance comparison and separate fault artifacts. The control producer is unfinished. Supply independently observed descriptor and status-processing results tied to the exact started instance, real exit and teardown. |
-| `P-JOB-DENY-POSITIVE` and `P-JOB-DENY-CONTROL` | The ordinary observer measures protected targets, syscall refusals, process-rights denials against bound target roles, and cleanup. The standalone synthetic `/tmp` comparison covers one location. | Review the ordinary process-rights diagnostic, the authenticated comparison design and all per-location controls. The complete comparison producer and positive verdict are unfinished. Supply exact target identities, ordinary and comparison measurements, and independently verified restoration. |
+| `P-JOB-DENY-POSITIVE` and `P-JOB-DENY-CONTROL` | The ordinary observer measures protected targets, syscall refusals, process-rights denials against bound target roles, and cleanup. The standalone synthetic `/tmp` comparison covers one location. | Review the ordinary process-rights diagnostic, the authenticated comparison design and all per-location controls. The comparison producer and independently sourced inputs to the positive verdict are unfinished. Supply exact target identities, ordinary and comparison measurements, and independently verified restoration. |
 | `P-LAUNCHER-ADMIT-POSITIVE` | Attempt-bound component checks cover root and configured-peer refusal, request failures, release digests, failed socket and restoration, drop-ins, and jobs-root activity. | Supply genuine kernel-overflow peer refusal at the ordinary launcher and complete live no-job evidence covering transient process, cgroup and storage state. Complete the acceptance predicate only when these requirements are represented. |
 | `P-AGENT-DESKTOP-POSITIVE` | The candidate has a signed offline browser closure, a synthetic enrollment bootstrap and diagnostic checks for authenticated profile and device state. | The owner must provide a reviewed guest-only graphical console with local input and same-boot enrollment, one dedicated physical USB authenticator, and native PIN and touch interaction. The platform run needs a real offline provider and evidence of human access and agent denial at its actual credential store. Complete off-profile write coverage and the positive predicate remain open. |
 

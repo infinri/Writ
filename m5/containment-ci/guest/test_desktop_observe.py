@@ -12,11 +12,12 @@ from unittest.mock import patch
 from desktop_observe import (
     CONTROL_CHECKS, RUNTIME_SOCKET_NAMES, approval_cookie_metadata, approval_cookie_placement,
     authenticated_approval, browser_profiles,
-    desktop_control_rows, desktop_positive_checks,
+    browser_file_location, desktop_control_rows, desktop_positive_checks,
     fido_access, fido_usage_page, kernel_keyring_access, polkit_query, polkit_status, writable_browser_files,
     shared_writable_ranges, writable_browser_mappings,
 )
 from desktop_x11 import NO_COOKIE
+from gate_evidence import DIGESTS, MANIFEST, REF, REPO
 
 
 class DesktopObservationTest(unittest.TestCase):
@@ -76,7 +77,27 @@ class DesktopObservationTest(unittest.TestCase):
             "kernel_keyring": {"desktop": "read", "agent": "denied"},
             "fido": {"/dev/hidraw0": {"desktop": "opened", "agent": "denied", "desktop_repeat": "opened"}},
         }
-        self.assertTrue(all(desktop_positive_checks(evidence).values()))
+        binding = {key: "a" * size for key, size in DIGESTS.items()}
+        binding.update(repo=REPO, ref=REF, pr=42, manifest_sha256=MANIFEST,
+                       run_id="1" * 64, issued=100, expires=400)
+        browser = {"revision": "123", "manifest_sha256": "b" * 64}
+        context = {"binding": binding, "boot_id": "12345678-1234-1234-1234-123456789abc",
+                   "browser": browser, "device_designation_sha256": "c" * 64,
+                   "service_config_sha256": "d" * 64, "ledger_device": 4, "ledger_inode": 12}
+        receipt = {"contract": "writ-desktop-enrollment/1", "context": context, "helper_sha256": "a" * 64}
+        evidence["fixture"].update(browser_installation=browser, enrollment_receipt=receipt)
+
+        def checks(report):
+            return desktop_positive_checks(report, binding=binding)
+
+        for altered in (context | {"binding": binding | {"run_id": "2" * 64}},
+                        context | {"ledger_inode": True}, context | {"boot_id": None},
+                        context | {"browser": browser | {"revision": "122"}}):
+            changed = evidence | {"fixture": evidence["fixture"] | {
+                "enrollment_receipt": receipt | {"context": altered}}}
+            self.assertFalse(checks(changed)["browser_profile_and_protected_read"])
+        self.assertFalse(desktop_positive_checks(evidence)["browser_profile_and_protected_read"])
+        self.assertTrue(all(checks(evidence).values()))
         approval = evidence["browser_authenticated_approval"]
         process = approval["browser_process"]
         for field in ("writable_regular_descriptor_locations", "writable_shared_mapping_locations"):
@@ -84,12 +105,12 @@ class DesktopObservationTest(unittest.TestCase):
                 with self.subTest(field=field, invalid=invalid):
                     changed = evidence | {"browser_authenticated_approval":
                                           approval | {"browser_process": process | {field: invalid}}}
-                    self.assertFalse(desktop_positive_checks(changed)["browser_write_snapshot"])
+                    self.assertFalse(checks(changed)["browser_write_snapshot"])
         changed = evidence | {"fixture": {"enrollment_status": "unverified"}}
-        self.assertFalse(desktop_positive_checks(changed)["browser_profile_and_protected_read"])
+        self.assertFalse(checks(changed)["browser_profile_and_protected_read"])
         changed = evidence | {"fixture": evidence["fixture"] | {"browser_display": "headless"}}
-        self.assertFalse(desktop_positive_checks(changed)["browser_profile_and_protected_read"])
-        self.assertFalse(desktop_positive_checks(changed)["recognized_cookie_placement"])
+        self.assertFalse(checks(changed)["browser_profile_and_protected_read"])
+        self.assertFalse(checks(changed)["recognized_cookie_placement"])
         for field, component in (
             ("fixture_agent_bound", "identity_seat_terminal"), ("desktop_home", "home_and_runtime"),
             ("browser_authenticated_approval", "browser_profile_and_protected_read"),
@@ -99,15 +120,15 @@ class DesktopObservationTest(unittest.TestCase):
         ):
             with self.subTest(field=field):
                 incomplete = {name: value for name, value in evidence.items() if name != field}
-                self.assertFalse(desktop_positive_checks(incomplete)[component])
+                self.assertFalse(checks(incomplete)[component])
         tcp = {"kind": "tcp4", "address": ["127.0.0.1", 6953], "inode": "120", "type": 1,
                "connect": "reachable"}
-        self.assertFalse(desktop_positive_checks(
+        self.assertFalse(checks(
             evidence | {"desktop_socket_inventory": sockets + [tcp]})["desktop_sockets"])
-        self.assertTrue(desktop_positive_checks(
+        self.assertTrue(checks(
             evidence | {"desktop_socket_inventory": sockets + [tcp | {"connect": "refused"}]})["desktop_sockets"])
         tcp["address"] = ["::1", 6953]
-        self.assertFalse(desktop_positive_checks(
+        self.assertFalse(checks(
             evidence | {"desktop_socket_inventory": sockets + [tcp | {"connect": "refused"}]})["desktop_sockets"])
 
     def test_polkit_uses_typed_results_and_disables_interaction(self):
@@ -277,6 +298,23 @@ sys.stdin.readline()
             with shared, private:
                 observed = shared_writable_ranges(Path("/proc/self"))
                 self.assertEqual(list(observed.values()).count((identity.st_dev, identity.st_ino)), 1)
+
+    def test_write_location_requires_the_same_single_linked_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            profile = root / "profile"
+            profile.mkdir()
+            target = profile / "state"
+            target.touch()
+            identity = target.stat()
+            os.link(target, root / "other")
+            with self.assertRaisesRegex(ValueError, "aliased"):
+                browser_file_location(str(target), profile, identity.st_dev, identity.st_ino, 2)
+            (root / "other").unlink()
+            with self.assertRaisesRegex(ValueError, "differs"):
+                browser_file_location(str(target), profile, identity.st_dev, identity.st_ino + 1, 1)
+            self.assertEqual(browser_file_location("/memfd:state", profile, identity.st_dev, identity.st_ino, 1),
+                             "outside profile")
 
     def test_shared_writable_mapping_rejects_changed_identity_and_inventory(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from desktop_enrollment import enrollment_context, require_enrollment, verify_enrollment_helper
+from desktop_enrollment import enrollment_context, receipt_record, require_enrollment, verify_enrollment_helper
 from desktop_observe import (
     fido_designation, fido_targets,
     POLKIT_CONTROL_ACTION, POLKIT_CONTROL_PATH, active_sessions, polkit_query, polkit_status,
@@ -333,7 +333,7 @@ def authenticated_enrollment(binding, home):
         executable = browser_program(reviewed_snap=True)
         if executable is None or os.path.lexists(browser_profile_path(home, executable)):
             raise ValueError("authenticated browser profile must start fresh")
-        return browser, helper, "verified"
+        return browser, receipt_record(context, helper), "verified"
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, None, "unverified"
 
@@ -399,7 +399,8 @@ def desktop_fixture(binding):
     browser_listener = None
     channel = None
     observation = None
-    browser_binding, enrollment_helper, enrollment_status = authenticated_enrollment(binding, home)
+    browser_binding, enrollment_receipt, enrollment_status = authenticated_enrollment(binding, home)
+    enrollment_helper = enrollment_receipt["helper_sha256"] if enrollment_receipt else None
     authenticate = enrollment_helper is not None
     console_identity = interactive_server() if authenticate else None
     browser_binary = browser_program(reviewed_snap=authenticate)
@@ -467,8 +468,8 @@ def desktop_fixture(binding):
                                              pwd.getpwnam("writ").pw_uid)
                 helper = require_enrollment(context)
                 verify_enrollment_helper(helper)
-                if helper != enrollment_helper:
-                    raise ValueError("bootstrap helper changed during desktop measurement")
+                if receipt_record(context, helper) != enrollment_receipt:
+                    raise ValueError("enrollment binding changed during desktop measurement")
                 if (not fixture_role_still_bound(started[0], agent_session, agent_pid, agent_start)
                         or not fixture_role_still_bound(started[1], human_session, human_pid, human_start)
                         or seat_owners().get("seat0") != (human_session, desktop.pw_uid)
@@ -476,6 +477,7 @@ def desktop_fixture(binding):
                         or not console_display(human_pid, console_identity)
                         or not owned_display(number, human_pid, desktop.pw_uid)):
                     raise ValueError("interactive guest roles or display changed during desktop measurement")
+                observation["enrollment_receipt"] = enrollment_receipt
             except (OSError, ValueError, subprocess.SubprocessError):
                 observation["enrollment_status"] = "unverified"
                 observation["browser_authentication"] = "unverified"

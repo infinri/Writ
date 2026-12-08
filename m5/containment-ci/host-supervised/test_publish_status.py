@@ -1,3 +1,4 @@
+from functools import partial
 import hashlib
 import json
 import os
@@ -16,6 +17,26 @@ from gate_evidence import DIGESTS, MANIFEST, REF, REPO, encode
 from publisher_identity import PERMISSIONS, SLUG, GitHubError, app_jwt
 from publish_status import CONTEXT, publish, recover
 from watchdog import reconcile
+from job_denial_evidence import validate_job_denial_comparison
+from test_descriptor_evidence import fd_control, fd_trial
+from test_job_denial_evidence import comparison_fixture, observer_fixtures, ordinary_fixture
+
+
+def paired_records(binding, rows):
+    child = {**binding, "run_id": "f" * 64, "image_sha256": "d" * 64,
+             "issued": binding["issued"] + 1, "expires": binding["expires"] + 1}
+    artifacts = dict(zip(("writ-job-launcher", "writ-cgroup-exec", "faults/writ-job-launcher",
+                          "faults/writ-cgroup-exec"), [char * 64 for char in "cdef"], strict=True))
+    shared = {"parent_binding": binding, "child_binding": child, "artifacts": artifacts}
+    ordinary = ordinary_fixture(binding, artifacts)
+    control = comparison_fixture(binding, child, artifacts)
+    parent_view, child_view = observer_fixtures(binding, child, artifacts, ordinary, control)
+    observations = {case: {"fixture": True} for case in rows}
+    observations["P-JOB-DENY-CONTROL"] = control
+    observations["P-FD-CONTROL"] = fd_control(binding, child, artifacts)
+    report = encode({"contract": MEASURED_CONTRACT, **shared, "results": rows, "observations": observations})
+    reference = {"job_descriptors": fd_trial(binding, artifacts), "job_denial_ordinary": ordinary}
+    return shared, report, reference, parent_view, child_view
 
 
 class PublicationTest(unittest.TestCase):
@@ -71,15 +92,12 @@ class PublicationTest(unittest.TestCase):
         signature.chmod(0o640)
 
     def write_fault_package(self, evidence, result, rows):
-        child = {**self.binding, "run_id": "f" * 64, "image_sha256": "d" * 64,
-                 "issued": 101, "expires": 401}
-        shared = {"parent_binding": self.binding, "child_binding": child,
-                  "artifacts": {"fault-launcher": "c" * 64}}
+        shared, report, _, _, child_view = paired_records(self.binding, {case: rows[case] for case in FAULT_ONLY_CASES})
         plan = encode({"contract": PLAN_CONTRACT, **shared, "cases": sorted(FAULT_ONLY_CASES)})
-        report = encode({"contract": MEASURED_CONTRACT, **shared,
-                         "results": {case: rows[case] for case in FAULT_ONLY_CASES},
-                         "observations": {case: {"fixture": True} for case in FAULT_ONLY_CASES}})
-        receipt = absence_record(child, hashlib.sha256(report).hexdigest())
+        receipt = absence_record(shared["child_binding"], hashlib.sha256(report).hexdigest())
+        # Only the independent observer transport is absent from this offline fixture.
+        self.enterContext(patch("fault_observations.validate_job_denial_comparison",
+                                partial(validate_job_denial_comparison, trusted_child_observations=child_view)))
         self.fault_package = evidence / PACKAGE_DIR
         self.fault_package.mkdir(mode=0o750)
         for name, raw, role, purpose in (
@@ -160,6 +178,31 @@ class PublicationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.publish()
         self.assertEqual(len(self.statuses), 2)
+
+    def test_publisher_refuses_signed_guest_claim_without_independent_measurement(self):
+        with (patch("fault_observations.validate_job_denial_comparison", validate_job_denial_comparison),
+              patch.object(self, "request", side_effect=AssertionError("unexpected API request")),
+              self.assertRaisesRegex(ValueError, "lacks independently verified")):
+            self.publish()
+        self.assertEqual([s["state"] for s in self.statuses], ["pending"])
+
+    def test_publisher_refuses_signed_control_with_no_descriptor_observation(self):
+        package = self.fault_package
+        evidence = package.parent
+        result = (evidence / "result.json").read_bytes()
+        record = json.loads((package / "report.json").read_bytes())
+        del record["observations"]["P-FD-CONTROL"]["inherited"]["spawn_descriptor"]
+        raw = encode(record)
+        self.signed_file(self.root, package / "report.json", package / "report.json.sig", raw,
+                         "controller", "fault-results")
+        self.signed_file(self.root, package / "absence.json", package / "absence.json.sig",
+                         absence_record(record["child_binding"], hashlib.sha256(raw).hexdigest()), "observer", "absence")
+        self.signed_file(self.root, evidence / (RECORD_STEM + ".json"), evidence / (RECORD_STEM + ".sig"),
+                         fault_provenance(self.binding, result, raw), "controller", "fault-provenance")
+        with (patch.object(self, "request", side_effect=AssertionError("unexpected API request")),
+              self.assertRaisesRegex(ValueError, "incomplete descriptor control observations")):
+            self.publish()
+        self.assertEqual([s["state"] for s in self.statuses], ["pending"])
 
     def test_mismatched_observer_receipt_blocks_before_api(self):
         self.receipt.write_bytes(b"{}")

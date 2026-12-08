@@ -1,4 +1,5 @@
 from contextlib import closing
+from functools import partial
 import hashlib
 import json
 import os
@@ -15,6 +16,8 @@ from fault_evidence import FAULT_ONLY_CASES
 from gate_evidence import CASES, DEPLOYMENT_INPUT_PATHS, DIGESTS, MANIFEST, REF, REPO, encode, readiness_probes
 from resolve_facts import verify_archive
 import vm_backend as backend
+from job_denial_evidence import validate_job_denial_pair
+from test_publish_status import paired_records
 
 
 class BackendTest(unittest.TestCase):
@@ -415,17 +418,20 @@ class BackendTest(unittest.TestCase):
     def measurements(self):
         return encode({"binding": self.binding, "reference": {}, "desktop": {}, "deployment": {}})
 
-    def cutover_measurements(self, fault_report, fault_rows):
+    def cutover_measurements(self, fault_rows, *, deployment_proof=True):
         deployment = {
             "contract": "writ-readiness/1", "governed_ready": True, "blocking": [],
             "probes": readiness_probes(), "qualification_binding": self.binding,
             "static_facts": {"contract": "writ-static-facts/1", "facts": {"process": "uid=100"}},
             "protected_input_sha256": dict.fromkeys(DEPLOYMENT_INPUT_PATHS, "b" * 64),
         }
-        reference = {"fault_guest": {
-            "report_sha256": hashlib.sha256(fault_report).hexdigest(), "cases": sorted(fault_rows),
-        }}
-        return encode({"binding": self.binding, "reference": reference, "desktop": {}, "deployment": deployment})
+        _, report, reference, parent_view, child_view = paired_records(self.binding, fault_rows)
+        self.enterContext(patch("fault_observations.validate_job_denial_pair",
+                                partial(validate_job_denial_pair, trusted_parent_observations=parent_view,
+                                        trusted_child_observations=child_view)))
+        reference["fault_guest"] = {"report_sha256": hashlib.sha256(report).hexdigest(), "cases": sorted(fault_rows)}
+        return report, encode({"binding": self.binding, "reference": reference, "desktop": {},
+                               "deployment": deployment if deployment_proof else {}})
 
     def broker_detail(self):
         return {"binding": self.binding, "observation": {
@@ -473,15 +479,16 @@ class BackendTest(unittest.TestCase):
         manifest = Path(__file__).with_name("required-results.json").read_bytes()
         results = {name: {"exit_code": 0, "outcome": "pass"} for name in json.loads(manifest)}
         payload = encode({"binding": self.binding, "results": results})
+        fault_rows = {name: results[name] for name in FAULT_ONLY_CASES}
+        report, observed = self.cutover_measurements(fault_rows, deployment_proof=False)
         with (
-            patch.object(backend, "verify_fault_claims"),
             patch.object(backend, "bounded", return_value=manifest),
             patch.object(backend, "signed_output") as signer,
         ):
             with self.assertRaisesRegex(ValueError, "invalid deployment proof"):
                 backend.record_result(self.run_id, payload, self.binding,
                                       broker_detail=lambda: encode(self.broker_detail()),
-                                      observations=self.measurements)
+                                      observations=lambda: observed, fault_report=report, fault_rows=fault_rows)
         signer.assert_not_called()
 
     def test_broker_detail_is_retained_for_its_exact_attempt(self):
@@ -489,9 +496,8 @@ class BackendTest(unittest.TestCase):
         evidence.parent.mkdir()
         results = dict.fromkeys(CASES | {"BROKER-CRASH"}, {"exit_code": 0, "outcome": "pass"})
         payload = encode({"binding": self.binding, "results": results})
-        report = b"retained fixture report"
         fault_rows = {name: results[name] for name in CASES & FAULT_ONLY_CASES}
-        observed = self.cutover_measurements(report, fault_rows)
+        report, observed = self.cutover_measurements(fault_rows)
         detail = self.broker_detail()
         detail["observation"]["run_id"] = "f" * 64
         with self.assertRaisesRegex(ValueError, "broker observation differs"):
@@ -515,9 +521,8 @@ class BackendTest(unittest.TestCase):
         results = dict.fromkeys(CASES | {"BROKER-CRASH"}, {"exit_code": 0, "outcome": "pass"})
         results["P-USERNS-POSITIVE"] = {"exit_code": False, "outcome": "pass"}
         payload = encode({"binding": self.binding, "results": results})
-        report = b"retained fixture report"
         fault_rows = {name: results[name] for name in CASES & FAULT_ONLY_CASES}
-        observed = self.cutover_measurements(report, fault_rows)
+        report, observed = self.cutover_measurements(fault_rows)
         with self.assertRaisesRegex(ValueError, "precedes the complete readiness matrix"):
             backend.record_result(self.run_id, payload, self.binding, broker_detail=assert_no_detail,
                                   observations=lambda: observed, fault_report=report, fault_rows=fault_rows)

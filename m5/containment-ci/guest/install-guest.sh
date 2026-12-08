@@ -21,6 +21,7 @@ bundle=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 (cd "$bundle" && sha256sum -c SHA256SUMS)
 install -d -m 0755 /opt/writ-ci/guest
 install -m 0644 "$source_root/guest/run_matrix.py" "$source_root/guest/launcher_checks.py" "$source_root/guest/desktop_observe.py" "$source_root/guest/desktop_x11.py" "$source_root/host-supervised/gate_evidence.py" \
+    "$source_root/host-supervised/descriptor_evidence.py" "$source_root/host-supervised/job_denial_evidence.py" "$source_root/host-supervised/fault_observations.py" \
     "$source_root/guest/launcher_measure.py" "$source_root/guest/runner_client.py" "$source_root/guest/broker_crash.py" \
     "$source_root/guest/reference_observe.py" "$source_root/guest/deployment_report.py" "$source_root/guest/desktop_fixture.py" \
     "$source_root/guest/desktop_browser.py" "$source_root/guest/desktop_enrollment.py" \

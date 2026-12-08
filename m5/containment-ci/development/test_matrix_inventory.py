@@ -36,7 +36,7 @@ class MatrixInventoryTests(unittest.TestCase):
         self.assertLessEqual(set(statuses), {"Implementation complete", "Partial", "Diagnostic only"})
         summary = re.search(
             r"has (\d+) implementation-complete rows,\s*(\d+) partial rows, "
-            r"(\d+) diagnostic-only rows",
+            r"(\d+) diagnostic-only rows?",
             inventory,
         )
         self.assertIsNotNone(summary)

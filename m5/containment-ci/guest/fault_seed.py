@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import stat
 
+from fault_observations import validate_comparison_controls
 from gate_evidence import check_binding, encode, parse
 
 REPORT_NAME = "fault-report.json"
@@ -45,7 +46,8 @@ def validate_fault_seed(raw, binding):
     if (type(observations) is not dict or observations.keys() != rows.keys()
             or any(type(record) is not dict or not record for record in observations.values())):
         raise ValueError("fault seed report lacks exact case observations")
-    return rows, hashlib.sha256(raw).hexdigest()
+    validate_comparison_controls(observations, binding, child, artifacts)
+    return report, hashlib.sha256(raw).hexdigest()
 
 
 def mount_id(descriptor):
@@ -83,7 +85,7 @@ def load_fault_seed(media, binding):
         try:
             descriptor = os.open(REPORT_NAME, flags | os.O_NONBLOCK, dir_fd=directory)
         except FileNotFoundError:
-            return {}, None
+            return None, None
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022

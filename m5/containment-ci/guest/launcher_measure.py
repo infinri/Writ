@@ -376,7 +376,7 @@ def descriptor_gate_record(raw, unit, job_id, workload_pid, *, executable=LAUNCH
             or not re.fullmatch("[1-9][0-9]*", launcher_pid)
             or len({int(direct), int(launcher_pid), workload_pid}) != 3):
         return {}
-    return {"launcher_invocation": invocation, "launcher_pid": int(launcher_pid), "direct_pid": int(direct)}
+    return {"job_id": job_id, "launcher_invocation": invocation, "launcher_pid": int(launcher_pid), "direct_pid": int(direct)}
 
 
 def observe_descriptor_job(group, command, job_id, opened, *, executable=None):
@@ -512,7 +512,7 @@ exit {DESCRIPTOR_EXIT}
         if not measured:
             return {}
         handle = measured.pop("workload_pidfd")
-        names = ("unit", "workload_pid", "workload_start_ticks", "live_descriptors",
+        names = ("job_id", "unit", "workload_pid", "workload_start_ticks", "live_descriptors",
                  "launcher_invocation", "launcher_pid", "direct_pid")
         independent = {name: measured.pop(name) for name in names}
         unit = independent["unit"]
@@ -529,7 +529,7 @@ exit {DESCRIPTOR_EXIT}
             return {}
         if not launcher_workspace_gone(unit):
             return {}
-        return independent | {"descriptor_report": measured, "launcher_result": finished,
+        return independent | {"binding": binding.copy(), "descriptor_report": measured, "launcher_result": finished,
                               "workload_exited": True, "unit_unpopulated": True,
                               "workspace_removed": True}
 

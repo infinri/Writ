@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from authority import absence_record, verify_signature
+from fault_observations import validate_comparison_controls
 from gate_evidence import MANIFEST, check_binding, encode, parse
 
 MEASURED_CONTRACT = "writ-m5a12-fault-report/2"
@@ -69,6 +70,7 @@ def validate_fault_report_payload(raw, *, parent_binding, child_binding, approve
     }
     if raw != encode(expected):
         raise ValueError("fault report mismatches the approved bindings, artifacts or case results")
+    validate_comparison_controls(observations, parent_binding, child_binding, approved_artifacts)
     return rows
 
 

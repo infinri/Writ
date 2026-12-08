@@ -264,6 +264,17 @@ class LauncherAdmissionTest(unittest.TestCase):
         report["socket_state"] = {"before": listening, "after": listening}
         report["failed_socket_observation"] = restored
         self.assertTrue(admission.ordinary_admission_checks(binding, root, report)["failed_socket_and_restoration"])
+        peers = {
+            name: {"outcome": "socket_dac_refused", "errno": errno.EACCES, "uid": uid, "euid": uid,
+                   "gid": uid, "egid": uid, "groups": [uid], "socket": endpoint, **inventories}
+            for uid, name in enumerate(admission.ORDINARY_PEERS, 700)
+        }
+        report["peer_dac"] = peers
+        self.assertTrue(admission.ordinary_admission_checks(binding, root, report)["configured_peer_dac"])
+        for change in ({"socket": endpoint | {"socket_inode": 42}}, {"groups": [90, 700]},
+                       {"socket": endpoint | {"socket_gid": False}}, {"groups": []}):
+            altered = report | {"peer_dac": peers | {"agent": peers["agent"] | change}}
+            self.assertFalse(admission.ordinary_admission_checks(binding, root, altered)["configured_peer_dac"])
         for change in ({"transition_jobs_root_events": [{"action": "created"}]},
                        {"restored_state": listening | {"SocketGroup": "other"}},
                        {"restored_socket": endpoint | {"directory_inode": 41}},

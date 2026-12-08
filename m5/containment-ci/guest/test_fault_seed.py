@@ -16,15 +16,15 @@ class FaultSeedTest(unittest.TestCase):
         facts.update(repo=REPO, ref=REF, pr=321, manifest_sha256=MANIFEST)
         self.parent = facts | {"run_id": "b" * 64, "issued": 100, "expires": 400}
         self.child = self.parent | {"run_id": "c" * 64, "issued": 101, "expires": 401, "image_sha256": "d" * 64}
-        self.rows = {"P-FD-CONTROL": {"exit_code": 0, "outcome": "pass"}}
+        self.rows = {"P-NET-CONTROL": {"exit_code": 0, "outcome": "pass"}}
         self.report = {"contract": fault_seed.MEASURED_CONTRACT, "parent_binding": self.parent,
                        "child_binding": self.child, "artifacts": {"fault-launcher": "e" * 64},
-                       "results": self.rows, "observations": {"P-FD-CONTROL": {"fixture": True}}}
+                       "results": self.rows, "observations": {"P-NET-CONTROL": {"fixture": True}}}
         self.raw = encode(self.report)
 
     def test_exact_parent_receives_only_approved_control_rows_and_raw_digest(self):
-        rows, digest = fault_seed.validate_fault_seed(self.raw, self.parent)
-        self.assertEqual(rows, self.rows)
+        report, digest = fault_seed.validate_fault_seed(self.raw, self.parent)
+        self.assertEqual(report, self.report)
         self.assertEqual(digest, hashlib.sha256(self.raw).hexdigest())
         with self.assertRaisesRegex(ValueError, "admitted attempt"):
             fault_seed.validate_fault_seed(self.raw, self.parent | {"run_id": "3" * 64})
@@ -36,7 +36,7 @@ class FaultSeedTest(unittest.TestCase):
         del legacy["observations"]
         with self.assertRaisesRegex(ValueError, "canonical"):
             fault_seed.validate_fault_seed(encode(legacy), self.parent)
-        for observations in ({}, {"P-FD-CONTROL": {}}, {"P-PID-CONTROL": {"fixture": True}}):
+        for observations in ({}, {"P-NET-CONTROL": {}}, {"P-PID-CONTROL": {"fixture": True}}):
             with self.subTest(observations=observations), self.assertRaisesRegex(ValueError, "observations"):
                 fault_seed.validate_fault_seed(encode(self.report | {"observations": observations}), self.parent)
 
@@ -53,8 +53,8 @@ class FaultSeedTest(unittest.TestCase):
             with self.subTest(artifacts=artifacts), self.assertRaisesRegex(ValueError, "artifact digests"):
                 fault_seed.validate_fault_seed(encode(self.report | {"artifacts": artifacts}), self.parent)
         for rows in ({}, {"P-FD-POSITIVE": fault_seed.PASS}, {"BROKER-CRASH": fault_seed.PASS},
-                     {"P-FD-CONTROL": {"exit_code": False, "outcome": "pass"}},
-                     {"P-FD-CONTROL": {"exit_code": 1, "outcome": "failed"}}):
+                     {"P-NET-CONTROL": {"exit_code": False, "outcome": "pass"}},
+                     {"P-NET-CONTROL": {"exit_code": 1, "outcome": "failed"}}):
             with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "unapproved or unsuccessful"):
                 fault_seed.validate_fault_seed(encode(self.report | {"results": rows}), self.parent)
 
@@ -82,7 +82,7 @@ class FaultSeedTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "expected seed"):
                     fault_seed.load_fault_seed(directory, self.parent)
             with patch.object(fault_seed, "verify_seed_mount", return_value="10"):
-                self.assertEqual(fault_seed.load_fault_seed(directory, self.parent), ({}, None))
+                self.assertEqual(fault_seed.load_fault_seed(directory, self.parent), (None, None))
                 target = directory / "other-report.json"
                 target.write_bytes(self.raw)
                 (directory / fault_seed.REPORT_NAME).symlink_to(target)
@@ -105,7 +105,7 @@ class FaultSeedTest(unittest.TestCase):
                   patch.object(fault_seed, "mount_id", return_value="10") as mount,
                   patch.object(fault_seed.os, "fstatvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)),
                   patch.object(fault_seed.os, "fstat", side_effect=root_owned)):
-                self.assertEqual(fault_seed.load_fault_seed(directory, self.parent)[0], self.rows)
+                self.assertEqual(fault_seed.load_fault_seed(directory, self.parent)[0], self.report)
                 mount.return_value = "11"
                 with self.assertRaisesRegex(ValueError, "bounded file"):
                     fault_seed.load_fault_seed(directory, self.parent)

@@ -238,7 +238,13 @@ disposable overlay after an interrupted enrollment before receipt publication.
   during collection leaves the mapping inventory unverified. The
   `browser_write_snapshot` component requires both inventories from the bound,
   authenticated browser and rejects unverified or off-profile locations.
-  Both inventories are point-in-time. A guest-side write observer for full confinement needs
+  The observer resolves each profile path to the same single-linked device and
+  inode seen through the descriptor or mapping. It requires an unlinked
+  memfd on the guest memfd filesystem for the anonymous-memory category.
+  After collection, the fixture rereads the protected enrollment receipt and
+  checks the same attempt, boot, browser, device designation, configuration,
+  ledger and bootstrap helper as at the start. The component check consumes
+  this receipt against the matrix attempt. Both inventories are point-in-time. A guest-side write observer for full confinement needs
   stable process identities for the browser, credential storage provider and
   approval service from before login through termination, complete coverage
   with no lost events, and checks for approval state at actual off-profile

@@ -35,7 +35,7 @@ class FaultResultTests(unittest.TestCase):
         self.db.execute("INSERT INTO attempts(id,binding,deadline,state) VALUES (?,?,?,'fault-running')",
                         (self.child["run_id"], encode(self.child), self.deadline))
         self.artifacts = {"fault-launcher": "c" * 64}
-        self.case = "P-FD-CONTROL"
+        self.case = "P-NET-CONTROL"
         self.plan = encode({
             "contract": PLAN_CONTRACT, "parent_binding": self.parent, "child_binding": self.child,
             "artifacts": self.artifacts, "cases": [self.case],

@@ -49,7 +49,7 @@ jobs:
           python3 -B -m unittest discover -s m5/containment-ci/development
           python3 -B -m unittest discover -s m5/containment-ci/host-supervised
           PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_deployment_report.py
-          PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_run_matrix.py
+          PYTHONPATH=m5/containment-ci/host-supervised:m5/containment-ci/guest python3 -B -m unittest test_run_matrix test_fault_seed test_desktop_observe test_job_denial
           PYTHONPATH=m5/containment-ci/host-supervised python3 -B -m unittest discover -s m5/containment-ci/guest -p test_launcher_admission.py
           PYTHONPATH=m5/containment-ci/guest:m5/containment-ci/host-supervised python3 -B -m unittest test_launcher_measure.LauncherMeasurementTest.test_descriptor_observer_detects_real_inherited_synthetic_file
           python3 -B -m unittest discover -s m5/authenticator-trials

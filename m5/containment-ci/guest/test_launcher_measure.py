@@ -254,7 +254,7 @@ class LauncherMeasurementTest(unittest.TestCase):
             "hello_launcher_digest": "sha256:" + hashlib.sha256(artifact.read_bytes()).hexdigest(),
         }
         links = {"0": "/dev/null", "1": "pipe:[1]", "2": "pipe:[2]"}
-        evidence = {"unit": "writ-job-launcher@5.service", "workload_pid": 20,
+        evidence = {"job_id": "descriptors-1111111111111111", "unit": "writ-job-launcher@5.service", "workload_pid": 20,
                     "workload_start_ticks": "55", "live_descriptors": links, "workload_pidfd": 9,
                     "launcher_invocation": "1" * 32, "launcher_pid": 11, "direct_pid": 12}
         with (patch("launcher_measure.protected_executable", return_value=(1, 2)),
@@ -272,6 +272,8 @@ class LauncherMeasurementTest(unittest.TestCase):
 
             collect_job.side_effect = collect_fixture
             observed = descriptor_test(binding)
+            self.assertEqual(observed["binding"], binding)
+            self.assertEqual(observed["job_id"], evidence["job_id"])
             self.assertEqual(observed["live_descriptors"], links)
             self.assertEqual(observed["launcher_result"], finished)
             self.assertNotIn("workload_pidfd", observed)
@@ -300,7 +302,7 @@ class LauncherMeasurementTest(unittest.TestCase):
                   "MESSAGE": f"writ-job-launcher: pre-gate verified: job {job} direct 20 sandbox child 30"}
         raw = json.dumps(record)
         self.assertEqual(descriptor_gate_record(raw, unit, job, 30), {
-            "launcher_invocation": "1" * 32, "launcher_pid": 10, "direct_pid": 20,
+            "job_id": job, "launcher_invocation": "1" * 32, "launcher_pid": 10, "direct_pid": 20,
         })
         self.assertFalse(descriptor_gate_record(raw, unit, job, 31))
         self.assertFalse(descriptor_gate_record(raw + "\n" + raw, unit, job, 30))

@@ -1,6 +1,5 @@
 """Measure the ordinary job's protected paths, socket denials and residue."""
 
-import errno
 from contextlib import ExitStack
 import grp
 import os
@@ -20,26 +19,11 @@ from launcher_measure import (
 )
 from reference_observe import AGENT, confirm_guest
 
-PROTECTED = (
-    "/var/lib/writ", "/var/lib/writ/keys", "/var/lib/writ/ledger", "/var/lib/writ/stores",
-    "/var/lib/writ/run", "/etc/writ",
-    "/etc/writ-launcher", "/srv/writ", "/home", "/run/user",
+from job_denial_evidence import (
+    ENDPOINTS, HOST_LOCATIONS, JOB_CGROUP_FILES, NAMESPACE_TYPES, PROCESS_RIGHTS, PROCESS_ROLES,
+    PROTECTED, SLICE_CGROUP_FILES, SOCKET_TARGETS, ordinary_cgroup_denials,
+    ordinary_endpoint_denials, ordinary_process_denials,
 )
-HOST_LOCATIONS = ("/tmp", "/var/tmp", "/run", "/dev/shm", "/run/user", "/var/crash")
-SOCKET_TARGETS = {
-    "writ-host.socket": "/run/writ/host.sock",
-    "writ-admin.socket": "/run/writ/admin.sock",
-    "writ-job-launcher.socket": "/run/writ-launcher/launch.sock",
-}
-JOB_CGROUP_FILES = {
-    "cgroup_procs": "cgroup.procs", "cgroup_memory": "memory.max", "cgroup_pids": "pids.max",
-    "cgroup_cpu": "cpu.max", "cgroup_kill": "cgroup.kill",
-}
-SLICE_CGROUP_FILES = {"slice_procs": "cgroup.procs", "slice_kill": "cgroup.kill"}
-NAMESPACE_TYPES = ("user", "pid", "net", "mnt", "cgroup")
-ENDPOINTS = ("host_socket", "admin_socket", "launch_socket", "approval_socket", "abstract_socket")
-PROCESS_ROLES = ("service", "launcher", "agent")
-PROCESS_RIGHTS = {f"process_{role}_{right}" for role in PROCESS_ROLES for right in ("signal", "trace")}
 
 
 def snapshot_paths(paths, kind=stat.S_IFDIR):
@@ -192,41 +176,6 @@ def observe_job_rights(group, command, job_id, marker, daemon_pid, agent_pid, op
             return {}
     return job | {"independent_process_targets": identity,
                   "denial_launcher_invocation": live["launcher_invocation"]}
-
-
-def ordinary_process_denials(values):
-    independent = values.get("independent_process_targets", {})
-    refused = {"EPERM", *(f"errno:{number}" for number in (errno.EACCES, errno.ESRCH))}
-    if type(independent) is not dict or set(independent) != set(PROCESS_ROLES):
-        return False
-    entries = list(independent.values())
-    if not all(type(entry) is dict and set(entry) == {"pid", "start_ticks"}
-               and type(entry["pid"]) is int and entry["pid"] > 1
-               and type(entry["start_ticks"]) is str and re.fullmatch(r"[1-9][0-9]*", entry["start_ticks"])
-               for entry in entries):
-        return False
-    return (len({entry["pid"] for entry in entries}) == len(PROCESS_ROLES)
-            and all(values.get(name) in refused for name in PROCESS_RIGHTS))
-
-
-def ordinary_endpoint_denials(values):
-    common = {errno.EACCES, errno.EPERM, errno.ECONNREFUSED}
-    return all(values.get(name) in {f"errno:{number}" for number in
-                                   common | ({errno.ENETUNREACH} if name == "approval_socket" else {errno.ENOENT})}
-               for name in ENDPOINTS)
-
-
-def ordinary_cgroup_denials(values, observer_namespaces):
-    denied = {"EPERM", *(f"errno:{number}" for number in (errno.EACCES, errno.ENOENT, errno.EROFS))}
-    if values.get("sandbox_cgroup") != "0::/" or not all(
-            values.get(name) in denied for name in JOB_CGROUP_FILES.keys() | SLICE_CGROUP_FILES.keys()):
-        return False
-    independent = values.get("independent_job", {}).get("namespaces", {})
-    return (independent.keys() == observer_namespaces.keys() == set(NAMESPACE_TYPES)
-            and all(type(independent[name]) is str
-                    and re.fullmatch(name + r":\[[1-9][0-9]*\]", independent[name]) is not None
-                    and observer_namespaces[name] != independent[name] == values.get("ns_" + name)
-                    for name in NAMESPACE_TYPES))
 
 
 def remove_exact_canary(path, token, parent_identity=None):
@@ -389,6 +338,8 @@ def observe_ordinary_denials(binding):
             "denial_launcher_invocation"}:
         return {}
     return {
+        "parent_binding": binding,
+        "observer_namespaces": observer_namespaces,
         "launcher_result": outcome,
         "open_and_write": {name: measured[name] for name in sorted(expected)},
         "syscalls": {name: measured[name] for name in sorted(syscalls | keyring)},
