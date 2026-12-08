@@ -225,6 +225,41 @@ enum RevisionSource<L: ?Sized> {
     Ledger(ReadRevision<L>),
 }
 
+/// Ledger that authenticates a held lifecycle proof and revalidates it inside
+/// each committing grant use. The implementation selects the proof type.
+pub trait DelegatedGrantLedger: ExecutionStateLedger + ExecuteLedger {
+    /// Issuer proof, pinned to the real service connection and current head.
+    type Proof<'a>;
+    /// Authenticate the exact request envelope before the broker evaluates its action.
+    fn authenticate_delegated(
+        &self,
+        proof: &Self::Proof<'_>,
+        now: crate::clock::ObservedTime,
+    ) -> Result<Result<VerifiedRequest, Refusal>, TxFailure>;
+    /// Reserve only after checking the present approval, issuer and all members.
+    fn reserve_delegated(
+        &self,
+        request: &ReserveRequest<'_>,
+        proof: &Self::Proof<'_>,
+        now: crate::clock::ObservedTime,
+    ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure>;
+    /// Recheck the same facts under the dispatch transaction.
+    fn dispatch_delegated(
+        &self,
+        intent: &DispatchIntent<'_>,
+        proof: &Self::Proof<'_>,
+        now: crate::clock::ObservedTime,
+    ) -> Result<Result<Dispatched, Refusal>, TxFailure>;
+}
+
+type GrantTx<T> = Result<Result<T, Refusal>, TxFailure>;
+
+struct DelegatedUse<'a> {
+    envelope: &'a Value,
+    reserve: &'a dyn Fn(&ReserveRequest<'_>, crate::clock::ObservedTime) -> GrantTx<ReserveOutcome>,
+    dispatch: &'a dyn Fn(&DispatchIntent<'_>, crate::clock::ObservedTime) -> GrantTx<Dispatched>,
+}
+
 /// Resolve a request's workflow for a ledger-backed decision, requiring its
 /// action attribute and canonical resource to agree on the scoped identity.
 pub fn execution_workflow(value: &Value) -> Result<Option<WorkflowKey>, Refusal> {
@@ -985,7 +1020,12 @@ where
         state_revision: StateRevision,
         grant: Option<&GrantLabel>,
     ) -> Execution {
-        self.execute_with_revision(verified, RevisionSource::Supplied(state_revision), grant)
+        self.execute_with_revision(
+            verified,
+            RevisionSource::Supplied(state_revision),
+            grant,
+            None,
+        )
     }
 
     /// Execute against the ledger's authoritative workflow revision. The
@@ -1004,6 +1044,53 @@ where
             verified,
             RevisionSource::Ledger(L::execution_revision),
             grant,
+            None,
+        )
+    }
+
+    /// Execute the exact delegated grant under the normal policy, workflow,
+    /// idempotency and effect locks. Both ledger transitions consume the
+    /// held issuer proof; the permit MAC binds the whole versioned envelope.
+    pub fn execute_delegated(&self, proof: &L::Proof<'_>, grant: &GrantLabel) -> Execution
+    where
+        L: DelegatedGrantLedger,
+    {
+        let mut evidence = Evidence::default();
+        let ledger = self.grants.ledger;
+        let authenticated = self
+            .grants
+            .observe()
+            .and_then(|now| {
+                ledger
+                    .authenticate_delegated(proof, now)
+                    .map_err(|failure| evidence.failed(TxName::Reserve, &failure))?
+            })
+            .and_then(|envelope| {
+                let request = envelope
+                    .delegated_projection()
+                    .ok_or(Refusal::IngressUnauthenticated)?;
+                Ok((envelope, request))
+            });
+        let (envelope, request) = match authenticated {
+            Ok(pair) => pair,
+            Err(reason) => {
+                return Execution {
+                    result: self.grants.audited(Err(reason)),
+                    permit: None,
+                    evidence,
+                }
+            }
+        };
+        let grant_use = DelegatedUse {
+            envelope: envelope.request(),
+            reserve: &|request, now| ledger.reserve_delegated(request, proof, now),
+            dispatch: &|intent, now| ledger.dispatch_delegated(intent, proof, now),
+        };
+        self.execute_with_revision(
+            &request,
+            RevisionSource::Ledger(L::execution_revision),
+            Some(grant),
+            Some(&grant_use),
         )
     }
 
@@ -1012,10 +1099,18 @@ where
         verified: &VerifiedRequest,
         revision: RevisionSource<L>,
         grant: Option<&GrantLabel>,
+        delegated: Option<&DelegatedUse<'_>>,
     ) -> Execution {
         let mut evidence = Evidence::default();
         let mut permit = None;
-        let result = self.execute_held(verified, revision, grant, &mut evidence, &mut permit);
+        let result = self.execute_held(
+            verified,
+            revision,
+            grant,
+            delegated,
+            &mut evidence,
+            &mut permit,
+        );
         let result = match (result, evidence.failure_record()) {
             (Err(refusal), Some(record)) => {
                 // Audited with its failure record; an audit failure does not
@@ -1039,6 +1134,7 @@ where
         verified: &VerifiedRequest,
         revision: RevisionSource<L>,
         grant: Option<&GrantLabel>,
+        delegated: Option<&DelegatedUse<'_>>,
         evidence: &mut Evidence,
         permit: &mut Option<Permit>,
     ) -> Result<Executed, Refusal> {
@@ -1065,6 +1161,11 @@ where
         };
         let inputs = shared.trusted_inputs(state_revision);
         let authorized = authorize(verified, &inputs, &observed)?;
+        if delegated.is_some()
+            && authorized.status() != crate::authorize::UseTimeStatus::RequireApproval
+        {
+            return Err(Refusal::GrantMismatch);
+        }
         let request = match ReserveRequest::new(&authorized, observed, grant) {
             Err(Refusal::ApprovalRequired) => {
                 // M4-03: the broker stores the approval request for the human
@@ -1096,7 +1197,11 @@ where
             .key_locks
             .lock(request.tenant_id(), request.idempotency_key());
         let ledger = self.grants.ledger;
-        match ledger.reserve(&request) {
+        let reserve = match delegated {
+            Some(using) => (using.reserve)(&request, observed),
+            None => ledger.reserve(&request),
+        };
+        match reserve {
             Err(f) => return Err(evidence.failed(TxName::Reserve, &f)),
             Ok(Err(refusal)) => {
                 evidence.done(TxName::Reserve, false);
@@ -1110,7 +1215,12 @@ where
                 evidence.done(TxName::Reserve, true);
             }
         }
-        let dispatched = match ledger.dispatch(&DispatchIntent::new(&request)) {
+        let intent = DispatchIntent::new(&request);
+        let dispatch = match delegated {
+            Some(using) => (using.dispatch)(&intent, self.grants.observe()?),
+            None => ledger.dispatch(&intent),
+        };
+        let dispatched = match dispatch {
             Err(f) => return Err(evidence.failed(TxName::Dispatch, &f)),
             Ok(Err(refusal)) => {
                 // Revalidation refused: the receipt stays `reserved` with its
@@ -1135,7 +1245,12 @@ where
                 }
             })?;
         *permit = Some(issued.clone());
-        let result = match self.adapt(authorized.hold(), &issued, verified.request()) {
+        let result = match self.adapt(
+            authorized.hold(),
+            &issued,
+            verified.request(),
+            delegated.map_or(verified.request(), |using| using.envelope),
+        ) {
             Err(f) => return Err(evidence.failed(TxName::Adapter, &f)),
             Ok(Err(refusal)) => {
                 evidence.done(TxName::Adapter, false);
@@ -1170,11 +1285,12 @@ where
         hold: &SharedPolicy<'_>,
         permit: &Permit,
         request: &Value,
+        signed_request: &Value,
     ) -> Result<Result<EffectResult, Refusal>, TxFailure> {
         let clock = self.floor_clock();
         let keys = self.permit_keys;
         let mut verify = || {
-            let verified = keys.verify(permit, request, &clock, hold)?;
+            let verified = keys.verify(permit, signed_request, &clock, hold)?;
             VerifiedEffect::new(verified, request)
         };
         match self.route(request) {
@@ -1199,11 +1315,18 @@ where
             let shared = self.grants.active.shared();
             let clock = self.floor_clock();
             let keys = self.permit_keys;
+            let action = if request.get("contract").and_then(Value::as_str)
+                == Some("writ-delegated-action/1")
+            {
+                request.get("action_request").unwrap_or(request)
+            } else {
+                request
+            };
             let mut verify = || {
                 let verified = keys.verify(permit, request, &clock, &shared)?;
-                VerifiedEffect::new(verified, request)
+                VerifiedEffect::new(verified, action)
             };
-            let inspected = match self.route(request) {
+            let inspected = match self.route(action) {
                 Some(Routed::Controlled(a)) => a.inspect(&mut verify),
                 Some(Routed::Other(a)) => a.inspect(&mut verify),
                 None => Ok(Err(Refusal::RequestScopeMismatch)),

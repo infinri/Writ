@@ -466,6 +466,42 @@ pub struct CeremonyProof<'a> {
 }
 
 impl CeremonyProof<'_> {
+    pub(super) fn require_grant(
+        &self,
+        tx: &Transaction<'_>,
+        label: Option<&str>,
+        fingerprint: &str,
+        now: Timestamp,
+    ) -> Result<Result<(), writ_broker::refusal::Refusal>, crate::BodyError> {
+        use rusqlite::OptionalExtension;
+        use writ_broker::refusal::Refusal;
+        let Some(label) = label else {
+            return Ok(Err(Refusal::GrantMismatch));
+        };
+        let row: Option<(String,String,String)> = tx.query_row(
+            "SELECT g.request_id,d.issuer,d.subject FROM approval_grants g JOIN approval_decisions d
+             ON d.request_id=g.request_id AND d.grant_label=g.label AND d.challenge_id=g.challenge_id AND d.verdict='approved'
+             WHERE g.label=?1", [label], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let Some((id, issuer, subject)) = row else {
+            return Ok(Err(Refusal::GrantMismatch));
+        };
+        let Some((approval, writ_broker::approval::ApprovalStatus::Approved)) =
+            crate::approval_store::load_request(tx, &id)?
+        else {
+            return Ok(Err(Refusal::GrantMismatch));
+        };
+        if approval.fields().request_fingerprint != fingerprint {
+            return Ok(Err(Refusal::GrantMismatch));
+        }
+        match self.permits_request(tx, &approval, &SubjectId::new(&issuer, &subject), now) {
+            Ok(()) => Ok(Ok(())),
+            Err(StoreError::Sqlite(error)) => Err(error.into()),
+            Err(_) => Ok(Err(Refusal::Approval(
+                writ_broker::approval::ApprovalCode::SeparationViolated,
+            ))),
+        }
+    }
+
     pub(super) fn permits_request(
         &self,
         tx: &Transaction<'_>,
@@ -810,5 +846,57 @@ impl crate::SqliteLedger {
                 Err(reason) => Ok(crate::End::Rollback(Err(reason))),
             }
         })
+    }
+}
+
+impl writ_broker::execute::DelegatedGrantLedger for crate::SqliteLedger {
+    type Proof<'a> = CeremonyProof<'a>;
+
+    fn authenticate_delegated(
+        &self,
+        proof: &CeremonyProof<'_>,
+        now: writ_broker::clock::ObservedTime,
+    ) -> Result<Result<VerifiedRequest, writ_broker::refusal::Refusal>, writ_broker::store::TxFailure>
+    {
+        self.transact("delegated_execution", |tx| {
+            match proof.authority.authenticated_action(
+                tx,
+                &Verifier {
+                    keys: proof.keys,
+                    now: now.at(),
+                },
+                proof.evidence,
+            ) {
+                Ok(bound) => Ok(crate::End::Commit(Ok(bound.request))),
+                Err(StoreError::Sqlite(error)) => Err(error.into()),
+                Err(_) => Ok(crate::End::Rollback(Err(
+                    writ_broker::refusal::Refusal::IngressUnauthenticated,
+                ))),
+            }
+        })
+    }
+
+    fn reserve_delegated(
+        &self,
+        request: &writ_broker::grants::ReserveRequest<'_>,
+        proof: &CeremonyProof<'_>,
+        now: writ_broker::clock::ObservedTime,
+    ) -> Result<
+        Result<writ_broker::grants::ReserveOutcome, writ_broker::refusal::Refusal>,
+        writ_broker::store::TxFailure,
+    > {
+        self.reserve_for(request, Some((proof, now.at())))
+    }
+
+    fn dispatch_delegated(
+        &self,
+        intent: &writ_broker::execute::DispatchIntent<'_>,
+        proof: &CeremonyProof<'_>,
+        now: writ_broker::clock::ObservedTime,
+    ) -> Result<
+        Result<writ_broker::execute::Dispatched, writ_broker::refusal::Refusal>,
+        writ_broker::store::TxFailure,
+    > {
+        self.dispatch_for(intent, Some((proof, now.at())))
     }
 }

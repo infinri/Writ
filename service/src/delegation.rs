@@ -319,3 +319,39 @@ impl crate::Running {
         })
     }
 }
+
+impl crate::Running {
+    /// Dispatch an approved, signed action through the existing reconciled
+    /// broker and effect routes. The grant label derives from the stored
+    /// approval ID; the ledger rechecks that request under both transactions.
+    pub fn with_delegated_grant_dispatch<R>(
+        &self,
+        inputs: crate::LauncherBrokerConfig<'_>,
+        serve: impl FnOnce(
+            &dyn Fn(
+                &BoundSession<'_>,
+                AttestedAction<'_>,
+                &str,
+            ) -> Result<writ_broker::execute::Execution, SessionWriteError>,
+        ) -> R,
+    ) -> Result<R, crate::StartError> {
+        self.with_launcher_broker(inputs, |broker| {
+            serve(&|session, attested, approval| {
+                let _in_flight = self
+                    .lifecycle()
+                    .enter()
+                    .ok_or(SessionWriteError::Unavailable)?;
+                if !std::ptr::eq(session.service, self.service().as_ref())
+                    || !self.launcher_broker_reconciled()
+                {
+                    return Err(SessionWriteError::Unavailable);
+                }
+                let label = writ_broker::grants::approval_grant_label(approval)
+                    .ok_or(SessionWriteError::Unavailable)?;
+                session.with_attestation(attested, |_, _, proof| {
+                    Ok(broker.execute_delegated(proof, &label))
+                })
+            })
+        })
+    }
+}

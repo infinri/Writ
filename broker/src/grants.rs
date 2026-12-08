@@ -337,6 +337,11 @@ impl GrantBinding {
             verdict,
             approval_request_id: request
                 .recovery_kernel_reference()
+                .or_else(|| {
+                    request
+                        .session_lineage()
+                        .and_then(|_| request.context().get("kernel_reference")?.as_str())
+                })
                 .unwrap_or(&r.request_id)
                 .to_owned(),
             tenant_id: r.tenant_id.clone(),

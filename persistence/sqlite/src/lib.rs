@@ -1246,22 +1246,11 @@ impl LedgerStore for SqliteLedger {
     }
 }
 
-impl GrantLedger for SqliteLedger {
-    /// D-042 X1 (finding S1): production ledgers mint
-    /// executable grants only inside its own approval ceremony
-    /// (`ApprovalLedger::finish_ceremony`), so this path refuses every grant, whatever its
-    /// provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) or
-    /// label (`approval/` is reserved for the ceremony). The fenced transaction still runs, so
-    /// ownership and fault semantics are unchanged; it writes nothing.
-    fn insert_grant(&self, grant: &NewGrant) -> Result<GrantInsert, StoreError> {
-        let _ = grant;
-        self.transact("approve", |_tx| Ok(End::Rollback(GrantInsert::Refused)))
-            .map_err(StoreError::from)
-    }
-
-    fn reserve(
+impl SqliteLedger {
+    fn reserve_for(
         &self,
         request: &ReserveRequest<'_>,
+        delegated: Option<(&delegation_authority::CeremonyProof<'_>, Timestamp)>,
     ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure> {
         let key = (request.tenant_id(), request.idempotency_key());
         self.transact("reserve", |tx| {
@@ -1280,6 +1269,13 @@ impl GrantLedger for SqliteLedger {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
+            if let Some((proof, now)) = delegated {
+                if found.as_ref().is_none_or(|(_, _, status)| status == "reserved") {
+                if let Err(reason) = proof.require_grant(tx, request.grant_label(), request.fingerprint(), now)? {
+                    return Ok(End::Rollback(Err(reason)));
+                }
+                }
+            }
             if let Some((fingerprint, grant_label, status)) = found {
                 let status = ReceiptStatus::parse(&status).ok_or(BodyError::Integrity)?;
                 let stored = StoredReceipt {
@@ -1301,13 +1297,15 @@ impl GrantLedger for SqliteLedger {
             if let Err(refusal) = workflow::check_prerequisite(tx, request)? {
                 return Ok(End::Rollback(Err(refusal)));
             }
-            if let Some((realm,project)) = request.grant_realm_scope() {
+            if delegated.is_none() {
+                if let Some((realm,project)) = request.grant_realm_scope() {
                 if delegation_authority::admitted_realm(tx,request.tenant_id(),project)?.as_deref() == Some(realm) {
                     return Ok(End::Rollback(Err(Refusal::Approval(writ_broker::approval::ApprovalCode::SeparationViolated))));
                 }
             }
+            }
             if let Some(label) = request.grant_label() {
-                let stored = stored_grant(tx, label)?;
+                let stored = stored_grant_for(tx, label, delegated.map(|_| request.fingerprint()))?;
                 match request.check_grant(stored.as_ref()) {
                     GrantCheck::Consume => {}
                     GrantCheck::Refuse(refusal) => return Ok(End::Rollback(Err(refusal))),
@@ -1341,74 +1339,22 @@ impl GrantLedger for SqliteLedger {
     }
 }
 
-/// The grant `label` with its provenance as read inside a transaction (`None`: no such
-/// grant). An unrepresentable stored expiry is an integrity failure.
-fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, BodyError> {
-    let row: Option<(String, i64, i64, i64, i64)> = tx
-        .query_row(
-            "SELECT binding, expires_s, expires_ns, max_uses, uses FROM grants WHERE label = ?1",
-            [label],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()?;
-    let Some((binding, secs, nanos, max_uses, uses)) = row else {
-        return Ok(None);
-    };
-    let provenance = tx
-        .query_row(
-            "SELECT version, approver_id, approver_issuer, channel, approved_at, verdict, \
-             auth_evidence_ref, request_fingerprint, policy_bundle_sha \
-             FROM grant_provenance WHERE label = ?1",
-            [label],
-            |r| {
-                Ok(StoredProvenance {
-                    version: r.get(0)?,
-                    approver_id: r.get(1)?,
-                    issuer: r.get(2)?,
-                    channel: r.get(3)?,
-                    approved_at: r.get(4)?,
-                    verdict: r.get(5)?,
-                    evidence_ref: r.get(6)?,
-                    request_fingerprint: r.get(7)?,
-                    policy_bundle_sha: r.get(8)?,
-                })
-            },
-        )
-        .optional()?;
-    let marked: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM legacy_grants WHERE label = ?1)",
-        [label],
-        |r| r.get(0),
-    )?;
-    // D-042 X1, X2: executable only with the link the ledger's own ceremony wrote, re-read
-    // inside this transaction (with the approved request's agent).
-    let approval = approval_store::approval_link(tx, label, &binding)?;
-    let legacy = marked || approval.is_none();
-    let revoked = approval_store::grant_revoked(tx, label)?;
-    Ok(Some(StoredGrant {
-        binding,
-        expires_at: u32::try_from(nanos)
-            .ok()
-            .and_then(|n| timestamp_from_parts(secs, n))
-            .ok_or(BodyError::Integrity)?,
-        max_uses,
-        uses,
-        provenance,
-        legacy,
-        revoked,
-        approval,
-    }))
-}
-
-impl ExecuteLedger for SqliteLedger {
-    fn dispatch(
+impl SqliteLedger {
+    fn dispatch_for(
         &self,
         intent: &DispatchIntent<'_>,
+        delegated: Option<(&delegation_authority::CeremonyProof<'_>, Timestamp)>,
     ) -> Result<Result<Dispatched, Refusal>, TxFailure> {
         let key = (intent.tenant_id(), intent.idempotency_key());
         self.transact("dispatch", |tx| {
             // J-3: and again inside T-dispatch; the receipt stays `reserved`.
-            if let Some((realm, project)) = intent.grant_realm_scope() {
+            if let Some((proof, now)) = delegated {
+                if let Err(reason) =
+                    proof.require_grant(tx, intent.grant_label(), intent.fingerprint(), now)?
+                {
+                    return Ok(End::Rollback(Err(reason)));
+                }
+            } else if let Some((realm, project)) = intent.grant_realm_scope() {
                 if delegation_authority::admitted_realm(tx, intent.tenant_id(), project)?.as_deref()
                     == Some(realm)
                 {
@@ -1442,7 +1388,13 @@ impl ExecuteLedger for SqliteLedger {
             let grant_expires_at = match intent.grant_label() {
                 None => None,
                 Some(label) => {
-                    let stored = stored_grant(tx, label)?;
+                    let stored =
+                        stored_grant_for(tx, label, delegated.map(|_| intent.fingerprint()))?;
+                    if let (Some((_, now)), Some(grant)) = (delegated, stored.as_ref()) {
+                        if now >= grant.expires_at {
+                            return Ok(End::Rollback(Err(Refusal::GrantExpired)));
+                        }
+                    }
                     let used: bool = tx.query_row(
                         "SELECT EXISTS (SELECT 1 FROM grant_uses \
                          WHERE label = ?1 AND tenant_id = ?2 AND idempotency_key = ?3)",
@@ -1494,6 +1446,103 @@ impl ExecuteLedger for SqliteLedger {
                 grant_expires_at,
             })))
         })
+    }
+}
+
+impl GrantLedger for SqliteLedger {
+    /// D-042 X1 (finding S1): production ledgers mint
+    /// executable grants only inside its own approval ceremony
+    /// (`ApprovalLedger::finish_ceremony`), so this path refuses every grant, whatever its
+    /// provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) or
+    /// label (`approval/` is reserved for the ceremony). The fenced transaction still runs, so
+    /// ownership and fault semantics are unchanged; it writes nothing.
+    fn insert_grant(&self, grant: &NewGrant) -> Result<GrantInsert, StoreError> {
+        let _ = grant;
+        self.transact("approve", |_tx| Ok(End::Rollback(GrantInsert::Refused)))
+            .map_err(StoreError::from)
+    }
+
+    fn reserve(
+        &self,
+        request: &ReserveRequest<'_>,
+    ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure> {
+        self.reserve_for(request, None)
+    }
+}
+
+/// The grant `label` with its provenance as read inside a transaction (`None`: no such
+/// grant). An unrepresentable stored expiry is an integrity failure.
+fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, BodyError> {
+    stored_grant_for(tx, label, None)
+}
+
+fn stored_grant_for(
+    tx: &Connection,
+    label: &str,
+    delegated_fingerprint: Option<&str>,
+) -> Result<Option<StoredGrant>, BodyError> {
+    let row: Option<(String, i64, i64, i64, i64)> = tx
+        .query_row(
+            "SELECT binding, expires_s, expires_ns, max_uses, uses FROM grants WHERE label = ?1",
+            [label],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((binding, secs, nanos, max_uses, uses)) = row else {
+        return Ok(None);
+    };
+    let provenance = tx
+        .query_row(
+            "SELECT version, approver_id, approver_issuer, channel, approved_at, verdict, \
+             auth_evidence_ref, request_fingerprint, policy_bundle_sha \
+             FROM grant_provenance WHERE label = ?1",
+            [label],
+            |r| {
+                Ok(StoredProvenance {
+                    version: r.get(0)?,
+                    approver_id: r.get(1)?,
+                    issuer: r.get(2)?,
+                    channel: r.get(3)?,
+                    approved_at: r.get(4)?,
+                    verdict: r.get(5)?,
+                    evidence_ref: r.get(6)?,
+                    request_fingerprint: r.get(7)?,
+                    policy_bundle_sha: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let marked: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM legacy_grants WHERE label = ?1)",
+        [label],
+        |r| r.get(0),
+    )?;
+    // D-042 X1, X2: executable only with the link the ledger's own ceremony wrote, re-read
+    // inside this transaction (with the approved request's agent).
+    let approval = approval_store::approval_link(tx, label, &binding, delegated_fingerprint)?;
+    let legacy = marked || approval.is_none();
+    let revoked = approval_store::grant_revoked(tx, label)?;
+    Ok(Some(StoredGrant {
+        binding,
+        expires_at: u32::try_from(nanos)
+            .ok()
+            .and_then(|n| timestamp_from_parts(secs, n))
+            .ok_or(BodyError::Integrity)?,
+        max_uses,
+        uses,
+        provenance,
+        legacy,
+        revoked,
+        approval,
+    }))
+}
+
+impl ExecuteLedger for SqliteLedger {
+    fn dispatch(
+        &self,
+        intent: &DispatchIntent<'_>,
+    ) -> Result<Result<Dispatched, Refusal>, TxFailure> {
+        self.dispatch_for(intent, None)
     }
 
     fn observe_effect(&self, observation: &Observation<'_>) -> Result<(), TxFailure> {

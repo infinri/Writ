@@ -154,6 +154,7 @@ pub(crate) fn approval_link(
     conn: &Connection,
     label: &str,
     binding: &str,
+    delegated_fingerprint: Option<&str>,
 ) -> Result<Option<ApprovalLink>, BodyError> {
     let request_id: Option<String> = conn
         .query_row(
@@ -180,11 +181,15 @@ pub(crate) fn approval_link(
         return Err(BodyError::Integrity);
     };
     let fields = request.fields();
-    if crate::delegation_authority::admitted_realm(conn, &fields.tenant_id, &fields.project_id)?
-        .as_deref()
-        == Some(fields.requester.issuer.as_str())
+    if request.session_lineage().is_some() {
+        if delegated_fingerprint != Some(fields.request_fingerprint.as_str()) {
+            return Ok(None);
+        }
+    } else if delegated_fingerprint.is_some()
+        || crate::delegation_authority::admitted_realm(conn, &fields.tenant_id, &fields.project_id)?
+            .as_deref()
+            == Some(fields.requester.issuer.as_str())
     {
-        // This grant links to a G4 context which did not authenticate lineage.
         return Ok(None);
     }
     let expected = GrantBinding::for_approval_request(&request, Verdict::Approved)
@@ -193,7 +198,9 @@ pub(crate) fn approval_link(
     if expected != binding {
         return Err(BodyError::Integrity);
     }
-    let recovery_fingerprint = if request.recovery_kernel_reference().is_some() {
+    let recovery_fingerprint = if request.recovery_kernel_reference().is_some()
+        || request.session_lineage().is_some()
+    {
         let consistent: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM approval_grants g JOIN challenges c ON c.challenge_id=g.challenge_id
                 JOIN grant_provenance p ON p.label=g.label WHERE g.label=?1 AND c.context_fingerprint=?2

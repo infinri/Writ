@@ -195,6 +195,26 @@ pub struct VerifiedRequest {
 }
 
 impl VerifiedRequest {
+    /// Private evaluation view for the delegated broker path. Its D-012
+    /// fingerprint remains that of the complete keyed envelope. It may never
+    /// leave that path or be used by an unbound ledger transaction.
+    pub(crate) fn delegated_projection(&self) -> Option<Self> {
+        self.seal_key()?;
+        let wrapper = self.request();
+        if wrapper.get("contract")?.as_str()? != "writ-delegated-action/1" {
+            return None;
+        }
+        let raw = wrapper.get("action_request")?;
+        let request = writ_kernel::contracts::ActionRequest::from_value(raw).ok()?;
+        if request.principal.verified_by != self.adapter_id || request.agent_id.is_none() {
+            return None;
+        }
+        Some(Self {
+            request: raw.clone(),
+            ..self.clone()
+        })
+    }
+
     /// The sealed request.
     pub fn request(&self) -> &Value {
         &self.request

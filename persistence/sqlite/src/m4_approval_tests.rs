@@ -3210,7 +3210,11 @@ fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions
             .unwrap()
             .unwrap()
     };
-    for (n, key) in [(1, "approved"), (2, "retired-after-begin")] {
+    for (n, key) in [
+        (1, "approved"),
+        (2, "invalid-after-begin"),
+        (3, "retired-after-reserve"),
+    ] {
         let prepared = prepare(key, n);
         let seal = sign(&prepared.attestation);
         let evidence = Evidence {
@@ -3269,12 +3273,14 @@ fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions
             idempotency_key: key,
             now: at,
         };
-        if n == 1 {
+        if n != 2 {
             let approved = ledger
                 .finish_delegated_approval(&finish, &proof)
                 .unwrap()
                 .unwrap();
-            assert!(matches!(approved.result, CeremonyResult::Approved { .. }));
+            let CeremonyResult::Approved { grant } = approved.result else {
+                panic!("no approved grant")
+            };
             assert_eq!(
                 ledger.approval_request(&request_id).unwrap().unwrap().1,
                 ApprovalStatus::Approved
@@ -3286,17 +3292,179 @@ fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions
                     .unwrap()
                     .replayed
             );
+            if n == 1 {
+                let broker = m.w.broker();
+                let parent_base = set(
+                    &set(
+                        &set(
+                            &action("parent", n),
+                            &["session_id"],
+                            json::s(root.session.id),
+                        ),
+                        &["principal", "id"],
+                        json::s(root.principal),
+                    ),
+                    &["expected_state_revision"],
+                    Value::Null,
+                );
+                let parent_request = ledger
+                    .prepare_session_request(
+                        &authority,
+                        &keys,
+                        &at,
+                        Preparation {
+                            connection: root,
+                            current: &current,
+                            head_seal: &head_seal,
+                            base: parent_base,
+                        },
+                        std::time::Duration::from_secs(30),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let parent_evidence = Evidence {
+                    connection: root,
+                    request: parent_request.envelope.get("action_request").unwrap(),
+                    current: &current,
+                    head_seal: &head_seal,
+                    request_seal: &sign(&parent_request.attestation),
+                    ingress_seal: &parent_request.ingress_seal,
+                };
+                let parent_proof = CeremonyProof {
+                    authority: &authority,
+                    keys: &keys,
+                    evidence: &parent_evidence,
+                };
+                let parent_id = ledger
+                    .record_delegated_approval(
+                        &authority,
+                        &keys,
+                        at,
+                        &m.w.active.shared(),
+                        &parent_evidence,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let parent_op = CeremonyOp::Approve {
+                    request_id: parent_id,
+                };
+                let challenge = ledger
+                    .begin_delegated_approval(
+                        &CeremonyBegin {
+                            op: &parent_op,
+                            idempotency_key: "parent",
+                            ..begin
+                        },
+                        &parent_proof,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let decision = ledger
+                    .finish_delegated_approval(
+                        &CeremonyFinish {
+                            op: &parent_op,
+                            challenge_id: &challenge.challenge_id,
+                            idempotency_key: "parent",
+                            ..finish
+                        },
+                        &parent_proof,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let CeremonyResult::Approved {
+                    grant: parent_grant,
+                } = decision.result
+                else {
+                    panic!("missing parent grant")
+                };
+                assert_eq!(
+                    broker.execute_delegated(&proof, &parent_grant).result,
+                    Err(Refusal::GrantMismatch)
+                );
+                assert_eq!(uses(ledger, parent_grant.as_str()), Some(0));
+                let effect = broker.execute_delegated(&proof, &grant);
+                assert_eq!(effect.result, Ok(Executed::EffectCompleted));
+                let permit = effect.permit.unwrap();
+                assert_eq!(
+                    permit.request_fingerprint(),
+                    prepared
+                        .attestation
+                        .get("request")
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                );
+                assert_eq!(
+                    broker.present_permit(&permit, &prepared.envelope),
+                    Refusal::PermitReplayed
+                );
+                assert_eq!(
+                    broker.present_permit(&permit, evidence.request),
+                    Refusal::PermitRequestMismatch
+                );
+                assert_eq!(
+                    broker.execute_delegated(&proof, &grant).result,
+                    Ok(Executed::Replayed(Replay::EffectCompleted))
+                );
+                assert_eq!(uses(ledger, grant.as_str()), Some(1));
+            } else {
+                struct Interrupt<'a>(&'a (dyn Fn() + Sync), &'a crate::grant_tests::TestClock);
+                impl writ_broker::clock::EffectiveClock for Interrupt<'_> {
+                    fn read(
+                        &self,
+                    ) -> Result<writ_broker::clock::Reading, writ_broker::clock::ClockError>
+                    {
+                        (self.0)();
+                        self.1.read()
+                    }
+                }
+                let closed = std::sync::atomic::AtomicBool::new(false);
+                let retire = || {
+                    if ledger.receipt_status(T, key).unwrap().as_deref() == Some("reserved")
+                        && !closed.swap(true, Ordering::SeqCst)
+                    {
+                        write(&current, Transition::Close(root.session));
+                    }
+                };
+                let clock = Interrupt(&retire, &m.w.clock);
+                let broker = writ_broker::execute::Broker::new(
+                    &m.w.active,
+                    &clock,
+                    ledger,
+                    &m.w.effects,
+                    &m.w.key,
+                );
+                assert_eq!(
+                    broker.execute_delegated(&proof, &grant).result,
+                    Err(ap(ApprovalCode::SeparationViolated))
+                );
+                assert_eq!(
+                    ledger.receipt_status(T, key).unwrap().as_deref(),
+                    Some("reserved")
+                );
+                assert!(closed.load(Ordering::SeqCst));
+                assert_eq!(uses(ledger, grant.as_str()), Some(1));
+            }
         } else {
-            write(&current, Transition::Close(root.session));
+            let wrong = Evidence {
+                request_seal: evidence.ingress_seal,
+                ..evidence
+            };
+            let other_proof = CeremonyProof {
+                evidence: &wrong,
+                ..proof
+            };
             assert_eq!(
-                ledger.finish_delegated_approval(&finish, &proof).unwrap(),
+                ledger
+                    .finish_delegated_approval(&finish, &other_proof)
+                    .unwrap(),
                 Err(ap(ApprovalCode::SeparationViolated))
             );
             assert_eq!(
                 ledger.approval_request(&request_id).unwrap().unwrap().1,
                 ApprovalStatus::Pending
             );
-            assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 1);
+            assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 2);
         }
     }
 }
