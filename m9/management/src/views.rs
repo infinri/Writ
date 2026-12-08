@@ -277,19 +277,61 @@ fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
             );
         }
         for window in array(data, "source_windows")? {
+            let authority = field(window, "authority_level")?
+                .as_str()
+                .map(escape)
+                .unwrap_or_else(|| "Unreported".to_string());
             item(
                 out,
                 "Allowed source window",
                 &format!(
-                    "{} ({} to {})",
+                    "{} ({} to {}); authority level: {}",
                     value(window, "source")?,
                     value(window, "from")?,
-                    value(window, "through")?
+                    value(window, "through")?,
+                    authority
                 ),
             );
         }
     }
     out.push_str("</dl></details>");
+    if inspect {
+        let candidates = array(data, "candidates")?;
+        if !candidates.is_empty() {
+            out.push_str("<h2>Eligible candidates</h2><ol>");
+            for candidate in candidates {
+                out.push_str(&format!(
+                    "<li><strong>{}</strong><dl>",
+                    value(candidate, "source")?
+                ));
+                item(out, "Evidence digest", &value(candidate, "digest")?);
+                item(
+                    out,
+                    "Observation time (Unix seconds)",
+                    &value(candidate, "observed_at")?,
+                );
+                item(out, "Payload bytes", &value(candidate, "payload_bytes")?);
+                item(out, "Matched terms", &value(candidate, "matched_terms")?);
+                let selected = field(candidate, "selected")?
+                    .as_bool()
+                    .ok_or(Error::Unavailable)?;
+                item(
+                    out,
+                    "Included in ranked results",
+                    if selected { "Yes" } else { "No" },
+                );
+                out.push_str("</dl></li>");
+            }
+            out.push_str("</ol>");
+        }
+        if let Some(after) = field(data, "next_after")?.as_str() {
+            out.push_str(&format!(
+                "<p>Next candidate cursor <code>{}</code> and selection <code>{}</code>.</p>",
+                escape(after),
+                value(data, "selection_digest")?
+            ));
+        }
+    }
     Ok(())
 }
 

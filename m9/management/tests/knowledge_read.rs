@@ -262,6 +262,28 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     assert_eq!(hit.get("digest"), rows[0].get("digest"));
     assert!(hit.get("text").is_none());
     assert_eq!(call("search", "other").get("ok"), Some(&Value::Bool(false)));
+    let inspect_page = |fields| {
+        let result = invoke("inspect", "project", fields, false);
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let part = inspect_page(serde_json::json!({"query":"needle", "limit":1}));
+    assert_eq!(part["ok"], true, "{part}");
+    let details = &part["result"];
+    assert_eq!(details["candidates"][0]["digest"], expected[0]);
+    assert_eq!(details["candidates"][0]["source"], "manual");
+    assert_eq!(details["candidates"][0]["selected"], true);
+    assert_eq!(details["eligible_candidates"], 2);
+    assert_eq!(details["matches"].as_array().unwrap().len(), 2);
+    assert!(details["source_windows"][0]["authority_level"].is_null());
+    let continue_inspection = |query| serde_json::json!({"query":query, "limit":1,"after":details["next_after"],"selection_digest":details["selection_digest"]});
+    let second = inspect_page(continue_inspection("needle"));
+    assert_eq!(second["result"]["candidates"][0]["digest"], expected[1]);
+    assert!(second["result"]["next_after"].is_null());
+    assert_eq!(inspect_page(continue_inspection("eligible"))["ok"], false);
+    assert_eq!(
+        inspect_page(serde_json::json!({"query":"absent"}))["result"]["abstention"],
+        "no_matching_terms"
+    );
     // The source owner pins the same identity. The separately authorized policy
     // publisher must review a changed classification before restoring its window.
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -336,6 +358,25 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
         after["result"]["documents"][0]["source_metadata"]["revision"],
         1
     );
+    let class = inspect_page(serde_json::json!({"query":"needle","limit":1}));
+    assert_eq!(
+        class["result"]["source_windows"][0]["authority_level"],
+        "external"
+    );
+    assert_eq!(inspect_page(continue_inspection("needle"))["ok"], false);
+    let inspect_html = invoke(
+        "inspect",
+        "project",
+        serde_json::json!({"query":"needle","limit":1}),
+        true,
+    );
+    let inspect_html = String::from_utf8(inspect_html.stdout).unwrap();
+    assert!(
+        inspect_html.contains("Eligible candidates")
+            && inspect_html.contains("external")
+            && inspect_html.contains("Next candidate cursor")
+    );
+    assert!(!inspect_html.contains("excluded-alias"));
     let mut next = edit_request.clone();
     next["idempotency_key"] = "second".into();
     next["owner"] = "next-curator".into();

@@ -38,6 +38,13 @@ pub trait MetadataBoundary {
 }
 
 pub trait KnowledgeBoundary {
+    fn inspect_candidates(&self, scope: &Scope, query: &str, page: Browse) -> Result<Value> {
+        if page.cursor.is_none() && page.limit == 50 {
+            return self.read(scope, query, true);
+        }
+        Err(Error::Unavailable)
+    }
+
     fn browse(&self, _scope: &Scope, _request: Browse) -> Result<Value> {
         Err(Error::Unavailable)
     }

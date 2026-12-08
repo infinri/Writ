@@ -37,7 +37,14 @@ the retained checkpoint before publishing this projection.
 
 Search returns ranked advisory text, digests and matched-term counts.
 Use `knowledge.inspect` with the same envelope to read the applied
-windows, eligible candidate count, ordered scores and abstention reason.
+windows, acknowledged authority levels, eligible candidates, final ordered
+scores and abstention reason. The inspector lists candidate digests in
+digest order with matched terms, admitted observation, payload size and
+whether the result budgets included the candidate in the final ranking.
+Inspect up to 50 candidates per page using `limit`, `next_after` as
+`after` and `selection_digest` as for browsing. The continuation also
+binds the exact query. A legacy window without a recorded classification
+shows “Unreported”.
 The server limits queries to 256 bytes, 128 source windows, 500,000
 postings, 50 matches and 64 KiB of aggregate matched text.
 

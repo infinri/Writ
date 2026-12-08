@@ -165,6 +165,20 @@ impl<'a> ScopedReader<'a> {
         Ok(BrowsePage { items, next_after })
     }
 
+    pub fn inspect_candidates(
+        &self,
+        query: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<super::RetrievalInspection<'a>, CatalogError> {
+        self.index.inspect_page(
+            query,
+            self.limits.max_matches,
+            self.limits.context_bytes,
+            Some((after, limit)),
+        )
+    }
+
     /// Explain the result using only this reader's scope, generation and budgets.
     pub fn inspect(&self, query: &str) -> Result<super::RetrievalInspection<'a>, CatalogError> {
         self.index

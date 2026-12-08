@@ -648,14 +648,22 @@ impl<'a> Service<'a> {
                         .browse(&scope, request)?,
                 )
             }
-            Operation::Knowledge { query, inspect } => {
+            Operation::KnowledgeInspect(query, page) => {
+                _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.knowledge
+                        .ok_or(Error::Unavailable)?
+                        .inspect_candidates(&scope, &query, page)?,
+                )
+            }
+            Operation::KnowledgeSearch(query) => {
                 if !self.authority.is_some_and(|owner| owner.pin_requests()) {
                     return Err(Error::Unauthorized);
                 }
                 ResponseV1::Metadata(
                     self.knowledge
                         .ok_or(Error::Unavailable)?
-                        .read(&scope, &query, inspect)?,
+                        .read(&scope, &query, false)?,
                 )
             }
             Operation::MemoryGraph(request) => {
@@ -846,7 +854,8 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::Knowledge { .. }
+        Operation::KnowledgeSearch(_)
+        | Operation::KnowledgeInspect(..)
         | Operation::KnowledgeBrowse(_)
         | Operation::Memory(_)
         | Operation::MemoryGraph(_) => {

@@ -59,6 +59,9 @@ pub struct RetrievalInspection<'a> {
     /// Candidates with a matching term whose individual payload fits the context cap.
     /// No candidates are evaluated when either output budget is zero.
     pub eligible_candidates: Option<usize>,
+    /// Requested portion of the eligible candidates in digest order.
+    pub candidates: Vec<AdvisoryMatch<'a>>,
+    pub next_candidate_after: Option<&'a writ_kernel::json::Digest>,
     pub abstention: Option<&'static str>,
 }
 
@@ -156,6 +159,19 @@ impl<'a> ActiveLexicalIndex<'a> {
         max_matches: usize,
         context_bytes: usize,
     ) -> Result<RetrievalInspection<'a>, CatalogError> {
+        self.inspect_page(query, max_matches, context_bytes, None)
+    }
+
+    pub(super) fn inspect_page(
+        &self,
+        query: &str,
+        max_matches: usize,
+        context_bytes: usize,
+        page: Option<(Option<&str>, usize)>,
+    ) -> Result<RetrievalInspection<'a>, CatalogError> {
+        if page.is_some_and(|(_, limit)| limit == 0 || limit > max_matches) {
+            return Err(CatalogError::InvalidQuery);
+        }
         if query.len() > MAX_QUERY_BYTES {
             return Err(CatalogError::InvalidQuery);
         }
@@ -163,6 +179,8 @@ impl<'a> ActiveLexicalIndex<'a> {
             return Ok(RetrievalInspection {
                 matches: Vec::new(),
                 eligible_candidates: None,
+                candidates: Vec::new(),
+                next_candidate_after: None,
                 abstention: Some(if max_matches == 0 {
                     "match_limit_zero"
                 } else {
@@ -211,6 +229,35 @@ impl<'a> ActiveLexicalIndex<'a> {
         } else {
             None
         };
+        // Both score collectors iterate in document ID (digest) order.
+        // Copy only the requested page before the heap consumes the scores.
+        let mut candidates = Vec::new();
+        let mut next_candidate_after = None;
+        if let Some((after, limit)) = page {
+            let start = match after {
+                None => 0,
+                Some(id) => {
+                    matches
+                        .binary_search_by(|(_, Reverse(doc))| {
+                            self.documents[*doc].digest().as_str().cmp(id)
+                        })
+                        .map_err(|_| CatalogError::InvalidQuery)?
+                        + 1
+                }
+            };
+            let end = start.saturating_add(limit).min(matches.len());
+            candidates.extend(
+                matches[start..end]
+                    .iter()
+                    .map(|&(matched_terms, Reverse(id))| AdvisoryMatch {
+                        evidence: self.documents[id],
+                        matched_terms,
+                    }),
+            );
+            if end < matches.len() {
+                next_candidate_after = candidates.last().map(|hit| hit.evidence.digest());
+            }
+        }
         let mut ranked = BinaryHeap::from(matches);
         let mut remaining = context_bytes;
         let mut results = Vec::with_capacity(max_matches.min(ranked.len()));
@@ -230,6 +277,8 @@ impl<'a> ActiveLexicalIndex<'a> {
         Ok(RetrievalInspection {
             matches: results,
             eligible_candidates: Some(eligible_candidates),
+            candidates,
+            next_candidate_after,
             abstention,
         })
     }

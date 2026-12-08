@@ -57,6 +57,44 @@ fn active_index_matches_scan_for_one_verified_generation() {
     ));
     let index = catalog.index_active(SCOPE, 6).unwrap();
     assert_eq!(index.revision(), revision);
+    // One returned match under the budget, while each eligible alternative
+    // remains inspectable without changing the ranked answer.
+    let first = index
+        .inspect_page("alpha bravo", 1, 20, Some((None, 1)))
+        .unwrap();
+    let second = index
+        .inspect_page(
+            "alpha bravo",
+            1,
+            20,
+            Some((first.next_candidate_after.map(Digest::as_str), 1)),
+        )
+        .unwrap();
+    let last = index
+        .inspect_page(
+            "alpha bravo",
+            1,
+            20,
+            Some((second.next_candidate_after.map(Digest::as_str), 1)),
+        )
+        .unwrap();
+    assert_eq!(first.eligible_candidates, Some(3));
+    assert_eq!(first.matches.len(), 1);
+    let mut expected = [
+        members[0].as_str(),
+        members[1].as_str(),
+        members[2].as_str(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(
+        [&first, &second, &last].map(|p| p.candidates[0].evidence.digest().as_str()),
+        expected
+    );
+    assert!(last.next_candidate_after.is_none());
+    assert_eq!(first.matches[0].evidence.digest(), &members[0]);
+    assert_eq!(second.matches, first.matches);
+    assert_eq!(last.matches, first.matches);
+
     for query in [
         "ALPHA alpha bravo",
         "élan",

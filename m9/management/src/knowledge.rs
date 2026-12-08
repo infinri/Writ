@@ -23,13 +23,30 @@ pub struct KnowledgeReader {
 }
 
 enum Selection<'a> {
-    Search { query: &'a str, inspect: bool },
+    Search {
+        query: &'a str,
+        page: Option<Browse>,
+    },
     Browse(Browse),
 }
 
 impl KnowledgeBoundary for KnowledgeReader {
     fn read(&self, scope: &Scope, query: &str, inspect: bool) -> Result<Value> {
-        self.selected(scope, Selection::Search { query, inspect })
+        let page = inspect.then_some(Browse {
+            limit: 50,
+            cursor: None,
+        });
+        self.selected(scope, Selection::Search { query, page })
+    }
+
+    fn inspect_candidates(&self, scope: &Scope, query: &str, page: Browse) -> Result<Value> {
+        self.selected(
+            scope,
+            Selection::Search {
+                query,
+                page: Some(page),
+            },
+        )
     }
 
     fn browse(&self, scope: &Scope, request: Browse) -> Result<Value> {
@@ -162,24 +179,31 @@ impl KnowledgeReader {
                     ("generation".into(), json::s(&generation.to_string())),
                     ("policy_digest".into(), json::s(&policy)),
                 ]);
+                let selection_stamp = |request: &Browse, contract: &str, query: Option<&str>| {
+                    let mut selection = fields.clone();
+                    selection.insert("contract".into(), json::s(contract));
+                    selection.insert("source_windows".into(), Value::Arr(filter.clone()));
+                    selection.insert(
+                        "source_metadata".into(),
+                        Value::Obj(metadata_by_source.clone()),
+                    );
+                    if let Some(query) = query {
+                        selection.insert("query".into(), json::s(query));
+                    }
+                    let stamp =
+                        json::Digest::of_bytes(Value::Obj(selection).to_json_text().as_bytes());
+                    if request
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|cursor| cursor.selection != stamp.as_str())
+                    {
+                        return Err(Error::RevisionConflict);
+                    }
+                    Ok(stamp)
+                };
                 match operation {
                     Selection::Browse(request) => {
-                        let mut selection = fields.clone();
-                        selection.insert("contract".into(), json::s("writ-knowledge-browse/1"));
-                        selection.insert("source_windows".into(), Value::Arr(filter));
-                        selection.insert(
-                            "source_metadata".into(),
-                            Value::Obj(metadata_by_source.clone()),
-                        );
-                        let stamp =
-                            json::Digest::of_bytes(Value::Obj(selection).to_json_text().as_bytes());
-                        if request
-                            .cursor
-                            .as_ref()
-                            .is_some_and(|cursor| cursor.selection != stamp.as_str())
-                        {
-                            return Err(Error::RevisionConflict);
-                        }
+                        let stamp = selection_stamp(&request, "writ-knowledge-browse/1", None)?;
                         let page = reader
                             .browse(
                                 request.cursor.as_ref().map(|cursor| cursor.after.as_str()),
@@ -217,10 +241,28 @@ impl KnowledgeReader {
                         );
                         fields.insert("selection_digest".into(), json::s(stamp.as_str()));
                     }
-                    Selection::Search { query, inspect } => {
-                        let found = reader.inspect(query).map_err(|_| Error::InvalidRequest)?;
+                    Selection::Search { query, page } => {
+                        let inspect = page.is_some();
+                        let found = if let Some(page) = &page {
+                            let stamp =
+                                selection_stamp(page, "writ-knowledge-inspection/1", Some(query))?;
+                            let after = page.cursor.as_ref().map(|c| c.after.as_str());
+                            let found = reader
+                                .inspect_candidates(query, after, page.limit)
+                                .map_err(|_| Error::InvalidRequest)?;
+                            fields.insert("selection_digest".into(), json::s(stamp.as_str()));
+                            fields.insert(
+                                "next_after".into(),
+                                found
+                                    .next_candidate_after
+                                    .map_or(Value::Null, |d| json::s(d.as_str())),
+                            );
+                            found
+                        } else {
+                            reader.inspect(query).map_err(|_| Error::InvalidRequest)?
+                        };
                         let mut matches = Vec::new();
-                        for hit in found.matches {
+                        for hit in &found.matches {
                             let mut fields = json::Map::from([
                                 ("digest".into(), json::s(hit.evidence.digest().as_str())),
                                 ("matched_terms".into(), Value::Int(hit.matched_terms as i64)),
@@ -234,7 +276,59 @@ impl KnowledgeReader {
                         }
                         fields.insert("matches".into(), Value::Arr(matches));
                         if inspect {
-                            fields.insert("source_windows".into(), Value::Arr(filter));
+                            let selected: std::collections::BTreeSet<_> = found
+                                .matches
+                                .iter()
+                                .map(|hit| hit.evidence.digest().as_str())
+                                .collect();
+                            let mut candidates = Vec::with_capacity(found.candidates.len());
+                            for hit in found.candidates {
+                                let observation = hit
+                                    .evidence
+                                    .observations()
+                                    .iter()
+                                    .find(|observation| windows.admits(observation))
+                                    .ok_or(Error::Unavailable)?;
+                                candidates.push(json::obj([
+                                    ("digest", json::s(hit.evidence.digest().as_str())),
+                                    ("matched_terms", Value::Int(hit.matched_terms as i64)),
+                                    (
+                                        "payload_bytes",
+                                        Value::Int(hit.evidence.payload().len() as i64),
+                                    ),
+                                    ("source", json::s(&observation.source_ref)),
+                                    (
+                                        "observed_at",
+                                        json::s(&observation.observed_at_unix_secs.to_string()),
+                                    ),
+                                    (
+                                        "selected",
+                                        Value::Bool(
+                                            selected.contains(hit.evidence.digest().as_str()),
+                                        ),
+                                    ),
+                                ]));
+                            }
+                            fields.insert("candidates".into(), Value::Arr(candidates));
+                            let mut applied = Vec::with_capacity(filter.len());
+                            for window in filter {
+                                let Value::Obj(mut window) = window else {
+                                    return Err(Error::Unavailable);
+                                };
+                                let source = window
+                                    .get("source")
+                                    .and_then(Value::as_str)
+                                    .ok_or(Error::Unavailable)?;
+                                let level = metadata_by_source
+                                    .get(source)
+                                    .and_then(|v| v.get("fields"))
+                                    .and_then(|v| v.get("authority_level"))
+                                    .cloned()
+                                    .unwrap_or(Value::Null);
+                                window.insert("authority_level".into(), level);
+                                applied.push(Value::Obj(window));
+                            }
+                            fields.insert("source_windows".into(), Value::Arr(applied));
                             fields.insert(
                                 "eligible_candidates".into(),
                                 found

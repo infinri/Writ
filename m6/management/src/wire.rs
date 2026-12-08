@@ -25,10 +25,8 @@ pub struct RequestV1 {
 pub(crate) enum Operation {
     KnowledgeMetadata(crate::knowledge::MetadataRequest),
     KnowledgeBrowse(crate::knowledge::Browse),
-    Knowledge {
-        query: String,
-        inspect: bool,
-    },
+    KnowledgeSearch(String),
+    KnowledgeInspect(String, crate::knowledge::Browse),
     Memory(crate::memory::MemoryRead),
     MemoryGraph(crate::memory::Neighborhood),
     MemoryVisibility(crate::memory::Visibility),
@@ -174,8 +172,8 @@ impl RequestV1 {
                 "knowledge.metadata.edit"
             }
             Operation::KnowledgeBrowse(_) => "knowledge.browse",
-            Operation::Knowledge { inspect: true, .. } => "knowledge.inspect",
-            Operation::Knowledge { inspect: false, .. } => "knowledge.search",
+            Operation::KnowledgeInspect(..) => "knowledge.inspect",
+            Operation::KnowledgeSearch(_) => "knowledge.search",
             Operation::Memory(crate::memory::MemoryRead::Inspect(_)) => "memory.inspect",
             Operation::Memory(crate::memory::MemoryRead::List { .. }) => "memory.list",
             Operation::MemoryGraph(_) => "memory.graph",
@@ -204,7 +202,9 @@ impl RequestV1 {
     pub fn reads_knowledge(&self) -> bool {
         matches!(
             self.operation,
-            Operation::Knowledge { .. } | Operation::KnowledgeBrowse(_)
+            Operation::KnowledgeSearch(_)
+                | Operation::KnowledgeInspect(..)
+                | Operation::KnowledgeBrowse(_)
         )
     }
 
@@ -545,26 +545,7 @@ impl RequestV1 {
                     },
                 ))
             }
-            "knowledge.browse" => {
-                let limit = integer(&mut fields, "limit", "/limit", 1, 50)? as usize;
-                let cursor = if fields.contains_key("after") {
-                    let digest = |fields: &mut Map, name, pointer| {
-                        let value = take(fields, name, pointer)?;
-                        value
-                            .as_str()
-                            .filter(|v| is_digest(v))
-                            .map(str::to_owned)
-                            .ok_or_else(|| invalid(pointer))
-                    };
-                    Some(crate::knowledge::BrowseCursor {
-                        after: digest(&mut fields, "after", "/after")?,
-                        selection: digest(&mut fields, "selection_digest", "/selection_digest")?,
-                    })
-                } else {
-                    None
-                };
-                Operation::KnowledgeBrowse(crate::knowledge::Browse { limit, cursor })
-            }
+            "knowledge.browse" => Operation::KnowledgeBrowse(knowledge_page(&mut fields, false)?),
             "knowledge.search" | "knowledge.inspect" => {
                 let Value::Str(query) = take(&mut fields, "query", "/query")? else {
                     return Err(invalid("/query"));
@@ -572,9 +553,10 @@ impl RequestV1 {
                 if query.len() > 256 {
                     return Err(invalid("/query"));
                 }
-                Operation::Knowledge {
-                    query,
-                    inspect: operation == "knowledge.inspect",
+                if operation == "knowledge.inspect" {
+                    Operation::KnowledgeInspect(query, knowledge_page(&mut fields, true)?)
+                } else {
+                    Operation::KnowledgeSearch(query)
                 }
             }
             "identity.grant-history" => {
@@ -1093,6 +1075,31 @@ fn object(value: Value, pointer: &'static str) -> DecodeResult<Map> {
         Value::Obj(fields) => Ok(fields),
         _ => Err(invalid(pointer)),
     }
+}
+
+fn knowledge_page(fields: &mut Map, default_limit: bool) -> DecodeResult<crate::knowledge::Browse> {
+    let limit = if default_limit && !fields.contains_key("limit") {
+        50
+    } else {
+        integer(fields, "limit", "/limit", 1, 50)? as usize
+    };
+    let cursor = if fields.contains_key("after") {
+        let digest = |fields: &mut Map, name, pointer| {
+            let value = take(fields, name, pointer)?;
+            value
+                .as_str()
+                .filter(|v| is_digest(v))
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(pointer))
+        };
+        Some(crate::knowledge::BrowseCursor {
+            after: digest(fields, "after", "/after")?,
+            selection: digest(fields, "selection_digest", "/selection_digest")?,
+        })
+    } else {
+        None
+    };
+    Ok(crate::knowledge::Browse { limit, cursor })
 }
 
 fn knowledge_source(fields: &mut Map) -> DecodeResult<String> {
