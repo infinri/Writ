@@ -119,7 +119,7 @@ The read-only J-2/J-8 observation requires verified worker readiness.
 | M5b-03 | 1, 2, 4, 5 |
 | M5b-04 | 1, 2, 3, 4 |
 | M5b-05 | 1, 2, 3, 4, 5 |
-| M5b-06 | 1, 2, 3, 4, 5 |
+| M5b-06 | 1, 2, 4, 5 |
 | M5b-07 | 1, 2, 4, 6 |
 | M5b-08 | 4, 6 |
 | M5b-09 | 1, 2, 3, 4, 6 |
