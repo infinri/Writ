@@ -28,7 +28,7 @@ impl Neo4jGraphPort {
             }
             Ok(true)
         };
-        let (projection, state_digest, dependent, revisions, stored_edges) = authority
+        let (projection, state_digest, dependent, revisions, reviewed, stored_edges) = authority
             .with_verified_state(scope, now, |_, index, raw, state_digest| {
                 if index.binding != retained.binding {
                     return Err(GraphError::Unavailable);
@@ -45,6 +45,8 @@ impl Neo4jGraphPort {
                     .iter()
                     .map(|e| ((e.memory_id.as_str(), e.successor_revision), e.at))
                     .collect();
+                let marks = reviewed_revisions(&state.source_reviews, index.binding.revision)?;
+                let mut reviewed = 0;
                 let mut memories = HashSet::new();
                 let mut revisions = 0usize;
                 for memory in &state.memories {
@@ -70,6 +72,8 @@ impl Neo4jGraphPort {
                     if refers {
                         memories.insert(c.memory_id.as_str());
                         revisions += 1;
+                        reviewed +=
+                            usize::from(marks.contains(&(c.memory_id.as_str(), c.revision)));
                     }
                 }
                 let mut stored_edges = 0;
@@ -85,6 +89,7 @@ impl Neo4jGraphPort {
                     state_digest,
                     memories.len(),
                     revisions,
+                    reviewed,
                     stored_edges,
                 ))
             })?;
@@ -109,7 +114,7 @@ impl Neo4jGraphPort {
             "store_id":retained.binding.store_id,"revision":retained.binding.revision,
             "graph_digest":retained.digest,"recall_state_digest":state_digest,"graph_edges":edges,
             "graph_endpoints":nodes,"stored_edges":stored_edges,"dependent_memories":dependent,
-            "dependent_revisions":revisions}),
+            "dependent_revisions":revisions,"reviewed_revisions":reviewed}),
         )
     }
 }

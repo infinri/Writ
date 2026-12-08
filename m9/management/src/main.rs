@@ -203,6 +203,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
             None
         };
         let owner = writ_local_management::source_lifecycle::LifecycleOwner {
+            source_time: writ_local_management::source_lifecycle::local_time,
             impact_graph,
             policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,
             catalog: env::var_os("WRIT_KNOWLEDGE_CATALOG").map(PathBuf::from),

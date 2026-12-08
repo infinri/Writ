@@ -925,7 +925,7 @@ fn authorize_resource(
         }
         Operation::KnowledgeLifecycle(request) => {
             let allowed = |role| match request.operation.as_str() {
-                "knowledge.source.deletion_audit" => role == Role::SecurityAuditor,
+                "knowledge.source.deletion_audit" | "knowledge.source.erasure_readback" => role == Role::SecurityAuditor,
                 "knowledge.source.inspect" => {
                     matches!(role, Role::KnowledgeCurator | Role::Operator)
                 }

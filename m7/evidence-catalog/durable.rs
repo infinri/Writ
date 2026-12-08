@@ -302,6 +302,18 @@ impl DurableCatalog {
         Self::snapshot_with_budget(&self.directory, &mut budget)
     }
 
+    /// Keep the existing storage-owner lock pinned while the caller verifies a
+    /// multi-store readback. Refuse busy writers without delaying their work.
+    pub fn fenced_snapshot_with_budget(
+        directory: &Path,
+        remaining: &mut u64,
+    ) -> Result<(File, Snapshot), DurableError> {
+        let lock = File::open(directory.join(LOCK))?;
+        lock.try_lock_shared().map_err(io::Error::from)?;
+        let snapshot = Self::snapshot_with_budget(directory, remaining)?;
+        Ok((lock, snapshot))
+    }
+
     /// Read one checkpoint from a caller's cumulative encoded-byte budget.
     /// Charge the bytes actually read from the same file handle used to decode.
     pub fn snapshot_with_budget(
@@ -537,6 +549,77 @@ impl DurableCatalog {
         .map(|(revision, ())| revision)
     }
 
+    /// Storage-owner CAS for an independently approved erasure of one checkpoint.
+    /// The caller pins eligibility, publication and hold authorities across this call.
+    /// Existing promotion readers share this catalog lock. Their independent
+    /// admission is never rewritten here.
+    pub fn apply_source_erasure(
+        &self,
+        before: ReadPin<'_, &str>,
+        after: &str,
+        origins: &std::collections::BTreeSet<String>,
+    ) -> Result<(), DurableError> {
+        if origins.is_empty()
+            || before.checkpoint_digest == after
+            || !crate::ids::is_digest(before.checkpoint_digest)
+            || !crate::ids::is_digest(after)
+        {
+            return Err(DurableError::InvalidCheckpoint);
+        }
+        let _lock = self.lock()?;
+        let image = self.snapshot()?;
+        let next = before
+            .checkpoint_revision
+            .checked_add(1)
+            .ok_or(DurableError::RevisionExhausted)?;
+        let next_generation = before
+            .generation
+            .checked_add(1)
+            .ok_or(DurableError::RevisionExhausted)?;
+        if image.revision() == next
+            && image.checkpoint_digest().as_str() == after
+            && image
+                .catalog()
+                .active_revision(before.scope)
+                .map_err(DurableError::Generation)?
+                == Some(next_generation)
+        {
+            if image
+                .catalog()
+                .source_members(before.scope, origins)
+                .map_err(DurableError::Catalog)?
+                .values()
+                .any(|r| !r.origins.is_empty())
+            {
+                return Err(DurableError::InvalidCheckpoint);
+            }
+            return Self::sync_checkpoint_directory(
+                &File::open(&self.directory)?,
+                next,
+                image.checkpoint_digest(),
+            );
+        }
+        if image.revision() != before.checkpoint_revision
+            || image.checkpoint_digest().as_str() != before.checkpoint_digest
+            || image
+                .catalog()
+                .active_revision(before.scope)
+                .map_err(DurableError::Generation)?
+                != Some(before.generation)
+        {
+            return Err(DurableError::CheckpointMismatch {
+                revision: image.revision(),
+            });
+        }
+        let (bytes, digest) = image
+            .prepare_source_erasure(before.scope, origins)?
+            .ok_or(DurableError::InvalidCheckpoint)?;
+        if digest.as_str() != after {
+            return Err(DurableError::CheckpointMismatch { revision: next });
+        }
+        self.publish_bytes(next, &bytes, &digest)
+    }
+
     /// Expire unpinned records from one scope in a single checkpoint revision.
     pub fn expire_unpinned(
         &self,
@@ -594,6 +677,15 @@ impl DurableCatalog {
     // file left by a writer that stopped before publication.
     fn publish(&self, revision: u64, catalog: &Catalog) -> Result<(), DurableError> {
         let (bytes, checkpoint_digest) = codec::encode(revision, catalog)?;
+        self.publish_bytes(revision, &bytes, &checkpoint_digest)
+    }
+
+    fn publish_bytes(
+        &self,
+        revision: u64,
+        bytes: &[u8],
+        checkpoint_digest: &Digest,
+    ) -> Result<(), DurableError> {
         let directory = File::open(&self.directory)?;
         let staging = self.directory.join(STAGING);
         match fs::remove_file(&staging) {
@@ -606,10 +698,10 @@ impl DurableCatalog {
             .create_new(true)
             .mode(0o600)
             .open(&staging)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         fs::rename(staging, self.directory.join(CHECKPOINT))?;
-        Self::sync_checkpoint_directory(&directory, revision, &checkpoint_digest)
+        Self::sync_checkpoint_directory(&directory, revision, checkpoint_digest)
     }
 
     fn sync_checkpoint_directory(

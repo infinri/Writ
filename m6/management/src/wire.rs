@@ -124,6 +124,7 @@ impl RequestV1 {
                         "knowledge.source.inspect"
                             | "knowledge.source.delete_impact"
                             | "knowledge.source.deletion_audit"
+                            | "knowledge.source.erasure_readback"
                             | "knowledge.reindex.status"
                     )
             }
@@ -222,6 +223,11 @@ impl RequestV1 {
                 crate::audit::AuditOperation::Explain => "audit.explain",
             },
             Operation::KnowledgeLifecycle(op)
+                if op.operation == "knowledge.source.erasure_readback" =>
+            {
+                "knowledge.source.erasure_readback"
+            }
+            Operation::KnowledgeLifecycle(op)
                 if op.operation == "knowledge.source.deletion_audit" =>
             {
                 "knowledge.source.deletion_audit"
@@ -304,7 +310,7 @@ impl RequestV1 {
     }
 
     pub fn reads_source_deletion_impact(&self) -> bool {
-        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if matches!(req.operation.as_str(), "knowledge.source.delete_impact" | "knowledge.source.schedule_delete"))
+        matches!(&self.operation, Operation::KnowledgeLifecycle(req) if matches!(req.operation.as_str(), "knowledge.source.delete_impact" | "knowledge.source.schedule_delete" | "knowledge.source.erasure_readback"))
     }
 
     pub fn manages_knowledge_lifecycle(&self) -> bool {
@@ -738,6 +744,7 @@ impl RequestV1 {
             "knowledge.source.inspect"
             | "knowledge.source.delete_impact"
             | "knowledge.source.deletion_audit"
+            | "knowledge.source.erasure_readback"
             | "knowledge.source.schedule_delete"
             | "knowledge.source.undo_delete"
             | "knowledge.source.archive"
@@ -751,6 +758,7 @@ impl RequestV1 {
                     "knowledge.source.inspect"
                         | "knowledge.source.delete_impact"
                         | "knowledge.source.deletion_audit"
+                        | "knowledge.source.erasure_readback"
                         | "knowledge.reindex.status"
                 ) {
                     false

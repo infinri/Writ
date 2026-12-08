@@ -820,6 +820,28 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             graph(&mut details, &data)?;
             "Memory neighborhood"
         }
+        "knowledge.source.erasure_readback" => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("source", "Source"),
+                ("purge_id", "Committed purge"),
+                ("original_decision", "Original decision"),
+                ("catalogs", "Verified catalog copies"),
+                ("committed_at", "Committed (Unix seconds)"),
+            ] {
+                item(&mut details, label, &value(&data, key)?);
+            }
+            let graph = field(&data, "recall")?;
+            for (key, label) in [
+                ("graph_edges", "Remaining projected edges"),
+                ("stored_edges", "Remaining stored edges"),
+                ("reviewed_revisions", "Flagged dependent revisions"),
+            ] {
+                item(&mut details, label, &value(graph, key)?);
+            }
+            details.push_str("</dl>");
+            "Source erasure readback"
+        }
         "knowledge.source.deletion_audit" => {
             let receipt = field(&data, "receipt")?;
             details.push_str("<dl>");

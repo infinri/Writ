@@ -212,7 +212,7 @@ impl LifecycleOwner {
         }
         let pin = publication(&tx, scope)?;
         let prior = latest(&tx, scope, &kind, &source)?;
-        let now = crate::recall::now(guard).map_err(crate::recall::map)?;
+        let now = (self.source_time)(guard)?;
         let (revision, phase, previous_time, previous_until) =
             prior.unwrap_or((0, String::new(), 0, 0));
         if revision != expected
@@ -299,7 +299,7 @@ impl LifecycleOwner {
         if let (Some(owner), Some(id)) = (&step, &proof) {
             expires = expires.min(owner.proof_expiry(id, &reviewed, now)?);
         }
-        let at = crate::recall::now(guard).map_err(crate::recall::map)?;
+        let at = (self.source_time)(guard)?;
         if at < now || at >= expires {
             return Err(Error::Unauthorized);
         }
@@ -328,7 +328,7 @@ impl LifecycleOwner {
         ]);
         tx.execute("INSERT INTO knowledge_deletion_events(tenant,project,source_kind,source,revision,action,subject,request_key,request_digest,statement,proof_id,happened,undo_until,review,result)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",params![scope.tenant,scope.project,kind,source,revision+1,action,actor,key,request.as_str(),reviewed,proof,at,deadline,statement_value.to_json_text(),receipt.to_json_text()]).map_err(database)?;
-        let final_time = crate::recall::now(guard).map_err(crate::recall::map)?;
+        let final_time = (self.source_time)(guard)?;
         if final_time < at || final_time >= expires {
             return Err(Error::Unauthorized);
         }

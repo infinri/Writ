@@ -539,3 +539,25 @@ graph. The original statement binds the digest of the complete scoped
 source-member list, per-checkpoint replacements and Recall/graph commitments.
 A surviving deletion decision covers that curator action. A decision issued
 by another owner still needs that owner's original referring audit evidence.
+
+The source storage owner's `DurableCatalog::apply_source_erasure` takes the
+exact original scope and pin, the independently approved replacement digest
+and source origins. It acquires the existing catalog lock, rebuilds and
+checks the selected replacement, atomically replaces the checkpoint, and
+syncs its directory. An exact retry verifies the durable successor and
+absence of the specified origins. The caller holds the deletion eligibility
+and publication fences. The operation confers no permission to advance
+the independent promotion pin or to destroy other media.
+
+For a committed purge, `knowledge.source.erasure_readback` accepts the audit
+fields above plus `purge_id`. The scoped auditor verifies that the scheduled
+decision survived, the purge follows its undo deadline, the selected
+successor matches publication, and every registered catalog has the exact
+expected bytes. Read locks pin the catalogs while the verifier checks the
+source membership commitment, absence of exclusive content and provenance,
+the current authenticated graph, and review flags on all currently referring
+Recall revisions. The response identifies the verified surfaces and decision
+digest. It cannot attest replicas, backups, media or decisions outside those
+owners. This is a read operation. The separate destructive owner issues
+purge receipts and coordinates publication, media withdrawal and any
+deployment-specific authorization.

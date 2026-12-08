@@ -454,6 +454,12 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             rusqlite::params![project,Digest::of_bytes(b"policy").as_str(),pin.checkpoint_digest().as_str(),generation as i64]).unwrap();
         owners.push(owner);
     }
+    // Retain a second clean policy store for an independently timed conventional
+    // exercise spanning the grace period. Both use the same real catalog slots.
+    let historic = root.join("historical-source.db");
+    deletion
+        .execute("VACUUM INTO ?", [historic.to_str().unwrap()])
+        .unwrap();
     let preview = lifecycle(schedule.clone(), false);
     assert!(preview.status.success(), "{:?}", preview.stdout);
     let preview: Value = serde_json::from_slice(&preview.stdout).unwrap();
@@ -586,23 +592,118 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         .unwrap()
         .contains("LIMIT_EXCEEDED"));
     std::fs::rename(&saved, &checkpoint).unwrap();
-    deletion
+    // The disposable source owner uses its controllable clock; the other
+    // services and the final installed auditor still use their ordinary clocks.
+    use writ_local_management::source_lifecycle::{ImpactGraph, LifecycleOwner};
+    use writ_policy_management_lab::{identity::CatalogAuthority, RequestV1, Service};
+    let historic_owner = LifecycleOwner {
+        impact_graph: Some(ImpactGraph {
+            scope: scope.clone(),
+            db: SqliteAuthority::new(&database, scope.clone(), "generation".into(), 1048576)
+                .unwrap(),
+            graph: Neo4jGraphPort::new(
+                QueryApi::loopback(
+                    ([127, 0, 0, 1], port).into(),
+                    "neo4j",
+                    password.trim_end(),
+                    Duration::from_secs(30),
+                )
+                .unwrap(),
+                Limits {
+                    nodes: 205,
+                    edges: 203,
+                },
+            )
+            .unwrap(),
+        }),
+        policy: historic.clone(),
+        catalog: Some(knowledge.clone()),
+        stages: Some(stages.clone()),
+        source_time: |guard| {
+            if !guard.still_valid() {
+                return Err(writ_policy_management_lab::Error::Unauthorized);
+            }
+            Ok(1)
+        },
+    };
+    for role in ["hold", "task", "approval", "stepup"] {
+        let prefix = format!("WRIT_SOURCE_{}", role.to_ascii_uppercase());
+        std::env::set_var(format!("{prefix}_DB"), root.join(role));
+        std::env::set_var(format!("{prefix}_OWNER"), role);
+        std::env::set_var(format!("{prefix}_GENERATION"), "generation");
+    }
+    let store = Store::open_without_recovery(&management).unwrap();
+    let auth = CatalogAuthority(identity.clone());
+    let service = Service::new(&store, Some(&auth)).with_knowledge_lifecycle(&historic_owner);
+    let run_historic = |req: &Value| {
+        let req = RequestV1::parse(req.to_string().as_bytes()).unwrap();
+        serde_json::from_slice::<Value>(&service.execute(token, req).unwrap().encode()).unwrap()
+    };
+    let mut historic_request = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},"operation":"knowledge.source.schedule_delete",
+        "source_ref":"source","expected_deletion_revision":0,"idempotency_key":"historical-source","preview":true});
+    let proposed = run_historic(&historic_request);
+    let historic_proof = Digest::of_bytes(b"separate historical verifier proof");
+    owners[3]
         .execute(
-            "INSERT INTO knowledge_purge_receipts
-        VALUES('tenant',?1,'issued','legacy','source',1,?2,2,?3,2,10)",
-            [
-                &project,
-                Digest::of_bytes(b"prior").as_str(),
-                Digest::of_bytes(b"next").as_str(),
+            "INSERT INTO source_stepup VALUES(?,?,1,1,301,0)",
+            rusqlite::params![
+                historic_proof.as_str(),
+                proposed["result"]["statement"].as_str().unwrap()
             ],
         )
         .unwrap();
-    deletion
-        .execute(
-            "INSERT INTO knowledge_purge_members VALUES('tenant',?1,'issued','source',?2,1)",
-            [&project, &evidence],
-        )
+    historic_request["statement"] = proposed["result"]["statement"].clone();
+    historic_request["confirmation"] = proposed["result"]["confirmation"].clone();
+    historic_request["proof_id"] = json!(historic_proof.as_str());
+    historic_request["preview"] = json!(false);
+    let historical_receipt = run_historic(&historic_request);
+    let deadline = historical_receipt["result"]["undo_until"].as_i64().unwrap();
+    assert_eq!(deadline, 604801);
+    let output_pin = &proposed["result"]["review"]["impact"]["catalog_slots"];
+    let digest_for = |label: &str| output_pin[label]["expected"].as_str().unwrap().to_owned();
+    let origins = ["source".to_owned()].into();
+    let slot_id = uploaded["job"]["result"]["slot"].as_str().unwrap();
+    for (path, label) in [(&knowledge, "selected"), (&staged, slot_id)] {
+        let owner = evidence_catalog::DurableCatalog::open(path).unwrap();
+        let image = owner.snapshot().unwrap();
+        let prior = evidence_catalog::ReadPin {
+            checkpoint_revision: image.revision(),
+            checkpoint_digest: image.checkpoint_digest().as_str(),
+            scope: kscope,
+            generation: image.catalog().active_revision(kscope).unwrap().unwrap(),
+        };
+        let target = digest_for(label);
+        assert!(owner
+            .apply_source_erasure(prior, &Digest::of_bytes(b"other").to_string(), &origins)
+            .is_err());
+        owner
+            .apply_source_erasure(prior, &target, &origins)
+            .unwrap();
+        owner
+            .apply_source_erasure(prior, &target, &origins)
+            .unwrap();
+    }
+    let historical_db = Connection::open(&historic).unwrap();
+    let current_pin = catalog.snapshot().unwrap();
+    let current_generation = current_pin
+        .catalog()
+        .active_revision(kscope)
+        .unwrap()
         .unwrap();
+    historical_db.execute("UPDATE knowledge_publications SET checkpoint_revision=?,checkpoint_digest=?,generation=? WHERE tenant='tenant' AND project=?",
+        rusqlite::params![current_pin.revision() as i64,current_pin.checkpoint_digest().as_str(),current_generation as i64,project]).unwrap();
+    historical_db.execute("INSERT INTO knowledge_purge_receipts VALUES('tenant',?,'issued','legacy','source',?,?,?,?,?,?)",
+        rusqlite::params![project,rev as i64,pin.checkpoint_digest().as_str(),current_pin.revision() as i64,current_pin.checkpoint_digest().as_str(),current_generation as i64,deadline]).unwrap();
+    for (digest, exclusive) in [(evidence.as_str(), true), (shared.as_str(), false)] {
+        historical_db
+            .execute(
+                "INSERT INTO knowledge_purge_members VALUES('tenant',?,'issued','source',?,?)",
+                rusqlite::params![project, digest, exclusive],
+            )
+            .unwrap();
+    }
+    // Subsequent worker executions point at the independently selected successor.
+    let source_db = historic.clone();
     let result = Command::new(&python)
         .arg("-B")
         .arg(modules.join("reconcile_source.py"))
@@ -668,16 +769,20 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         assert!(!publish("issued", &"f".repeat(64), 10).status.success());
         assert!(!publish("issued", &prior.digest, 9).status.success());
         assert_eq!(graph.retained_checkpoint(&scope, 10).await.unwrap(), prior);
-        let published = publish("issued", &prior.digest, 10);
+        let published = publish("issued", &prior.digest, deadline);
         assert!(published.status.success(), "{:?}", published.stdout);
         let updated: Value = serde_json::from_slice(&published.stdout).unwrap();
         assert_eq!(
             updated["graph_digest"],
-            graph.retained_checkpoint(&scope, 10).await.unwrap().digest
+            graph
+                .retained_checkpoint(&scope, deadline)
+                .await
+                .unwrap()
+                .digest
         );
         assert_eq!(
             published.stdout,
-            publish("issued", &prior.digest, 10).stdout
+            publish("issued", &prior.digest, deadline).stdout
         );
         assert_eq!(
             graph
@@ -687,6 +792,31 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             foreign
         );
     });
+    let verify = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},"operation":"knowledge.source.erasure_readback","source":"source",
+        "source_kind":"legacy","purge_id":"issued","deletion_revision":1,"receipt_digest":historical_receipt["result"]["receipt_digest"]});
+    let owner = LifecycleOwner {
+        source_time: writ_local_management::source_lifecycle::local_time,
+        ..historic_owner
+    };
+    let service = Service::new(&store, Some(&auth)).with_knowledge_lifecycle(&owner);
+    let readback = service
+        .execute(
+            token,
+            RequestV1::parse(verify.to_string().as_bytes()).unwrap(),
+        )
+        .unwrap();
+    let confirmed: Value = serde_json::from_slice(&readback.encode()).unwrap();
+    assert_eq!(confirmed["result"]["catalogs"], 2);
+    assert_eq!(confirmed["result"]["recall"]["reviewed_revisions"], 205);
+    historical_db
+        .execute("DELETE FROM knowledge_purge_members WHERE exclusive=0", [])
+        .unwrap();
+    assert!(service
+        .execute(
+            token,
+            RequestV1::parse(verify.to_string().as_bytes()).unwrap()
+        )
+        .is_err());
     let remaining = call(&project, "m0", json!({}));
     assert_eq!(remaining["result"]["edges"], json!([]));
     assert_eq!(

@@ -26,7 +26,12 @@ mod source_deletion;
 mod source_impact;
 pub use source_impact::ImpactGraph;
 
+pub fn local_time(guard: &dyn PinnedPrincipal) -> Result<i64> {
+    crate::recall::now(guard).map_err(crate::recall::map)
+}
+
 pub struct LifecycleOwner {
+    pub source_time: fn(&dyn PinnedPrincipal) -> Result<i64>,
     pub impact_graph: Option<ImpactGraph>,
     pub policy: PathBuf,
     pub catalog: Option<PathBuf>,
@@ -459,7 +464,9 @@ impl LifecycleBoundary for LifecycleOwner {
     ) -> Result<Value> {
         let principal = guard.principal();
         let role = |role| match request.operation.as_str() {
-            "knowledge.source.deletion_audit" => role == Role::SecurityAuditor,
+            "knowledge.source.deletion_audit" | "knowledge.source.erasure_readback" => {
+                role == Role::SecurityAuditor
+            }
             "knowledge.source.inspect" => matches!(role, Role::KnowledgeCurator | Role::Operator),
             "knowledge.source.reindex"
             | "knowledge.reindex.status"
@@ -480,6 +487,9 @@ impl LifecycleBoundary for LifecycleOwner {
                 .any(|g| g.scope == *scope && role(g.role))
         {
             return Err(Error::Unauthorized);
+        }
+        if request.operation == "knowledge.source.erasure_readback" {
+            return self.erasure_readback(scope, guard, request.fields);
         }
         if request.operation == "knowledge.source.deletion_audit" {
             return self.deletion_audit(scope, guard, request.fields);
