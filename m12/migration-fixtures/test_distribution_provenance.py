@@ -187,6 +187,11 @@ def exercise_native(args):
             readback = subprocess.check_output([*command, "verify-stage", *inputs])
             if installed != readback:
                 raise ValueError("native signed readback returned a different staging location")
+            if args.target:
+                selected = subprocess.check_output([*command, "select-image", *inputs, "--target", args.target,
+                                                     "--expected-generation", "0", "--expected-current", "empty"])
+                if selected != installed:
+                    raise ValueError("the selected software image differs from its verified native stage")
             sys.stdout.buffer.write(installed)
 
 
@@ -196,4 +201,5 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, required=True, type=Path)
     for name in ("sha256", "source-commit", "builder"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--target", help="also select the complete native software image for this target")
     exercise_native(parser.parse_args())

@@ -1,6 +1,7 @@
 """Assemble the unsigned native service, offline compiler and local operator delivery."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -12,7 +13,10 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
-from assemble_distribution import assemble, read_members
+from assemble_distribution import read_members, write_payload
+from assemble_profile import INVENTORY as PROFILE_INVENTORY, assemble_profile
+from installed_release import _ArchiveHash
+from staged_bom import file_inventory_bom
 from migration_plan import unique_fields
 from python_operator_runtime import COMMANDS, PYTHON, RECALL_FILES
 from python_stdlib import INVENTORY_LIMIT, MEMBER as PYTHON_INVENTORY
@@ -29,7 +33,8 @@ MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
     "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
 )) + tuple("m9/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
-    "source_lifecycle.sql", "installation_logging.sql",
+    "source_lifecycle.sql", "source_deletion.sql", "source_deletion_authority.sql",
+    "browser_session.sql", "installation_logging.sql",
 ))
 
 
@@ -180,7 +185,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
         for path in (*distribution_licences(repo, commit), *RECALL_FILES, *MANAGEMENT_SCHEMAS, "LICENSE", "THIRD-PARTY-NOTICES.md", "m12/migration-fixtures/install_policy_compiler.py",
-                     "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/knowledge_import.py",
+                     "m12/migration-fixtures/install_inputs.py", "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "m9/access_review.py", "m9/browser_management.py", "m9/knowledge_import.py",
                      "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css"):
             raw = source(path)
             (stage / path).parent.mkdir(parents=True, exist_ok=True)
@@ -223,9 +228,27 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output):
                 for name, digest in report["delivery_files"].items()
             ):
                 raise ValueError("system Python inventory differs from delivered source")
-        files = (json.dumps(members, sort_keys=True, indent=2) + "\n").encode()
-        assemble(stage, files, output)
-        return files
+        # The embedded SBOM covers the delivered products and evidence. The
+        # external file SBOM also covers the profile and the embedded SBOM itself.
+        product_files = json.dumps(members, sort_keys=True).encode()
+        product = _ArchiveHash()
+        constituents = write_payload(stage, product_files, product)
+        timestamp = subprocess.check_output(["git", "show", "-s", "--format=%ct", commit], cwd=repo)
+        created = datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sbom_path = "share/writ/native-products.cdx.json"
+        sbom = file_inventory_bom(constituents, product.digest.hexdigest(), created)
+        (stage / sbom_path).write_bytes(sbom)
+        members[sbom_path] = {"mode": "0644", "sha256": sha256(sbom)}
+        profile = {"contract": "writ-distribution-profile/1", "source_commit": commit, "profile": "local",
+                   "target": target, "components": {"writ-linux-service-operators": {
+                       "delivery": "shipped", "version": commit, "members": members, "sbom": sbom_path,
+                       "licence_materials": ["LICENSE", "THIRD-PARTY-NOTICES.md",
+                                            "share/writ/service-cargo-notices.tar", "share/writ/operator-notices.tar"],
+                       "licence_disposition": "The accompanying archives record the selected source and system terms. "
+                                              "This assembly is for release review."}}}
+        review = (json.dumps(profile, sort_keys=True, indent=2) + "\n").encode()
+        (stage / PROFILE_INVENTORY).write_bytes(review)
+        return assemble_profile(stage, output, expected=sha256(review), commit=commit, profile="local", target=target)
 
 
 if __name__ == "__main__":

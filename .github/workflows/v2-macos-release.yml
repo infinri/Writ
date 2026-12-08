@@ -164,7 +164,9 @@ jobs:
           printf '%s %s\n' 'prior' "$prior_digest" 'candidate' "$candidate_digest" > "$evidence/binary-sha256.txt"
           git rev-parse HEAD > "$evidence/candidate-source.txt"
           git -C "$prior_source" rev-parse HEAD > "$evidence/prior-source.txt"
-          python -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior_source" --prior-binary "$prior" \
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          . .github/actions/native-checked.sh
+          run_checked "Signed compiler image" python -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior_source" --prior-binary "$prior" \
             --candidate-repo "$GITHUB_WORKSPACE" --candidate-binary "$candidate" --target x86_64-apple-darwin \
             --evidence "$evidence/image-drill"
       - uses: actions/upload-artifact@v4
@@ -375,7 +377,7 @@ jobs:
           mkdir -m 700 "$signed_stage"
           install="$(run_checked "Native delivery signed readback" python3 -B m12/migration-fixtures/test_distribution_provenance.py \
             --files "$delivery/files.json" --archive "$archive" --statement "$delivery/assembly.intoto.json" \
-            --stage-root "$signed_stage" --sha256 "$digest" --source-commit "$GITHUB_SHA" \
+            --stage-root "$signed_stage" --target "$NATIVE_TARGET" --sha256 "$digest" --source-commit "$GITHUB_SHA" \
             --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT")"
           run_checked "Native delivery file SBOM" python3 -B m12/migration-fixtures/assemble_distribution.py \
             --root "$install" --files "$delivery/files.json" --inventory-for "$digest" \
@@ -407,6 +409,8 @@ jobs:
           export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
           WRIT_TEST_NATIVE_DELIVERY="$install" CARGO_TARGET_DIR="$RUNNER_TEMP/writ-linux" RUSTUP_TOOLCHAIN=1.99.1 \
             cargo test --locked --manifest-path m9/management/Cargo.toml --test memory_lifecycle --test audit_read --test grant_history
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed encrypted recovery" \
+            python3 -B -m unittest discover -s m12/migration-fixtures -p test_recover_local_stores.py -v
           "$install/bin/writ-manage-local" help > "$RUNNER_TEMP/management-help.html"
           cmp "$RUNNER_TEMP/management-help.html" "$install/m9/ui_assets/management-help.html"
           status=0
@@ -428,7 +432,8 @@ jobs:
           test "$(git -C "$prior" rev-parse HEAD)" = 39fbd3fdc33d0b99c49802f016dd6295b937300d
           RUSTUP_TOOLCHAIN=1.99.1 python3 -B m12/migration-fixtures/build_policy_compiler.py --repo "$prior" \
             --source-commit 39fbd3fdc33d0b99c49802f016dd6295b937300d --output "$RUNNER_TEMP/prior-compiler"
-          python3 -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior" --prior-binary "$RUNNER_TEMP/prior-compiler" \
+          . .github/actions/native-checked.sh
+          run_checked "Signed compiler image" python3 -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior" --prior-binary "$RUNNER_TEMP/prior-compiler" \
             --candidate-repo "$GITHUB_WORKSPACE" --candidate-binary "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-policy-compile" \
             --target "$NATIVE_TARGET" --evidence "$RUNNER_TEMP/writ-cargo-evidence/image-drill"
       - name: Retain the unsigned build inventory and link evidence

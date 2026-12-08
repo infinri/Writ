@@ -22,7 +22,7 @@ from service_cargo_bom import NATIVE_INPUTS, TRIPLES
 from service_cargo_notices import add, ARCHIVE_LIMIT, REGISTRY, NOTICE
 from service_distribution_bom import binary_digest
 from service_platform_notices import distribution_notices, property_value, system_link_inputs
-from service_runtime_bom import runtime_inventory
+from service_runtime_bom import component, runtime_inventory
 
 OPERATORS = ("writ-legacy-approval-lookup", "writ-policy-compile", "writ-manage-local")
 
@@ -199,6 +199,18 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                 add(out, "runtime/" + binary + ".cdx.json", encoded(runtime))
                 reports[binary] = {"binary_sha256": digest, "lock_path": lockfile, "lock_sha256": lock_sha,
                                    "build_sha256": sha256(raw), "runtime_sha256": sha256(encoded(runtime))}
+            # Recovery uses the distribution's openssl CMS executable as a
+            # separate process with the built-in default provider and no config.
+            openssl = Path("/usr/bin/openssl")
+            crypto = runtime_inventory(openssl, target.split("-", 1)[0], commit,
+                                       binary_digest(openssl), binary_name="openssl")
+            exe = component(str(openssl), openssl)
+            include_elf_notices(out, {"components": [exe, *crypto["components"]]},
+                                platform["distribution"]["elf_inputs"], runtime_files, distribution_packages, emitted)
+            raw = encoded(crypto)
+            add(out, "runtime/openssl.cdx.json", raw)
+            recovery_crypto = {"executable": str(openssl), "sha256": exe["hashes"][0]["content"],
+                               "provider": "default", "config": "/dev/null", "inventory_sha256": sha256(raw)}
             python, supplied, python_files = installed_inputs(repo, commit, target)
             files, owners = distribution_notices({"components": [
                 {"bom-ref": path, "name": path, "hashes": [{"alg": "SHA-256", "content": digest}]}
@@ -220,7 +232,7 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                           packages=owners["packages"], supplied={"path": PYTHON_INVENTORY, "sha256": sha256(raw)})
             add(out, "index.json", encoded({"source_commit": commit, "target": target,
                 "service_notices_sha256": notices_pin, "operators": reports, "packages": packages,
-                "system_python": python, "additional_system_link": {"elf_inputs": link_files, "packages": link_packages},
+                "system_python": python, "recovery_crypto": recovery_crypto, "additional_system_link": {"elf_inputs": link_files, "packages": link_packages},
                 "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))
         staged.flush()
         os.fsync(staged.fileno())

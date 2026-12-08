@@ -20,8 +20,10 @@ COMMANDS = (
     "m8/reconcile_source.py",
     "m12/migration-fixtures/install_policy_compiler.py",
     "m12/migration-fixtures/local_audit_segment.py",
+    "m12/migration-fixtures/recover_local_stores.py",
     "m12/migration-fixtures/stage_legacy_collision.py",
     "m9/access_review.py",
+    "m9/browser_management.py",
     "m9/knowledge_import.py",
 )
 
