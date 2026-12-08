@@ -35,6 +35,11 @@ body {
   outline-offset: 2px;
 }
 
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 nav {
   display: flex;
   flex-wrap: wrap;
