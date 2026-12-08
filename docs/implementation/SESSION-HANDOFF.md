@@ -53,6 +53,34 @@ The raw inputs, binaries, inventories and comparison are retained in the
 sandbox owner handoff at `sprint-7700e2a-native-repro.C2NgWC`. Complete
 shipped-product reproduction and signed provenance are open.
 
+At the next integration boundary, M7 serves multiple LF-delimited local queries
+from one verified snapshot with a byte cap per query. Its Evidence 2.0
+timestamp conversion uses the existing sealed kernel API. The M6 compiler
+again produced the exact approved offline bundle digest on the deny fixture;
+all 19 compiler tests passed. The M9 installed stage verifier checks both
+SQLite images against their physical integrity and foreign-key constraints
+after byte and destination verification. The latest installed package
+(`d1e84d9d1c0c363b875045c38e8a811b52660435f9a436a1deaa01e8b42ea877`)
+passed 28 axe scans and 69 conventional tests.
+
+The PostgreSQL receipt converter emits the complete source journal, receipts,
+grant uses and reconciliation records. The optional accounting export checks
+all source allocations (including numbers without surviving receipts) and
+per-tenant charges against a pinned target baseline. PostgreSQL 17.12 tests
+read back the seven typed streams, refused 14 invalid accounting inputs,
+and passed all 21 Rust TLS migration/takeover tests in the disposable suite.
+The live target baseline, effect bindings, cross-ledger coordination,
+protection and target installation remain open. See the [conversion commands](../../m10/postgres/README.md).
+
+Integrated Linux curl verification compares loader rows with the *same
+child's* kernel mappings, device/inode identities and vDSO address. The
+hosted model adapter step passed at `d2a5808`. All three native jobs passed
+at [ff509cb](https://github.com/infinri/Writ/actions/runs/47964765029),
+covering both Linux service distribution inventories and Intel macOS advisory
+compiler installation, upgrade and rollback. Verify the live tip's own CI
+before using any later changes. Pages deployment remains subject to branch
+environment protection.
+
 The sandbox's overlay filesystem lacks the qualified local disk topology.
 The full workspace invocation encountered 30 filesystem-effect test failures
 on missing disk UUIDs; the separately run remainder passed 1,018 and failed
