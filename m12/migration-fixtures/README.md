@@ -604,6 +604,7 @@ delivery list. The native jobs also bind the platform materials to the build
 and installed BOMs. The archive contains the SHA3-pinned SQLite amalgamation,
 the matching Rust library copyright and licence files, and the Debian package
 copyrights and referenced common licence texts for the actual ELF inputs.
+The native package records also identify each system source package and source version from the installed dpkg database. For example, a libc binary package can have a distinct glibc source name. The release owner can use these coordinates with the target distribution’s authenticated source archive when fulfilling applicable corresponding-source or relinking obligations.
 Its platform index records the linked Rust archive hashes, installed ELF
 hashes, package versions and licence paths. Other product components,
 late-loaded modules and release signatures require their own evidence.

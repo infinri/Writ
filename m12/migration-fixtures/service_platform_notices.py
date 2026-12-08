@@ -193,8 +193,8 @@ def distribution_notices(runtime, *, batch=False):
         if owner not in packages:
             status = subprocess.check_output(
                 ["dpkg-query", "-W", "-f=${Status}\\t${Version}\\t${Architecture}", owner], text=True)
-            state, version, arch = status.split("\t")
-            if state != "install ok installed" or not version or not arch:
+            state, version, arch, source_package, source_version = status.split("\t")
+            if state != "install ok installed" or not all((version, arch, source_package, source_version)):
                 raise ValueError(f"incomplete package status for {owner}")
             doc = Path("/usr/share/doc") / owner.split(":")[0] / "copyright"
             actual = doc.resolve(strict=True)
@@ -214,6 +214,7 @@ def distribution_notices(runtime, *, batch=False):
                 notices[target] = _read_regular(license_file, BOM_LIMIT)
                 common.add(target)
             packages[owner] = {"version": version, "architecture": arch,
+                               "source_package": source_package, "source_version": source_version,
                                "copyright": name, "common_licenses": sorted(common)}
         files[str(path)] = {"package": owner, "sha256": digest}
     return notices, {"packages": packages, "elf_inputs": files}

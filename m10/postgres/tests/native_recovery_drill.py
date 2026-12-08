@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
     info=json.loads(cmd([admin,'database','info','--format=json','neo4j']))
     profile.write_text(json.dumps({'contract':'writ-native-pg-neo4j-recovery/1','generation':1,'max_bytes':50000000,
        'recipient_sha256':hashlib.sha256(cert.read_bytes()).hexdigest(),'ledger':identity('ledger','ledger'),'sink':identity('sink','sink'),
-       
+
        'ledger_rows_sha256':pg_commitment('ledger','ledger'),'sink_rows_sha256':pg_commitment('sink','sink'),
        'graph_name':'neo4j','graph_store_sha256':store_commitment(data/'databases/neo4j'),
        'graph_transaction':int(info['lastCommittedTransaction'])}))
