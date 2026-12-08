@@ -51,7 +51,7 @@ fn accounts_all_projects_and_replays_exact_results() -> io::Result<()> {
         },
         outstanding: 3,
         quota_limit: 8,
-        next_permit: 15001,
+        next_permit: 15002,
     };
     assert_eq!(store.advance(1, FIRST).map_err(io_error)?, Some(first));
     assert!(store.advance(2, SECOND).map_err(io_error)?.is_some());
@@ -169,7 +169,7 @@ fn accounted_receipt_survives_server_restart() -> io::Result<()> {
             recovered.quota_limit,
             recovered.next_permit
         ),
-        (3, 8, 15001)
+        (3, 8, 15002)
     );
     Ok(())
 }
@@ -205,7 +205,7 @@ fn live_accounted_takeover_measurement() -> io::Result<()> {
                                 store.advance(epoch, &operation).map_err(io_error)?
                             {
                                 assert_eq!(outcome.outstanding, 2500);
-                                assert_eq!(outcome.next_permit, 15001);
+                                assert_eq!(outcome.next_permit, 15002);
                                 samples.push(started.elapsed());
                                 break;
                             }

@@ -1122,6 +1122,37 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         .ok_or_else(fixture)?;
     assert_eq!(durable.status, writ_broker::grants::ReceiptStatus::Reserved);
     assert_eq!(durable.permit_number, None);
+    let dispatch = |value: &json::Value| -> io::Result<_> {
+        let seal = Seal::create_keyed(value, adapter, &key, &material).ok_or_else(fixture)?;
+        let verified = verify_ingress_keyed(value, Some(&seal.to_value()), &source, &bindings, at)
+            .map_err(io_error)?;
+        let hold = active.shared();
+        let decision =
+            writ_broker::authorize::authorize(&verified, &hold.trusted_inputs(revision), &clock)
+                .map_err(io_error)?;
+        Ok(ledger.dispatch_reserved_allow(&decision))
+    };
+    let dispatchable = with_key("quota-two");
+    let permit = dispatch(&dispatchable)?
+        .map_err(io_error)?
+        .map_err(io_error)?;
+    assert!(permit > 0);
+    assert!(dispatch(&dispatchable)?.is_err());
+    let dispatched_fp =
+        writ_broker::ingress::RequestFingerprint::of(&dispatchable).ok_or_else(fixture)?;
+    let committed = runtime2
+        .discover_execution("quota-two", dispatched_fp.as_str())
+        .map_err(io_error)?
+        .ok_or_else(fixture)?;
+    assert_eq!(committed.permit_number, Some(permit));
+    assert_eq!(
+        committed.status,
+        writ_broker::grants::ReceiptStatus::Dispatched
+    );
+    assert_eq!(
+        dispatch(&publish)?.map_err(io_error)?,
+        Err(Refusal::ApprovalRequired)
+    );
     let offline = ActivePolicy::new(PolicyState::Absent);
     assert_eq!(
         custodian
@@ -1129,6 +1160,7 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             .map_err(io_error)?,
         Some(2)
     );
+    assert!(dispatch(&altered)?.is_err());
     assert!(matches!(
         reserve(&altered)?,
         Err(Refusal::LedgerUnavailable(_))

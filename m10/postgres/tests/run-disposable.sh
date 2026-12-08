@@ -71,7 +71,7 @@ VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$schema/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql"
+owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql" -f "$schema/allow_dispatch.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -186,6 +186,9 @@ GRANT USAGE ON SCHEMA writ_ledger TO fixture_migrator;
 GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
     writ_ledger.raise_floor(text,text,text,text,bigint,bigint,integer),
     writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_migrator;
+INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_observer');
+INSERT INTO writ_ledger.takeover_sink VALUES ('fixture-tenant','fixture-project','independent-test-sink','fixture_observer');
+GRANT EXECUTE ON FUNCTION writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
 INSERT INTO writ_ledger.authorization_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');
 GRANT EXECUTE ON FUNCTION writ_ledger.publish_authorization(text,text,text,text,bigint,bigint,text) TO fixture_takeover;
 GRANT EXECUTE ON FUNCTION writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
@@ -327,7 +330,7 @@ cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -
 
 owner_sql <<'SQL'
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
-VALUES ('invalid-permit', 'active', 'observed', 'sha256:' || repeat('f', 64), 'observed_success', 15001);
+VALUES ('invalid-permit', 'active', 'observed', 'sha256:' || repeat('f', 64), 'observed_success', 15002);
 SQL
 cargo test --locked --manifest-path "$project/Cargo.toml" --test takeover_live -- \
     --ignored --nocapture --exact refuses_invalid_global_permit

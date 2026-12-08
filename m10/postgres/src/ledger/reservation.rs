@@ -1,5 +1,6 @@
 use super::PostgresLedger;
 use crate::{driver_error, unavailable, write_transaction, Finish};
+use writ_broker::authorize::{Authorized, UseTimeStatus};
 use writ_broker::grants::{
     GrantInsert, NewGrant, ReceiptStatus, ReserveOutcome, ReserveRequest, StoredReceipt,
 };
@@ -9,6 +10,62 @@ use writ_broker::store::{GrantLedger, StoreError, TxFailure, TxStage};
 use writ_broker::writ_kernel::decision::Policy;
 
 impl PostgresLedger {
+    /// Commit a fresh grantless ALLOW dispatch for an already reserved request.
+    /// The returned number identifies durable intent only. The separately
+    /// admitted sink still authenticates the J-3 permit and its issuing epoch.
+    /// A lost acknowledgement must be discovered; this method never redispatches.
+    pub fn dispatch_reserved_allow(
+        &self,
+        authorized: &Authorized<'_>,
+    ) -> Result<Result<u64, Refusal>, TxFailure> {
+        const CATEGORY: &str = "transaction dispatch";
+        let request = authorized.request();
+        if authorized.status() != UseTimeStatus::Allow {
+            return Ok(Err(Refusal::ApprovalRequired));
+        }
+        if request.tenant_id != self.binding.tenant()
+            || request.project_id != self.binding.project()
+        {
+            return Ok(Err(Refusal::RequestScopeMismatch));
+        }
+        let Some((key, material)) = authorized.verified().seal_key() else {
+            return Ok(Err(Refusal::IngressUnauthenticated));
+        };
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let decode = |error| driver_error(CATEGORY, &error);
+            let row = tx.query_one(
+                "SELECT * FROM writ_ledger.dispatch_reserved_allow($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                &[tenant, project, source, staged, epoch, &key.as_str(), &material.as_str(),
+                  &request.idempotency_key, &authorized.verified().fingerprint().as_str(),
+                  &request.action.kind, &authorized.policy_bundle_sha()],
+            ).map_err(decode)?;
+            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+            match row.try_get::<_, Option<&str>>("outcome").map_err(decode)? {
+                Some("seal") => Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated))),
+                Some("conflict") => Err(unavailable(CATEGORY, StoreError::STATE_CONFLICT)),
+                Some("authority") => Err(unavailable(
+                    CATEGORY,
+                    "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
+                )),
+                Some("dispatched") => {
+                    let number: i64 = row.try_get("permit_number").map_err(decode)?;
+                    let permit = u64::try_from(number)
+                        .ok()
+                        .filter(|value| *value > 0)
+                        .ok_or_else(|| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+                    Ok(Finish::Commit(Ok(permit)))
+                }
+                _ => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+            }
+        })
+    }
+
     /// Publish the bundle selected by the governed deployment's trusted policy
     /// source. The scope-specific SQL custodian login is mandatory. Unavailable
     /// or rejected policy may only withdraw authority. Workers cannot publish.

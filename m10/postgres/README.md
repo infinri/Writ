@@ -825,3 +825,26 @@ Fresh connections can read the matching committed successor and activate
 its separately provisioned adapter. Historical dispatches have no inferred
 issuing epoch. Choosing the real deployment sink, authenticating its bridge
 and fencing every effect owner and worker remain deployment requirements.
+
+For an existing grantless ALLOW reservation, install `allow_dispatch.sql`
+after the ALLOW reservation and sink schemas. The caller supplies a broker
+`Authorized` value while holding its shared policy guard.
+`PostgresLedger::dispatch_reserved_allow` authenticates the ingress key,
+checks the current independent sink enrollment, and requires the live
+authorization and acceptance revisions under which this exact request was
+reserved. The transaction allocates one permit, changes the receipt and
+commits the original epoch binding for the independent sink. A lost reply
+can be discovered from a new connection. Repeating dispatch cannot
+allocate or present another permit. An approval-required action refuses at
+this entry. A numeric receipt alone cannot authorize an external effect.
+
+The PostgreSQL 17.12 disposable case used a J-3 sealed request, a kernel
+ALLOW decision and the normal broker reservation. A fresh TLS connection
+read the dispatched fingerprint and original permit. Replay, a withdrawn
+policy, and an approval-required action refused dispatch. The independent
+target campaign separately exercised generated multi-worker groups against
+distinct coordinator and sink databases. It recovered the outcomes after
+an actual client connection loss and compared each resource with a
+serialization of the individual accepted operations. Mutations weakening
+request identity, single-use claims, unresolved-drain handling, epoch login
+isolation or terminal outcomes each failed its associated property.
