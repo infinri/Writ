@@ -374,7 +374,17 @@ pub(crate) fn signoff_exclusions(
             _ => return Err(BodyError::Integrity),
         }
     }
-    let parties: Vec<SubjectId> = out.requesters.iter().chain(&out.agents).cloned().collect();
+    extend_linked_signoff_subjects(conn, &mut out)?;
+    let (artifact, policy) = changers(conn, &b.tenant_id, &b.project_id, &b.workflow_id)?;
+    out.artifact_changers = artifact;
+    out.policy_changers = policy;
+    Ok(Some((out.normalized(), consistent)))
+}
+
+pub(super) fn extend_linked_signoff_subjects(
+    conn: &Connection,
+    out: &mut SignoffExclusions,
+) -> rusqlite::Result<()> {
     let links: Vec<(String, String, String, String)> = conn
         .prepare(
             "SELECT issuer, subject, linked_issuer, linked_subject FROM enrollment_links \
@@ -384,14 +394,16 @@ pub(crate) fn signoff_exclusions(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (issuer, subject, li, ls) in links {
         let linked = SubjectId::new(&li, &ls);
-        if parties.iter().any(|p| same_subject(p, &linked)) {
+        if out
+            .requesters
+            .iter()
+            .chain(&out.agents)
+            .any(|p| same_subject(p, &linked))
+        {
             out.linked_subjects.push(SubjectId::new(&issuer, &subject));
         }
     }
-    let (artifact, policy) = changers(conn, &b.tenant_id, &b.project_id, &b.workflow_id)?;
-    out.artifact_changers = artifact;
-    out.policy_changers = policy;
-    Ok(Some((out.normalized(), consistent)))
+    Ok(())
 }
 
 fn signoff_revoked(conn: &Connection, signoff_id: &str) -> rusqlite::Result<bool> {
@@ -1438,6 +1450,21 @@ fn target(
     rp: Option<&RelyingParty>,
     waiver: Option<&WaiverIntent<'_>>,
 ) -> Outcome<Target> {
+    target_for(conn, op, expiry, rp, waiver, None)
+}
+
+fn target_for(
+    conn: &Connection,
+    op: &CeremonyOp,
+    expiry: SignoffExpiry,
+    rp: Option<&RelyingParty>,
+    waiver: Option<&WaiverIntent<'_>>,
+    live_signoff: Option<(
+        &Transaction<'_>,
+        &crate::delegation_authority::SignoffProofs<'_>,
+        Timestamp,
+    )>,
+) -> Outcome<Target> {
     match op {
         CeremonyOp::Approve { request_id } | CeremonyOp::Deny { request_id } => {
             let Some((request, status)) = load_request(conn, request_id)? else {
@@ -1472,7 +1499,7 @@ fn target(
             requested_expires_at,
         } => {
             // X7: the exclusions come from the ledger; the caller's list only adds.
-            let (excluded, context_blocked) = match signoff_exclusions(conn, binding)? {
+            let (mut excluded, context_blocked) = match signoff_exclusions(conn, binding)? {
                 None => (
                     SignoffExclusions::default(),
                     Some(ap(ApprovalCode::SignoffUnknown)),
@@ -1488,6 +1515,13 @@ fn target(
                     )
                 }
             };
+            if let Some((tx, proofs, now)) = live_signoff {
+                match proofs.apply(tx, binding, now, &mut excluded) {
+                    Ok(()) => {}
+                    Err(crate::delegation_store::StoreError::Sqlite(e)) => return Err(e.into()),
+                    Err(_) => return Ok(Err(ap(ApprovalCode::SeparationViolated))),
+                }
+            }
             if !excluded.well_formed() {
                 return Ok(Err(challenge_refused(ChallengeRefusal::Malformed)));
             }
@@ -1523,8 +1557,8 @@ fn target(
                 &binding.tenant_id,
                 &binding.project_id,
             )?;
-            let needs_chain =
-                realm.is_some_and(|realm| excluded.requesters.iter().any(|r| r.issuer == realm));
+            let needs_chain = excluded.delegations.is_empty()
+                && realm.is_some_and(|realm| excluded.requesters.iter().any(|r| r.issuer == realm));
             let blocked = context_blocked
                 .or_else(|| needs_chain.then(|| ap(ApprovalCode::SeparationViolated)))
                 .or_else(|| (taken || !current).then(|| ap(ApprovalCode::SignoffMismatch)))
@@ -1656,15 +1690,32 @@ fn target(
 // ---------------------------------------------------------------------------
 // Ceremony transactions.
 
+#[derive(Clone, Copy)]
+pub(crate) enum LiveProof<'a> {
+    Approval(&'a crate::delegation_authority::CeremonyProof<'a>),
+    Signoff(&'a crate::delegation_authority::SignoffProofs<'a>),
+}
+
+impl<'a> LiveProof<'a> {
+    fn signoff(self) -> Option<&'a crate::delegation_authority::SignoffProofs<'a>> {
+        match self {
+            Self::Signoff(proofs) => Some(proofs),
+            _ => None,
+        }
+    }
+}
+
 fn verify_ceremony_lineage(
     tx: &Transaction<'_>,
     target: &mut Target,
     op: &CeremonyOp,
-    proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
+    proof: Option<LiveProof<'_>>,
     actor: &SubjectId,
     now: Timestamp,
 ) -> Result<(), BodyError> {
-    let Some(proof) = proof else { return Ok(()) };
+    let Some(LiveProof::Approval(proof)) = proof else {
+        return Ok(());
+    };
     let TargetKind::Request { request, .. } = &target.kind else {
         return Err(BodyError::Integrity);
     };
@@ -1689,15 +1740,16 @@ fn begin_in(
     challenge_id: &str,
     channel: &ApprovalChannel,
     waiver: Option<&WaiverIntent<'_>>,
-    proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
-) -> Outcome<(IssuedChallenge, Option<WaiverBinding>)> {
+    proof: Option<LiveProof<'_>>,
+) -> Outcome<(IssuedChallenge, Option<WaiverBinding>, Value)> {
     let now = b.now.at();
-    let mut t = check!(target(
+    let mut t = check!(target_for(
         tx,
         b.op,
         SignoffExpiry::Compute(now),
         Some(channel.relying_party()),
-        waiver
+        waiver,
+        proof.and_then(LiveProof::signoff).map(|p| (tx, p, now))
     )?);
     verify_ceremony_lineage(tx, &mut t, b.op, proof, b.subject, now)?;
     if let Some(refusal) = t.blocked.clone() {
@@ -1724,6 +1776,14 @@ fn begin_in(
         return Ok(Err(ap(ApprovalCode::PermissionMissing)));
     };
     let creds = check!(rows.select(&t, now));
+    if let TargetKind::Signoff { excluded, .. } = &t.kind {
+        if !excluded.delegations.is_empty() {
+            check!(
+                signoff_separation(b.subject, rows.enrollment.as_ref(), &excluded.all())
+                    .map_err(ap)
+            );
+        }
+    }
     if let TargetKind::Waiver(request) = &t.kind {
         check!(signoff_separation(
             b.subject,
@@ -1838,6 +1898,7 @@ fn begin_in(
             expires_at: challenge.expires_at(),
         },
         waiver_context,
+        t.context,
     )))
 }
 
@@ -2413,12 +2474,53 @@ fn insert_grant_rows(tx: &Transaction<'_>, grant: &NewGrant) -> rusqlite::Result
     Ok(())
 }
 
+/// Reconstruct the previously committed display for an authenticated terminal retry.
+fn committed_signoff_target(
+    tx: &Transaction<'_>,
+    finish: &CeremonyFinish<'_>,
+    row: &ChallengeRow,
+    proofs: &crate::delegation_authority::SignoffProofs<'_>,
+) -> Outcome<Target> {
+    let mismatch = challenge_refused(ChallengeRefusal::BindingMismatch);
+    let CeremonyOp::Signoff {
+        binding, parties, ..
+    } = finish.op
+    else {
+        return Ok(Err(mismatch));
+    };
+    let Some(signoff) = read_signoff(tx, &binding.signoff_id)? else {
+        return Ok(Err(mismatch));
+    };
+    let signed = signoff.fields();
+    if signed.challenge_id != finish.challenge_id
+        || row.signoff_expires_at != Some(signed.expires_at)
+        || !proofs.matches_committed(signed)
+    {
+        return Ok(Err(mismatch));
+    }
+    let mut excluded = signed.exclusions.clone();
+    excluded.added.clone_from(&parties.added);
+    let challenge =
+        signoff_binding(binding, &excluded, signed.expires_at).map_err(|_| BodyError::Integrity)?;
+    Ok(Ok(Target {
+        binding: challenge,
+        context: binding.context_with(&excluded, signed.expires_at),
+        permission: Permission::SignoffAuthority,
+        expiry: Some(signed.expires_at),
+        blocked: None,
+        kind: TargetKind::Signoff {
+            excluded: Box::new(excluded),
+            expires_at: signed.expires_at,
+        },
+    }))
+}
+
 fn finish_in(
     tx: &Transaction<'_>,
     f: &CeremonyFinish<'_>,
     channel: &ApprovalChannel,
     waiver: Option<&WaiverIntent<'_>>,
-    proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
+    proof: Option<LiveProof<'_>>,
 ) -> Outcome<CeremonyOutcome> {
     let now = f.now.at();
     let Some(row) = challenge_row(tx, f.challenge_id)? else {
@@ -2433,13 +2535,20 @@ fn finish_in(
     if &row.relying_party != channel.relying_party() {
         return Ok(Err(challenge_refused(ChallengeRefusal::ChannelMismatch)));
     }
-    let mut t = check!(target(
-        tx,
-        f.op,
-        SignoffExpiry::Stored(row.signoff_expires_at),
-        Some(channel.relying_party()),
-        waiver
-    )?);
+    let sources = proof.and_then(LiveProof::signoff);
+    let mut t = match (row.status, sources) {
+        (ChallengeStatus::Consumed, Some(proofs)) => {
+            check!(committed_signoff_target(tx, f, &row, proofs)?)
+        }
+        _ => check!(target_for(
+            tx,
+            f.op,
+            SignoffExpiry::Stored(row.signoff_expires_at),
+            Some(channel.relying_party()),
+            waiver,
+            sources.map(|p| (tx, p, now))
+        )?),
+    };
     let Some(rows) = ActorRows::read(tx, &row.subject)? else {
         return Ok(Err(ap(ApprovalCode::PermissionMissing)));
     };
@@ -3583,7 +3692,12 @@ impl SqliteLedger {
                 ChallengeRefusal::OperationMismatch,
             ))));
         }
-        self.begin_ceremony_for(begin, None, Some(proof), |issued, _| Ok(issued))
+        self.begin_ceremony_for(
+            begin,
+            None,
+            Some(LiveProof::Approval(proof)),
+            |issued, _, _| Ok(issued),
+        )
     }
 
     /// Complete the issued challenge using its authenticated human subject;
@@ -3598,15 +3712,48 @@ impl SqliteLedger {
                 ChallengeRefusal::OperationMismatch,
             ))));
         }
-        self.finish_ceremony_for(finish, None, Some(proof))
+        self.finish_ceremony_for(finish, None, Some(LiveProof::Approval(proof)))
+    }
+
+    /// Issue a human signoff challenge for every governed source in the ledger.
+    pub fn begin_delegated_signoff(
+        &self,
+        begin: &CeremonyBegin<'_>,
+        proofs: &crate::delegation_authority::SignoffProofs<'_>,
+    ) -> Result<Result<(IssuedChallenge, Value), Refusal>, TxFailure> {
+        if !matches!(begin.op, CeremonyOp::Signoff { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.begin_ceremony_for(
+            begin,
+            None,
+            Some(LiveProof::Signoff(proofs)),
+            |issued, _, display| Ok((issued, display)),
+        )
+    }
+
+    /// Rebuild the full displayed lineage set before consuming the authenticator assertion.
+    pub fn finish_delegated_signoff(
+        &self,
+        finish: &CeremonyFinish<'_>,
+        proofs: &crate::delegation_authority::SignoffProofs<'_>,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
+        if !matches!(finish.op, CeremonyOp::Signoff { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.finish_ceremony_for(finish, None, Some(LiveProof::Signoff(proofs)))
     }
 
     pub(crate) fn begin_ceremony_for<T>(
         &self,
         begin: &CeremonyBegin<'_>,
         waiver: Option<&WaiverIntent<'_>>,
-        proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
-        prepare: impl FnOnce(IssuedChallenge, Option<WaiverBinding>) -> Result<T, BodyError>,
+        proof: Option<LiveProof<'_>>,
+        prepare: impl FnOnce(IssuedChallenge, Option<WaiverBinding>, Value) -> Result<T, BodyError>,
     ) -> Result<Result<T, Refusal>, TxFailure> {
         if !self.supports_ceremony(begin.op, waiver) {
             return self.audited(Ok(Err(challenge_refused(
@@ -3625,7 +3772,9 @@ impl SqliteLedger {
                 }
             }
             match begin_in(tx, begin, &id, channel, waiver, proof)? {
-                Ok((issued, context)) => Ok(End::Commit(Ok(prepare(issued, context)?))),
+                Ok((issued, context, display)) => {
+                    Ok(End::Commit(Ok(prepare(issued, context, display)?)))
+                }
                 Err(refusal) => Ok(End::Rollback(Err(refusal))),
             }
         });
@@ -3636,7 +3785,7 @@ impl SqliteLedger {
         &self,
         finish: &CeremonyFinish<'_>,
         waiver: Option<&WaiverIntent<'_>>,
-        proof: Option<&crate::delegation_authority::CeremonyProof<'_>>,
+        proof: Option<LiveProof<'_>>,
     ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
         if !self.supports_ceremony(finish.op, waiver) {
             return self.audited(Ok(Err(challenge_refused(
@@ -3789,7 +3938,7 @@ impl ApprovalLedger for SqliteLedger {
         &self,
         begin: &CeremonyBegin<'_>,
     ) -> Result<Result<IssuedChallenge, Refusal>, TxFailure> {
-        self.begin_ceremony_for(begin, None, None, |issued, _| Ok(issued))
+        self.begin_ceremony_for(begin, None, None, |issued, _, _| Ok(issued))
     }
 
     fn finish_ceremony(

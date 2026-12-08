@@ -1568,9 +1568,12 @@ pub const DELEGATION_CHAIN_UNAVAILABLE: &str = "unavailable";
 /// and who activated the project's acceptance policy (durable administrative
 /// events; every such change, a superset of the exact revision, fail closed);
 /// and `added`, exclusions supplied by the caller, which can only add. The
-/// delegation chain is recorded as [`DELEGATION_CHAIN_UNAVAILABLE`] (G4).
+/// delegation chain remains [`DELEGATION_CHAIN_UNAVAILABLE`] for historical contexts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SignoffExclusions {
+    /// Authenticated source request fingerprints and their ordered lineage
+    /// documents. Empty for historical G4 contexts.
+    pub delegations: std::collections::BTreeMap<String, Value>,
     /// Requester principals of the stored promotion contexts.
     pub requesters: Vec<SubjectId>,
     /// Agents of the stored promotion contexts.
@@ -1627,6 +1630,12 @@ impl SignoffExclusions {
     pub fn union(&self, other: &SignoffExclusions) -> SignoffExclusions {
         let join = |a: &[SubjectId], b: &[SubjectId]| a.iter().chain(b).cloned().collect();
         SignoffExclusions {
+            delegations: self
+                .delegations
+                .iter()
+                .chain(&other.delegations)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             requesters: join(&self.requesters, &other.requesters),
             agents: join(&self.agents, &other.agents),
             linked_subjects: join(&self.linked_subjects, &other.linked_subjects),
@@ -1643,14 +1652,24 @@ impl SignoffExclusions {
     }
 
     /// The displayed and fingerprinted form (normalized lists), with
-    /// `delegation_chain: "unavailable"` (G4).
+    /// the exact versioned sources or the historical G4 unavailable marker.
     pub fn context(&self) -> Value {
         let n = self.clone().normalized();
         json::obj([
             ("added", subjects_value(&n.added)),
             ("agents", subjects_value(&n.agents)),
             ("artifact_changers", subjects_value(&n.artifact_changers)),
-            ("delegation_chain", json::s(DELEGATION_CHAIN_UNAVAILABLE)),
+            (
+                "delegation_chain",
+                if n.delegations.is_empty() {
+                    json::s(DELEGATION_CHAIN_UNAVAILABLE)
+                } else {
+                    json::obj([
+                        ("contract", json::s("writ-signoff-lineages/1")),
+                        ("sources", Value::Obj(n.delegations)),
+                    ])
+                },
+            ),
             ("linked_subjects", subjects_value(&n.linked_subjects)),
             ("policy_changers", subjects_value(&n.policy_changers)),
             ("requesters", subjects_value(&n.requesters)),
@@ -1672,12 +1691,42 @@ impl SignoffExclusions {
                 })
                 .collect()
         };
-        if v.get("delegation_chain").and_then(Value::as_str) != Some(DELEGATION_CHAIN_UNAVAILABLE)
-            || v.as_obj().map(|m| m.len()) != Some(7)
-        {
+        if v.as_obj()?.len() != 7 {
             return None;
         }
+        let delegation = v.get("delegation_chain")?;
+        let delegations = if delegation.as_str() == Some(DELEGATION_CHAIN_UNAVAILABLE) {
+            Default::default()
+        } else {
+            if delegation.get("contract")?.as_str()? != "writ-signoff-lineages/1"
+                || delegation.as_obj()?.len() != 2
+            {
+                return None;
+            }
+            let sources = delegation.get("sources")?.as_obj()?;
+            if sources.is_empty()
+                || sources.iter().any(|(key, doc)| {
+                    !writ_kernel::ids::is_digest(key)
+                        || doc.get("contract").and_then(Value::as_str)
+                            != Some("writ-signoff-source/1")
+                        || doc.as_obj().is_none_or(|fields| fields.len() != 3)
+                        || !doc
+                            .get("signatures")
+                            .and_then(Value::as_str)
+                            .is_some_and(writ_kernel::ids::is_digest)
+                        || doc
+                            .get("lineage")
+                            .and_then(|lineage| lineage.get("contract"))
+                            .and_then(Value::as_str)
+                            != Some("writ-approval-lineage/1")
+                })
+            {
+                return None;
+            }
+            sources.clone()
+        };
         let parsed = SignoffExclusions {
+            delegations,
             requesters: list("requesters")?,
             agents: list("agents")?,
             linked_subjects: list("linked_subjects")?,

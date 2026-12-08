@@ -788,7 +788,7 @@ impl WaiverLedger for SqliteLedger {
         if !matches!(begin.op, CeremonyOp::Waive { .. }) || begin.now.at() != intent.now().at() {
             return self.audited(Ok(Err(ap(ApprovalCode::WaiverMismatch))));
         }
-        self.begin_ceremony_for(begin, Some(intent), None, |issued, context| {
+        self.begin_ceremony_for(begin, Some(intent), None, |issued, context, _| {
             Ok(WaiverChallenge {
                 issued,
                 context: context.ok_or(BodyError::Integrity)?,

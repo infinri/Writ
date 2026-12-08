@@ -1330,9 +1330,10 @@ where
             let shared = self.grants.active.shared();
             let clock = self.floor_clock();
             let keys = self.permit_keys;
-            let action = if request.get("contract").and_then(Value::as_str)
-                == Some("writ-delegated-action/1")
-            {
+            let action = if matches!(
+                request.get("contract").and_then(Value::as_str),
+                Some(crate::ingress::DELEGATED_ACTION_CONTRACT | "writ-delegated-action/1")
+            ) {
                 request.get("action_request").unwrap_or(request)
             } else {
                 request

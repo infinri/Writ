@@ -147,8 +147,17 @@ fn proof(
     v: &Verifier<'_>,
     request: &Value,
     connection: SessionBinding<'_>,
-) -> (Value, Value) {
-    let envelope = auth.ingress_document(request, connection).unwrap();
+) -> (Value, Value, Value) {
+    let (members, chain_digest) = inspect(db, SCOPE, |_, snapshot| {
+        let Delegation::Available(chain) = derive_delegation(connection, snapshot) else {
+            panic!("missing chain")
+        };
+        (chain.encoded_members(), chain.fingerprint().clone())
+    })
+    .unwrap();
+    let envelope = auth
+        .ingress_document(request, connection, &members)
+        .unwrap();
     let seal = sign(&envelope, REALM, auth.ingress_key, 2);
     let mut bindings = IngressBindings::new();
     bindings.bind(REALM, auth.ingress_key.clone());
@@ -164,15 +173,8 @@ fn proof(
         assert!(verify_ingress_keyed(&raw, Some(&bare_seal), v.keys, &bindings, v.now).is_err());
     }
     let verified = verify_ingress_keyed(&envelope, Some(&seal), v.keys, &bindings, v.now).unwrap();
-    let doc = inspect(db, SCOPE, |_, snapshot| {
-        let Delegation::Available(chain) = derive_delegation(connection, snapshot) else {
-            panic!("missing chain")
-        };
-        auth.request_document(&verified, chain.fingerprint())
-            .unwrap()
-    })
-    .unwrap();
-    (seal, sign(&doc, ISSUER, auth.key, 1))
+    let doc = auth.request_document(&verified, &chain_digest).unwrap();
+    (seal, sign(&doc, ISSUER, auth.key, 1), members)
 }
 
 #[test]
@@ -238,7 +240,8 @@ fn issuer_verified_history_separates_all_members_and_fences_changed_requests_and
         },
     );
     let parent_request = request(root, None);
-    let (parent_ingress, parent_proof) = proof(&mut db, &auth, &v, &parent_request, root);
+    let (parent_ingress, parent_proof, parent_members) =
+        proof(&mut db, &auth, &v, &parent_request, root);
     let reviewer = SubjectId::new("passkey", "reviewer");
     add_reviewer(&db, &reviewer);
     let head_seal = sign(&auth.head_document(&first).unwrap(), ISSUER, &writer, 1);
@@ -250,6 +253,7 @@ fn issuer_verified_history_separates_all_members_and_fences_changed_requests_and
             &Evidence {
                 connection: root,
                 request: &parent_request,
+                members: &parent_members,
                 current: &first,
                 head_seal: &head_seal,
                 request_seal: &parent_proof,
@@ -272,11 +276,12 @@ fn issuer_verified_history_separates_all_members_and_fences_changed_requests_and
         },
     );
     let child_request = request(child, Some(root.session.id));
-    let (ingress_seal, request_seal) = proof(&mut db, &auth, &v, &child_request, child);
+    let (ingress_seal, request_seal, members) = proof(&mut db, &auth, &v, &child_request, child);
     let head_seal = sign(&auth.head_document(&second).unwrap(), ISSUER, &writer, 1);
     let evidence = Evidence {
         connection: child,
         request: &child_request,
+        members: &members,
         current: &second,
         head_seal: &head_seal,
         request_seal: &request_seal,
@@ -345,8 +350,36 @@ fn issuer_verified_history_separates_all_members_and_fences_changed_requests_and
     if let Value::Obj(ref mut m) = changed {
         m.insert("idempotency_key".into(), s("other"));
     }
+    let ordered = members.as_arr().unwrap();
+    let mut replaced = ordered.to_vec();
+    replaced[0] = json::obj([("principal", s("foreign-root"))]);
+    for altered in [
+        Vec::new(),
+        ordered[1..].to_vec(),
+        ordered.iter().cloned().rev().collect(),
+        replaced,
+    ] {
+        let altered = Value::Arr(altered);
+        let altered_envelope = auth
+            .ingress_document(&child_request, child, &altered)
+            .unwrap();
+        let altered_seal = sign(&altered_envelope, REALM, &adapter, 2);
+        assert!(matches!(
+            auth.separation_binding(
+                &tx,
+                &v,
+                &Evidence {
+                    members: &altered,
+                    ingress_seal: &altered_seal,
+                    ..evidence
+                },
+                &reviewer
+            ),
+            Err(StoreError::Authority)
+        ));
+    }
     let different_seal = sign(
-        &auth.ingress_document(&changed, child).unwrap(),
+        &auth.ingress_document(&changed, child, &members).unwrap(),
         REALM,
         &adapter,
         2,
@@ -658,6 +691,7 @@ fn verify_service_preparation(
         let evidence = Evidence {
             connection: child,
             request: raw,
+            members: prepared.envelope.get("members").unwrap(),
             current: &current,
             head_seal: &head_seal,
             request_seal: &attested,
@@ -714,6 +748,7 @@ fn verify_service_preparation(
     );
     let current_evidence = Evidence {
         connection: reissued,
+        members: updated.envelope.get("members").unwrap(),
         request: updated.envelope.get("action_request").unwrap(),
         current: &next,
         head_seal: &seal,

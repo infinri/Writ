@@ -27,8 +27,8 @@ use writ_broker::writ_kernel::{ids, json};
 
 use crate::approval_store::{consume_signoffs, next_seq, signoff_use};
 use crate::{
-    code_name, connect, existing_identity, stored_grant, unavailable, verify, BodyError, End,
-    SqliteLedger, EVALUATOR_LAB_SCHEMA_VERSION,
+    code_name, connect, existing_identity, unavailable, verify, BodyError, End, SqliteLedger,
+    EVALUATOR_LAB_SCHEMA_VERSION,
 };
 
 pub(crate) fn read_workflow(
@@ -925,6 +925,423 @@ fn mutate_evaluator(
     Ok(End::Commit(Ok(())))
 }
 
+fn verified_signoffs(
+    tx: &Transaction<'_>,
+    intent: &PromotionIntent<'_>,
+    presenter: Option<&crate::delegation_authority::CeremonyProof<'_>>,
+    sources: &[crate::delegation_authority::SignoffProofs<'_>],
+) -> crate::approval_store::Outcome<Vec<writ_broker::acceptance::SignoffUse>> {
+    use crate::delegation_store::StoreError;
+
+    let ids = intent.signoff_ids();
+    let scope = intent.key();
+    let now = intent.observed_at();
+    let realm = if ids.is_empty() && intent.request().grant_label().is_none() {
+        None
+    } else {
+        crate::delegation_authority::admitted_realm(tx, &scope.tenant_id, &scope.project_id)?
+    };
+    let governed = |party: &writ_broker::human::SubjectId| realm.as_deref() == Some(&party.issuer);
+    let missing = Refusal::Approval(writ_broker::approval::ApprovalCode::SeparationViolated);
+    let presenter_parties = match presenter {
+        Some(proof) => match proof.presented_parties(tx, intent.request().fingerprint(), now) {
+            Ok(parties) => parties,
+            Err(StoreError::Sqlite(error)) => return Err(error.into()),
+            Err(_) => return Ok(Err(missing)),
+        },
+        None if intent.parties().iter().any(governed) => return Ok(Err(missing)),
+        None if !sources.is_empty() => {
+            let Some((id, material)) = intent.request().seal_key() else {
+                return Ok(Err(missing));
+            };
+            match crate::delegation_authority::Authority::require_current_key(tx, id, material) {
+                Ok(()) => Vec::new(),
+                Err(StoreError::Sqlite(error)) => return Err(error.into()),
+                Err(_) => return Ok(Err(missing)),
+            }
+        }
+        None => Vec::new(),
+    };
+    let mut signoffs = Vec::new();
+    let mut verified_groups = std::collections::BTreeSet::new();
+    for id in ids {
+        let Some(mut signoff) = signoff_use(tx, id)? else {
+            continue;
+        };
+        let signed = signoff.signoff.fields();
+        let mut historical_or_current = signoff
+            .exclusions
+            .requesters
+            .iter()
+            .chain(&signed.exclusions.requesters);
+        if !signed.exclusions.delegations.is_empty() || historical_or_current.any(governed) {
+            let mut matching = sources.iter().filter(|group| group.signoff_id == id);
+            let Some(group) = matching.next() else {
+                return Ok(Err(missing));
+            };
+            if matching.next().is_some() {
+                return Ok(Err(missing));
+            }
+            match group.apply(tx, &signed.binding, now, &mut signoff.exclusions) {
+                Ok(()) => {}
+                Err(StoreError::Sqlite(error)) => return Err(error.into()),
+                Err(_) => return Ok(Err(missing)),
+            }
+            if signed.exclusions.delegations != signoff.exclusions.delegations {
+                return Ok(Err(missing));
+            }
+            verified_groups.insert(id);
+        }
+        if !presenter_parties.is_empty() {
+            let separate = writ_broker::human::signoff_separation(
+                &signed.subject,
+                signoff.enrollment.as_ref(),
+                &presenter_parties,
+            );
+            if separate.is_err() {
+                return Ok(Err(missing));
+            }
+        }
+        signoffs.push(signoff);
+    }
+    if verified_groups.len() != sources.len() {
+        return Ok(Err(missing));
+    }
+    Ok(Ok(signoffs))
+}
+
+fn insert_signoff_sources(
+    tx: &Transaction<'_>,
+    requests: &[SignoffRequest],
+) -> Result<(), BodyError> {
+    for r in requests {
+        tx.execute(
+            "INSERT OR IGNORE INTO signoff_requests (signoff_id, request_fingerprint, \
+                     tenant_id, project_id, workflow_id, acceptance_record_id, criterion_id, \
+                     from_state, to_state, state_revision, requester_issuer, requester_subject, \
+                     agent_issuer, agent_subject, created_at, deadline_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
+                     ?16)",
+            rusqlite::params![
+                r.signoff_id(),
+                r.request_fingerprint(),
+                r.tenant_id(),
+                r.project_id(),
+                r.workflow_id(),
+                r.acceptance_record_id(),
+                r.criterion_id(),
+                r.from_state(),
+                r.to_state(),
+                r.state_revision(),
+                r.requester().issuer,
+                r.requester().subject,
+                r.agent().map(|a| a.issuer.as_str()),
+                r.agent().map(|a| a.subject.as_str()),
+                r.created_at().to_string(),
+                r.deadline_at().to_string(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+impl SqliteLedger {
+    fn promote_for(
+        &self,
+        intent: &PromotionIntent<'_>,
+        presenter: Option<&crate::delegation_authority::CeremonyProof<'_>>,
+        sources: &[crate::delegation_authority::SignoffProofs<'_>],
+    ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
+        let request = intent.request();
+        let key = intent.key();
+        self.transact("promote", |tx| {
+            let receipt: Option<(String, String, i64)> = tx
+                .query_row(
+                    "SELECT fingerprint, receipt_id, revision FROM promotion_receipts \
+                     WHERE tenant_id = ?1 AND idempotency_key = ?2",
+                    (request.tenant_id(), request.idempotency_key()),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            if let Some((fingerprint, receipt_id, revision)) = receipt {
+                return Ok(End::Rollback(if fingerprint == request.fingerprint() {
+                    Ok(PromotionOutcome::Replayed {
+                        revision,
+                        receipt_id,
+                    })
+                } else {
+                    Err(Refusal::IdempotencyConflict)
+                }));
+            }
+            // J-3: the keys of the acceptance record and of every runner attestation are
+            // looked up in `key_revocations` inside the promotion transaction (no cache): a
+            // revocation over `admin.sock` stops promotion at once.
+            for (id, digest, refusal) in intent.signing_keys() {
+                if crate::keys::revoked_text_in(tx, id, digest)? {
+                    return Ok(End::Rollback(Err(refusal)));
+                }
+            }
+            let workflow = read_workflow(tx, &key.tenant_id, &key.project_id, &key.workflow_id)?;
+            let policy = read_policy(tx, &key.tenant_id, &key.project_id)?.map(|(p, _)| p);
+            let quorum_lab = self.quorum_lab_enabled();
+            let quorum_attempt = intent.quorum_attempt();
+            if quorum_attempt.is_some() && !quorum_lab {
+                return Ok(End::Rollback(Err(Refusal::AcceptancePolicyUnavailable)));
+            }
+            if quorum_lab {
+                if let Err(refusal) = intent.check_signed_policy(policy.as_ref()) {
+                    return Ok(End::Rollback(Err(refusal)));
+                }
+            }
+            let mut registry = Vec::new();
+            let evaluator_ids = intent.evaluator_ids();
+            if !evaluator_ids.is_empty() {
+                let prefix = scope_prefix(&key.tenant_id, &key.project_id);
+                let secure = secure_scope_exists(tx, &prefix)?;
+                if quorum_attempt.is_some() && !secure {
+                    return Ok(End::Rollback(Err(Refusal::Acceptance(AcceptanceCode::RegistryUnavailable))));
+                }
+                if secure {
+                    secure_head(tx, &key.tenant_id, &key.project_id, &prefix)?;
+                }
+                for evaluator in evaluator_ids {
+                    let row = read_registry_row(tx, &key.tenant_id, &key.project_id, evaluator)?;
+                    if secure {
+                        let validated = validate_registry_row(tx, &prefix, evaluator, row.as_ref())?;
+                        if let Some(validated) = validated.filter(ValidatedRegistryEntry::active) {
+                            if validated.key_revoked(tx)? {
+                                return Ok(End::Rollback(Err(Refusal::Acceptance(
+                                    AcceptanceCode::AttestationUnauthenticated,
+                                ))));
+                            }
+                            let (key_id, digest) = validated.runner_key()?;
+                            if let Err(refusal) = intent.check_evaluator_key(key_id, digest).and_then(|()| intent.check_contribution_key(evaluator, key_id, digest)) {
+                                return Ok(End::Rollback(Err(refusal)));
+                            }
+                        }
+                    }
+                    if let Some(row) = row {
+                        registry.push((evaluator.to_string(), row.stored()));
+                    }
+                }
+            }
+            let record_consumed = match intent.record_id() {
+                Some(id) => tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM consumed_records WHERE acceptance_record_id = ?1)",
+                    [id],
+                    |r| r.get(0),
+                )?,
+                None => false,
+            };
+            let mut consumed_attestations = BTreeSet::new();
+            for id in intent.attestation_ids() {
+                let used: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM consumed_attestations WHERE attestation_id = ?1)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                if used {
+                    consumed_attestations.insert(id.to_string());
+                }
+            }
+            let signoffs = match verified_signoffs(tx, intent, presenter, sources)? {
+                Ok(signoffs) => signoffs,
+                Err(refusal) => return Ok(End::Rollback(Err(refusal))),
+            };
+            let view = PromotionView {
+                workflow,
+                policy,
+                registry,
+                record_consumed,
+                consumed_attestations,
+                signoffs,
+            };
+            let write = match intent.check(&view) {
+                Ok(write) => write,
+                Err(refusal) => return Ok(End::Rollback(Err(refusal))),
+            };
+            if let Some(label) = request.grant_label() {
+                if let Some(proof) = presenter {
+                    let allowed = proof.require_grant(
+                        tx, Some(label), request.fingerprint(), intent.observed_at(),
+                    )?;
+                    if let Err(reason) = allowed {
+                        return Ok(End::Rollback(Err(reason)));
+                    }
+                }
+                let fingerprint = presenter.map(|_| request.fingerprint());
+                let stored = crate::stored_grant_for(tx, label, fingerprint)?;
+                match request.check_grant(stored.as_ref()) {
+                    GrantCheck::Consume => {}
+                    GrantCheck::Refuse(refusal) => return Ok(End::Rollback(Err(refusal))),
+                    GrantCheck::Integrity => return Err(BodyError::Integrity),
+                    GrantCheck::Provenance => return Err(BodyError::Provenance),
+                }
+                let used = tx.execute(
+                    "UPDATE grants SET uses = uses + 1 WHERE label = ?1 AND uses < max_uses",
+                    [label],
+                )?;
+                if used != 1 {
+                    return Ok(End::Rollback(Err(Refusal::GrantExhausted)));
+                }
+                tx.execute(
+                    "INSERT INTO grant_uses (label, tenant_id, idempotency_key) VALUES (?1, ?2, ?3)",
+                    (label, request.tenant_id(), request.idempotency_key()),
+                )?;
+            }
+            let previous = view.workflow.as_ref().map_or(-1, |w| w.revision);
+            let last = write.last_promotion.as_ref();
+            let changed = tx.execute(
+                "UPDATE workflows SET state = ?4, revision = ?5, \
+                 last_receipt_id = coalesce(?6, last_receipt_id), \
+                 last_record_id = coalesce(?7, last_record_id), \
+                 last_snapshot_id = coalesce(?8, last_snapshot_id), \
+                 last_artifact_digest = coalesce(?9, last_artifact_digest), \
+                 last_acceptance_sha = coalesce(?10, last_acceptance_sha), \
+                 last_authorization_sha = coalesce(?11, last_authorization_sha) \
+                 WHERE tenant_id = ?1 AND project_id = ?2 AND workflow_id = ?3 \
+                 AND revision = ?12 AND state = ?13",
+                rusqlite::params![
+                    key.tenant_id,
+                    key.project_id,
+                    key.workflow_id,
+                    intent.to_state(),
+                    write.revision,
+                    last.map(|l| l.receipt_id.as_str()),
+                    last.map(|l| l.record_id.as_str()),
+                    last.map(|l| l.artifact_snapshot_id.as_str()),
+                    last.map(|l| l.artifact_digest.as_str()),
+                    last.map(|l| l.acceptance_policy_bundle_sha.as_str()),
+                    last.map(|l| l.authorization_bundle_sha.as_str()),
+                    previous,
+                    intent.from_state(),
+                ],
+            )?;
+            if changed != 1 {
+                return Err(BodyError::StateConflict);
+            }
+            if let Some(record_id) = &write.record_id {
+                tx.execute(
+                    "INSERT INTO consumed_records (acceptance_record_id, tenant_id, idempotency_key) \
+                     VALUES (?1, ?2, ?3)",
+                    (record_id, request.tenant_id(), request.idempotency_key()),
+                )?;
+                for id in &write.attestation_ids {
+                    tx.execute(
+                        "INSERT INTO consumed_attestations (attestation_id, acceptance_record_id, \
+                         tenant_id, idempotency_key) VALUES (?1, ?2, ?3, ?4)",
+                        (id, record_id, request.tenant_id(), request.idempotency_key()),
+                    )?;
+                }
+            }
+            if let Some((attempt, members)) = quorum_attempt {
+                let last = write.last_promotion.as_ref().ok_or(BodyError::Integrity)?;
+                let ids = Value::Arr(members.into_iter().map(|id| Value::Str(id.into())).collect());
+                let ids = json::canonical(&ids).map_err(|_| BodyError::Integrity)?;
+                let (record_sha, member_digests) = intent.quorum_manifest().ok_or(BodyError::Integrity)?;
+                let digests = Value::Obj(member_digests.iter().map(|(id,digest)| (id.clone(),json::s(digest.as_str()))).collect());
+                let digests = json::canonical(&digests).map_err(|_| BodyError::Integrity)?;
+                tx.execute(
+                    "INSERT INTO quorum_promotions (tenant_id, project_id, workflow_id, idempotency_key, record_id, attempt_id, member_ids, policy_sha, record_sha, member_digests) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    (&key.tenant_id, &key.project_id, &key.workflow_id, request.idempotency_key(),
+                     &last.record_id, attempt, ids, &last.acceptance_policy_bundle_sha, record_sha.as_str(), digests),
+                )?;
+            }
+            consume_signoffs(
+                tx,
+                &write.signoff_ids,
+                request.tenant_id(),
+                request.idempotency_key(),
+            )?;
+            tx.execute(
+                "INSERT INTO promotion_receipts (tenant_id, idempotency_key, fingerprint, \
+                 receipt_id, project_id, workflow_id, revision) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (
+                    request.tenant_id(),
+                    request.idempotency_key(),
+                    request.fingerprint(),
+                    &write.receipt_id,
+                    &key.project_id,
+                    &key.workflow_id,
+                    write.revision,
+                ),
+            )?;
+            workflow_event(
+                tx,
+                key,
+                "promote",
+                Some(intent.from_state()),
+                intent.to_state(),
+                write.revision,
+                Some(&write.receipt_id),
+                write.record_id.as_deref(),
+            )?;
+            // I-8: the promotion's place in the ledger-wide order.
+            next_seq(tx, "promotion", &write.receipt_id)?;
+            if quorum_lab && intent.record_id().is_some() {
+                let (secs, nanos): (i64,u32) = tx.query_row("SELECT floor_s,floor_ns FROM time_floor WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
+                let floor = timestamp_from_parts(secs,nanos).ok_or(BodyError::Integrity)?;
+                let now = match intent.final_quorum_check(&view,&write,floor) {
+                    Ok(now) => now,
+                    Err(refusal) => return Ok(End::Rollback(Err(refusal))),
+                };
+                tx.execute("UPDATE time_floor SET floor_s=?1,floor_ns=?2 WHERE id=1",(now.unix_seconds(),now.subsec_nanos()))?;
+            }
+            Ok(End::Commit(Ok(PromotionOutcome::Committed {
+                revision: write.revision,
+                receipt_id: write.receipt_id,
+            })))
+        })
+    }
+}
+
+impl writ_broker::workflow::DelegatedWorkflowLedger for SqliteLedger {
+    type Sources<'a> = [crate::delegation_authority::SignoffProofs<'a>];
+    fn record_delegated_sources(
+        &self,
+        requests: &[SignoffRequest],
+        proof: &Self::Proof<'_>,
+        observed: writ_broker::clock::ObservedTime,
+    ) -> Result<Result<(), Refusal>, TxFailure> {
+        self.transact("signoff_request", |tx| {
+            let Some(first) = requests.first() else {
+                return Ok(End::Commit(Ok(())));
+            };
+            let fingerprint = first.request_fingerprint();
+            match proof.presented_parties(tx, fingerprint, observed.at()) {
+                Ok(_) => {}
+                Err(crate::delegation_store::StoreError::Sqlite(error)) => return Err(error.into()),
+                Err(_) => return Ok(End::Rollback(Err(Refusal::IngressUnauthenticated))),
+            }
+            if requests.iter().any(|r| {
+                r.request_fingerprint() != fingerprint
+                    || r.tenant_id() != proof.authority.scope.tenant
+                    || r.project_id() != proof.authority.scope.project
+                    || r.requester().issuer != proof.authority.realm
+                    || r.requester().subject != proof.evidence.connection.principal
+                    || r.agent().is_none_or(|a| {
+                        a.issuer != proof.authority.realm
+                            || a.subject != proof.evidence.connection.agent
+                    })
+            }) {
+                return Ok(End::Rollback(Err(Refusal::IngressUnauthenticated)));
+            }
+            insert_signoff_sources(tx, requests)?;
+            Ok(End::Commit(Ok(())))
+        })
+    }
+
+    fn promote_with_sources(
+        &self,
+        intent: &PromotionIntent<'_>,
+        presenter: Option<&Self::Proof<'_>>,
+        sources: &Self::Sources<'_>,
+    ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
+        self.promote_for(intent, presenter, sources)
+    }
+}
+
 impl WorkflowLedger for SqliteLedger {
     fn allows_quorum(&self) -> bool {
         self.quorum_lab_enabled()
@@ -1182,294 +1599,12 @@ impl WorkflowLedger for SqliteLedger {
         &self,
         intent: &PromotionIntent<'_>,
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
-        let request = intent.request();
-        let key = intent.key();
-        self.transact("promote", |tx| {
-            let receipt: Option<(String, String, i64)> = tx
-                .query_row(
-                    "SELECT fingerprint, receipt_id, revision FROM promotion_receipts \
-                     WHERE tenant_id = ?1 AND idempotency_key = ?2",
-                    (request.tenant_id(), request.idempotency_key()),
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            if let Some((fingerprint, receipt_id, revision)) = receipt {
-                return Ok(End::Rollback(if fingerprint == request.fingerprint() {
-                    Ok(PromotionOutcome::Replayed {
-                        revision,
-                        receipt_id,
-                    })
-                } else {
-                    Err(Refusal::IdempotencyConflict)
-                }));
-            }
-            // J-3: the keys of the acceptance record and of every runner attestation are
-            // looked up in `key_revocations` inside the promotion transaction (no cache): a
-            // revocation over `admin.sock` stops promotion at once.
-            for (id, digest, refusal) in intent.signing_keys() {
-                if crate::keys::revoked_text_in(tx, id, digest)? {
-                    return Ok(End::Rollback(Err(refusal)));
-                }
-            }
-            let workflow = read_workflow(tx, &key.tenant_id, &key.project_id, &key.workflow_id)?;
-            let policy = read_policy(tx, &key.tenant_id, &key.project_id)?.map(|(p, _)| p);
-            let quorum_lab = self.quorum_lab_enabled();
-            let quorum_attempt = intent.quorum_attempt();
-            if quorum_attempt.is_some() && !quorum_lab {
-                return Ok(End::Rollback(Err(Refusal::AcceptancePolicyUnavailable)));
-            }
-            if quorum_lab {
-                if let Err(refusal) = intent.check_signed_policy(policy.as_ref()) {
-                    return Ok(End::Rollback(Err(refusal)));
-                }
-            }
-            let mut registry = Vec::new();
-            let evaluator_ids = intent.evaluator_ids();
-            if !evaluator_ids.is_empty() {
-                let prefix = scope_prefix(&key.tenant_id, &key.project_id);
-                let secure = secure_scope_exists(tx, &prefix)?;
-                if quorum_attempt.is_some() && !secure {
-                    return Ok(End::Rollback(Err(Refusal::Acceptance(AcceptanceCode::RegistryUnavailable))));
-                }
-                if secure {
-                    secure_head(tx, &key.tenant_id, &key.project_id, &prefix)?;
-                }
-                for evaluator in evaluator_ids {
-                    let row = read_registry_row(tx, &key.tenant_id, &key.project_id, evaluator)?;
-                    if secure {
-                        let validated = validate_registry_row(tx, &prefix, evaluator, row.as_ref())?;
-                        if let Some(validated) = validated.filter(ValidatedRegistryEntry::active) {
-                            if validated.key_revoked(tx)? {
-                                return Ok(End::Rollback(Err(Refusal::Acceptance(
-                                    AcceptanceCode::AttestationUnauthenticated,
-                                ))));
-                            }
-                            let (key_id, digest) = validated.runner_key()?;
-                            if let Err(refusal) = intent.check_evaluator_key(key_id, digest).and_then(|()| intent.check_contribution_key(evaluator, key_id, digest)) {
-                                return Ok(End::Rollback(Err(refusal)));
-                            }
-                        }
-                    }
-                    if let Some(row) = row {
-                        registry.push((evaluator.to_string(), row.stored()));
-                    }
-                }
-            }
-            let record_consumed = match intent.record_id() {
-                Some(id) => tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM consumed_records WHERE acceptance_record_id = ?1)",
-                    [id],
-                    |r| r.get(0),
-                )?,
-                None => false,
-            };
-            let mut consumed_attestations = BTreeSet::new();
-            for id in intent.attestation_ids() {
-                let used: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM consumed_attestations WHERE attestation_id = ?1)",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                if used {
-                    consumed_attestations.insert(id.to_string());
-                }
-            }
-            // M4-06: the stored state of each signoff the record names, read here (C2).
-            let mut signoffs = Vec::new();
-            let signoff_ids = intent.signoff_ids();
-            let realm = if signoff_ids.is_empty() {
-                None
-            } else {
-                crate::delegation_authority::admitted_realm(tx, &key.tenant_id, &key.project_id)?
-            };
-            let requires_lineage = |party: &writ_broker::human::SubjectId| {
-                realm.as_deref() == Some(party.issuer.as_str())
-            };
-            let missing_lineage = || End::Rollback(Err(Refusal::Approval(
-                writ_broker::approval::ApprovalCode::SeparationViolated,
-            )));
-            if intent.parties().iter().any(requires_lineage) {
-                return Ok(missing_lineage());
-            }
-            for id in signoff_ids {
-                if let Some(u) = signoff_use(tx, id)? {
-                    // The stored request and the eventual promoter may use different
-                    // adapters. Every contributing request remains a relying party.
-                    let frozen = &u.signoff.fields().exclusions;
-                    if u.exclusions.requesters.iter().chain(&frozen.requesters).any(requires_lineage) {
-                        return Ok(missing_lineage());
-                    }
-                    signoffs.push(u);
-                }
-            }
-            let view = PromotionView {
-                workflow,
-                policy,
-                registry,
-                record_consumed,
-                consumed_attestations,
-                signoffs,
-            };
-            let write = match intent.check(&view) {
-                Ok(write) => write,
-                Err(refusal) => return Ok(End::Rollback(Err(refusal))),
-            };
-            if let Some(label) = request.grant_label() {
-                let stored = stored_grant(tx, label)?;
-                match request.check_grant(stored.as_ref()) {
-                    GrantCheck::Consume => {}
-                    GrantCheck::Refuse(refusal) => return Ok(End::Rollback(Err(refusal))),
-                    GrantCheck::Integrity => return Err(BodyError::Integrity),
-                    GrantCheck::Provenance => return Err(BodyError::Provenance),
-                }
-                let used = tx.execute(
-                    "UPDATE grants SET uses = uses + 1 WHERE label = ?1 AND uses < max_uses",
-                    [label],
-                )?;
-                if used != 1 {
-                    return Ok(End::Rollback(Err(Refusal::GrantExhausted)));
-                }
-                tx.execute(
-                    "INSERT INTO grant_uses (label, tenant_id, idempotency_key) VALUES (?1, ?2, ?3)",
-                    (label, request.tenant_id(), request.idempotency_key()),
-                )?;
-            }
-            let previous = view.workflow.as_ref().map_or(-1, |w| w.revision);
-            let last = write.last_promotion.as_ref();
-            let changed = tx.execute(
-                "UPDATE workflows SET state = ?4, revision = ?5, \
-                 last_receipt_id = coalesce(?6, last_receipt_id), \
-                 last_record_id = coalesce(?7, last_record_id), \
-                 last_snapshot_id = coalesce(?8, last_snapshot_id), \
-                 last_artifact_digest = coalesce(?9, last_artifact_digest), \
-                 last_acceptance_sha = coalesce(?10, last_acceptance_sha), \
-                 last_authorization_sha = coalesce(?11, last_authorization_sha) \
-                 WHERE tenant_id = ?1 AND project_id = ?2 AND workflow_id = ?3 \
-                 AND revision = ?12 AND state = ?13",
-                rusqlite::params![
-                    key.tenant_id,
-                    key.project_id,
-                    key.workflow_id,
-                    intent.to_state(),
-                    write.revision,
-                    last.map(|l| l.receipt_id.as_str()),
-                    last.map(|l| l.record_id.as_str()),
-                    last.map(|l| l.artifact_snapshot_id.as_str()),
-                    last.map(|l| l.artifact_digest.as_str()),
-                    last.map(|l| l.acceptance_policy_bundle_sha.as_str()),
-                    last.map(|l| l.authorization_bundle_sha.as_str()),
-                    previous,
-                    intent.from_state(),
-                ],
-            )?;
-            if changed != 1 {
-                return Err(BodyError::StateConflict);
-            }
-            if let Some(record_id) = &write.record_id {
-                tx.execute(
-                    "INSERT INTO consumed_records (acceptance_record_id, tenant_id, idempotency_key) \
-                     VALUES (?1, ?2, ?3)",
-                    (record_id, request.tenant_id(), request.idempotency_key()),
-                )?;
-                for id in &write.attestation_ids {
-                    tx.execute(
-                        "INSERT INTO consumed_attestations (attestation_id, acceptance_record_id, \
-                         tenant_id, idempotency_key) VALUES (?1, ?2, ?3, ?4)",
-                        (id, record_id, request.tenant_id(), request.idempotency_key()),
-                    )?;
-                }
-            }
-            if let Some((attempt, members)) = quorum_attempt {
-                let last = write.last_promotion.as_ref().ok_or(BodyError::Integrity)?;
-                let ids = Value::Arr(members.into_iter().map(|id| Value::Str(id.into())).collect());
-                let ids = json::canonical(&ids).map_err(|_| BodyError::Integrity)?;
-                let (record_sha, member_digests) = intent.quorum_manifest().ok_or(BodyError::Integrity)?;
-                let digests = Value::Obj(member_digests.iter().map(|(id,digest)| (id.clone(),json::s(digest.as_str()))).collect());
-                let digests = json::canonical(&digests).map_err(|_| BodyError::Integrity)?;
-                tx.execute(
-                    "INSERT INTO quorum_promotions (tenant_id, project_id, workflow_id, idempotency_key, record_id, attempt_id, member_ids, policy_sha, record_sha, member_digests) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    (&key.tenant_id, &key.project_id, &key.workflow_id, request.idempotency_key(),
-                     &last.record_id, attempt, ids, &last.acceptance_policy_bundle_sha, record_sha.as_str(), digests),
-                )?;
-            }
-            consume_signoffs(
-                tx,
-                &write.signoff_ids,
-                request.tenant_id(),
-                request.idempotency_key(),
-            )?;
-            tx.execute(
-                "INSERT INTO promotion_receipts (tenant_id, idempotency_key, fingerprint, \
-                 receipt_id, project_id, workflow_id, revision) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                (
-                    request.tenant_id(),
-                    request.idempotency_key(),
-                    request.fingerprint(),
-                    &write.receipt_id,
-                    &key.project_id,
-                    &key.workflow_id,
-                    write.revision,
-                ),
-            )?;
-            workflow_event(
-                tx,
-                key,
-                "promote",
-                Some(intent.from_state()),
-                intent.to_state(),
-                write.revision,
-                Some(&write.receipt_id),
-                write.record_id.as_deref(),
-            )?;
-            // I-8: the promotion's place in the ledger-wide order.
-            next_seq(tx, "promotion", &write.receipt_id)?;
-            if quorum_lab && intent.record_id().is_some() {
-                let (secs, nanos): (i64,u32) = tx.query_row("SELECT floor_s,floor_ns FROM time_floor WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
-                let floor = timestamp_from_parts(secs,nanos).ok_or(BodyError::Integrity)?;
-                let now = match intent.final_quorum_check(&view,&write,floor) {
-                    Ok(now) => now,
-                    Err(refusal) => return Ok(End::Rollback(Err(refusal))),
-                };
-                tx.execute("UPDATE time_floor SET floor_s=?1,floor_ns=?2 WHERE id=1",(now.unix_seconds(),now.subsec_nanos()))?;
-            }
-            Ok(End::Commit(Ok(PromotionOutcome::Committed {
-                revision: write.revision,
-                receipt_id: write.receipt_id,
-            })))
-        })
+        self.promote_for(intent, None, &[])
     }
 
     fn record_signoff_requests(&self, requests: &[SignoffRequest]) -> Result<(), TxFailure> {
         self.transact("signoff_request", |tx| {
-            for r in requests {
-                tx.execute(
-                    "INSERT OR IGNORE INTO signoff_requests (signoff_id, request_fingerprint, \
-                     tenant_id, project_id, workflow_id, acceptance_record_id, criterion_id, \
-                     from_state, to_state, state_revision, requester_issuer, requester_subject, \
-                     agent_issuer, agent_subject, created_at, deadline_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                     ?16)",
-                    rusqlite::params![
-                        r.signoff_id(),
-                        r.request_fingerprint(),
-                        r.tenant_id(),
-                        r.project_id(),
-                        r.workflow_id(),
-                        r.acceptance_record_id(),
-                        r.criterion_id(),
-                        r.from_state(),
-                        r.to_state(),
-                        r.state_revision(),
-                        r.requester().issuer,
-                        r.requester().subject,
-                        r.agent().map(|a| a.issuer.as_str()),
-                        r.agent().map(|a| a.subject.as_str()),
-                        r.created_at().to_string(),
-                        r.deadline_at().to_string(),
-                    ],
-                )?;
-            }
+            insert_signoff_sources(tx, requests)?;
             Ok(End::Commit(()))
         })
     }

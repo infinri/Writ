@@ -761,6 +761,11 @@ impl<'a> PromotionIntent<'a> {
         &self.parties
     }
 
+    /// Trusted time of the held use-time decision.
+    pub fn observed_at(&self) -> Timestamp {
+        self.now
+    }
+
     /// The checks on the stored state (module documentation), in order:
     /// workflow, compare-and-set, then for a protected transition the policy
     /// and its dependency, then [`crate::acceptance::check_use`]. Returns what to write.
@@ -1287,6 +1292,27 @@ where
     }
 }
 
+/// Workflow transaction owner that can authenticate the presenter and every
+/// governed source contributing to a human signoff.
+pub trait DelegatedWorkflowLedger: WorkflowLedger + crate::execute::DelegatedGrantLedger {
+    /// The full set of current signoff source proofs supplied by trusted integration.
+    type Sources<'a>: ?Sized;
+    /// Store signed source fingerprints authenticated inside the owner transaction.
+    fn record_delegated_sources(
+        &self,
+        requests: &[SignoffRequest],
+        proof: &Self::Proof<'_>,
+        observed: ObservedTime,
+    ) -> Result<Result<(), Refusal>, TxFailure>;
+    /// Verify all relevant sources and consume the signoffs atomically with promotion.
+    fn promote_with_sources(
+        &self,
+        intent: &PromotionIntent<'_>,
+        presenter: Option<&Self::Proof<'_>>,
+        sources: &Self::Sources<'_>,
+    ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure>;
+}
+
 /// The workflow operations of a ledger (M3-05).
 pub trait WorkflowLedger: Sync {
     /// Whether this store has the disposable quorum audit and consumption fence.
@@ -1640,11 +1666,77 @@ where
         grant: Option<&GrantLabel>,
     ) -> Promotion {
         let mut failure = None;
-        let result = self.promote_held(trust, verified, grant, &mut failure);
+        let result = self.promote_held(trust, verified, grant, &mut failure, |intent| {
+            self.grants().ledger.promote(intent)
+        });
         Promotion {
             result: self.grants().audited(result),
             failure,
         }
+    }
+
+    /// Promote using an issuer-attested presenter. The normal promotion
+    /// transaction still controls acceptance, grant and signoff consumption.
+    pub fn promote_delegated(
+        &self,
+        trust: &Trust<'_>,
+        presenter: &L::Proof<'_>,
+        sources: &L::Sources<'_>,
+        grant: Option<&GrantLabel>,
+    ) -> Promotion
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let mut failure = None;
+        let result = self
+            .delegated_workflow_request(presenter)
+            .and_then(|request| {
+                self.promote_held(trust, &request, grant, &mut failure, |intent| {
+                    self.grants()
+                        .ledger
+                        .promote_with_sources(intent, Some(presenter), sources)
+                })
+            });
+        Promotion {
+            result: self.grants().audited(result),
+            failure,
+        }
+    }
+
+    /// A separately authenticated presenter using a signoff with governed contributors.
+    pub fn promote_with_signoff_lineages(
+        &self,
+        trust: &Trust<'_>,
+        request: &VerifiedRequest,
+        sources: &L::Sources<'_>,
+        grant: Option<&GrantLabel>,
+    ) -> Promotion
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let mut failure = None;
+        let result = self.promote_held(trust, request, grant, &mut failure, |intent| {
+            self.grants()
+                .ledger
+                .promote_with_sources(intent, None, sources)
+        });
+        Promotion {
+            result: self.grants().audited(result),
+            failure,
+        }
+    }
+
+    fn delegated_workflow_request(&self, proof: &L::Proof<'_>) -> Result<VerifiedRequest, Refusal>
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let observed = self.grants().observe()?;
+        self.grants()
+            .ledger
+            .authenticate_delegated(proof, observed)
+            .map_err(|f| Refusal::LedgerUnavailable(f.error))??
+            .delegated_projection()
+            .ok_or(Refusal::IngressUnauthenticated)
     }
 
     fn promote_held(
@@ -1653,6 +1745,9 @@ where
         verified: &VerifiedRequest,
         grant: Option<&GrantLabel>,
         failure: &mut Option<TxFailure>,
+        commit: impl FnOnce(
+            &PromotionIntent<'_>,
+        ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure>,
     ) -> Result<PromotionOutcome, Refusal> {
         let shared = self.grants().active.shared();
         let observed = self.grants().observe()?;
@@ -1846,7 +1941,7 @@ where
             .grants()
             .key_locks
             .lock(reserve.tenant_id(), reserve.idempotency_key());
-        match ledger.promote(&intent) {
+        match commit(&intent) {
             Ok(answer) => answer,
             Err(f) => {
                 let refusal = Refusal::LedgerUnavailable(f.error.clone());
@@ -1870,7 +1965,29 @@ where
         trust: &Trust<'_>,
         verified: &VerifiedRequest,
     ) -> Result<Vec<String>, Refusal> {
-        let result = self.request_signoff_held(trust, verified);
+        let result = self.request_signoff_held(trust, verified, |rows, _| {
+            self.grants().ledger.record_signoff_requests(rows).map(Ok)
+        });
+        self.grants().audited(result)
+    }
+
+    /// Record human-signoff contexts of an authenticated delegated transition
+    /// against its verified acceptance record and the current issuer journal.
+    pub fn request_delegated_signoff(
+        &self,
+        trust: &Trust<'_>,
+        proof: &L::Proof<'_>,
+    ) -> Result<Vec<String>, Refusal>
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let result = self.delegated_workflow_request(proof).and_then(|request| {
+            self.request_signoff_held(trust, &request, |rows, now| {
+                self.grants()
+                    .ledger
+                    .record_delegated_sources(rows, proof, now)
+            })
+        });
         self.grants().audited(result)
     }
 
@@ -1878,6 +1995,7 @@ where
         &self,
         trust: &Trust<'_>,
         verified: &VerifiedRequest,
+        persist: impl FnOnce(&[SignoffRequest], ObservedTime) -> Result<Result<(), Refusal>, TxFailure>,
     ) -> Result<Vec<String>, Refusal> {
         use AcceptanceCode::*;
         let _shared = self.grants().active.shared();
@@ -2003,9 +2121,7 @@ where
                 deadline_at: deadline(criterion),
             })
             .collect();
-        ledger
-            .record_signoff_requests(&requests)
-            .map_err(|f| Refusal::LedgerUnavailable(f.error))?;
+        persist(&requests, observed).map_err(|f| Refusal::LedgerUnavailable(f.error))??;
         Ok(named.into_iter().map(|(_, id)| id.to_string()).collect())
     }
 

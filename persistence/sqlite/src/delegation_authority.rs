@@ -158,7 +158,7 @@ impl Authority<'_> {
         Ok(material.clone())
     }
 
-    fn require_current_key(
+    pub(super) fn require_current_key(
         tx: &Transaction<'_>,
         id: &KeyId,
         material: &MaterialDigest,
@@ -299,6 +299,7 @@ impl Authority<'_> {
         &self,
         action: &Value,
         connection: SessionBinding<'_>,
+        members: &Value,
     ) -> Result<Value, StoreError> {
         let parsed = ActionRequest::from_value(action).map_err(|_| StoreError::Authority)?;
         if connection.scope != self.scope
@@ -313,7 +314,11 @@ impl Authority<'_> {
             return Err(StoreError::Authority);
         }
         Ok(obj([
-            ("contract", s("writ-delegated-action/1")),
+            (
+                "contract",
+                s(writ_broker::ingress::DELEGATED_ACTION_CONTRACT),
+            ),
+            ("members", members.clone()),
             ("authority", self.binding()?),
             ("principal", obj([("verified_by", s(self.realm))])),
             ("session", session_value(connection.session)),
@@ -395,7 +400,8 @@ impl Authority<'_> {
             "parent_session_id".into(),
             leaf.parent.map_or(Value::Null, |p| s(p.id)),
         );
-        let envelope = self.ingress_document(&Value::Obj(fields), leaf.binding)?;
+        let envelope =
+            self.ingress_document(&Value::Obj(fields), leaf.binding, &chain.encoded_members())?;
         let material = verifier
             .keys
             .issuing_named_key(
@@ -444,6 +450,8 @@ pub struct Evidence<'a> {
     pub connection: SessionBinding<'a>,
     /// Canonical ActionRequest checked against its ingress seal.
     pub request: &'a Value,
+    /// Complete ordered records from the presented sealed envelope.
+    pub members: &'a Value,
     /// Head from the held issuer transaction or fence.
     pub current: &'a Head,
     /// Lifecycle issuer seal over the current head.
@@ -466,6 +474,26 @@ pub struct CeremonyProof<'a> {
 }
 
 impl CeremonyProof<'_> {
+    pub(super) fn presented_parties(
+        &self,
+        tx: &Transaction<'_>,
+        fingerprint: &str,
+        now: Timestamp,
+    ) -> Result<Vec<SubjectId>, StoreError> {
+        let bound = self.authority.authenticated_action(
+            tx,
+            &Verifier {
+                keys: self.keys,
+                now,
+            },
+            self.evidence,
+        )?;
+        if bound.request.fingerprint().as_str() != fingerprint {
+            return Err(StoreError::Authority);
+        }
+        Ok(bound.excluded)
+    }
+
     pub(super) fn require_grant(
         &self,
         tx: &Transaction<'_>,
@@ -592,7 +620,10 @@ impl Authority<'_> {
         if !ingress.bind(self.realm, self.ingress_key.clone()) {
             return Err(StoreError::Authority);
         }
-        let document = self.ingress_document(request, connection)?;
+        if evidence.members != &chain.encoded_members() {
+            return Err(StoreError::Authority);
+        }
+        let document = self.ingress_document(request, connection, evidence.members)?;
         let request = verify_ingress_keyed(
             &document,
             Some(evidence.ingress_seal),
@@ -638,10 +669,7 @@ impl Authority<'_> {
             ("contract", s("writ-approval-lineage/1")),
             ("binding", self.binding()?),
             ("lineage", s(lineage.as_str())),
-            (
-                "members",
-                Value::Arr(chain.members().iter().map(record_value).collect()),
-            ),
+            ("members", chain.encoded_members()),
         ]);
         Ok(AuthenticatedAction {
             request,
@@ -898,5 +926,143 @@ impl writ_broker::execute::DelegatedGrantLedger for crate::SqliteLedger {
         writ_broker::store::TxFailure,
     > {
         self.dispatch_for(intent, Some((proof, now.at())))
+    }
+}
+
+/// Exact, independently held proofs for every governed source request naming
+/// one signoff. The ledger determines the required set from its stored rows.
+pub struct SignoffProofs<'a> {
+    /// Signoff named by the verified acceptance record.
+    pub signoff_id: &'a str,
+    /// One proof per distinct governed source fingerprint.
+    pub sources: &'a [CeremonyProof<'a>],
+}
+
+impl SignoffProofs<'_> {
+    // A terminal retry needs the exact two original signatures and the same
+    // envelope. Its already committed result does not grant another use.
+    fn signature_binding(source: &CeremonyProof<'_>) -> Result<Value, StoreError> {
+        json::digest(&obj([
+            ("adapter", source.evidence.ingress_seal.clone()),
+            ("issuer", source.evidence.request_seal.clone()),
+        ]))
+        .map(|digest| s(digest.as_str()))
+        .map_err(|_| StoreError::Authority)
+    }
+
+    pub(super) fn matches_committed(&self, signoff: &writ_broker::approval::SignoffFields) -> bool {
+        let frozen = &signoff.exclusions.delegations;
+        if signoff.binding.signoff_id != self.signoff_id
+            || self.sources.is_empty()
+            || self.sources.len() != frozen.len()
+        {
+            return false;
+        }
+        let mut checked = std::collections::BTreeSet::new();
+        self.sources.iter().all(|source| {
+            let evidence = source.evidence;
+            let Ok(envelope) = source.authority.ingress_document(
+                evidence.request,
+                evidence.connection,
+                evidence.members,
+            ) else {
+                return false;
+            };
+            let Ok(fingerprint) = json::digest(&envelope) else {
+                return false;
+            };
+            let Some(doc) = frozen.get(fingerprint.as_str()) else {
+                return false;
+            };
+            let Ok(signatures) = Self::signature_binding(source) else {
+                return false;
+            };
+            doc.get("signatures") == Some(&signatures)
+                && checked.insert(fingerprint.as_str().to_owned())
+        })
+    }
+
+    pub(super) fn apply(
+        &self,
+        tx: &Transaction<'_>,
+        binding: &writ_broker::approval::NewSignoff,
+        now: Timestamp,
+        exclusions: &mut writ_broker::approval::SignoffExclusions,
+    ) -> Result<(), StoreError> {
+        let realm = admitted_realm(tx, &binding.tenant_id, &binding.project_id)
+            .map_err(|error| match error {
+                crate::BodyError::Sql(sql) => StoreError::Sqlite(sql),
+                _ => StoreError::Authority,
+            })?
+            .ok_or(StoreError::Authority)?;
+        if self.signoff_id != binding.signoff_id || self.sources.is_empty() {
+            return Err(StoreError::Authority);
+        }
+        let mut checked = std::collections::BTreeMap::new();
+        for source in self.sources {
+            let authority = source.authority;
+            if authority.realm != realm
+                || authority.scope.tenant != binding.tenant_id
+                || authority.scope.project != binding.project_id
+            {
+                return Err(StoreError::Authority);
+            }
+            let bound = authority.authenticated_action(
+                tx,
+                &Verifier {
+                    keys: source.keys,
+                    now,
+                },
+                source.evidence,
+            )?;
+            let fingerprint = bound.request.fingerprint().as_str().to_owned();
+            if checked.insert(fingerprint, (source, bound)).is_some() {
+                return Err(StoreError::Authority);
+            }
+        }
+        let mut statement = tx.prepare(
+            "SELECT request_fingerprint, requester_subject, agent_issuer, agent_subject
+             FROM signoff_requests WHERE signoff_id=?1 AND tenant_id=?2 AND project_id=?3
+             AND requester_issuer=?4 ORDER BY request_fingerprint",
+        )?;
+        let mut rows = statement.query((
+            &binding.signoff_id,
+            &binding.tenant_id,
+            &binding.project_id,
+            &realm,
+        ))?;
+        while let Some(row) = rows.next()? {
+            let fp: String = row.get(0)?;
+            let (source, bound) = checked.remove(&fp).ok_or(StoreError::Authority)?;
+            let connection = source.evidence.connection;
+            if row.get::<_, String>(1)? != connection.principal
+                || row.get::<_, Option<String>>(2)?.as_deref() != Some(&realm)
+                || row.get::<_, Option<String>>(3)?.as_deref() != Some(connection.agent)
+            {
+                return Err(StoreError::Authority);
+            }
+            let (pairs, remaining) = bound.excluded.as_chunks::<2>();
+            if !remaining.is_empty() {
+                return Err(StoreError::Authority);
+            }
+            for [principal, agent] in pairs {
+                exclusions.requesters.push(principal.clone());
+                exclusions.agents.push(agent.clone());
+            }
+            exclusions.delegations.insert(
+                fp,
+                obj([
+                    ("contract", s("writ-signoff-source/1")),
+                    ("lineage", bound.context),
+                    ("signatures", Self::signature_binding(source)?),
+                ]),
+            );
+        }
+        if !checked.is_empty() || exclusions.delegations.is_empty() {
+            return Err(StoreError::Authority);
+        }
+        crate::approval_store::extend_linked_signoff_subjects(tx, exclusions)?;
+        *exclusions = std::mem::take(exclusions).normalized();
+        Ok(())
     }
 }

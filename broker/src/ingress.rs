@@ -183,6 +183,9 @@ impl IngressBindings {
     }
 }
 
+/// Versioned host envelope carrying every ordered, issuer-authenticated session member.
+pub const DELEGATED_ACTION_CONTRACT: &str = "writ-delegated-action/2";
+
 /// A request whose seal verified: it is byte-for-byte (canonically) the
 /// request a registered adapter sealed, and its principal was verified by that
 /// adapter. It is not yet authorized.
@@ -201,7 +204,7 @@ impl VerifiedRequest {
     pub(crate) fn delegated_projection(&self) -> Option<Self> {
         self.seal_key()?;
         let wrapper = self.request();
-        if wrapper.get("contract")?.as_str()? != "writ-delegated-action/1" {
+        if wrapper.get("contract")?.as_str()? != DELEGATED_ACTION_CONTRACT {
             return None;
         }
         let raw = wrapper.get("action_request")?;

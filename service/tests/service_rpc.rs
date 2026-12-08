@@ -383,19 +383,25 @@ fn create_dispatch_requires_one_registered_route_and_reconciled_deployment() {
         max_depth: 4,
         max_file_bytes: 16,
     };
+    let runner_path = env.dir.join("runner.db");
+    let config = LauncherBrokerConfig {
+        runner_store: &runner_path,
+        client,
+        limits: Limits {
+            wall_time: Duration::from_millis(100),
+            max_output_bytes: 64,
+        },
+        freshness: Duration::from_secs(1),
+        policy: &policy,
+        primary: &effects,
+        fs_roots: &[],
+    };
     let register = |root_id, routes: &[(&str, &dyn EffectAdapter)]| {
         run.with_create_only_dispatch(
             LauncherBrokerConfig {
-                runner_store: &env.dir.join("runner.db"),
-                client: client.clone(),
-                limits: Limits {
-                    wall_time: Duration::from_millis(100),
-                    max_output_bytes: 64,
-                },
-                freshness: Duration::from_secs(1),
-                policy: &policy,
-                primary: &effects,
+                client: config.client.clone(),
                 fs_roots: routes,
+                ..config
             },
             &CreateTarget { root_id, ..target },
             |_| panic!("unverified deployment installed a create handler"),
@@ -421,6 +427,12 @@ fn create_dispatch_requires_one_registered_route_and_reconciled_deployment() {
     ));
     assert!(matches!(
         register("docs", &exact),
+        Err(StartError::RunnerReadiness)
+    ));
+    assert!(matches!(
+        run.with_delegated_broker(config, |_| panic!(
+            "unverified deployment admitted delegated operations"
+        )),
         Err(StartError::RunnerReadiness)
     ));
     assert!(!run.launcher_broker_reconciled());

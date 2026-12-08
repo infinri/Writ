@@ -3219,6 +3219,7 @@ fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions
         let seal = sign(&prepared.attestation);
         let evidence = Evidence {
             connection: child,
+            members: prepared.envelope.get("members").unwrap(),
             request: prepared.envelope.get("action_request").unwrap(),
             current: &current,
             head_seal: &head_seal,
@@ -3248,19 +3249,21 @@ fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions
             ledger.begin_ceremony(&begin).unwrap(),
             Err(ap(ApprovalCode::SeparationViolated))
         );
-        ledger
-            .db()
-            .conn
-            .execute(
-                "INSERT INTO enrollment_links VALUES(?1,?2,?3,'parent')",
-                (&alice.issuer, &alice.subject, ADAPTER),
-            )
-            .unwrap();
-        assert_eq!(
-            ledger.begin_delegated_approval(&begin, &proof).unwrap(),
-            Err(ap(ApprovalCode::SeparationViolated))
-        );
-        ledger.db().conn.execute("DELETE FROM enrollment_links WHERE issuer=?1 AND subject=?2 AND linked_issuer=?3 AND linked_subject='parent'", (&alice.issuer,&alice.subject,ADAPTER)).unwrap();
+        for member in [root.principal, root.agent, child.principal, child.agent] {
+            let args = (&alice.issuer, &alice.subject, ADAPTER, member);
+            ledger
+                .db()
+                .conn
+                .execute("INSERT INTO enrollment_links VALUES(?1,?2,?3,?4)", args)
+                .unwrap();
+            assert_eq!(
+                ledger.begin_delegated_approval(&begin, &proof).unwrap(),
+                Err(ap(ApprovalCode::SeparationViolated))
+            );
+            ledger.db().conn.execute(
+                "DELETE FROM enrollment_links WHERE issuer=?1 AND subject=?2 AND linked_issuer=?3 AND linked_subject=?4", args
+            ).unwrap();
+        }
         let issued = ledger
             .begin_delegated_approval(&begin, &proof)
             .unwrap()
@@ -3324,6 +3327,7 @@ fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions
                     .unwrap();
                 let parent_evidence = Evidence {
                     connection: root,
+                    members: parent_request.envelope.get("members").unwrap(),
                     request: parent_request.envelope.get("action_request").unwrap(),
                     current: &current,
                     head_seal: &head_seal,

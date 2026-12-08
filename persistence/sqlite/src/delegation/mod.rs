@@ -83,6 +83,11 @@ impl<'a> DelegationChain<'a> {
         &self.members
     }
 
+    /// Exact root-to-leaf session records carried by the sealed host envelope.
+    pub fn encoded_members(&self) -> Value {
+        Value::Arr(self.members.iter().map(record_value).collect())
+    }
+
     /// Canonical commitment to the ordered member records.
     pub fn fingerprint(&self) -> &Digest {
         &self.fingerprint

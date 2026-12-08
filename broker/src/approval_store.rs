@@ -196,7 +196,7 @@ pub fn delegated_approval_request(
 ) -> Option<ApprovalRequest> {
     envelope.seal_key()?;
     let wrapper = envelope.request();
-    if wrapper.get("contract")?.as_str()? != "writ-delegated-action/1" {
+    if wrapper.get("contract")?.as_str()? != crate::ingress::DELEGATED_ACTION_CONTRACT {
         return None;
     }
     let action = wrapper.get("action_request")?;
