@@ -4,6 +4,17 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+### D-064 dependency integration
+
+The owner approved the exact combined development candidate after the closure
+sprint below. The permanent branch now uses the reviewed 274-package lock
+`3acfcb83a49132b4a7bf4ef90e04e543abf6cfd7b6cb2cbb739d0d89591cddd7`.
+Both RSA findings cleared. Release remains blocked on locked Chrono 0.4.45.
+D-049 remains confined to its original built-shim profile and expires at
+2026-12-18 00:00 UTC. Use the actual branch tip and its own CI for recovery.
+[Owner decision](DECISION-LOG.md#d-064--owner-approval-for-the-exact-combined-rsa-and-mcp-development-lock)
+· [Dependency evidence](M5-DEPENDENCY-REVIEW.md)
+
 ### Closure sprint from 7a249310
 
 The initial clean checkout and the live permanent branch matched

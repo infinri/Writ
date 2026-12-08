@@ -700,6 +700,31 @@ def built_chrono_problems(entry: dict, graphs: tuple[dict, ...], lock: dict,
     return problems
 
 
+def development_profile_problems(entry: dict, graphs: tuple[dict, ...], evidence: dict) -> list[str]:
+    """D-064 pins the unbuilt-Chrono profile independently of D-049's built exception."""
+    problems = []
+    if (entry.get("decision"), entry.get("member")) != ("D-064", SHIM):
+        problems.append("missing D-064 development profile for the MCP shim")
+    expected = entry.get("review_sha256", {})
+    keys = {"lock", "standalone_all", "standalone_linux", "combined_all", "combined_test_all"}
+    if set(evidence) != keys or set(expected) != keys:
+        problems.append("D-064 requires exactly five reviewed fingerprints")
+    for key in sorted(keys):
+        if expected.get(key) != evidence.get(key):
+            problems.append(f"D-064 {key} differs from the reviewed fingerprint")
+    rmcp = ("rmcp", "3.12.1")
+    for graph in graphs:
+        if set(graph) != set(MEMBERS) or rmcp not in graph.get(SHIM, set()):
+            problems.append("D-064 requires the complete workspace graph with rmcp 3.12.1 in the shim")
+        for member, packages in graph.items():
+            for name, version in packages:
+                if name == "chrono":
+                    problems.append(f"D-064 requires locked-only Chrono, reached through {member}")
+                if (name.startswith("rmcp") or name == SHIM) and (member != SHIM or (name, version) != rmcp):
+                    problems.append(f"D-064: {member} reaches out-of-scope package {name} {version}")
+    return problems
+
+
 def shim_review_inputs() -> dict[str, bytes]:
     return {
         "lock": (ROOT / "Cargo.lock").read_bytes(),
@@ -742,6 +767,8 @@ def main() -> int:
     ap.add_argument("--release", action="store_true")
     ap.add_argument("--lock", type=Path, default=ROOT / "Cargo.lock")
     a = ap.parse_args()
+    if a.lock.read_bytes() != (ROOT / "Cargo.lock").read_bytes():
+        ap.error("the supplied lock differs from the workspace lock used for the Cargo graphs")
     meta = metadata()
     lic, clos = licences(meta), closures(meta)
     pkgs = locked(a.lock)
@@ -820,6 +847,9 @@ def main() -> int:
                 reviewed_shim = approved_keys(allows[SHIM]["packages"]) - outside_shim
             if a.release:
                 problems.append("D-049 is development-only and the built candidate is not release eligible")
+    else:
+        problems += development_profile_problems(allows[SHIM].get("development_profile", {}),
+                                                (release, test, all_features), shim_review_evidence())
     for name, version in sorted(overlap - reviewed_shim):
         problems.append(f"{name} {version} is recorded as locked but never built, yet a supported build uses it (review it)")
     scope_problems = locked_only_problems(exceptions, unbuilt, all_features)

@@ -142,3 +142,23 @@ the release gate must still refuse. After authorization, update the exact
 allow-lists, notices and corresponding-source records, retain the restriction
 on MCP in trusted members, and repeat every gate on the integrated source.
 D-049 on the current branch expires at the start of 2026-12-18 UTC.
+
+### Integrated owner disposition
+
+D-064 records the owner's development approval of the combined lock and
+the eight package-specific licence dispositions above. The previous
+candidate gate diagnostics describe the trial against the previous
+allow-lists. The integrated gate checks the approved replacement inputs.
+Release continues to require remediation of the locked Chrono finding.
+[Owner decision](DECISION-LOG.md#d-064--owner-approval-for-the-exact-combined-rsa-and-mcp-development-lock)
+
+Fresh integrated-source verification reproduced all five approved fingerprints.
+Strict workspace Clippy and formatting passed. The approval, approval-server,
+SQLite ledger and MCP shim suites passed 364 unit/integration cases and four
+compile-fail documentation cases, with five ignored. Five RSA RFC 8017
+regressions passed. The integrated verifier exchanged persisted credentials
+and open ceremonies with the baseline verifier in both directions using the
+synthetic ES256 authenticator. The live development gate generated the SBOM
+with zero problems. Release mode reported exactly one problem,
+RUSTSEC-2026-0543 on locked Chrono 0.4.45. The combined release-build graph
+contains 238 registry identities and the test-build graph contains 246.

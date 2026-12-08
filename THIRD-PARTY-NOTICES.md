@@ -1,6 +1,6 @@
 # Third-party notices
 
-Notices required by the licences of third-party components linked into Writ V2 production crates. Owner decision D-033 (2026-11-12) approved the BSD-3-Clause licence for `subtle` 2.6.1 specifically; its copyright notice, conditions and disclaimer are reproduced below as clause 1 and 2 require for source and binary distributions. Components under MIT or Apache-2.0 are listed in each crate's DEPENDENCIES.md and in the CI SBOM; their full notices are assembled for distribution before any release (M12).
+Notices for third-party components in the reviewed Writ V2 dependency graphs. Owner decision D-033 (2026-11-12) approved the BSD-3-Clause licence for `subtle` 2.6.1 specifically; its copyright notice, conditions and disclaimer are reproduced below as clause 1 and 2 require for source and binary distributions. Components under MIT or Apache-2.0 are listed in each crate's DEPENDENCIES.md and in the CI SBOM; their full notices are assembled for distribution before any release (M12).
 
 ## subtle 2.6.1 (BSD-3-Clause)
 
@@ -38,9 +38,9 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## writ-approval components (D-041 DR-2, D-042 DR-5)
+## writ-approval components (D-041 DR-2, D-042 DR-5, D-064)
 
-Linked only by the `writ-approval` crate (not by `writ-kernel` or the standalone `writ-broker` and `writ-ledger-sqlite` closures). Each licence below is approved for the exact package and version listed only (`approval/deps-allowlist.json`); full licence texts are in [`third-party-licenses/`](third-party-licenses/) with their SHA-256. Every component is used unmodified. Checksums are the crates.io package checksums recorded in `Cargo.lock`; the CI SBOM lists the same entries.
+These entries record the approval dependency graph. The MCP shim also uses the Unicode normalization package under D-064. Each licence below is approved for the exact package and version listed only (`approval/deps-allowlist.json`); full licence texts are in [`third-party-licenses/`](third-party-licenses/) with their SHA-256. Every component is used unmodified. Checksums are the crates.io package checksums recorded in `Cargo.lock`; the CI SBOM lists the same entries.
 
 ### MPL-2.0 (D-041 DR-2)
 
@@ -48,7 +48,7 @@ Licence text: `third-party-licenses/MPL-2.0.txt` (from https://www.mozilla.org/m
 
 | Package | Version | Checksum |
 |---|---|---|
-| `crypto-glue` | 0.2.2 | `a2199036d1ea8b42f94ec872d69dc641ec8b603ef12f9da7874cf8bfef419cb7` |
+| `crypto-glue` | 0.2.3 | `57d90fe73514cb72a4ad8568a184472dfb4c2ffa65409a8e85720b83202cec83` |
 | `webauthn-attestation-ca` | 0.6.2 | `29cf6bdd3a9dba27c82ccb27df26fe7d98d7593c0c45ddddf85166a117b50301` |
 | `webauthn-rs` | 0.6.2 | `13a354e6b2ef6edc62835901fc18dd413b1370d624c8cd1aa328493bd809249b` |
 | `webauthn-rs-core` | 0.6.2 | `6d13e555c106095051abd70415b88546a0d3757a7990e05b4659b4fba19e46ac` |
@@ -82,7 +82,7 @@ Licence text: `third-party-licenses/Unicode-3.0-icu4x.txt` (the identical `LICEN
 
 ### (MIT OR Apache-2.0) AND Unicode-3.0 (D-042 DR-5)
 
-The Unicode-3.0 part covers Unicode data tables in these packages; the code part is used under MIT. Licence text for the Unicode part: `third-party-licenses/Unicode-3.0-unicode-ident.txt` (the identical `LICENSE-UNICODE` file shipped by both packages, SHA-256 `f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1`; copyright 1991-2023 Unicode, Inc.). `unicode-ident` is a build-time dependency (through `proc-macro2`); `unicode-normalization` is test-only (dev dependency of the test authenticator) and is never distributed.
+The Unicode-3.0 part covers Unicode data tables in these packages; the code part is used under MIT. Licence text for the Unicode part: `third-party-licenses/Unicode-3.0-unicode-ident.txt` (the identical `LICENSE-UNICODE` file shipped by both packages, SHA-256 `f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1`; copyright 1991-2023 Unicode, Inc.). `unicode-ident` is a build-time dependency (through `proc-macro2`); `unicode-normalization` is a test dependency of the approval authenticator and a normal dependency of the development MCP shim under D-064.
 
 | Package | Version | Checksum |
 |---|---|---|
@@ -97,8 +97,31 @@ The Unicode-3.0 part covers Unicode data tables in these packages; the code part
 
 Exact entries in `approval/deps-allowlist.json` (`licence_decision`) for packages offering MIT or Apache-2.0 among other options (for example `fiat-crypto`, `r-efi`, `wasi`, `memchr`, `zerocopy`, `tinyvec`); Writ uses them under MIT or Apache-2.0.
 
-## Development-only MCP shim (D-047, D-049)
+## Development dependency remediation (D-064)
 
-The Linux development shim uses unmodified registry artifacts. D-047 approves Apache-2.0 for [rmcp 3.9.0](https://crates.io/crates/rmcp/3.9.0) only. The archive contains the Apache-2.0 licence and matches SHA-256 `d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909`. Exact transitive versions, checksums and licence choices appear in the [shim allow-list](m5/mcp-shim/deps-allowlist.json) and generated SBOM.
+The following eight dispositions apply to the exact unmodified registry archives in the reviewed combined lock. The first package serves the approval verifier. The other seven dispositions cover the Linux development MCP shim, and its reviewed all-target graph. The all-target graph includes the jiff-static procedural macro. Its normal Linux closure now includes `tinyvec` and `unicode-normalization`. [Owner decision](docs/implementation/DECISION-LOG.md) · [Compatibility and security review](docs/implementation/M5-DEPENDENCY-REVIEW.md)
 
-The shim compiles Chrono 0.4.45 under MIT or Apache-2.0, archive SHA-256 `1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327`. [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) is an informational unmaintained notice with no patched version. D-049 is scoped to this exact development graph and expires on 2026-12-18 UTC. The separate D-048 disposition applies when the package is locked but unbuilt. Release eligibility remains blocked.
+| Package | Version | Selected terms | Registry archive SHA-256 |
+|---|---|---|---|
+| `crypto-glue` | 0.2.3 | MPL-2.0 | `57d90fe73514cb72a4ad8568a184472dfb4c2ffa65409a8e85720b83202cec83` |
+| `rmcp` | 3.12.1 | Apache-2.0 | `cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d` |
+| `unicode-general-category` | 1.1.0 | Apache-2.0 | `0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f` |
+| `jiff` | 1.1.0 | MIT | `379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92` |
+| `jiff-core` | 1.1.0 | MIT | `0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79` |
+| `jiff-static` | 1.1.0 | MIT | `27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3` |
+| `tinyvec` | 1.13.3 | MIT | `fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee` |
+| `unicode-normalization` | 0.1.26 | MIT and Unicode-3.0 | `75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d` |
+
+### Corresponding source for crypto-glue
+
+Recipients of an executable containing `crypto-glue` 0.2.3 can obtain its complete unmodified MPL-2.0 Source Code Form from the registry archive below. Its SHA-256 is recorded in the table. The archived VCS record marks the working tree dirty at `d2fdb84f5cc13812eb4265d0582e25b21fd8375c`, so the offer identifies the crate bytes themselves. Distribution packaging must carry this source location and the MPL terms with the executable, preserve source notices, and make any future modified covered files available under MPL-2.0. [Exact corresponding source](https://static.crates.io/crates/crypto-glue/crypto-glue-0.2.3.crate) · [MPL-2.0](third-party-licenses/MPL-2.0.txt)
+
+### Notices accompanying the development shim
+
+Include these upstream texts in accompanying materials for any distribution containing the corresponding components. They were copied from the archives above. The three Jiff archives contain byte-identical MIT notices. Both Apache-only archives were inspected for supplementary NOTICE files and contain none.
+
+- Apache-2.0 texts accompany the exact rmcp and unicode-general-category versions. [rmcp](third-party-licenses/Apache-2.0-rmcp.txt) · [unicode-general-category](third-party-licenses/Apache-2.0-unicode-general-category.txt)
+- Writ uses the MIT option for the three Jiff crates and tinyvec. [Jiff MIT notice](third-party-licenses/MIT-jiff.txt) · [tinyvec MIT notice](third-party-licenses/MIT-tinyvec.txt)
+- Writ uses the MIT option for unicode-normalization code together with the Unicode-3.0 terms for its data. [Copyright notice](third-party-licenses/COPYRIGHT-unicode-normalization.txt) · [MIT](third-party-licenses/MIT-unicode-normalization.txt) · [Unicode-3.0](third-party-licenses/Unicode-3.0-unicode-ident.txt)
+
+D-047 approved rmcp 3.9.0 (archive SHA-256 `d24a7e92f4bcaa36b97fa93c4fa7ca8f3e669eced949345b3462dba333c7f909`). Its historical compiled Chrono 0.4.45 exception (archive SHA-256 `1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327`) under D-049 remains confined to the original graph and expires at 2026-12-18 00:00 UTC. The D-064 combined graph retains Chrono 0.4.45 through serde_with 3.24.0 as a locked, unbuilt input. The D-048 locked-only development disposition preserves the release refusal for RUSTSEC-2026-0543. [Shim allow-list](m5/mcp-shim/deps-allowlist.json) · [RustSec advisory](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)

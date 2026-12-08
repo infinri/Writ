@@ -769,3 +769,42 @@ entries follow the reviewed lock.
 The built-shim exception remains development-only, with expiry at the
 start of 2026-12-18 UTC. Keep advisory visibility, release refusal and
 every existing scope and fingerprint enforcement check.
+
+## D-064 — Owner approval for the exact combined RSA and MCP development lock
+
+On December 8, 2026 UTC the owner authorized development integration of
+the combined candidate reviewed against `7a249310`. The lead compared the
+full SHA-256 of the authenticated lock and all four feature graphs to the
+review record before applying the lock and Linux shim manifest. The
+authorization covers the recorded package checksums, targets, feature
+sets, graph changes and the D-032 security-fix age disposition for this
+remediation. [Dependency review](M5-DEPENDENCY-REVIEW.md) · [Exact archive and graph changes](m5-deps/7a249310-candidate-review.json)
+
+| Development review input | Approved SHA-256 |
+| --- | --- |
+| lock | `3acfcb83a49132b4a7bf4ef90e04e543abf6cfd7b6cb2cbb739d0d89591cddd7` |
+| standalone_all | `24ad5dac39e8f21fb6585bfb97dfde6279dd47958964fd4ee92cc9be9f07e3ed` |
+| standalone_linux | `7d1359964aec6fb8b8a7c64d3505f2925adda3b94fedaaf608d3606deaa12f12` |
+| combined_all | `3c2997a985c466d78cf4e933aa9a6420f48f9c6ca574f2eaec6c203b729f2a2d` |
+| combined_test_all | `a8bf7f63caa7625b9c444c2f12068bdfa881c8d4e1f82056975ade711413add0` |
+
+| Package | Authorized member and licence disposition |
+| --- | --- |
+| crypto-glue 0.2.3 | Approval, MPL-2.0 with corresponding-source obligations |
+| rmcp 3.12.1 | MCP shim, Apache-2.0 |
+| unicode-general-category 1.1.0 | MCP shim, Apache-2.0 |
+| jiff 1.1.0 | MCP shim, MIT option |
+| jiff-core 1.1.0 | MCP shim, MIT option |
+| jiff-static 1.1.0 | MCP shim, MIT option |
+| tinyvec 1.13.3 | MCP shim, MIT option in the normal closure |
+| unicode-normalization 0.1.26 | MCP shim, normal-build scope under (MIT OR Apache-2.0) AND Unicode-3.0 |
+
+Stable RSA 0.10.0 replaces the release candidate in the approval closure.
+The MCP SDK remains confined to the Linux shim with its reviewed features.
+Chrono 0.4.45 remains locked via serde_with 3.24.0 and unbuilt in the
+reviewed candidate. D-048's locked-only release refusal applies to
+RUSTSEC-2026-0543. D-049's original built-shim exception retains its
+original graph constraints and expires at 2026-12-18 00:00 UTC.
+This owner decision grants development integration only. Production release,
+protected activation and changes to authentication policy require their
+existing approvals.

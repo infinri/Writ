@@ -159,6 +159,43 @@ class Advisories(unittest.TestCase):
         self.assertEqual(len(check_deps.advisories(hit, exceptions, True)[0]), 1)
         self.assertEqual(len(check_deps.advisories({key: [*entry["ids"], "NEW"]}, exceptions, False)[0]), 1)
 
+    def test_gate_rejects_a_lock_other_than_the_one_cargo_resolved(self):
+        with TemporaryDirectory() as directory:
+            different = Path(directory) / "Cargo.lock"
+            different.write_bytes((check_deps.ROOT / "Cargo.lock").read_bytes() + b"\n")
+            with patch.object(sys, "argv", ["check_deps.py", "--lock", str(different)]), \
+                    patch("sys.stderr", new_callable=StringIO) as err, self.assertRaises(SystemExit):
+                check_deps.main()
+            self.assertIn("differs from the workspace lock", err.getvalue())
+
+    def test_unbuilt_chrono_development_profile_is_exact_and_isolated(self):
+        allow = json.loads((check_deps.ROOT / check_deps.MEMBERS[check_deps.SHIM]).read_text())
+        entry = allow["development_profile"]
+        review = entry["review_sha256"]
+        rmcp = ("rmcp", "3.12.1")
+        graph = {m: set() for m in check_deps.MEMBERS}
+        graph[check_deps.SHIM] = {rmcp}
+        check = check_deps.development_profile_problems
+        self.assertEqual(check(entry, (graph,), review), [])
+        self.assertTrue(check(allow["built_advisory_exception"], (graph,), review))
+        self.assertTrue(check(entry, (graph,), allow["built_advisory_exception"]["review_sha256"]))
+        for key in review:
+            self.assertTrue(check(entry, (graph,), {**review, key: "0" * 64}))
+            self.assertTrue(check(entry, (graph,), {k: v for k, v in review.items() if k != key}))
+        self.assertTrue(check(entry, ({check_deps.SHIM: {rmcp}},), review))
+        for member, package in [(check_deps.SHIM, ("rmcp", "3.9.0")),
+                                (check_deps.SHIM, check_deps.CHRONO),
+                                ("writ-service", ("chrono", "0.4.46")),
+                                ("writ-service", rmcp),
+                                ("writ-service", (check_deps.SHIM, "0.1.0"))]:
+            contaminated = {**graph, member: graph[member] | {package}}
+            self.assertTrue(check(entry, (graph, contaminated), review))
+        hit = {check_deps.CHRONO: ["RUSTSEC-2026-0543"]}
+        approval = json.loads((check_deps.ROOT / check_deps.MEMBERS["writ-approval"]).read_text())
+        exceptions = approval["advisory_exceptions"]
+        self.assertTrue(exceptions[check_deps.CHRONO_KEY]["locked_only"])
+        self.assertTrue(check_deps.advisories(hit, exceptions, release=True)[0])
+
     def test_all_features_graph_rejects_an_unknown_row(self):
         with patch.object(check_deps.subprocess, "run") as cargo:
             cargo.return_value.stdout = "0writ-approval v0.1.0 (/checkout/approval)\n1unknown dependency row\n"
