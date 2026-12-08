@@ -17,7 +17,7 @@ from assemble_distribution import read_members
 from assemble_postgres_schema import stage_enterprise_products
 from assemble_profile import INVENTORY as PROFILE_INVENTORY, add_product_bom, assemble_profile
 from migration_plan import unique_fields
-from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, PYTHON, RECALL_FILES, RECEIVER_FILES, RESTORE_FILES
+from python_operator_runtime import ADMIN_FILES, COMMANDS, ENTERPRISE_COMMANDS, PYTHON, RECALL_FILES, RECEIVER_FILES, RESTORE_FILES
 from python_stdlib import INVENTORY_LIMIT, MEMBER as PYTHON_INVENTORY
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
@@ -29,12 +29,15 @@ from service_distribution_bom import unpack
 # These are definitions for the trusted store owners, with no deployment grants.
 MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
     "store.sql", "audit_replica.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
-    "local_administration.sql", "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
+    "project_dispositions.sql", "local_administration.sql", "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
 )) + tuple("m9/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",
     "source_lifecycle.sql", "source_deletion.sql", "source_deletion_authority.sql", "source_purge.sql",
     "browser_session.sql", "installation_logging.sql", "operations_catalog.sql", "operations_observations.sql",
-)) + ("m9/administration_authority.sql", "m6/publication/src/store.sql", "m6/publication/src/management.sql")
+)) + (
+    "m9/administration_authority.sql", "m9/integration_configuration.sql", "m9/project_disposition.sql",
+    "m6/publication/src/store.sql", "m6/publication/src/management.sql",
+)
 
 # Product controls and operating procedures shipped to self-hosted recipients.
 OPERATING_GUIDES = (
@@ -194,7 +197,7 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(raw)
         sources = (
-            *distribution_licences(repo, commit), *COMMANDS, *RECALL_FILES, *RESTORE_FILES, *RECEIVER_FILES,
+            *distribution_licences(repo, commit), *COMMANDS, *ADMIN_FILES, *RECALL_FILES, *RESTORE_FILES, *RECEIVER_FILES,
             *MANAGEMENT_SCHEMAS, *OPERATING_GUIDES, "LICENSE", "SECURITY.md", "THIRD-PARTY-NOTICES.md",
             "requirements-v2-docs.txt", "m12/migration-fixtures/install_inputs.py",
             "m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md", "approval-server/README.md",

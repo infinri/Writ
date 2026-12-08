@@ -15,6 +15,7 @@ RECALL_FILES = tuple("m8/" + name for name in (
     "reconcile_source.py", "inspect_memory.py", "durable_recall.py", "manage_removal.py", "management_fixture.py",
     "projection_fixture.py", "projection_snapshot.py", "recall_fixture.py",
 ))
+ADMIN_FILES = ("m9/integration_configuration.py", "m9/project_disposition.py")
 RESTORE_FILES = tuple("m9/" + name for name in (
     "backup_fixture.py", "check_backup.py", "check_config.py", "durable_backup.py", "durable_restore.py",
     "install_fixture.py", "operations_fixture.py", "restore_preview.py", "restore_workflow.py", "stage_restore.py",
@@ -85,7 +86,7 @@ def installed_inputs(repo, commit, target):
         return subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo)
 
     stopped = read_members(source("m12/migration-fixtures/legacy-approval-operator-files.json"))
-    sources = set(COMMANDS + ENTERPRISE_COMMANDS) | set(RECALL_FILES + RESTORE_FILES + RECEIVER_FILES) | {"m12/migration-fixtures/install_inputs.py"}
+    sources = set(COMMANDS + ENTERPRISE_COMMANDS) | set(ADMIN_FILES + RECALL_FILES + RESTORE_FILES + RECEIVER_FILES) | {"m12/migration-fixtures/install_inputs.py"}
     sources.update(name for name in stopped if name.endswith(".py"))
     files = {}
     commands = {}
