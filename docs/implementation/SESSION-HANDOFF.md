@@ -13,7 +13,7 @@ Its six required hosted jobs and three native jobs passed. The protected Pages d
 | Named requirement | Stopping evidence and scope |
 | --- | --- |
 | CO-M7-01 | The broker resolves authenticated evaluation and runner contribution digests in the sealed scope and holds both admission and catalog fences through the SQLite promotion commit. A cross-crate rehearsal used the concrete M7 resolver and SQLite broker. Missing membership, a foreign scoped catalog containing both digests, and restoration of an older authentic checkpoint all refused with workflow revision 1 preserved. Admitting the exact complete generation allowed revision 2 and durable replay. The production root lock and D-051 labs retain their approved graphs. [Catalog](../../m7/evidence-catalog/README.md#evidence-at-protected-promotion-co-m7-01) |
-| V2-TEL | The built local lexical reader's process workload passed with zero proxy requests and zero transmitted packets in the isolated network namespace. Controls exercised the denied proxy and direct IPv4 and IPv6. Closure for this selected runtime additionally requires the named V2-TEL step to pass on the published source. [Egress gate](../../m7/evidence-catalog/check-egress.py) |
+| V2-TEL | The built local lexical reader's process workload passed with zero proxy requests and zero transmitted packets in the isolated network namespace. Controls exercised the denied proxy and direct IPv4 and IPv6. The named V2-TEL step passed on published source `06c11f0`. Verify the step again on the final branch tip. [Egress gate](../../m7/evidence-catalog/check-egress.py) |
 | M5b-01 | Lead review accepted the proposed HostAdapter development contract on the pinned schemas and normalizer/kernel fixtures. Unknown tools, labels and attempted promotion meet §6.2. The live observed coverage matrix belongs to M5b-03/08. [M5b inventory](M5B-COMPLETION-INVENTORY.md) |
 | M5b-03 | The trusted create-only handler uses the registered root, admitted connection, verified snapshot and reconciled broker. Real SQLite exercises scoped receipts and replay. Running rejects missing, ambiguous and unverified routes. Completion requires integrating the verified M5a-04/05/09 service, keys and approved filesystem root, J-2/J-8 listener disposition and observed coverage on the pinned host. |
 | M5b-07 | Reviewed the staging preflight and evidence template. The dry-run tests hash the checkout and four staged inputs and refuse substitutions. Its next step is to rehearse the installed M5b-03 adapter with the admitted M5a-03 guest and actual pinned host artifacts. The row remains open for integration. |
@@ -26,8 +26,8 @@ parent and child attempt, and individual case. Publication requires the full
 Governed cutover still requires the 44 readiness cases. The [row criteria](../../m5/containment-ci/guest/ROW-QUALIFICATION.md)
 and [specialist handoff](M5A-SME-QUALIFICATION.md) name the six outstanding producers.
 
-The 174-row inventory started at 107 sufficient and 18 ordinary. On a green
-exact-source V2-TEL step it becomes **110 sufficient, 14 ordinary, 16 integration,
+The 174-row inventory started at 107 sufficient and 18 ordinary. Its current
+counts are **110 sufficient, 14 ordinary, 16 integration,
 15 qualification, 10 independent, five decision, zero contract review and four
 conditional**. M5b-03 and M5b-07 move to integration. M5b-01 closes the previous
 contract review. The remaining ordinary rows appear below.
@@ -55,6 +55,16 @@ The designated specialist owns the measurement methods and independent
 observations. Separate reviewers own the 26 oracle verdicts and 288 rule
 dispositions. Enterprise scope, real operator rehearsals and final release
 sign-off retain their assigned authorities.
+
+The first integrated CI run on `06c11f0` passed V2-TEL and failed the M6
+publication check because the mediation fixture named the prior implementation.
+The official disposable replay exercised its four named tests, the lifecycle
+and enforcement suites and both host contract suites under the pinned Rust
+and schema tools. The reviewed replacement mediation digest is
+`sha256:f486acb26ddfb818d24457b37e1868a2aea8ca9f79a266f6854adbb4c2857ed2`.
+The source manifests, expected test identities, host-coverage record and D-051
+dependency graphs retain their approved values. The correction requires its
+own exact-source verification. [First integrated CI](https://github.com/infinri/Writ/actions/runs/48104991594)
 
 The integrated development dependency check passed with zero problems across
 the 274-package lock. Release mode found one problem, RUSTSEC-2026-0543 on
