@@ -25,7 +25,7 @@
   },
   "m12/migration-fixtures/recover_local_stores.py": {
     "mode": "0644",
-    "sha256": "41b5e734965b3cb71d6326f903d755d562b30d355351a79a7bb1e850ddef40fa"
+    "sha256": "f903be89ba410ae2a38d02bc24dc06905110eb9dc61402e2ba194b17d176de7c"
   },
   "m12/migration-fixtures/stage_legacy_collision.py": {
     "mode": "0644",

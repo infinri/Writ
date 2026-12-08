@@ -390,6 +390,20 @@ separately authorized offline recovery operator. Scrub disposable scratch
 after process interruption. Destination activation, external KMS admission,
 other adapter cohorts and cross-server recovery use the deployment owners.
 
+The full native Linux installation also supports
+`writ-controlled-local-recovery/2` for a broker using the same controlled
+effect and snapshot owners and a separate SQLite Recall authority. Include
+a `recall` object with the independently retained `tenant`, `project`,
+`store_id`, `revision`, `state_sha256` and `operations_sha256` from the
+Recall owner's restore checkpoint. Supply its database with `--recall DB`
+at capture. The operator holds the Recall writer reservation alongside the
+three stopped-owner locks, captures the four stores, and verifies the
+decoded Recall state and complete mutation journal against that checkpoint.
+Restore revalidates all four members before publishing the stage. A busy
+Recall owner, changed receipt journal or missing owner prevents completion.
+The conventional source-loss exercise recovered a consented memory and its
+exact operation receipt from the encrypted four-store generation.
+
 A subsequent loss rehearsal used the shipped controlled-cohort CLI on
 disposable copies of the actual provisioned v6 ledger, scoped immutable
 snapshot and bound controlled-effect database. With no intervening writes,

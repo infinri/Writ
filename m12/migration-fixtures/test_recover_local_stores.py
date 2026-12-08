@@ -124,6 +124,57 @@ class ControlledRecovery(unittest.TestCase):
         self.command("capture", *stores, "--destination", divergent, *profile1, ok=False)
         self.assertFalse(divergent.exists())
 
+    def test_capture_and_stage_the_pinned_recall_state_and_mutation_journal(self):
+        # The four-owner profile uses the full native installation, including the
+        # same Recall authority modules shipped for inspection and reconciliation.
+        delivery = os.environ.get("WRIT_TEST_NATIVE_DELIVERY")
+        root = Path(delivery).resolve(strict=True) if delivery else Path(__file__).resolve().parents[2]
+        self.program = root / "m12/migration-fixtures/recover_local_stores.py"
+        sys.path.insert(0, str(root / "m8"))
+        from durable_recall import SQLiteRecall
+        from recall_fixture import Consent, Memory, Provenance, Scope
+
+        scope = Scope("t", "p")
+        path = self.root / "recall.sqlite"
+        owner = SQLiteRecall.create(path, scope, "generation-1")
+        body = "consented recovery example"
+        memory = Memory(Consent(scope, "consent", "person", "entry", 1,
+                                Provenance("catalog", "sha256:" + "a" * 64, 1),
+                                hashlib.sha256(body.encode()).hexdigest(), 1, 40), body, 20)
+        receipt = owner.reconcile(0, (memory,), operation_id="initial")
+        checkpoint = owner.restore_checkpoint()
+        key, flags = self.profile(1)
+        profile = flags[1]
+        doc = json.loads(profile.read_bytes())
+        doc.update(contract="writ-controlled-local-recovery/2", recall={
+            "tenant": scope.tenant, "project": scope.project, "store_id": checkpoint.binding.store_id,
+            "revision": checkpoint.binding.revision, "state_sha256": checkpoint.state_sha256,
+            "operations_sha256": checkpoint.operations_sha256})
+        profile.write_text(json.dumps(doc))
+        flags[3] = hashlib.sha256(profile.read_bytes()).hexdigest()
+        archive, stage = self.root / "cohort.cms", self.root / "cohort"
+        stores = [arg for name, src in self.files.items() for arg in ("--" + name, src)]
+        capture = ["capture", *stores, "--destination", archive, *flags]
+        self.command(*capture, ok=False)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.command(*capture, "--recall", path, ok=False)
+        captured = self.command(*capture, "--recall", path)
+        path.unlink()
+        for source in self.files.values():
+            source.unlink()
+        self.command("restore", "--archive", archive, "--archive-sha256", captured["archive_sha256"],
+                     "--destination", stage, "--key", key, *flags)
+        recovered = SQLiteRecall(stage / "recall", scope, "generation-1")
+        self.assertEqual(recovered.verify_restore_candidate(checkpoint), checkpoint)
+        self.assertEqual(recovered.read_operation_receipt("initial"), receipt)
+        self.assertEqual(recovered.read_view(scope, 10).get("entry"), memory)
+        with closing(sqlite3.connect(stage / "recall")) as db:
+            db.execute("DELETE FROM recall_operation WHERE id='initial'")
+            db.commit()
+        self.command("restore", "--archive", archive, "--archive-sha256", captured["archive_sha256"],
+                     "--destination", stage, "--key", key, *flags, ok=False)
+
 
 if __name__ == "__main__":
     unittest.main()

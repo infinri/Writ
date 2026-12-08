@@ -44,10 +44,15 @@ def read_profile(path, pin):
     raw = path.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == pin, "profile differs from independent pin")
     profile = json.loads(raw, object_pairs_hook=unique_fields)
-    require(set(profile) == {"contract", "ledger_id", "generation", "max_bytes", "recipient_sha256"},
-            "unexpected recovery profile")
-    require(profile["contract"] == "writ-controlled-local-recovery/1"
-            and re.fullmatch("[0-9a-f]{32}", profile["ledger_id"])
+    fields = {"contract", "ledger_id", "generation", "max_bytes", "recipient_sha256"}
+    require(isinstance(profile, dict), "unexpected recovery profile")
+    if profile.get("contract") == "writ-controlled-local-recovery/2":
+        fields.add("recall")
+        recall_checkpoint(profile["recall"])
+    else:
+        require(profile.get("contract") == "writ-controlled-local-recovery/1", "unexpected recovery contract")
+    require(set(profile) == fields, "unexpected recovery profile")
+    require(re.fullmatch("[0-9a-f]{32}", profile["ledger_id"])
             and re.fullmatch("[0-9a-f]{64}", profile["recipient_sha256"])
             and type(profile["generation"]) is int and profile["generation"] >= 1
             and type(profile["max_bytes"]) is int and 0 < profile["max_bytes"] < 2**63 - 65536,
@@ -55,7 +60,33 @@ def read_profile(path, pin):
     return profile
 
 
-def copy_databases(sources, directory, limit):
+def recall_checkpoint(record):
+    # Use the same scope, state and mutation-journal contract as the installed
+    # Recall authority. The standalone three-store operator needs no Recall runtime.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "m8"))
+    from durable_recall import RestoreCheckpoint
+    from projection_fixture import ViewBinding
+    from recall_fixture import Scope
+
+    require(isinstance(record, dict) and set(record) == {"tenant", "project", "store_id", "revision",
+            "state_sha256", "operations_sha256"}, "invalid Recall checkpoint")
+    scope = Scope(record["tenant"], record["project"])
+    return RestoreCheckpoint(ViewBinding(scope, record["store_id"], record["revision"]),
+                             record["state_sha256"], record["operations_sha256"])
+
+
+def verify_recall(path, record):
+    checkpoint = recall_checkpoint(record)
+    from durable_recall import SQLiteRecall
+    from recall_fixture import GraphUnavailable
+
+    try:
+        SQLiteRecall(path, checkpoint.binding.scope, checkpoint.binding.store_id).verify_restore_candidate(checkpoint)
+    except GraphUnavailable as exc:
+        raise ValueError("Recall state or journal differs from checkpoint") from exc
+
+
+def copy_databases(sources, directory, limit, recall=None):
     with ExitStack() as holds:
         checks = []
         for source in sources:
@@ -63,8 +94,17 @@ def copy_databases(sources, directory, limit):
                 owned_path(path)
             path, check = holds.enter_context(stopped_writer(source))
             checks.append(check)
-        for source, name in zip(sources, NAMES, strict=True):
-            uri, _ = source_view(source)
+        work = [(source, name, source_view(source)[0]) for source, name in zip(sources, NAMES, strict=True)]
+        if recall is not None:
+            checked_file(recall, limit)
+            prior = recall.lstat()
+            # Every Recall owner mutation takes a SQLite write transaction. Hold
+            # its writer reservation alongside the broker owners through all copies.
+            writer = holds.enter_context(closing(sqlite3.connect(recall.as_uri() + "?mode=rw", uri=True, timeout=0)))
+            writer.execute("PRAGMA trusted_schema=OFF")
+            writer.execute("BEGIN IMMEDIATE")
+            work.append((recall, "recall", "?mode=ro"))
+        for source, name, uri in work:
             target = directory / name
             with closing(sqlite3.connect(source.as_uri() + uri, uri=True)) as db, closing(sqlite3.connect(target)) as dest:
                 db.execute("PRAGMA trusted_schema=OFF")
@@ -77,6 +117,8 @@ def copy_databases(sources, directory, limit):
             require(limit >= 0, "snapshot exceeds configured budget")
         for check in checks:
             check()
+        if recall is not None:
+            require(os.path.samestat(prior, recall.lstat()), "Recall source changed")
 
 
 def canonical_digest(value):
@@ -173,6 +215,8 @@ def openssl(args):
 
 def run(args):
     profile = read_profile(args.profile, args.profile_sha256)
+    record = profile.get("recall")
+    names = (*NAMES, "recall") if record is not None else NAMES
     checked_file(args.recipient, 65536, private=False)
     cert = args.recipient.read_bytes()
     require(hashlib.sha256(cert).hexdigest() == profile["recipient_sha256"], "wrong recovery recipient")
@@ -189,11 +233,15 @@ def run(args):
         members.mkdir()
         if args.mode == "capture":
             sources = [getattr(args,name).absolute() for name in NAMES]
-            copy_databases(sources, members, limit)
+            require((args.recall is not None) == (record is not None), "Recall profile and source must agree")
+            recall = args.recall.absolute() if record is not None else None
+            copy_databases(sources, members, limit, recall)
+            if record is not None:
+                verify_recall(members / "recall", record)
             verify_cut(members, profile["ledger_id"])
             with ZipFile(plain, "x", compression=ZIP_STORED) as archive:
                 archive.writestr("profile.sha256", args.profile_sha256)
-                for name in NAMES:
+                for name in names:
                     archive.write(members/name, name)
             openssl(["-encrypt","-binary","-aes-256-gcm","-outform","DER","-in",plain,"-out",sealed,
                      "-recip",recipient,"-keyopt","rsa_padding_mode:oaep","-keyopt","rsa_oaep_md:sha256"])
@@ -219,7 +267,7 @@ def run(args):
                  "-out",plain])
         with ZipFile(plain) as archive:
             entries = archive.infolist()
-            require([e.filename for e in entries] == ["profile.sha256", *NAMES]
+            require([e.filename for e in entries] == ["profile.sha256", *names]
                     and all(e.compress_type == ZIP_STORED for e in entries)
                     and entries[0].file_size == 64 and sum(e.file_size for e in entries[1:]) <= limit
                     and archive.read(entries[0]) == args.profile_sha256.encode(), "invalid bound archive")
@@ -230,6 +278,8 @@ def run(args):
                 os.chmod(path,0o600)
                 sync(path)
         verify_cut(members, profile["ledger_id"])
+        if record is not None:
+            verify_recall(members / "recall", record)
         sync(members)
         with ExitStack() as stack:
             fd = os.open(parent,os.O_RDONLY | os.O_DIRECTORY)
@@ -238,15 +288,15 @@ def run(args):
             if args.destination.exists():
                 dest = args.destination
                 require(stat.S_ISDIR(owned_path(dest,private=True).st_mode) and
-                        set(x.name for x in dest.iterdir()) == set(NAMES), "unexpected existing stage")
-                for name in NAMES:
+                        set(x.name for x in dest.iterdir()) == set(names), "unexpected existing stage")
+                for name in names:
                     checked_file(dest/name,limit)
                     require(digest(dest/name) == digest(members/name), "stage differs")
             else:
                 with TemporaryDirectory(dir=parent) as publication:
                     candidate = Path(publication) / "stage"
                     candidate.mkdir(mode=0o700)
-                    for name in NAMES:
+                    for name in names:
                         output = candidate / name
                         with (members / name).open("rb") as src, output.open("xb") as dest_file:
                             copy_bounded(src, dest_file, limit)
@@ -274,12 +324,14 @@ def main():
         for name in ("profile","recipient","destination","scratch",*(NAMES if mode=="capture" else ("archive","key"))):
             command.add_argument("--"+name,type=Path,required=True)
         command.add_argument("--profile-sha256",required=True)
+        if mode == "capture":
+            command.add_argument("--recall", type=Path)
         if mode=="restore":
             command.add_argument("--archive-sha256",required=True)
     args=parser.parse_args()
     try:
         print(json.dumps(run(args),sort_keys=True))
-    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error,BadZipFile,subprocess.CalledProcessError):
+    except (ImportError,OSError,ValueError,TypeError,KeyError,sqlite3.Error,BadZipFile,subprocess.CalledProcessError):
         parser.exit(1,"controlled local recovery unavailable\n")
 
 
