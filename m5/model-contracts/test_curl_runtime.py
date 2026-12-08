@@ -65,6 +65,24 @@ def installed_peer(root, generation):
 
 
 class RuntimeProfileTests(unittest.TestCase):
+    def test_loader_accepts_only_the_same_process_named_or_unnamed_vdso(self):
+        trace = runpy.run_path(str(HERE / "curl-runtime.py"))["trace_verified_closure"]
+        interpreter = "/lib64/ld-linux-x86-64.so.2"
+        libraries = {"interpreter": {"path": str(Path(interpreter).resolve())}}
+        aux = "AT_SYSINFO_EHDR: 0x1234\n"
+        file_row = f"\t{interpreter} (0x5678)\n"
+        for row in ("\t (0x00001234)\n", "\tlinux-vdso.so.1 (0x1234)\n"):
+            tool = Mock(return_value=aux + row + file_row)
+            with patch.dict(trace.__globals__, run_tool=tool):
+                trace(CURL, libraries)
+            self.assertTrue(tool.call_args.kwargs["show_auxv"])
+        for rows in (aux + file_row, file_row, "\t (0x1234)\n" + file_row,
+                     aux + "\t (0x4444)\n" + file_row,
+                     aux + "\t (0x1234)\n\t (0x2468)\n" + file_row,
+                     aux + "\t (0x1234)\n\tlibother => not found\n" + file_row):
+            with patch.dict(trace.__globals__, run_tool=Mock(return_value=rows)), self.assertRaises(ValueError):
+                trace(CURL, libraries)
+
     def test_rotated_profile_requires_its_own_trust_and_previous_bundle_reopens(self):
         with TemporaryDirectory() as directory, ExitStack() as stack:
             root = Path(directory)

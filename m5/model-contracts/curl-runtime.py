@@ -14,7 +14,7 @@ import subprocess
 CONTRACT = "writ-glibc-curl-runtime/2"
 PROFILE_LIMIT = 65536
 HASH = re.compile(r"[0-9a-f]{64}")
-ADDRESS = re.compile(r" \(0x[0-9a-f]+\)$")
+LOADER_ROW = re.compile(r"\s*(?:(\S+) => )?(?:(\S+) )?\((0x[0-9a-fA-F]{1,16})\)")
 SONAME = re.compile(r"[A-Za-z0-9_+.-]+")
 LIBRARIES = Path("/usr/lib/x86_64-linux-gnu")
 INTERPRETER = Path("/lib64/ld-linux-x86-64.so.2")
@@ -66,9 +66,10 @@ def system_path(path, remaining_links=32):
     return current
 
 
-def run_tool(arguments, directory):
+def run_tool(arguments, directory, *, show_auxv=False):
     result = subprocess.run(
-        arguments, env=ENVIRONMENT, cwd=directory,
+        arguments, env={**ENVIRONMENT, "LD_SHOW_AUXV": "1"} if show_auxv else ENVIRONMENT,
+        cwd=directory,
         check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, timeout=10,
     )
@@ -135,28 +136,43 @@ def loader_command(libraries):
 def trace_verified_closure(binary, libraries):
     require_no_preload()
     observed = run_tool(
-        [*loader_command(libraries), "--list", binary],
-        binary.parent,
+        [*loader_command(libraries), "--list", binary], binary.parent, show_auxv=True,
     )
     traced = {}
-    for raw in observed.splitlines():
-        line = raw.strip()
-        path, count = ADDRESS.subn("", line)
-        if count != 1:
-            raise ValueError(f"unresolved or unrecognized dynamic input: {line}")
-        if path == "linux-vdso.so.1":
+    vdso = None
+    vdso_seen = False
+    addresses = set()
+    listing = False
+    for line in observed.splitlines():
+        if not listing and re.fullmatch(r"AT_(?:[A-Z_0-9]+|\?\?\? \(0x[0-9a-f]+\)):.*", line):
+            if line.startswith("AT_SYSINFO_EHDR:"):
+                entry = re.fullmatch(r"AT_SYSINFO_EHDR:\s*(0x[0-9a-fA-F]{1,16})\s*", line)
+                if vdso is not None or entry is None or not int(entry[1], 16):
+                    raise ValueError("missing, invalid or duplicate loader AT_SYSINFO_EHDR")
+                vdso = int(entry[1], 16)
             continue
-        if path == str(INTERPRETER):
+        listing = True
+        match = LOADER_ROW.fullmatch(line)
+        if match is None:
+            raise ValueError("unresolved or unrecognized dynamic input")
+        name, path, address = match.groups()
+        address = int(address, 16)
+        if not address or address in addresses:
+            raise ValueError("invalid or duplicate loader mapping address")
+        addresses.add(address)
+        if name is None and path in (None, "linux-vdso.so.1"):
+            if address != vdso or vdso_seen:
+                raise ValueError("vDSO mapping differs from loader AT_SYSINFO_EHDR")
+            vdso_seen = True
+            continue
+        if name == str(INTERPRETER) or (name is None and path == str(INTERPRETER)):
             name = "interpreter"
-        else:
-            name, separator, path = path.partition(" => ")
-            if name == str(INTERPRETER):
-                name = "interpreter"
-            if not separator or SONAME.fullmatch(name) is None:
-                raise ValueError(f"unrecognized dynamic input: {line}")
-        if name in traced or not path.startswith("/"):
-            raise ValueError(f"duplicate or relative dynamic input: {line}")
+        if (not path or not path.startswith("/") or not name or not SONAME.fullmatch(name)
+                or name in traced or address == vdso):
+            raise ValueError("unrecognized dynamic input in distro loader trace")
         traced[name] = str(system_path(Path(path)))
+    if not vdso_seen:
+        raise ValueError("missing vDSO mapping for loader AT_SYSINFO_EHDR")
     if traced != {name: entry["path"] for name, entry in libraries.items()}:
         raise ValueError("glibc trace differs from the reviewed static closure")
 

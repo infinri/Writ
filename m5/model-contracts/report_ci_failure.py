@@ -24,6 +24,7 @@ def main(stage, status, log):
         "curl runtime verification failed", "changed during verification", "mutable curl bundle path",
         "unrecognized dynamic input", "unrecognized dependency declaration", "mutable distribution runtime input",
         "unresolved or unrecognized dynamic input", "glibc trace differs", "outside the distribution library directory",
+        "loader AT_SYSINFO_EHDR", "loader mapping address",
         "staged files did not match", "DeadlineExceeded", "MeasurementUnavailable", "MeterBinding",
         "InvalidRequest", "InputReferences", "ConnectionRefused", "TimedOut", "No space left on device",
         "Permission denied", "No such file or directory", "failed to download", "lock file needs to be updated",

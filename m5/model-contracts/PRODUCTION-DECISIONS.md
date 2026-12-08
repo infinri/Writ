@@ -168,7 +168,9 @@ for review. Staging and standalone readback require the independently
 supplied profile SHA-256. Only after checking the complete reviewed closure
 does readback call the verified interpreter with `--list`, a clean
 environment, configured library directory and disabled cache and hwcaps.
-It refuses a system preload. Trace output must match the verified static
+It refuses a system preload. The loader trace requests its own auxiliary vector
+and identifies the kernel vDSO by the matching `AT_SYSINFO_EHDR` address,
+including on glibc releases that leave its mapping unnamed. Trace output must match the verified static
 closure before the packaging helper atomically publishes the directory.
 This requires Python 3.11 or later, GNU binutils and the supported glibc
 loader at packaging and readback time. The target image and its tools
