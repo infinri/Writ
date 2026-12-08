@@ -35,7 +35,11 @@ fn scoped_management_walk_uses_current_authority_and_bounded_topology() {
         project: project.clone(),
     };
     let root = std::env::temp_dir().join(format!("writ-test-graph-{nonce}"));
-    std::fs::create_dir(&root).unwrap();
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
     let modules = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../m8")
         .canonicalize()
@@ -86,6 +90,8 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
 
     let password =
         std::fs::read_to_string(std::env::var_os("WRIT_M8_NEO4J_PASSWORD_FILE").unwrap()).unwrap();
+    let graph_password = root.join("graph-password");
+    common::credential(&graph_password, password.trim_end().as_bytes()).unwrap();
     let query = QueryApi::loopback(
         ([127, 0, 0, 1], port).into(),
         "neo4j",
@@ -152,6 +158,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             .arg(&credential)
             .args(html.then_some("--html"))
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
+            .env("WRIT_RECALL_NEO4J_PASSWORD_FILE", &graph_password)
             .env("WRIT_RECALL_PYTHON", &python)
             .env("WRIT_RECALL_MODULES", &modules)
             .env("WRIT_RECALL_DB", &database)
@@ -221,6 +228,9 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             absent_scope
         );
     }
+    std::fs::set_permissions(&graph_password, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(call(&project, "m0", json!({}))["ok"], false);
+    std::fs::set_permissions(&graph_password, std::fs::Permissions::from_mode(0o400)).unwrap();
     let report = call(&project, "m0", json!({}));
     assert_eq!(report["ok"], true, "{report}");
     let html = raw(&project, "m0", json!({}), true);

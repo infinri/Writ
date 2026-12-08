@@ -33,17 +33,22 @@ fn input(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn credential_file(path: &Path) -> Result<fs::File> {
+fn regular_file(path: &Path) -> Result<fs::File> {
     use rustix::fs::{open, Mode, OFlags};
-    use std::os::unix::fs::MetadataExt;
 
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let file = fs::File::from(open(path, flags, Mode::empty()).map_err(|_| Error::Unauthorized)?);
+    if !file.metadata().map_err(|_| Error::Unavailable)?.is_file() {
+        return Err(Error::Unavailable);
+    }
+    Ok(file)
+}
+
+fn credential_file(path: &Path) -> Result<fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    let file = regular_file(path).map_err(|_| Error::Unauthorized)?;
     let metadata = file.metadata().map_err(|_| Error::Unauthorized)?;
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o077 != 0
-    {
+    if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
         return Err(Error::Unauthorized);
     }
     Ok(file)
@@ -112,18 +117,15 @@ fn run() -> Result<(Vec<u8>, bool)> {
             .parse()
             .map_err(|_| Error::Unavailable)?;
         if request.reads_memory_graph() {
-            let file = |setting, bytes| {
-                let path = configured_path(setting)?;
-                if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-                    return Err(Error::Unavailable);
-                }
-                input(fs::File::open(path).map_err(|_| Error::Unavailable)?, bytes)
-            };
-            let password = String::from_utf8(file("WRIT_RECALL_NEO4J_PASSWORD_FILE", 4096)?)
+            let secret = credential_file(&configured_path("WRIT_RECALL_NEO4J_PASSWORD_FILE")?)
+                .map_err(|_| Error::Unavailable)?;
+            let password =
+                String::from_utf8(input(secret, 4096)?).map_err(|_| Error::Unavailable)?;
+            let ca = regular_file(&configured_path("WRIT_RECALL_NEO4J_ROOT_DER")?)
                 .map_err(|_| Error::Unavailable)?;
             let query = GraphReader::tls(
                 &setting("WRIT_RECALL_NEO4J_AUTHORITY")?,
-                file("WRIT_RECALL_NEO4J_ROOT_DER", 65536)?,
+                input(ca, 65536)?,
                 &setting("WRIT_RECALL_NEO4J_USER")?,
                 &password,
             )?;
