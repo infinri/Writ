@@ -128,7 +128,6 @@ class Reports(unittest.TestCase):
         self.assertIn("class=stale_index",html)
         self.assertNotIn("items",run("control.warnings", **{"class":"pending_approval"})["result"]["classes"][0])
         self.assertFalse(run("control.metrics",project="other",window="1h")["ok"])
-        self.observer.execute("UPDATE warning_snapshot SET valid_until=? WHERE class='stale_index'",(self.now+1,))
         self.observer.execute("UPDATE warning_snapshot SET observed_at=0,valid_until=1 WHERE class='stale_index'")
         self.assertFalse(run("control.warnings", **{"class":"stale_index","snapshot":warning["snapshot"]})["ok"])
 
