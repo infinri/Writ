@@ -147,6 +147,7 @@ def kernel_loader_evidence(proc, binary):
     vdso_seen = False
     bases = {}
     mapped = set()
+    other_permissions = set()
     for row in (proc / "maps").read_text().splitlines():
         span, perms, offset, device, inode, *paths = row.split(maxsplit=5)
         start, end = (int(value, 16) for value in span.split("-"))
@@ -158,6 +159,8 @@ def kernel_loader_evidence(proc, binary):
                 raise ValueError("kernel loader file differs from its path identity")
             resolved = str(Path(path).resolve(strict=True))
             mapped.add(resolved)
+            if perms != "r--p":
+                other_permissions.add(resolved)
             if int(offset, 16) == 0:
                 bases.setdefault(resolved, set()).add(start)
         elif path == "[vdso]":
@@ -171,7 +174,8 @@ def kernel_loader_evidence(proc, binary):
     binary_bases = bases.get(str(binary.resolve(strict=True)), set())
     if not vdso_seen or len(binary_bases) != 1:
         raise ValueError("missing kernel vDSO or unique executable file mapping")
-    return {"vdso": vdso, "binary_base": next(iter(binary_bases)), "mapped": mapped, "bases": bases}
+    return {"vdso": vdso, "binary_base": next(iter(binary_bases)), "mapped": mapped,
+            "bases": bases, "readonly_files": mapped - other_permissions}
 
 
 def loader_snapshot(command, binary, env):

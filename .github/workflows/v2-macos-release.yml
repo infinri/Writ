@@ -23,6 +23,7 @@ on:
       - 'rpc/**'
       - 'm1/tools/install-sqlite.sh'
       - 'm5/authenticator-trials/verify_readback.py'
+      - 'm5/model-contracts/curl-runtime.py'
       - '.github/workflows/v2-macos-release.yml'
 permissions:
   contents: read
@@ -62,9 +63,25 @@ jobs:
           export RUSTUP_TOOLCHAIN=1.99.1
           python -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" --output "$installed"
           python -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" --output "$stage/rebuilt"
-          cmp "$installed" "$stage/rebuilt"
+          if ! cmp -s "$installed" "$stage/rebuilt"; then
+            shasum -a 256 "$installed" "$stage/rebuilt"
+            dwarfdump --uuid "$installed" "$stage/rebuilt"
+            echo '::error title=Native compiler reproduction::Two clean builds differ.'
+            exit 1
+          fi
           test "$(lipo -archs "$installed")" = x86_64
-          "$installed" m6/compiler/fixtures/deny.input.json > "$stage/accepted.json"
+          "$installed" m6/compiler/fixtures/deny.input.json > "$stage/accepted.json" || {
+            python - "$stage/accepted.json" <<'PYTHON'
+          import json
+          import re
+          import sys
+
+          report = json.load(open(sys.argv[1]))
+          codes = [code for code in report.get("diagnostics", []) if re.fullmatch("[A-Z_0-9]{1,80}", code)]
+          print("::error title=Installed policy compiler refused reviewed fixture::" + ",".join(codes[:4]))
+          PYTHON
+            exit 1
+          }
           status=0
           "$installed" - </dev/null > "$stage/refused.json" || status=$?
           test "$status" -eq 1
@@ -137,10 +154,25 @@ jobs:
           name: m12-macos-intel-compiler-installation
           path: ${{ runner.temp }}/compiler-install-evidence/
           if-no-files-found: error
-  m12-linux-arm64:
-    name: M12 Linux ARM64 installed service
+  m12-linux:
+    name: M12 Linux ${{ matrix.label }} installed service
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            label: ARM64
+            architecture: aarch64
+            artifact: arm64
+          - runner: ubuntu-24.04
+            label: x86-64
+            architecture: x86_64
+            artifact: x86-64
+    env:
+      NATIVE_ARCH: ${{ matrix.architecture }}
+      NATIVE_TARGET: ${{ matrix.architecture }}-unknown-linux-gnu
     if: github.event.repository.private == false
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -150,14 +182,14 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(uname -m)" = aarch64
+          test "$(uname -m)" = "$NATIVE_ARCH"
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
           WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
       - name: Build and inventory the pinned native service
         id: inventory
         shell: bash
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-arm64
+          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-linux
         run: |
           sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
           export SQLITE3_INCLUDE_DIR="$sqlite/include"
@@ -165,7 +197,7 @@ jobs:
           export SQLITE3_STATIC=1
           export PKG_CONFIG_LIBDIR="$sqlite/lib/pkgconfig"
           export RUSTUP_TOOLCHAIN=1.99.1
-          target=aarch64-unknown-linux-gnu
+          target="$NATIVE_TARGET"
           evidence="$RUNNER_TEMP/writ-cargo-evidence"
           python3 -B m12/migration-fixtures/service_cargo_bom.py \
             --target "$target" --source-commit "$GITHUB_SHA" --evidence-dir "$evidence" > /dev/null 2> "$RUNNER_TEMP/writ-native-build.log" || {
@@ -178,7 +210,7 @@ jobs:
         id: installed
         shell: bash
         run: |
-          binary="$RUNNER_TEMP/writ-arm64/aarch64-unknown-linux-gnu/release/writ-serviced"
+          binary="$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
           evidence="$RUNNER_TEMP/writ-cargo-evidence"
           python3 - "$evidence/service.cdx.json" "$binary" <<'PYTHON'
           import hashlib
@@ -193,7 +225,7 @@ jobs:
               raise ValueError("service inventory differs from the installation input")
           PYTHON
           python3 -B m12/migration-fixtures/rehearse_service_install.py \
-            "$binary" --architecture aarch64 --source-commit "$GITHUB_SHA" --runtime-bom "$evidence/installed.cdx.json" \
+            "$binary" --architecture "$NATIVE_ARCH" --source-commit "$GITHUB_SHA" --runtime-bom "$evidence/installed.cdx.json" \
             > "$evidence/installation.log" 2> "$RUNNER_TEMP/writ-native-install.log" || {
               cat "$RUNNER_TEMP/writ-native-install.log"
               printf '::error title=Native installation::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-install.log")"
@@ -209,17 +241,13 @@ jobs:
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/writ-cargo-evidence"
-          binary="$RUNNER_TEMP/writ-arm64/aarch64-unknown-linux-gnu/release/writ-serviced"
+          binary="$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
           python3 -B m12/migration-fixtures/service_distribution_bom.py --binary "$binary" \
-            --source-commit "$GITHUB_SHA" --target aarch64-unknown-linux-gnu \
+            --source-commit "$GITHUB_SHA" --target "$NATIVE_TARGET" \
             --build-bom "$evidence/service.cdx.json" --build-sha256 "$BUILD_BOM_SHA256" \
             --installed-bom "$evidence/installed.cdx.json" --installed-sha256 "$INSTALLED_BOM_SHA256" \
             > "$RUNNER_TEMP/service-distribution.cdx.json"
-          schema="$RUNNER_TEMP/bom-1.6.schema.json"
-          curl --fail --silent --show-error --location --proto '=https' \
-            --header 'Accept: application/vnd.github.raw+json' \
-            https://api.github.com/repos/CycloneDX/specification/git/blobs/0ee4f855faf5b0b7ada6c2a995a87c37acc91a27 \
-            --output "$schema"
+          schema=m12/migration-fixtures/schemas/cyclonedx-1.6/bom-1.6.schema.json
           printf '%s  %s\n' '1ebcb88a2c845ecb6ff7bee7aeabdff9422cb0347f3d6875b241bd444b7e098f' "$schema" | sha256sum --check
           if ! /usr/bin/python3 -c 'import jsonschema'; then
             sudo apt-get update -qq
@@ -242,6 +270,6 @@ jobs:
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: m12-linux-arm64-build-evidence
+          name: m12-linux-${{ matrix.artifact }}-build-evidence
           path: ${{ runner.temp }}/writ-cargo-evidence/
           if-no-files-found: error

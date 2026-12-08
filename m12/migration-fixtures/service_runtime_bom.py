@@ -4,6 +4,7 @@ from hashlib import file_digest
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 
@@ -30,23 +31,15 @@ def trace_diagnostic(line):
     return rendered + ("..." if len(line) > 256 else "")
 
 
-def traced_files(lines, architecture):
-    """Separate GNU ld.so's auxiliary vector from the same process's load rows."""
-    vdso = None
+def traced_files(lines, architecture, installed, evidence):
+    """Bind the loader's file rows to independent kernel mappings of that child."""
+    vdso = evidence["vdso"]
     vdso_seen = False
-    listing = False
     files = {}
     addresses = set()
+    mapped = {str(installed)}
     loader = INTERPRETERS[architecture]
     for number, line in enumerate(lines, start=1):
-        if not listing and re.fullmatch(r"AT_(?:[A-Z_0-9]+|\?\?\? \(0x[0-9a-f]+\)):.*", line):
-            if line.startswith("AT_SYSINFO_EHDR:"):
-                entry = re.fullmatch(r"AT_SYSINFO_EHDR:\s*(0x[0-9a-fA-F]{1,16})\s*", line)
-                if vdso is not None or entry is None or not int(entry[1], 16):
-                    raise ValueError("missing, invalid or duplicate loader AT_SYSINFO_EHDR")
-                vdso = int(entry[1], 16)
-            continue
-        listing = True
         entry = re.fullmatch(r"\s*(?:(\S+) => )?(?:(\S+) )?\((0x[0-9a-fA-F]{1,16})\)", line)
         if entry is None:
             raise ValueError(f"unresolved {architecture} service runtime dependency, "
@@ -57,8 +50,8 @@ def traced_files(lines, architecture):
             raise ValueError(f"invalid or duplicate mapping address on loader line {number}")
         addresses.add(address)
         if soname is None and path in (None, "linux-vdso.so.1"):
-            if vdso is None:
-                raise ValueError("vDSO row lacks loader AT_SYSINFO_EHDR")
+            if path is None and address == evidence["binary_base"]:
+                continue
             if address != vdso or vdso_seen:
                 raise ValueError(f"vDSO mapping differs from loader AT_SYSINFO_EHDR on line {number}")
             vdso_seen = True
@@ -68,11 +61,22 @@ def traced_files(lines, architecture):
             raise ValueError(f"unexpected {architecture} dynamic loader inventory, "
                              f"loader line {number}: {trace_diagnostic(line)}")
         else:
+            canonical = str(Path(path).resolve())
+            if canonical in mapped or address not in evidence["bases"].get(canonical, set()):
+                raise ValueError("loader row differs from its kernel file mapping")
+            mapped.add(canonical)
             files[path] = soname
     if not vdso_seen:
         raise ValueError("missing vDSO mapping for loader AT_SYSINFO_EHDR")
     if loader not in files:
         raise ValueError("dynamic loader missing from its file inventory")
+    # The default loader may still have the distribution cache mapped as
+    # read-only data while emitting its list. Keep its real resolution policy.
+    cache = "/etc/ld.so.cache"
+    if cache in evidence["readonly_files"]:
+        mapped.add(cache)
+    if mapped != evidence["mapped"]:
+        raise ValueError("kernel file mappings differ from loader inventory")
     return files
 
 
@@ -119,9 +123,10 @@ def runtime_inventory(installed, architecture, commit, expected_sha256):
     loader = INTERPRETERS[architecture]
     if re.findall(r"\[Requesting program interpreter: ([^\]]+)\]", headers) != [loader]:
         raise ValueError("unexpected native service interpreter")
-    lines = subprocess.check_output([loader, "--list", installed], text=True,
-                                    env={**env, "LD_SHOW_AUXV": "1"}).splitlines()
-    files = traced_files(lines, architecture)
+    installed = installed.resolve(strict=True)
+    snapshot = runpy.run_path(str(Path(__file__).resolve().parents[2] / "m5/model-contracts/curl-runtime.py"))
+    listing, evidence = snapshot["loader_snapshot"]([loader, "--list", installed], installed, env)
+    files = traced_files(listing.splitlines(), architecture, installed, evidence)
     # Verify that the traced file set accounts for each ELF DT_NEEDED name,
     # including transitive dependencies and the interpreter's SONAME.
     dynamic = subprocess.check_output(["readelf", "-Wd", installed, *files], text=True, env=env)

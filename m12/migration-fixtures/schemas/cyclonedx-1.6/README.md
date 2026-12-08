@@ -1,0 +1,3 @@
+# CycloneDX 1.6 schema
+
+Release verification uses the unmodified CycloneDX JSON schema published at the official schema endpoint. The SHA-256 of its 190498 bytes is `1ebcb88a2c845ecb6ff7bee7aeabdff9422cb0347f3d6875b241bd444b7e098f`. The parsed JSON matches the 1.6.2 specification source at commit `e833d732337dd33aceb45ff1991f896796f1e5e7`. The schema declares Apache License 2.0 in its root comment and the upstream license accompanies this test fixture. [Published schema](https://cyclonedx.org/schema/bom-1.6.schema.json) · [Specification source](https://github.com/CycloneDX/specification/blob/e833d732337dd33aceb45ff1991f896796f1e5e7/schema/bom-1.6.schema.json)
