@@ -76,6 +76,41 @@ def traced_files(lines, architecture):
     return files
 
 
+def dependency_graph(dynamic, installed, files, loader):
+    """Resolve each file's declared ELF edges to this loader's exact file set."""
+    refs = {str(installed): "writ-serviced", **{path: path for path in files}}
+    aliases = {path: path for path in files}
+    needed = {}
+    current = None
+    for name, soname in files.items():
+        if soname is not None:
+            aliases[soname] = name
+    for line in dynamic.splitlines():
+        if line.startswith("File: "):
+            current = line.removeprefix("File: ")
+            if current not in refs or current in needed:
+                raise ValueError("unexpected or duplicate ELF dynamic table")
+            needed[current] = set()
+        elif "(NEEDED)" in line or "(SONAME)" in line:
+            row = re.search(r"\((NEEDED|SONAME)\)\s+(?:Shared library|Library soname): \[([^\]]+)\]$", line)
+            if current is None or row is None:
+                raise ValueError("unbound or invalid ELF DT_NEEDED or SONAME")
+            kind, value = row.groups()
+            if kind == "NEEDED":
+                needed[current].add(value)
+            elif current in files:
+                if aliases.setdefault(value, current) != current:
+                    raise ValueError("ambiguous ELF library soname")
+    if needed.keys() != refs.keys():
+        raise ValueError("missing ELF dynamic table")
+    needed[str(installed)].add(loader)
+    try:
+        return [{"ref": refs[path], "dependsOn": sorted({aliases[name] for name in needed[path]})}
+                for path in sorted(needed, key=refs.get)]
+    except KeyError as error:
+        raise ValueError("resolved service files do not cover ELF DT_NEEDED dependencies") from error
+
+
 def runtime_inventory(installed, architecture, commit, expected_sha256):
     if not re.fullmatch("[a-f0-9]{40}", commit):
         raise ValueError("expected an exact source commit")
@@ -90,11 +125,7 @@ def runtime_inventory(installed, architecture, commit, expected_sha256):
     # Verify that the traced file set accounts for each ELF DT_NEEDED name,
     # including transitive dependencies and the interpreter's SONAME.
     dynamic = subprocess.check_output(["readelf", "-Wd", installed, *files], text=True, env=env)
-    needed = re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", dynamic)
-    sonames = re.findall(r"\(SONAME\)\s+Library soname: \[([^\]]+)\]", dynamic)
-    resolved = set(files) | set(files.values()) | set(sonames)
-    if len(needed) != dynamic.count("(NEEDED)") or not set(needed) <= resolved:
-        raise ValueError("resolved service files do not cover ELF DT_NEEDED dependencies")
+    dependencies = dependency_graph(dynamic, installed, files, loader)
     service = component("writ-serviced", installed)
     if service["hashes"][0]["content"] != expected_sha256:
         raise ValueError("installed service changed during runtime inventory")
@@ -106,4 +137,5 @@ def runtime_inventory(installed, architecture, commit, expected_sha256):
             {"name": "writ:runtime:coverage", "value": "installed-service-and-resolved-elf-files"},
         ]},
         "components": [component(path, Path(path)) for path in sorted(files)],
+        "dependencies": dependencies,
     }

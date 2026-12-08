@@ -440,3 +440,27 @@ python3 -B m12/migration-fixtures/build_policy_compiler.py --repo "$REPO" \
 These measurements cover the listed artifacts. Full release reproduction
 still requires the final package set, platform-native evidence, audited
 runtime inputs and signed provenance.
+
+## Linux service distribution SBOM
+
+The installed service inventory resolves each ELF file's `DT_NEEDED` entries
+to the loader's observed files and records the program interpreter. Preserve
+that CycloneDX document and the independently reviewed Cargo/link inventory.
+Use their exact hashes and the distributed executable to produce a combined
+service SBOM. The readback checks the executable hash, source commit, Linux
+target, release profile, unique component references and runtime graph.
+
+```sh
+python3 -B m12/migration-fixtures/service_distribution_bom.py \
+  --binary "$SERVICE" --source-commit "$SOURCE_COMMIT" --target "$TARGET" \
+  --build-bom "$BUILD_BOM" --build-sha256 "$BUILD_BOM_SHA256" \
+  --installed-bom "$INSTALLED_BOM" --installed-sha256 "$INSTALLED_BOM_SHA256" > service-distribution.cdx.json
+```
+
+At `7700e2a` the x86-64 service's combined document contained 223 components
+and four dependency rows. It retains Cargo unit roles, the linked SQLite
+object attribution, the three resolved ELF files and each input document's
+digest. The 247,333 bytes passed the official CycloneDX 1.6 schema. This
+covers the distributed Linux service executable. The five-file unsigned
+review archive has one `code-artifact` slot. It defines no complete
+multi-component product package set.
