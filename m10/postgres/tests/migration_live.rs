@@ -468,7 +468,7 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
         .map_err(io_error)?
         .parse::<Config>()
         .map_err(io_error)?;
-    let worker = PostgresLedger::connect_tls(&worker_config, &ca, binding("approval")?, 1)
+    let mut worker = PostgresLedger::connect_tls(&worker_config, &ca, binding("approval")?, 1)
         .map_err(io_error)?;
     let request = |id: &str, project: &str, resource: &str| {
         ApprovalRequest::new(NewApprovalRequest {
@@ -486,7 +486,7 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
             request_fingerprint: "request-fingerprint".into(),
             created_at: Timestamp::parse_strict("2026-12-07T00:00:00Z")
                 .ok_or_else(|| io::Error::other("invalid fixture time"))?,
-            expires_at: Timestamp::parse_strict("2026-12-08T00:00:00Z")
+            expires_at: Timestamp::parse_rfc3339("2026-12-08T00:00:00.000000001Z")
                 .ok_or_else(|| io::Error::other("invalid fixture time"))?,
             required_approvers: 1,
         })
@@ -587,6 +587,38 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
     assert_eq!(outcomes.len(), 2);
     assert!(outcomes.contains(&RequestRecorded::Created));
     assert!(outcomes.contains(&RequestRecorded::Exists(ApprovalStatus::Pending)));
+    assert!(worker.expire_pending_approvals().is_err());
+    let before = Timestamp::parse_strict("2026-12-08T00:00:00Z")
+        .ok_or_else(|| io::Error::other("invalid fixture time"))?;
+    worker.raise_time_floor(before).map_err(io_error)?;
+    assert_eq!(worker.expire_pending_approvals().map_err(io_error)?, 0);
+    worker
+        .raise_time_floor(original.expires_at())
+        .map_err(io_error)?;
+    let other = PostgresLedger::connect_tls(&worker_config, &ca, binding("approval")?, 1)
+        .map_err(io_error)?;
+    let barrier = Barrier::new(2);
+    let mut counts = thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            barrier.wait();
+            worker.expire_pending_approvals()
+        });
+        barrier.wait();
+        let b = other.expire_pending_approvals().map_err(io_error)?;
+        Ok::<_, io::Error>([
+            a.join()
+                .map_err(|_| io::Error::other("expiry worker failed"))?
+                .map_err(io_error)?,
+            b,
+        ])
+    })?;
+    counts.sort();
+    assert_eq!(counts, [0, 2]);
+    assert_eq!(
+        other.record_approval_request(&original).map_err(io_error)?,
+        RequestRecorded::Exists(ApprovalStatus::Expired)
+    );
+    assert_eq!(other.expire_pending_approvals().map_err(io_error)?, 0);
     let mut migration = store(&migrator, &ca, "approval")?;
     assert!(migration
         .advance_fence(1, FIRST)
@@ -597,6 +629,7 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
         .err()
         .ok_or_else(|| io::Error::other("stale approval operation allowed"))?;
     assert_eq!(failure.error, StoreError::Fenced { mine: 1, stored: 2 });
+    assert!(worker.expire_pending_approvals().is_err());
     Ok(())
 }
 

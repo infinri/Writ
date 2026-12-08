@@ -156,6 +156,43 @@ impl PostgresLedger {
         })
     }
 
+    /// Expire due ordinary pending requests at this scope's persisted trusted-time floor.
+    /// The return value counts only newly committed transitions. Exact terminal
+    /// state can be recovered through the existing request entry after a lost reply.
+    pub fn expire_pending_approvals(&self) -> Result<u64, TxFailure> {
+        const CATEGORY: &str = "transaction approval_expiry";
+        let observed = self
+            .floor()
+            .map_err(|e| TxFailure::new(TxStage::Begin, e))?
+            .ok_or_else(|| {
+                TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "TIME_UNAVAILABLE"))
+            })?
+            .to_string();
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let decode = |error| driver_error(CATEGORY, &error);
+            let row = tx
+                .query_one(
+                    "SELECT * FROM writ_ledger.expire_pending_approvals($1,$2,$3,$4,$5,$6)",
+                    &[tenant, project, source, staged, epoch, &observed],
+                )
+                .map_err(decode)?;
+            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+            let count = u64::try_from(row.try_get::<_, i64>("expired").map_err(decode)?)
+                .map_err(|_| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+            Ok(if count == 0 {
+                Finish::Rollback(0)
+            } else {
+                Finish::Commit(count)
+            })
+        })
+    }
+
     /// Scans one admitted project's unresolved receipts and original permits
     /// for the broker while it holds its exclusive reconciliation gate.
     pub fn pending_receipts(

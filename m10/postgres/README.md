@@ -345,7 +345,7 @@ privileges and connecting the protected effect observer remain gated.
 
 ## Pending approval request transaction
 
-Apply `approval_requests.sql` and then `ordinary_approval_context.sql`. The Rust
+Apply `approval_requests.sql`, `ordinary_approval_context.sql` and `approval_expiry.sql` in order. The Rust
 `record_approval_request` entry binds the validated approval request to
 the connection's tenant, project, exact admission and ownership epoch.
 It stores the broker's canonical display context, its fingerprint and
@@ -367,7 +367,22 @@ checks the stored pending context and creation event before returning its
 status, including records written before this upgrade. Historical bytes are
 preserved. The upgrade retains the writer's existing EXECUTE grants.
 
-This transaction creates pending records only. PostgreSQL grant issuance
+`PostgresLedger::expire_pending_approvals` expires due ordinary requests in
+one fenced project transaction. It reads the project's existing trusted-time
+floor and the database verifies that observation again before writing. The
+exact nanosecond at a deadline is due. A changed request and its audited
+expiry, request ID and supporting floor commit together. Concurrent sweeps or
+retries after an uncertain reply can rediscover the terminal status through
+the existing request writer. Historical, delegated and separately governed
+records lack ordinary live authority and remain outside this sweep.
+
+The scoped maintenance login requires the ordinary request writer and EXECUTE
+on `expire_pending_approvals(text,text,text,text,bigint,text)`; the migration
+grants neither to PUBLIC. The operation returns only the newly expired count.
+A missing trusted-time floor refuses the Rust entry. Human ceremonies, challenge
+expiry, current grant and revocation checks still require their admitted authorities.
+
+The creation transaction creates pending records only. PostgreSQL grant issuance
 requires the protected approval ceremony to persist and verify the exact
 challenge, subject, credential, role, verdict and use-time revocations.
 The SQLite D-042 direct insertion path refuses executable grants. General
@@ -386,7 +401,7 @@ complete, scope-bound audit record survived.
 Fresh stages start with `writer_admission.sql`, `ledger_foundation.sql` and
 `enterprise_accounting.sql`, which match checkpoint `36eaca1`. On a verified,
 isolated copy of that checkpoint's database, install `enterprise_lifecycle.sql`,
-`scanned_reconciliation.sql`, `observed_permit.sql`, `approval_requests.sql` and `ordinary_approval_context.sql`
+`scanned_reconciliation.sql`, `observed_permit.sql`, `approval_requests.sql`, `ordinary_approval_context.sql` and `approval_expiry.sql`
 as the staging schema owner to add the scoped execution and request transactions.
 Each file runs in a transaction. After a failure, inspect the schema to identify
 which file committed before retrying. The disposable installation in

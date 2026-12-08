@@ -68,7 +68,7 @@ VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$project/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/ordinary_approval_context.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/ordinary_approval_context.sql" -f "$project/approval_expiry.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -130,8 +130,8 @@ VALUES ('integration','approval',repeat('a',64),repeat('b',64),1,1),
 INSERT INTO writ_ledger.scope_role VALUES ('integration','approval','fixture_worker'), ('integration','failure-audit','fixture_worker');
 GRANT EXECUTE ON FUNCTION writ_ledger.record_failure(text,text,text,text,bigint,text,text,text,text,text,text,text,boolean)
 TO fixture_worker;
-GRANT EXECUTE ON FUNCTION writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)
-TO fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text),
+    writ_ledger.expire_pending_approvals(text,text,text,text,bigint,text) TO fixture_worker;
 INSERT INTO writ_ledger.approval_request VALUES
     ('denied','integration','approval','original','original','before','later','denied'),
     ('other-scope','integration','other','private','private','before','later','denied');
@@ -269,7 +269,7 @@ SQL
     python3 -B "$project/test_key_order.py"
     python3 -B "$project/test_policy_order.py"
 )
-owner_sql -f "$project/test_ordinary_approval_context.sql"
+owner_sql -f "$project/test_ordinary_approval_context.sql" -f "$project/test_approval_expiry.sql"
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
@@ -376,11 +376,15 @@ test "$(owner_sql -Atc "
     JOIN writ_ledger.approval_request_event e USING (request_id)
     JOIN writ_ledger.audit_event a ON a.sequence = e.audit_seq
     WHERE r.request_id = 'pending' AND r.context::jsonb->>'canonical_resource_id' = 'original'
-      AND r.status = 'pending' AND a.epoch = 1 AND a.event_class = 'approval' AND a.code = 'request_created'
+      AND r.status = 'expired' AND a.epoch = 1 AND a.event_class = 'approval' AND a.code = 'request_created'
       AND a.tenant = r.tenant AND a.project = r.project AND a.effective = r.created_at
       AND e.request_fingerprint = 'request-fingerprint' AND e.policy_bundle_sha = 'policy'
       AND e.provenance_version = 'writ-provenance-2'")" = 1
-test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval'")" = 2
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval' AND code='request_created'")" = 2
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.approval_expiry_event e
+    JOIN writ_ledger.approval_request r USING(request_id) JOIN writ_ledger.audit_event a ON a.sequence=e.audit_seq
+    WHERE r.status='expired' AND r.request_id IN ('pending','approval-race') AND a.epoch=1 AND a.code='expired'
+      AND a.tenant=r.tenant AND a.project=r.project AND a.effective=r.expires_at AND e.floor_ns=1")" = 2
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.approval_request WHERE request_id IN ('broken-event','wrong')")" = 0
 
 test "$(owner_sql -Atc "
