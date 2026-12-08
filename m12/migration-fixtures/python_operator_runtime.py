@@ -19,6 +19,10 @@ RESTORE_FILES = tuple("m9/" + name for name in (
     "backup_fixture.py", "check_backup.py", "check_config.py", "durable_backup.py", "durable_restore.py",
     "install_fixture.py", "operations_fixture.py", "restore_preview.py", "restore_workflow.py", "stage_restore.py",
 ))
+ENTERPRISE_COMMANDS = tuple("m10/postgres/" + name for name in (
+    "load_sqlite_archive.py", "controlled_history.py", "convert_receipts.py",
+    "verify_audit_tombstone.py", "native_recovery.py",
+))
 COMMANDS = (
     "m8/inspect_memory.py",
     "m8/reconcile_source.py",
@@ -70,7 +74,7 @@ def installed_inputs(repo, commit, target):
         return subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo)
 
     stopped = read_members(source("m12/migration-fixtures/legacy-approval-operator-files.json"))
-    sources = set(COMMANDS) | set(RECALL_FILES) | set(RESTORE_FILES) | {"m12/migration-fixtures/install_inputs.py"}
+    sources = set(COMMANDS + ENTERPRISE_COMMANDS) | set(RECALL_FILES) | set(RESTORE_FILES) | {"m12/migration-fixtures/install_inputs.py"}
     sources.update(name for name in stopped if name.endswith(".py"))
     files = {}
     commands = {}
@@ -81,7 +85,7 @@ def installed_inputs(repo, commit, target):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(source(name))
-        for name in COMMANDS:
+        for name in COMMANDS + ENTERPRISE_COMMANDS:
             probe = subprocess.check_output([
                 PYTHON, "-I", "-S", "-B", "-X", f"pycache_prefix={root / 'cache'}",
                 "-c", PROBE, str(root / name),

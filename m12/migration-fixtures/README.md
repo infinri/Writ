@@ -661,7 +661,7 @@ source-erasure receipts, with their local modules. Its operator notice index ide
 the target system CPython, the shipped source files imported by each Python command,
 the installed Python modules and executable mappings observed at startup, and their
 native package versions, file digests and licence texts. Each command runs in a
-separate system interpreter with site packages disabled. The inventory includes the
+separate system interpreter with site packages disabled. The shared notice archive includes startup observations for both native profiles. Enterprise assembly verifies the delivered migration, audit and recovery modules against their observations as well. The inventory includes the
 standard-library modules used to collect those observations. A separate
 `runtime/python-supplied.json` member records the complete isolated system
 stdlib search tree, package ownership, digests and licences. It distinguishes

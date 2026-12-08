@@ -17,7 +17,7 @@ from assemble_distribution import read_members
 from assemble_postgres_schema import stage_enterprise_products
 from assemble_profile import INVENTORY as PROFILE_INVENTORY, add_product_bom, assemble_profile
 from migration_plan import unique_fields
-from python_operator_runtime import COMMANDS, PYTHON, RECALL_FILES, RESTORE_FILES
+from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, PYTHON, RECALL_FILES, RESTORE_FILES
 from python_stdlib import INVENTORY_LIMIT, MEMBER as PYTHON_INVENTORY
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
@@ -221,14 +221,6 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
                     "writ-manage-local": pins["management"], "writ-approval-server": pins["approval"]}):
             raise ValueError("operator notices differ from the delivered binaries or platform")
         python_commands = operators["system_python"]["commands"]
-        if set(python_commands) != set(COMMANDS):
-            raise ValueError("system Python inventory does not cover all delivery entry points")
-        for command, report in python_commands.items():
-            if command not in report["delivery_files"] or any(
-                name not in members or members[name]["sha256"] != digest
-                for name, digest in report["delivery_files"].items()
-            ):
-                raise ValueError("system Python inventory differs from delivered source")
         # The embedded SBOM covers the delivered products and evidence. The
         # external file SBOM also covers the profile and the embedded SBOM itself.
         timestamp = subprocess.check_output(["git", "show", "-s", "--format=%ct", commit], cwd=repo)
@@ -244,6 +236,17 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
                                               "This assembly is for release review."}}}
         if deployment == "enterprise":
             profile["components"].update(stage_enterprise_products(stage, repo, commit, created, members))
+        if set(python_commands) != set(COMMANDS + ENTERPRISE_COMMANDS):
+            raise ValueError("system Python inventory does not cover all delivery entry points")
+        selected_commands = COMMANDS + ENTERPRISE_COMMANDS if deployment == "enterprise" else COMMANDS
+        shipped = {path: entry for component in profile["components"].values()
+                   for path, entry in component["members"].items()}
+        for command in selected_commands:
+            inputs = python_commands[command]["delivery_files"]
+            if command not in inputs or any(
+                name not in shipped or shipped[name]["sha256"] != digest for name, digest in inputs.items()
+            ):
+                raise ValueError("system Python inventory differs from delivered source")
         review = (json.dumps(profile, sort_keys=True, indent=2) + "\n").encode()
         (stage / PROFILE_INVENTORY).write_bytes(review)
         return assemble_profile(stage, output, expected=sha256(review), commit=commit, profile=deployment, target=target)

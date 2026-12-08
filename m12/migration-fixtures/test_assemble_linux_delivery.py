@@ -9,7 +9,7 @@ import unittest
 
 from assemble_linux_delivery import MANAGEMENT_SCHEMAS, assemble_native
 from release_evidence import sha256
-from python_operator_runtime import COMMANDS, RECALL_FILES, RESTORE_FILES
+from python_operator_runtime import COMMANDS, ENTERPRISE_COMMANDS, RECALL_FILES, RESTORE_FILES
 from python_stdlib import MEMBER as PYTHON_INVENTORY
 
 
@@ -23,11 +23,12 @@ class NativeDelivery(unittest.TestCase):
             source.mkdir(parents=True)
             (repo / "m9/management").mkdir(parents=True)
             (repo / "m8").mkdir()
+            (repo / "m10/postgres").mkdir(parents=True)
             (repo / "approval-server").mkdir()
             (repo / "m9/ui_assets").mkdir(parents=True)
             (repo / "m6/management/src").mkdir(parents=True)
             (repo / "m9/management/src").mkdir(exist_ok=True, parents=True)
-            for name in (*COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "requirements-v2-docs.txt", "THIRD-PARTY-NOTICES.md"):
+            for name in (*COMMANDS, *ENTERPRISE_COMMANDS, *RECALL_FILES, *RESTORE_FILES, *MANAGEMENT_SCHEMAS, "m9/access_review.py", "m9/knowledge_import.py", "approval-server/README.md", "m9/management/README.md", "m9/ui_assets/management-help.html", "m9/ui_assets/common.css", "LICENSE", "SECURITY.md", "requirements-v2-docs.txt", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
             terms = "third-party-licenses/MPL-2.0.txt"
             (repo / terms).parent.mkdir()
@@ -100,7 +101,7 @@ class NativeDelivery(unittest.TestCase):
                                       "supplied": {"path": PYTHON_INVENTORY, "sha256": sha256(b"other" if substitute_pin else supply)},
                                       "commands": {name: {"system_files": [interpreter], "delivery_files": {
                                       name: sha256(subprocess.check_output(["git", "show", commit + ":" + name], cwd=repo))
-                                  }} for name in COMMANDS}},
+                                  }} for name in COMMANDS + ENTERPRISE_COMMANDS}},
                                   "operators": {files[key]: {"binary_sha256": pins[key]}
                                                 for key in ("compiler", "lookup", "management", "approval")}}).encode()
                 member = tarfile.TarInfo("index.json")
