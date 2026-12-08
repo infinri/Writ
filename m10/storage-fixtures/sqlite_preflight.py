@@ -32,9 +32,12 @@ def schema_objects(connection):
     ).fetchall()
 
 
-def expected_schema():
+def expected_schema(revision=REVISION):
     with closing(sqlite3.connect(":memory:")) as connection:
-        for name in SCHEMA_FILES:
+        if revision not in (REVISION, "writ-ledger-7"):
+            raise PreflightError("unsupported source ledger revision")
+        files = SCHEMA_FILES + (("schema_delegation.sql",) if revision == "writ-ledger-7" else ())
+        for name in files:
             connection.executescript((SCHEMA_DIR / name).read_text(encoding="utf-8"))
         return schema_objects(connection)
 
@@ -102,18 +105,24 @@ def inspect_source(path, *, postgres=False, copy_sink=None):
     """
     if copy_sink is not None and not postgres:
         raise ValueError("COPY sink requires PostgreSQL conversion")
-    expected = expected_schema()
-    schema_digest = hashlib.sha256(json_bytes(expected)).hexdigest()
-    tables = sorted([name for kind, name, _, _ in expected if kind == "table"] + ["sqlite_sequence"])
     uri = Path(path).absolute().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
         connection.execute("PRAGMA query_only = ON")
         connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("BEGIN")
-        if schema_objects(connection) != expected:
-            raise PreflightError("source schema differs from the supported production ledger")
+        schema = schema_objects(connection)
+        revision = REVISION
+        if schema != expected_schema():
+            # The verified PostgreSQL archive/conversion contract still names
+            # the v6 inventory. A native census can preserve the additional
+            # v7 lifecycle tables in the same full-row commitment.
+            if postgres or schema != expected_schema("writ-ledger-7"):
+                raise PreflightError("source schema differs from the supported production ledger")
+            revision = "writ-ledger-7"
+        schema_digest = hashlib.sha256(json_bytes(schema)).hexdigest()
+        tables = sorted([name for kind, name, _, _ in schema if kind == "table"] + ["sqlite_sequence"])
         meta = dict(connection.execute("SELECT key, value FROM meta"))
-        if meta.get("schema_version") != REVISION:
+        if meta.get("schema_version") != revision:
             raise PreflightError("unsupported source ledger revision")
         if not re.fullmatch(r"[0-9a-f]{32}", meta.get("ledger_id", "")):
             raise PreflightError("invalid source ledger identity")
@@ -141,7 +150,7 @@ def inspect_source(path, *, postgres=False, copy_sink=None):
         content_digest, table_counts, projections = digest_rows(connection, tables, schema_digest, postgres, copy_sink)
         result = {
             "contract": CONTRACT,
-            "source_revision": REVISION,
+            "source_revision": revision,
             "schema_sha256": schema_digest,
             "source_rows_sha256": content_digest,
             "table_counts": table_counts,

@@ -335,7 +335,10 @@ impl GrantBinding {
         let r = request.fields();
         GrantBinding {
             verdict,
-            approval_request_id: r.request_id.clone(),
+            approval_request_id: request
+                .recovery_kernel_reference()
+                .unwrap_or(&r.request_id)
+                .to_owned(),
             tenant_id: r.tenant_id.clone(),
             principal_id: r.requester.subject.clone(),
             action_kind: r.action_kind.clone(),
@@ -592,6 +595,8 @@ pub enum GrantInsert {
 /// agent, which must be the presenting request's agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalLink {
+    /// Exact D-012 fingerprint for a versioned recovery request.
+    pub recovery_fingerprint: Option<String>,
     /// The approved request's agent (its ingress realm and agent id), if any.
     pub agent: Option<SubjectId>,
 }
@@ -805,6 +810,7 @@ pub(crate) struct GrantUse {
     /// Presenting realm and project independent of optional agent identity.
     realm: String,
     project: String,
+    request_fingerprint: String,
     /// The presenting request's agent under its ingress realm (X2).
     agent: Option<SubjectId>,
     now: Timestamp,
@@ -823,6 +829,14 @@ impl GrantUse {
             .approval
             .as_ref()
             .is_none_or(|link| link.agent == self.agent)
+    }
+
+    fn recovery_matches(&self, stored: &StoredGrant) -> bool {
+        stored
+            .approval
+            .as_ref()
+            .and_then(|link| link.recovery_fingerprint.as_deref())
+            .is_none_or(|approved| approved == self.request_fingerprint)
     }
 
     /// The grant label.
@@ -853,7 +867,9 @@ impl GrantUse {
             // with its grant use; nothing is refunded (I-4, O-5).
             return Revalidation::Refuse(Refusal::Approval(ApprovalCode::GrantRevoked));
         }
-        if self.expected.as_deref() != Some(stored.binding.as_str()) {
+        if self.expected.as_deref() != Some(stored.binding.as_str())
+            || !self.recovery_matches(stored)
+        {
             return Revalidation::Refuse(Refusal::GrantMismatch);
         }
         if !self.agent_matches(stored) {
@@ -939,6 +955,7 @@ impl<'a> ReserveRequest<'a> {
             UseTimeStatus::RequireApproval => Some(GrantUse {
                 realm: authorized.request().principal.verified_by.clone(),
                 project: authorized.request().project_id.clone(),
+                request_fingerprint: authorized.verified().fingerprint().as_str().to_owned(),
                 label: grant.ok_or(Refusal::ApprovalRequired)?.clone(),
                 expected: GrantBinding::for_decision(authorized, Verdict::Approved)
                     .and_then(|b| b.canonical_text()),
@@ -1107,7 +1124,9 @@ impl<'a> ReserveRequest<'a> {
         if stored.revoked {
             return GrantCheck::Refuse(Refusal::Approval(ApprovalCode::GrantRevoked));
         }
-        if grant.expected.as_deref() != Some(stored.binding.as_str()) {
+        if grant.expected.as_deref() != Some(stored.binding.as_str())
+            || !grant.recovery_matches(stored)
+        {
             return GrantCheck::Refuse(Refusal::GrantMismatch);
         }
         if !grant.agent_matches(stored) {
@@ -1592,6 +1611,7 @@ mod tests {
             // at T-dispatch; the link of an agent-less request matches.
             let mut linked = grant(&good, 1, 0);
             linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
                 agent: Some(SubjectId::new("writ-host-adapter:fixture", "agent-a")),
             });
             assert_eq!(
@@ -1605,11 +1625,15 @@ mod tests {
                 r.grant().unwrap().revalidate(Some(&used), true),
                 Revalidation::Refuse(Refusal::GrantAgentMismatch)
             );
-            linked.approval = Some(ApprovalLink { agent: None });
+            linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
+                agent: None,
+            });
             assert_eq!(r.check_grant(Some(&linked)), GrantCheck::Consume);
             // A binding mismatch is still reported first.
             let mut other_linked = grant(&other, 1, 0);
             other_linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
                 agent: Some(SubjectId::new("writ-host-adapter:fixture", "agent-a")),
             });
             assert_eq!(
@@ -1723,7 +1747,10 @@ mod tests {
             );
             // With the link its ledger read (this request has no agent), it executes.
             let mut linked = unlinked.clone();
-            linked.approval = Some(ApprovalLink { agent: None });
+            linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
+                agent: None,
+            });
             assert!(provenance_intact(&linked));
             assert_eq!(r.check_grant(Some(&linked)), GrantCheck::Consume);
             // A provenance-1 grant (M3 ledgers) needs no link.

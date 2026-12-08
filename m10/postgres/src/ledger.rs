@@ -114,7 +114,8 @@ impl PostgresLedger {
     ) -> Result<RequestRecorded, TxFailure> {
         const CATEGORY: &str = "transaction approval_request";
         let fields = request.fields();
-        if fields.tenant_id != self.binding.tenant() || fields.project_id != self.binding.project()
+        if request.recovery_kernel_reference().is_some()
+            || fields.tenant_id != self.binding.tenant() || fields.project_id != self.binding.project()
         {
             return Err(TxFailure::new(
                 TxStage::Body,

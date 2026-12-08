@@ -131,3 +131,119 @@ Capturing consistent durable projections and their independent provenance,
 checking complete table coverage, and recording the migration receipt
 remain dependent on the reviewed schema and staging adapter. This fixture
 does not issue grants, modify an old challenge or choose a storage namespace.
+
+## Stage the stopped ledger and recover its comparison receipt
+
+Use the independently retained `source_rows_sha256` from the SQLite migration
+census and the operator's expected tenant, project, request and refused
+challenge. Run with the writer stopped and an owner-private destination
+directory. The source's normal `.owner` sidecar must be present.
+
+```sh
+python3 m12/migration-fixtures/stage_legacy_collision.py stage \
+  "$stopped_ledger" "$private/collision.tar" --expected-source-rows "$row_digest" \
+  --tenant "$tenant" --project "$project" --request-id "$request" --challenge-id "$challenge"
+```
+
+The command takes the canonical ledger owner lock and backs up the SQLite
+snapshot, including committed WAL data. Both readers check the production
+schema, SQLite integrity and foreign keys, and the full row commitment across
+every table and counter. They match the historical marked label to a pending
+or expired request, its creation event, its exact displayed context and
+the original refused approval challenge. A committed decision or new grant
+link for the collision refuses staging. The artifact contains `ledger.sqlite`
+in standalone journal mode and `receipt.json` with the original identities,
+row counts, schema and content commitments. Publication is create-only.
+
+After an interrupted publication, recover the exact archive digest using the
+same retained scope and row commitment. This readback works after the source
+writer resumes. If the artifact is absent, the operator can repeat staging
+with the original stopped source. Keep the archive in private custody.
+
+```sh
+python3 m12/migration-fixtures/stage_legacy_collision.py recover \
+  "$private/collision.tar" --expected-source-rows "$row_digest" \
+  --tenant "$tenant" --project "$project" --request-id "$request" --challenge-id "$challenge"
+```
+
+The stopped archive records the legacy refusal for CO-M4X-04 and is retained
+separately from the review candidate.
+
+### Exercise the successor proposal on a private candidate
+
+The optional `prepare-review` command consumes the verified stopped archive
+and the independently selected D-012 fingerprint of a different submission.
+It rechecks all carried tables before publishing a separate SQLite database.
+The candidate uses the `writ-ledger-7-collision-review/1` revision. Normal
+service entry points reject it. Its explicit reader is available only in
+tests and under the SQLite crate's `legacy-collision-review` feature.
+
+```sh
+python3 m12/migration-fixtures/stage_legacy_collision.py prepare-review \
+  "$private/collision.tar" "$private/candidate.sqlite" --successor-fingerprint "$fresh_fingerprint" \
+  --expected-source-rows "$row_digest" --tenant "$tenant" --project "$project" \
+  --request-id "$request" --challenge-id "$challenge"
+cargo test --locked -p writ-ledger-sqlite --lib staged_collision_successor_needs
+```
+
+Inside this candidate, a fresh broker evaluation must still require approval
+for the same scoped request, agent, action, capabilities and policy. The
+successor's stored and displayed identity binds the ledger identity, original
+kernel reference, refusal challenge, source commitment and new sealed request
+fingerprint. The frozen request receives its own challenge, human decision and
+single-use grant through the regular approval ceremony. Reserve and dispatch
+verify the exact new request fingerprint and the v2 approval link. Revocation
+continues to target the grant's own unique label. The original decision
+reference, grant marker, challenge and receipt bindings remain addressable.
+
+After the fresh submission receives `APPROVAL_REQUIRED`, the local operator
+can resolve the new request ID for the authenticated approval page. An operator
+who holds the review ledger uses `SqliteLedger::collision_review_request_id`.
+With the review writer stopped, the equivalent owner-only command opens the
+candidate and prints the ID only if the scoped creation event and revalidated
+request agree. The private candidate alone issues no challenge or grant.
+
+```sh
+cargo install --locked --path persistence/sqlite --features legacy-collision-review \
+  --bin writ-legacy-approval-lookup --root "$private/review-tools"
+"$private/review-tools/bin/writ-legacy-approval-lookup" "$private/candidate.sqlite" \
+  "$tenant" "$project" "$request" "$fresh_fingerprint"
+```
+
+The conventional test exercises the real colliding ceremony and stopped
+migration for v6 and v7, the scoped lookup and authenticated approval page,
+concurrent fresh finishes after an uncertain commit, old
+challenge refusal replay, exact execution replay and revocation between
+reservation and dispatch. Owner disposition of the proposed successor
+namespace and protected migration are still outstanding.
+
+
+### Operator distribution and production disposition
+
+Build the offline staging, recovery and candidate-preparation tools from the
+reviewed file manifest. The archive carries the native schema definitions and
+Python runtime modules for those three commands. After extraction they run
+with the same relative paths and the system Python interpreter.
+
+```sh
+python3 -B m12/migration-fixtures/assemble_distribution.py --root . \
+  --files m12/migration-fixtures/legacy-approval-operator-files.json \
+  --output "$private/legacy-approval-tools.tar"
+```
+
+The local lookup executable owns the private candidate exclusively and prints
+the ID of a previously recorded successor. The in-process conventional test
+supplies the fresh broker evaluation, authenticated display and human ceremony.
+The installed `writ-serviced` and `writ-approval-server` use
+`SqliteLedger::open`, which refuses the candidate revision. The ordinary
+operator tools cannot serve passkey ceremonies or effects.
+
+A candidate carries the source ledger identity, historic credentials and
+receipts. Its separate file also has a separate owner lock. Serving it
+alongside the source would split the authority for that identity. Owner
+disposition must approve the new decision/storage binding and the migration
+that withdraws the old writer and binds the matching effect, snapshot and
+receipt stores before the installed broker and approval listener can own
+the successor. The operator package supports stopped-source preparation;
+the positive rehearsal uses disposable data. [M4 L7](../../docs/implementation/M4-INTERFACES.md) ·
+[D-063](../../docs/implementation/DECISION-LOG.md#d-063-autonomous-ordinary-engineering-for-the-full-writ-v2-architecture-owner-2026-12-03)

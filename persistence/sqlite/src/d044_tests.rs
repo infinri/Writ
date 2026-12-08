@@ -36,7 +36,7 @@ fn login_op(who: &SubjectId, page: &str) -> CeremonyOp {
 }
 
 /// `who` logs in on page session `page` (a full login ceremony).
-fn login(m: &M4, who: &SubjectId, page: &str) -> ReadSession {
+pub(crate) fn login(m: &M4, who: &SubjectId, page: &str) -> ReadSession {
     match m.ceremony(who, &login_op(who, page), &key("login")) {
         Ok(out) => match out.result {
             CeremonyResult::ReadSessionOpened { session } => session,
@@ -46,7 +46,7 @@ fn login(m: &M4, who: &SubjectId, page: &str) -> ReadSession {
     }
 }
 
-fn read(m: &M4, s: &ReadSession, target: ReadTarget) -> Result<RecordView, ReadRefused> {
+pub(crate) fn read(m: &M4, s: &ReadSession, target: ReadTarget) -> Result<RecordView, ReadRefused> {
     m.l()
         .read_record(&RecordRead {
             session: s,

@@ -55,8 +55,15 @@ pub(crate) struct World {
 
 impl World {
     pub(crate) fn new(name: &str) -> World {
+        Self::with_ledger(name, SqliteLedger::create)
+    }
+
+    pub(crate) fn with_ledger(
+        name: &str,
+        create: impl FnOnce(&Path) -> Result<SqliteLedger, StoreError>,
+    ) -> World {
         let dir = tmp(name);
-        let ledger = SqliteLedger::create(&dir.join("ledger.db")).unwrap();
+        let ledger = create(&dir.join("ledger.db")).unwrap();
         World {
             effects: SqliteEffectStore::create(&dir.join("effects.db"), ledger.ledger_id())
                 .unwrap(),

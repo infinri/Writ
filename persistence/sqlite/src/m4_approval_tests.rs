@@ -121,7 +121,10 @@ impl M4 {
     /// A fresh ledger with the bootstrap administrator `root`, approver `alice` and
     /// revoker `carol` in (fixture-tenant, fixture-project).
     pub(crate) fn new(name: &str) -> M4 {
-        let mut w = World::new(&format!("m4-{name}"));
+        Self::from_world(World::new(&format!("m4-{name}")))
+    }
+
+    fn from_world(mut w: World) -> M4 {
         let v = Arc::new(TestVerifier::default());
         // The bootstrap runs through its own entry point, which owns the ledger file
         // exclusively: release the world's ownership for it, then take it back.
@@ -2746,4 +2749,236 @@ fn y2_a_registration_row_is_created_only_by_an_authenticated_operator_start_cere
             "st-en"
         )
         .is_ok());
+}
+
+#[test]
+#[cfg(unix)]
+fn staged_collision_successor_needs_a_fresh_bound_ceremony_and_exact_use() {
+    exercise_collision_successor(false);
+    exercise_collision_successor(true);
+}
+
+#[cfg(unix)]
+fn exercise_collision_successor(revoke_before_dispatch: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    use writ_broker::approval_store::{ReadTarget, RecordView};
+    let mut m = if revoke_before_dispatch {
+        M4::from_world(World::with_ledger("collision-revoked-v6", |path| {
+            SqliteLedger::create_with_schema(path, super::SCHEMA_V6, super::SCHEMA_VERSION_V6)
+        }))
+    } else {
+        M4::new("collision-success-v7")
+    };
+    let original_request = m.ask("historical", 64);
+    let original_op = CeremonyOp::Approve {
+        request_id: original_request.clone(),
+    };
+    let legacy = approval_grant_label(&original_request).unwrap();
+    {
+        let inner = m.l().db();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO grants VALUES (?1,'historical',0,0,1,0)",
+                [legacy.as_str()],
+            )
+            .unwrap();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO legacy_grants VALUES (?1,'writ-ledger-5')",
+                [legacy.as_str()],
+            )
+            .unwrap();
+    }
+    let alice = human("alice");
+    let refused = m.begin(&alice, &original_op, "first").unwrap();
+    assert_eq!(
+        m.finish(&original_op, &refused.challenge_id, &ok(&alice), "first"),
+        Err(Refusal::GrantRefInUse)
+    );
+    let source = m.w.dir.join("ledger.db");
+    let placeholder = SqliteLedger::create(&m.w.dir.join("stopped.db")).unwrap();
+    drop(std::mem::replace(&mut m.w.ledger, placeholder));
+
+    let private = m.w.dir.join("stage");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let archive = private.join("stage.tar");
+    let candidate = private.join("review.sqlite");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let preflight = Command::new("python3")
+        .arg("-B")
+        .arg(root.join("m10/storage-fixtures/sqlite_preflight.py"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(preflight.status.success());
+    let census = json::parse(&preflight.stdout).unwrap();
+    let expected_revision = if revoke_before_dispatch {
+        super::SCHEMA_VERSION_V6
+    } else {
+        super::SCHEMA_VERSION
+    };
+    assert_eq!(
+        census.get("source_revision").and_then(Value::as_str),
+        Some(expected_revision)
+    );
+    let source_rows = census
+        .get("source_rows_sha256")
+        .and_then(Value::as_str)
+        .unwrap();
+    let fresh = action("successor", 64);
+    let sealed = verify(&fresh);
+    let fingerprint = sealed.fingerprint().as_str();
+    let script = root.join("m12/migration-fixtures/stage_legacy_collision.py");
+    let run = |args: &[&str]| {
+        let result = Command::new("python3")
+            .arg("-B")
+            .arg(&script)
+            .args(args)
+            .args([
+                "--expected-source-rows",
+                source_rows,
+                "--tenant",
+                T,
+                "--project",
+                P,
+                "--request-id",
+                &original_request,
+                "--challenge-id",
+                &refused.challenge_id,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["stage", source.to_str().unwrap(), archive.to_str().unwrap()]);
+    run(&[
+        "prepare-review",
+        archive.to_str().unwrap(),
+        candidate.to_str().unwrap(),
+        "--successor-fingerprint",
+        fingerprint,
+    ]);
+    assert!(SqliteLedger::open(&candidate).is_err());
+    m.w.ledger = SqliteLedger::open_collision_review(&candidate)
+        .unwrap()
+        .with_approval_channel(channel_of(&m.v))
+        .unwrap();
+    let lookup = |project, fingerprint| {
+        m.l()
+            .collision_review_request_id(T, project, &original_request, fingerprint)
+            .unwrap()
+    };
+    assert!(lookup(P, fingerprint).is_none());
+    assert_eq!(m.exec(&fresh, None).result, Err(Refusal::ApprovalRequired));
+    assert!(lookup("other-project", fingerprint).is_none());
+    assert!(lookup(P, "different-fingerprint").is_none());
+    let successor = lookup(P, fingerprint).unwrap();
+    let session = super::d044_tests::login(&m, &alice, "review-page");
+    let target = ReadTarget::ApprovalRequest {
+        request_id: successor.clone(),
+    };
+    let RecordView::ApprovalRequest { request, status } =
+        super::d044_tests::read(&m, &session, target).unwrap()
+    else {
+        panic!("expected the successor's approval page");
+    };
+    assert_eq!(status, ApprovalStatus::Pending);
+    assert_eq!(
+        request.recovery_kernel_reference(),
+        Some(original_request.as_str())
+    );
+    assert_eq!(request.fields().request_fingerprint, fingerprint);
+    let op = CeremonyOp::Approve {
+        request_id: successor.clone(),
+    };
+    let new_challenge = m.begin(&alice, &op, "fresh").unwrap();
+    assert_eq!(
+        m.finish(&original_op, &refused.challenge_id, &ok(&alice), "first"),
+        Err(challenge(ChallengeRefusal::Consumed))
+    );
+    assert_eq!(
+        m.challenge_status(&refused.challenge_id),
+        "refused GRANT_REF_IN_USE"
+    );
+    m.l().inject(
+        "ceremony",
+        fault::Stage::Commit,
+        rusqlite::ffi::SQLITE_IOERR,
+    );
+    let lost = m
+        .l()
+        .finish_ceremony(&CeremonyFinish {
+            op: &op,
+            challenge_id: &new_challenge.challenge_id,
+            response: ok(&alice).as_bytes(),
+            idempotency_key: "fresh",
+            now: m.now(),
+        })
+        .unwrap_err();
+    assert!(lost.outcome_unknown);
+    let finish = || {
+        m.finish(&op, &new_challenge.challenge_id, &ok(&alice), "fresh")
+            .unwrap()
+    };
+    let outcomes = thread::scope(|threads| {
+        let first = threads.spawn(finish);
+        let second = threads.spawn(finish);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(
+        outcomes.iter().filter(|outcome| !outcome.replayed).count(),
+        1
+    );
+    let grant = approval_grant_label(&successor).unwrap();
+    assert!(outcomes.iter().all(|outcome| outcome.result
+        == CeremonyResult::Approved {
+            grant: grant.clone()
+        }));
+    assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 1);
+    assert_eq!(uses(m.l(), legacy.as_str()), Some(0));
+    assert_eq!(
+        m.exec(&action("another", 64), Some(&grant)).result,
+        Err(Refusal::GrantMismatch)
+    );
+    if revoke_before_dispatch {
+        assert_eq!(
+            m.w.broker()
+                .grants()
+                .reserve(&sealed, revision(), Some(&grant)),
+            Ok(ReserveOutcome::Reserved)
+        );
+        m.revoke(
+            &human("carol"),
+            RevocationTarget::Grant(grant.as_str().into()),
+            "withdraw",
+        )
+        .unwrap();
+        assert_eq!(
+            m.exec(&fresh, Some(&grant)).result,
+            Err(ap(ApprovalCode::GrantRevoked))
+        );
+        assert_eq!(m.count("SELECT count(*) FROM receipt_permits"), 0);
+        assert_eq!(uses(m.l(), legacy.as_str()), Some(0));
+        return;
+    }
+    assert_eq!(
+        m.exec(&fresh, Some(&grant)).result,
+        Ok(Executed::EffectCompleted)
+    );
+    assert_eq!(
+        m.exec(&fresh, Some(&grant)).result,
+        Ok(Executed::Replayed(Replay::EffectCompleted))
+    );
+    assert_eq!(uses(m.l(), grant.as_str()), Some(1));
+    assert_eq!(m.status(&original_request), ApprovalStatus::Pending);
 }

@@ -17,6 +17,9 @@ writ-hostsys = { path = "../../hostsys" }
 rusqlite = { version = "=0.41.1", default-features = false }
 
 [features]
+# Explicitly open a stopped-ledger collision review candidate. The service
+# uses the ordinary production schema loader and does not enable this feature.
+legacy-collision-review = []
 # Test-only: compiles `FsJournal::inject` (one-shot journal faults, M5a-09). Enabled only by
 # writ-fs-effects' dev-dependency on this crate; never by a normal build.
 test-faults = []
@@ -24,6 +27,11 @@ test-faults = []
 [dev-dependencies]
 writ-broker = { path = "../../broker", features = ["uncontained-test-runner"] }
 rusqlite = { version = "=0.41.1", default-features = false }
+
+[[bin]]
+name = "writ-legacy-approval-lookup"
+path = "src/bin/legacy_approval_lookup.rs"
+required-features = ["legacy-collision-review"]
 
 [lints]
 workspace = true

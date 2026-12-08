@@ -354,6 +354,7 @@ pub enum RequestInvalid {
 pub struct ApprovalRequest {
     fields: NewApprovalRequest,
     displayed: DisplayedContext,
+    kernel_reference: Option<String>,
 }
 
 impl ApprovalRequest {
@@ -387,7 +388,63 @@ impl ApprovalRequest {
         fields.capabilities.dedup();
         let displayed = DisplayedContext::of(Self::context_of(&fields))
             .map_err(|_| RequestInvalid::Malformed)?;
-        Ok(ApprovalRequest { fields, displayed })
+        Ok(ApprovalRequest {
+            fields,
+            displayed,
+            kernel_reference: None,
+        })
+    }
+
+    /// Freeze a separately evaluated request in the proposed successor namespace.
+    /// The ledger validates the stopped-source lineage and fingerprint before calling.
+    pub fn for_collision_review(
+        mut self,
+        ledger_id: &str,
+        source_rows: &str,
+        challenge_id: &str,
+    ) -> Result<Self, RequestInvalid> {
+        let lower_hex = |value: &str, length: usize| {
+            value.len() == length
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if self.kernel_reference.is_some()
+            || !lower_hex(ledger_id, 32)
+            || !lower_hex(source_rows, 64)
+            || challenge_id.is_empty()
+            || !self
+                .fields
+                .request_fingerprint
+                .strip_prefix("sha256:")
+                .is_some_and(|value| lower_hex(value, 64))
+        {
+            return Err(RequestInvalid::Malformed);
+        }
+        let reference = self.fields.request_id.clone();
+        let lineage = json::obj([
+            ("contract", json::s("writ.legacy-approval-successor/1")),
+            ("ledger_id", json::s(ledger_id)),
+            ("source_rows_sha256", json::s(source_rows)),
+            ("kernel_reference", json::s(&reference)),
+            ("refused_challenge", json::s(challenge_id)),
+            ("sealed_request", json::s(&self.fields.request_fingerprint)),
+        ]);
+        let suffix = json::digest(&lineage).map_err(|_| RequestInvalid::Malformed)?;
+        self.fields.request_id = format!("successor-{}", suffix.hex());
+        let Value::Obj(mut context) = Self::context_of(&self.fields) else {
+            return Err(RequestInvalid::Malformed);
+        };
+        context.insert("recovery_lineage".into(), lineage);
+        self.displayed =
+            DisplayedContext::of(Value::Obj(context)).map_err(|_| RequestInvalid::Malformed)?;
+        self.kernel_reference = Some(reference);
+        Ok(self)
+    }
+
+    /// Original use-time decision reference for a versioned recovery request.
+    pub fn recovery_kernel_reference(&self) -> Option<&str> {
+        self.kernel_reference.as_deref()
     }
 
     /// The stored fields (read-only).

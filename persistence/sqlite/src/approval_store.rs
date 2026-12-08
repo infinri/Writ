@@ -193,7 +193,23 @@ pub(crate) fn approval_link(
     if expected != binding {
         return Err(BodyError::Integrity);
     }
+    let recovery_fingerprint = if request.recovery_kernel_reference().is_some() {
+        let consistent: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approval_grants g JOIN challenges c ON c.challenge_id=g.challenge_id
+                JOIN grant_provenance p ON p.label=g.label WHERE g.label=?1 AND c.context_fingerprint=?2
+                AND c.tenant_id=?3 AND c.project_id=?4 AND c.policy_bundle_sha=?5
+                AND p.request_fingerprint=?6 AND c.verdict='approved')",
+            (label, request.fingerprint().as_str(), &request.fields().tenant_id, &request.fields().project_id,
+             &request.fields().policy_bundle_sha, &request.fields().request_fingerprint), |row| row.get(0))?;
+        if !consistent {
+            return Err(BodyError::Integrity);
+        }
+        Some(request.fields().request_fingerprint.clone())
+    } else {
+        None
+    };
     Ok(Some(ApprovalLink {
+        recovery_fingerprint,
         agent: request.fields().agent.clone(),
     }))
 }
@@ -642,6 +658,58 @@ fn request_from_context(v: &Value) -> Option<NewApprovalRequest> {
     })
 }
 
+/// Resolve the pinned stopped-source refusal for a freshly evaluated request.
+fn review_successor(
+    conn: &Connection,
+    fresh: &ApprovalRequest,
+) -> Result<Option<ApprovalRequest>, BodyError> {
+    let r = fresh.fields();
+    let recorded: Option<(String, String, String)> = conn.query_row(
+        "SELECT plan.challenge, plan.source_rows_sha256, meta.value
+         FROM legacy_collision_review plan JOIN approval_requests original ON original.request_id=plan.original_request
+         JOIN challenges c ON c.challenge_id=plan.challenge AND c.target_id=original.request_id
+             AND c.tenant_id=original.tenant_id AND c.project_id=original.project_id
+             AND c.context_fingerprint=original.context_fingerprint
+         JOIN legacy_grants marker ON marker.label='approval/' || original.request_id
+         JOIN meta ON meta.key='ledger_id'
+         WHERE plan.original_request=?1 AND plan.successor_fingerprint=?2
+           AND original.tenant_id=?3 AND original.project_id=?4 AND original.status IN ('pending','expired')
+           AND c.policy_bundle_sha=?5 AND c.operation='approve' AND c.verdict='approved'
+           AND c.status='refused' AND c.refusal_code='GRANT_REF_IN_USE' AND c.revision=0
+           AND NOT EXISTS (SELECT 1 FROM approval_decisions WHERE request_id=original.request_id)",
+        (&r.request_id, &r.request_fingerprint, &r.tenant_id, &r.project_id, &r.policy_bundle_sha),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    ).optional()?;
+    let Some((challenge, source, ledger)) = recorded else {
+        return Ok(None);
+    };
+    let old_context: String = conn.query_row(
+        "SELECT context FROM approval_requests WHERE request_id=?1",
+        [&r.request_id],
+        |row| row.get(0),
+    )?;
+    let original = json::parse(old_context.as_bytes()).map_err(|_| BodyError::Integrity)?;
+    let mut fields = request_from_context(&original).ok_or(BodyError::Integrity)?;
+    if fields.request_fingerprint == r.request_fingerprint
+        || original.get("recovery_lineage").is_some()
+    {
+        return Err(BodyError::Integrity);
+    }
+    fields
+        .request_fingerprint
+        .clone_from(&r.request_fingerprint);
+    fields.created_at = r.created_at;
+    fields.expires_at = r.expires_at;
+    if fields != *r {
+        return Err(BodyError::Integrity);
+    }
+    fresh
+        .clone()
+        .for_collision_review(&ledger, &source, &challenge)
+        .map(Some)
+        .map_err(|_| BodyError::Integrity)
+}
+
 fn load_request(
     conn: &Connection,
     request_id: &str,
@@ -658,10 +726,27 @@ fn load_request(
         return Ok(None);
     };
     let value = json::parse(context.as_bytes()).map_err(|_| BodyError::Integrity)?;
-    let request = request_from_context(&value)
-        .and_then(|fields| ApprovalRequest::new(fields).ok())
-        .ok_or(BodyError::Integrity)?;
-    if request.fingerprint().as_str() != fingerprint || request.request_id() != request_id {
+    let mut fields = request_from_context(&value).ok_or(BodyError::Integrity)?;
+    let request = if let Some(lineage) = value.get("recovery_lineage") {
+        if crate::meta_value(conn, "schema_version")?.as_deref()
+            != Some("writ-ledger-7-collision-review/1")
+        {
+            return Err(BodyError::Integrity);
+        }
+        fields.request_id = lineage
+            .get("kernel_reference")
+            .and_then(Value::as_str)
+            .ok_or(BodyError::Integrity)?
+            .to_owned();
+        let fresh = ApprovalRequest::new(fields).map_err(|_| BodyError::Integrity)?;
+        review_successor(conn, &fresh)?.ok_or(BodyError::Integrity)?
+    } else {
+        ApprovalRequest::new(fields).map_err(|_| BodyError::Integrity)?
+    };
+    if request.fingerprint().as_str() != fingerprint
+        || request.request_id() != request_id
+        || (request.recovery_kernel_reference().is_some() && request.context() != &value)
+    {
         return Err(BodyError::Integrity);
     }
     let status = ApprovalStatus::parse(&status).ok_or(BodyError::Integrity)?;
@@ -2780,6 +2865,52 @@ pub(crate) fn end<T>(
 }
 
 impl SqliteLedger {
+    /// Resolve the review candidate's stored successor ID for a private ledger
+    /// operator. A stage plan alone is insufficient: a fresh broker evaluation
+    /// must already have committed the matching request and creation event.
+    #[cfg(any(test, feature = "legacy-collision-review"))]
+    pub fn collision_review_request_id(
+        &self,
+        tenant: &str,
+        project: &str,
+        original: &str,
+        fresh_fingerprint: &str,
+    ) -> Result<Option<String>, StoreError> {
+        if !self.collision_review {
+            return Err(unavailable("read", "schema"));
+        }
+        let inner = self.lock("read")?;
+        let id: Option<String> = inner
+            .conn
+            .query_row(
+                "SELECT min(e.target_id) FROM legacy_collision_review plan
+             JOIN approval_events e ON e.kind='request_created'
+                 AND e.request_fingerprint=plan.successor_fingerprint
+             WHERE plan.original_request=?1 AND plan.successor_fingerprint=?2
+                 AND e.tenant_id=?3 AND e.project_id=?4
+             HAVING count(*)=1",
+                (original, fresh_fingerprint, tenant, project),
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| unavailable("read", code_name(&e)))?;
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let (request, _) = load_request(&inner.conn, &id)
+            .map_err(|_| unavailable("read", "integrity"))?
+            .ok_or_else(|| unavailable("read", "integrity"))?;
+        let fields = request.fields();
+        if request.recovery_kernel_reference() != Some(original)
+            || fields.tenant_id != tenant
+            || fields.project_id != project
+            || fields.request_fingerprint != fresh_fingerprint
+        {
+            return Err(unavailable("read", "integrity"));
+        }
+        Ok(Some(id))
+    }
+
     /// Audit a refusal of the approval channel in its own transaction (storage rule 2: a
     /// failed audit never changes the answer).
     pub(crate) fn audited<T>(
@@ -2798,6 +2929,15 @@ impl SqliteLedger {
         request: &ApprovalRequest,
     ) -> Result<RequestRecorded, TxFailure> {
         self.transact("approval_request", |tx| {
+            if request.recovery_kernel_reference().is_some() {
+                return Err(BodyError::Integrity);
+            }
+            let successor = if self.collision_review {
+                review_successor(tx, request)?
+            } else {
+                None
+            };
+            let request = successor.as_ref().unwrap_or(request);
             let status: Option<String> = tx
                 .query_row(
                     "SELECT status FROM approval_requests WHERE request_id = ?1",
@@ -2806,6 +2946,15 @@ impl SqliteLedger {
                 )
                 .optional()?;
             if let Some(status) = status {
+                if successor.is_some() {
+                    let (existing, _) =
+                        load_request(tx, request.request_id())?.ok_or(BodyError::Integrity)?;
+                    if existing.context().get("recovery_lineage")
+                        != request.context().get("recovery_lineage")
+                    {
+                        return Err(BodyError::Integrity);
+                    }
+                }
                 let status = ApprovalStatus::parse(&status).ok_or(BodyError::Integrity)?;
                 return Ok(End::Rollback(RequestRecorded::Exists(status)));
             }

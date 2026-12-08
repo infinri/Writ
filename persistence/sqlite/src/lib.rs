@@ -308,6 +308,7 @@ pub struct SqliteLedger {
     id: LedgerId,
     waiver_lab: bool,
     quorum_lab: bool,
+    collision_review: bool,
     /// The approval channel configured once for approval service (M1); none: every
     /// ceremony and registration is refused.
     channel: std::sync::OnceLock<writ_broker::human::ApprovalChannel>,
@@ -641,6 +642,7 @@ fn finish(
         id,
         waiver_lab: version == WAIVER_SCHEMA_VERSION,
         quorum_lab: version == QUORUM_SCHEMA_VERSION,
+        collision_review: version == "writ-ledger-7-collision-review/1",
         channel: std::sync::OnceLock::new(),
         _lock: Some(lock),
     })
@@ -848,6 +850,14 @@ impl SqliteLedger {
     /// Open an explicitly provisioned evaluator fixture ledger.
     pub fn open_evaluator_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
         Self::open_with_schema(path, SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)
+    }
+
+    /// Open an explicitly staged successor review copy. Ordinary serving open
+    /// accepts only approved production revisions.
+    #[cfg(any(test, feature = "legacy-collision-review"))]
+    pub fn open_collision_review(path: &Path) -> Result<Self, StoreError> {
+        let schema = [SCHEMA, include_str!("schema_collision_review.sql")].concat();
+        Self::open_with_schema(path, &schema, "writ-ledger-7-collision-review/1")
     }
 
     /// Reopen an explicitly provisioned D-053 disposable ledger.
