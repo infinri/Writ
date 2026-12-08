@@ -293,6 +293,20 @@ pub trait AuthorityReadPort {
 
     /// Pins the authority scope, store generation, revision and time together.
     fn read_view(&self, scope: &Scope, at: i64) -> Result<Self::View<'_>, GraphError>;
+
+    /// Executes a synchronous read while the authority snapshot is pinned.
+    /// Streaming authorities can materialize just the payloads the walk visits.
+    fn with_read_view<'a, T>(
+        &'a self,
+        scope: &Scope,
+        at: i64,
+        read: impl FnOnce(
+            &dyn AuthorityView<Payload = <Self::View<'a> as AuthorityView>::Payload>,
+        ) -> Result<T, GraphError>,
+    ) -> Result<T, GraphError> {
+        let view = self.read_view(scope, at)?;
+        read(&view)
+    }
 }
 
 /// Exact admission supplied by the service's session authority.
@@ -568,14 +582,15 @@ impl Neo4jGraphPort {
         }
         let at = admission.observed_at;
         let (snapshot, checkpoint) = self.read_snapshot(scope, at).await?;
-        let view = authority.read_view(scope, at)?;
-        if view.binding().scope != *scope || view.observed_at() != at {
-            return Err(GraphError::Contract);
-        }
-        if view.binding() != &checkpoint.binding {
-            return Err(GraphError::Unavailable);
-        }
-        let result = walk(snapshot, checkpoint, &view, origin, at, budget)?;
+        let result = authority.with_read_view(scope, at, |view| {
+            if view.binding().scope != *scope || view.observed_at() != at {
+                return Err(GraphError::Contract);
+            }
+            if view.binding() != &checkpoint.binding {
+                return Err(GraphError::Unavailable);
+            }
+            walk(snapshot, checkpoint, view, origin, at, budget)
+        })?;
         if !authorization.confirm(&admission)? {
             return Err(GraphError::Unauthorized);
         }
@@ -736,7 +751,7 @@ fn retained(
     Ok((snapshot, check))
 }
 
-fn walk<V: AuthorityView>(
+fn walk<V: AuthorityView + ?Sized>(
     snapshot: Snapshot,
     checkpoint: Checkpoint,
     view: &V,

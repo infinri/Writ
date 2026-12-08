@@ -68,8 +68,8 @@ pub struct SqliteRestoreCheckpoint {
 impl SqliteAuthority {
     /// Compute both state and operation receipt commitments from a single transaction.
     pub fn restore_checkpoint(&self) -> Result<SqliteRestoreCheckpoint, GraphError> {
-        self.with_view(&self.scope, 0, |db, view, state_sha256| {
-            restore_checkpoint(db, view.binding().clone(), state_sha256)
+        self.with_verified_state(&self.scope, 0, |db, index, _, state_sha256| {
+            restore_checkpoint(db, index.binding.clone(), state_sha256)
         })
     }
 
@@ -81,19 +81,19 @@ impl SqliteAuthority {
         at: i64,
         limits: Limits,
     ) -> Result<Snapshot, GraphError> {
-        self.with_view(&expected.binding.scope, at, |db, view, state_sha256| {
-            if restore_checkpoint(db, view.binding().clone(), state_sha256)? != *expected {
+        self.with_verified_state(&expected.binding.scope, at, |db, index, _, state_sha256| {
+            if restore_checkpoint(db, index.binding.clone(), state_sha256)? != *expected {
                 return Err(GraphError::Unavailable);
             }
-            view.projection_snapshot(limits)
+            index.projection_snapshot(at, limits)
         })
     }
 
-    fn with_view<T>(
+    fn with_verified_state<T>(
         &self,
         scope: &Scope,
         at: i64,
-        finish: impl FnOnce(&Connection, SqliteAuthorityView, String) -> Result<T, GraphError>,
+        finish: impl FnOnce(&Connection, Arc<ValidatedIndex>, &str, String) -> Result<T, GraphError>,
     ) -> Result<T, GraphError> {
         if scope != &self.scope || at < 0 {
             return Err(GraphError::Contract);
@@ -109,14 +109,31 @@ impl SqliteAuthority {
         db.pragma_update(None, "trusted_schema", false)
             .map_err(unavailable)?;
         let tx = db.transaction().map_err(unavailable)?;
-        let (revision, raw, digest): (i64, String, String) = tx.query_one(
+        let mut statement = tx.prepare(
             "SELECT revision, state, state_sha256 FROM main.recall_state
              WHERE row_id=1 AND schema_version=1 AND tenant=?1 AND project=?2 AND store_id=?3
-               AND revision>=0 AND length(state_sha256)=64 AND length(CAST(state AS BLOB)) BETWEEN 1 AND ?4
+               AND revision>=0 AND length(state_sha256)=64 AND octet_length(state) BETWEEN 1 AND ?4
                AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name='recall_state' AND type='table')",
-            params![scope.tenant, scope.project, self.store_id, self.max_state_bytes],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).map_err(unavailable)?;
+        let mut rows = statement
+            .query(params![
+                scope.tenant,
+                scope.project,
+                self.store_id,
+                self.max_state_bytes
+            ])
+            .map_err(unavailable)?;
+        let row = rows
+            .next()
+            .map_err(unavailable)?
+            .ok_or(GraphError::Unavailable)?;
+        let revision: i64 = row.get(0).map_err(unavailable)?;
+        let raw = row
+            .get_ref(1)
+            .map_err(unavailable)?
+            .as_str()
+            .map_err(|_| GraphError::Unavailable)?;
+        let digest: String = row.get(2).map_err(unavailable)?;
         let binding = Binding {
             scope: scope.clone(),
             store_id: self.store_id.clone(),
@@ -133,8 +150,12 @@ impl SqliteAuthority {
         if !matches_digest(&actual, &digest) {
             return Err(GraphError::Unavailable);
         }
-        let index = self.validated_index(binding, &digest, &raw)?;
-        finish(&tx, SqliteAuthorityView::new(index, at, &raw)?, digest)
+        let index = self.validated_index(binding, &digest, raw)?;
+        let result = finish(&tx, index, raw, digest)?;
+        if rows.next().map_err(unavailable)?.is_some() {
+            return Err(GraphError::Unavailable);
+        }
+        Ok(result)
     }
 
     // The caller has hashed the complete row, including its scope, generation and
@@ -166,10 +187,29 @@ impl SqliteAuthority {
 }
 
 impl AuthorityReadPort for SqliteAuthority {
-    type View<'a> = SqliteAuthorityView;
+    type View<'a> = SqliteAuthorityView<'static>;
 
     fn read_view(&self, scope: &Scope, at: i64) -> Result<Self::View<'_>, GraphError> {
-        self.with_view(scope, at, |_, view, _| Ok(view))
+        self.with_verified_state(scope, at, |_, index, raw, _| {
+            SqliteAuthorityView::new(index, at, raw)
+        })
+    }
+
+    fn with_read_view<'a, T>(
+        &'a self,
+        scope: &Scope,
+        at: i64,
+        read: impl FnOnce(
+            &dyn AuthorityView<Payload = <Self::View<'a> as AuthorityView>::Payload>,
+        ) -> Result<T, GraphError>,
+    ) -> Result<T, GraphError> {
+        self.with_verified_state(scope, at, |_, index, raw, _| {
+            read(&SqliteAuthorityView {
+                index,
+                at,
+                content: Content::Image(raw),
+            })
+        })
     }
 }
 
@@ -238,15 +278,62 @@ struct ValidatedIndex {
     edges: HashSet<Edge>,
 }
 
-/// Content and evidence materialized from one verified SQLite read.
-pub struct SqliteAuthorityView {
-    index: Arc<ValidatedIndex>,
-    at: i64,
-    visible_text: String,
-    text_offsets: Vec<Range<usize>>,
+impl ValidatedIndex {
+    fn projection_snapshot(&self, at: i64, limits: Limits) -> Result<Snapshot, GraphError> {
+        if !(1..=100_000).contains(&limits.nodes) || !(1..=100_000).contains(&limits.edges) {
+            return Err(GraphError::Contract);
+        }
+        let mut nodes: Vec<_> = self
+            .memories
+            .values()
+            .filter(|m| m.head.visible_until > at)
+            .take(limits.nodes + 1)
+            .map(|m| m.head.clone())
+            .collect();
+        let mut edges: Vec<_> = self
+            .edges
+            .iter()
+            .filter(|edge| {
+                let retained = |id: &str| {
+                    self.memories
+                        .get(id)
+                        .is_some_and(|m| m.head.visible_until > at)
+                };
+                retained(&edge.origin) && retained(&edge.target)
+            })
+            .take(limits.edges + 1)
+            .cloned()
+            .collect();
+        if nodes.len() > limits.nodes || edges.len() > limits.edges {
+            return Err(GraphError::Unavailable);
+        }
+        nodes.sort_unstable_by(|a, b| a.memory_id.cmp(&b.memory_id));
+        edges.sort_unstable_by(|a, b| a.traversal_order().cmp(&b.traversal_order()));
+        Ok(Snapshot {
+            binding: self.binding.clone(),
+            observed_at: at,
+            nodes,
+            edges,
+        })
+    }
 }
 
-impl SqliteAuthorityView {
+/// Content and evidence materialized from one verified SQLite read.
+pub struct SqliteAuthorityView<'a> {
+    index: Arc<ValidatedIndex>,
+    at: i64,
+    content: Content<'a>,
+}
+
+enum Content<'a> {
+    Image(&'a str),
+    Visible {
+        text: String,
+        offsets: Vec<Range<usize>>,
+    },
+}
+
+impl SqliteAuthorityView<'_> {
     fn new(index: Arc<ValidatedIndex>, at: i64, raw: &str) -> Result<Self, GraphError> {
         let visible = || {
             index
@@ -268,52 +355,17 @@ impl SqliteAuthorityView {
         Ok(Self {
             index,
             at,
-            visible_text,
-            text_offsets,
+            content: Content::Visible {
+                text: visible_text,
+                offsets: text_offsets,
+            },
         })
     }
 
     /// Export the payload-free projection, including heads becoming visible later
     /// within their consent interval, from this exact materialized view.
     pub fn projection_snapshot(&self, limits: Limits) -> Result<Snapshot, GraphError> {
-        if !(1..=100_000).contains(&limits.nodes) || !(1..=100_000).contains(&limits.edges) {
-            return Err(GraphError::Contract);
-        }
-        let mut nodes: Vec<_> = self
-            .index
-            .memories
-            .values()
-            .filter(|m| m.head.visible_until > self.at)
-            .take(limits.nodes + 1)
-            .map(|m| m.head.clone())
-            .collect();
-        let mut edges: Vec<_> = self
-            .index
-            .edges
-            .iter()
-            .filter(|edge| {
-                let retained = |id: &str| {
-                    self.index
-                        .memories
-                        .get(id)
-                        .is_some_and(|m| m.head.visible_until > self.at)
-                };
-                retained(&edge.origin) && retained(&edge.target)
-            })
-            .take(limits.edges + 1)
-            .cloned()
-            .collect();
-        if nodes.len() > limits.nodes || edges.len() > limits.edges {
-            return Err(GraphError::Unavailable);
-        }
-        nodes.sort_unstable_by(|a, b| a.memory_id.cmp(&b.memory_id));
-        edges.sort_unstable_by(|a, b| a.traversal_order().cmp(&b.traversal_order()));
-        Ok(Snapshot {
-            binding: self.binding().clone(),
-            observed_at: self.at,
-            nodes,
-            edges,
-        })
+        self.index.projection_snapshot(self.at, limits)
     }
 
     fn visible_head(&self, id: &str) -> Option<&IndexedMemory> {
@@ -324,7 +376,7 @@ impl SqliteAuthorityView {
     }
 }
 
-impl AuthorityView for SqliteAuthorityView {
+impl AuthorityView for SqliteAuthorityView<'_> {
     type Payload = String;
 
     fn binding(&self) -> &Binding {
@@ -338,10 +390,11 @@ impl AuthorityView for SqliteAuthorityView {
         let Some(memory) = self.visible_head(id) else {
             return Ok(None);
         };
-        let raw = self
-            .visible_text
-            .get(self.text_offsets[memory.slot].clone())
-            .ok_or(GraphError::Unavailable)?;
+        let raw = match &self.content {
+            Content::Image(raw) => raw.get(memory.text.clone()),
+            Content::Visible { text, offsets } => text.get(offsets[memory.slot].clone()),
+        }
+        .ok_or(GraphError::Unavailable)?;
         Ok(Some(Memory {
             scope: self.binding().scope.clone(),
             head: memory.head.clone(),

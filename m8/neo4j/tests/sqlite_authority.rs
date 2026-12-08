@@ -115,6 +115,17 @@ fn reopened_authority_observes_exact_revision_consent_and_cleanup() {
     assert!(!current
         .contains_visible_edge(&edge)
         .expect("superseded edge"));
+    reader
+        .with_read_view(&store.scope, 5, |view| {
+            assert_eq!(view.binding(), current.binding());
+            assert_eq!(
+                view.visible_memory("memory-0")?.expect("replacement").value,
+                head.value
+            );
+            assert!(!view.contains_visible_edge(&edge)?);
+            Ok(())
+        })
+        .expect("read within verified transaction");
     store.write("revoke");
     let before = reader
         .read_view(&store.scope, 6)

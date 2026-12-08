@@ -172,3 +172,12 @@ current checkpoint using a read-only transaction. A stale copy that precedes
 deletion, revocation or retention is refused. Restore activation requires the
 coordinator's live fencing, independently retained current checkpoint and new
 store generation. Existing physical-erasure and restore policies still apply.
+
+The Rust Neo4j read performs the bounded walk inside the verified SQLite
+read transaction. It decodes visible payloads as the walk reaches them.
+Checkpoint and restore projection operations use the validated topology and
+ordered receipt journal directly. All three paths hash the full version-one
+state image from the current SQLite row and validate its scope, store and
+revision. Detached authority views continue to retain the visible payloads
+from their pinned read. The version-one single-row format still incurs
+linear hashing cost per fresh read.

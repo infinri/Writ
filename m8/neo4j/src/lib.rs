@@ -8,7 +8,10 @@ mod transport;
 pub use graph::*;
 pub use rustls::RootCertStore;
 #[cfg(feature = "sqlite-authority")]
-pub use sqlite_authority::{SqliteAuthority, SqliteAuthorityView, SqliteRestoreCheckpoint};
+pub use sqlite_authority::{SqliteAuthority, SqliteRestoreCheckpoint};
+/// Detached authoritative view with payloads owned by the pinned read.
+#[cfg(feature = "sqlite-authority")]
+pub type SqliteAuthorityView = sqlite_authority::SqliteAuthorityView<'static>;
 pub use transport::QueryApi;
 
 /// Failure to validate or complete a graph operation.
