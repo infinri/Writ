@@ -7,6 +7,7 @@ import hmac
 import json
 import re
 import secrets
+import ssl
 import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler, Request
@@ -100,6 +101,10 @@ class PendingLogin:
         request = Request(profile.token_endpoint, method="POST", headers={"Accept":"application/json"},
             data=urlencode({"grant_type":"authorization_code","client_id":profile.client_id,
                 "redirect_uri":profile.redirect_uri,"code":code,"code_verifier":self.verifier}).encode("ascii"))
+        tls_context = tls_context or ssl.create_default_context()
+        if (tls_context.verify_mode != ssl.CERT_REQUIRED or not tls_context.check_hostname
+                or tls_context.minimum_version < ssl.TLSVersion.TLSv1_2):
+            raise ValueError("enterprise token transport requires authenticated TLS")
         opener = build_opener(NoRedirect(), HTTPSHandler(context=tls_context))
         with opener.open(request, timeout=10) as response:
             if response.status != 200 or response.headers.get_content_type() != "application/json":

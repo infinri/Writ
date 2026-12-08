@@ -35,11 +35,13 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
     -days 2 -CAcreateserial -extfile "$fixture/server.ext" -out "$fixture/server.pem" >> "$fixture/cert.log" 2>&1
 
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
-local all fixture_owner peer map=writfixture
+local all fixture_owner,retention_custodian,retention_verifier,retention_holder peer map=writfixture
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
 HBA
-printf 'writfixture %s fixture_owner\n' "$(id -un)" > "$fixture/data/pg_ident.conf"
+for login in fixture_owner retention_custodian retention_verifier retention_holder; do
+    printf 'writfixture %s %s\n' "$(id -un)" "$login"
+done > "$fixture/data/pg_ident.conf"
 cat >> "$fixture/data/postgresql.conf" <<CONFIG
 port = $port
 listen_addresses = 'localhost'
@@ -68,7 +70,7 @@ VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$project/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/ordinary_approval_context.sql" -f "$project/approval_expiry.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/ordinary_approval_context.sql" -f "$project/approval_expiry.sql" -f "$project/approval_window.sql" -f "$project/enterprise_identity.sql" -f "$project/sink_takeover.sql" -f "$project/sink_dispatch.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -87,7 +89,11 @@ test "$(owner_sql -Atc "
        AND NOT has_function_privilege('fixture_previous_worker',
         'writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)', 'EXECUTE')
        AND NOT has_table_privilege('fixture_previous_worker','writ_ledger.approval_request','INSERT')")" = t
-owner_sql -f "$project/audit_segments.sql" -f "$project/test_audit_segments.sql"
+owner_sql -f "$project/audit_segments.sql" -f "$project/test_audit_segments.sql" -f "$project/audit_retention.sql"
+(
+    export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
+    python3 -B "$project/test_audit_retention.py"
+)
 owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_accounting.sql"
 (
     export PATH="$pgbin:$PATH" LC_ALL=C
@@ -269,7 +275,11 @@ SQL
     python3 -B "$project/test_key_order.py"
     python3 -B "$project/test_policy_order.py"
 )
-owner_sql -f "$project/test_ordinary_approval_context.sql" -f "$project/test_approval_expiry.sql"
+owner_sql -f "$project/test_ordinary_approval_context.sql" -f "$project/test_approval_expiry.sql" -f "$project/test_enterprise_identity.sql" -f "$project/test_sink_takeover.sql"
+(
+    export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
+    python3 -B "$project/test_sink_properties.py"
+)
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
