@@ -106,6 +106,25 @@ def main():
             ])
             db.execute("INSERT INTO reconciliations (tenant_id,idempotency_key,outcome,evidence) "
                        "VALUES ('tenant','legacy','unknown_reconcile','none')")
+            requests = {}
+            for state in ("pending", "approved", "denied", "expired"):
+                context = {"request_id": "id-" + state, "tenant_id": "tenant", "project_id": "project",
+                           "context": "writ.approval-request-context.v1", "action": {}, "action_kind": "write",
+                           "action_digest": "a", "agent": None, "capabilities": [], "canonical_resource_id": "r",
+                           "required_approvers": 1, "requester": {"issuer": "i", "subject": "u"},
+                           "delegation_chain": "unavailable", "request_fingerprint": "fingerprint",
+                           "policy_bundle_sha": "policy", "created_at": "2026-12-01T00:00:00Z",
+                           "expires_at": "2026-12-02T00:00:00Z"}
+                text = json.dumps(context, separators=(",", ":"), sort_keys=True)
+                fingerprint = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+                request_id = context["request_id"]
+                requests[request_id] = (text, state)
+                db.execute("INSERT INTO approval_requests VALUES (?,?,?,?,?,?,?,?)",
+                           (request_id,"tenant","project",text,fingerprint,context["created_at"],context["expires_at"],state))
+                db.execute("""INSERT INTO approval_events (kind,target_id,tenant_id,project_id,at,
+                           request_fingerprint,policy_bundle_sha,provenance_version)
+                           VALUES ('request_created',?,'tenant','project',?,'fingerprint','policy','writ-provenance-2')""",
+                           (request_id,context["created_at"]))
             db.execute("UPDATE counters SET value=6 WHERE name='next_permit'")
             db.commit()
 
@@ -205,6 +224,33 @@ def main():
             for table, item in manifest["streams"].items():
                 with projected.extractfile(table + ".copy") as stream:
                     assert hashlib.file_digest(stream, "sha256").hexdigest() == item["sha256"]
+        approval_file = directory / "approvals.tar"
+        approval_command = [*converter, mapping_hash, "--include-approvals"]
+        approval_command[5] = str(approval_file)
+        def run_approval_export():
+            return subprocess.run(approval_command, capture_output=True, text=True, check=True).stdout
+        assert run_approval_export() == run_approval_export()
+        with tarfile.open(approval_file) as package_file:
+            manifest = json.load(package_file.extractfile("manifest.json"))
+            assert manifest["contract"] == "writ-migration-receipt-projection/3"
+            assert len(manifest["streams"]) == 6 and manifest["staged_inventory_sha256"] == stage["staged_inventory_sha256"]
+            rows = []
+            for name in ("staged_approval_request", "staged_request_creation"):
+                file = package_file.extractfile(name + ".copy").read()
+                schema = manifest["streams"][name]
+                assert hashlib.sha256(file).hexdigest() == schema["sha256"]
+                (directory / "readback.copy").write_bytes(file)
+                columns = ", ".join(" ".join(pair) for pair in zip(schema["columns"],schema["types"],strict=True))
+                query = (f"CREATE TEMP TABLE readback ({columns});\n"
+                         "\\copy readback FROM 'readback.copy' WITH (FORMAT binary)\n"
+                         "SELECT row_to_json(readback) FROM readback ORDER BY request_id;")
+                result_rows = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"],cwd=directory,
+                                             input=query,capture_output=True,text=True,check=True)
+                rows.append([json.loads(line) for line in result_rows.stdout.splitlines()])
+            assert {r["request_id"]: (r["context"],r["status"]) for r in rows[0]} == requests
+            assert [(r["request_id"],r["tenant"],r["project"],r["effective"]) for r in rows[1]] == [
+                (r["request_id"],r["tenant"],r["project"],r["created_at"]) for r in rows[0]]
+            assert sorted(r["source_seq"] for r in rows[1]) == [1,2,3,4]
         verify_accounting(directory, converter, mapping_hash, stage["staged_inventory_sha256"])
         original_csv = assignments.read_bytes()
         for changed in (
@@ -286,6 +332,19 @@ def main():
                 (repeat('b',32),'tenant','dispatched','sha256:'||repeat('a',64),'project',4,44),
                 (repeat('b',32),'tenant','legacy','sha256:'||repeat('b',64),'project',NULL,NULL);""",
         ])
+        approval_sql = Path(__file__).with_name("stage_approval_requests.sql").read_text()
+        for change, error in (
+            ("DELETE FROM approval_events WHERE seq=1", "creation binding differ"),
+            ("UPDATE approval_events SET project_id='other' WHERE seq=1", "creation binding differ"),
+            ("UPDATE approval_events SET actor_subject='wrong' WHERE seq=1", "unexpected authority"),
+            ("UPDATE approval_requests SET context_fingerprint='wrong' WHERE status='approved'", "creation binding differ"),
+            ("UPDATE approval_events SET target_id='unknown' WHERE seq=1", "foreign key constraint"),
+            ("UPDATE approval_events SET request_fingerprint='stale' WHERE seq=2", "creation binding differ"),
+        ):
+            failure = subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1"],cwd=directory,
+                                     input="\n".join([*sql,change+";",approval_sql]),capture_output=True,text=True)
+            if failure.returncode == 0 or error not in failure.stderr:
+                raise AssertionError(f"expected {error} for approval source mismatch: {change}")
         projection = Path(__file__).with_name("stage_execution_receipts.sql").read_text()
         # Each negative runs on the same verified input, in a fresh transaction.
         for mutation, error in [

@@ -553,3 +553,27 @@ writes temporary projections. Verification of the actual target inventory,
 authorization of those values and mappings, multi-ledger effect reconciliation
 and fenced installation against the same target state remain migration
 integration responsibilities.
+
+### Map the approval request and its creation audit
+
+Pass `--include-approvals` to the receipt conversion command to produce the
+version 3 projection. It can accompany the existing target-accounting
+inputs. Existing commands retain their version 1 or 2 output. Version 3
+adds two binary COPY streams in the same verified source-stage transaction:
+
+- `staged_approval_request` carries the target table's eight columns. It
+  preserves the exact displayed context text, its SHA-256, request scope,
+  timestamps and original pending, denied, approved or expired status.
+- `staged_request_creation` carries the source approval-event sequence,
+  request ID, scope, effective time, original request and policy bindings,
+  and provenance version. It requires exactly one matching creation event
+  for every request and refuses unmatched events or human-authority fields
+  on the automatic creation event.
+
+The input context digest and the displayed request, scope, times, policy
+and fingerprint must agree with their stored records. The manifest binds the
+additional projection SQL and each ordered stream. Conversion only writes the
+private migration archive. Preserving historical approval status grants no
+authority. Target audit-sequence allocation, validation of decision/challenge
+and grant lineage, current credential and role revocation, and fenced target
+installation remain required before admitting a writer.

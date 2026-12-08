@@ -29,6 +29,13 @@ PROJECTIONS = {
 }
 
 
+APPROVAL_PROJECTIONS = {
+    "staged_approval_request": ("request_id,tenant,project,context,context_fingerprint,created_at,expires_at,status",
+                                'request_id COLLATE "C"'),
+    "staged_request_creation": ("source_seq,request_id,tenant,project,effective,request_fingerprint,policy_bundle_sha,provenance_version",
+                                "source_seq"),
+}
+
 INTEGER_COLUMNS = {"permit", "source_seq", "receipt_event_seq", "source_permit", "target_permit"}
 
 
@@ -113,7 +120,8 @@ def prepare_accounting(directory, path, pin, stage, assignments):
     return document["prior_inventory_sha256"]
 
 
-def convert(archive, archive_digest, source_digest, stage_digest, assignments, assignments_digest, output, accounting=None, accounting_digest=None):
+def convert(archive, archive_digest, source_digest, stage_digest, assignments, assignments_digest, output, accounting=None, accounting_digest=None,
+            *, include_approvals=False):
     require(digest(stage_digest) and digest(assignments_digest), "invalid receipt migration commitments")
     with tempfile.TemporaryDirectory(prefix="writ-receipt-convert-") as scratch:
         directory = Path(scratch)
@@ -132,6 +140,11 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
             extra_manifest = {"accounting_input_sha256": accounting_digest, "prior_inventory_sha256": prior_inventory,
                               "accounting_sql_sha256": hashlib.sha256(accounting_sql).hexdigest()}
             projections.update(ACCOUNTING)
+
+        if include_approvals:
+            approvals_sql = Path(__file__).with_name("stage_approval_requests.sql").read_bytes()
+            extra_manifest["approval_sql_sha256"] = hashlib.sha256(approvals_sql).hexdigest()
+            projections.update(APPROVAL_PROJECTIONS)
 
         def project(exchange, schema, session_dir):
             shutil.move(directory / "assignments.copy", session_dir / "assignments.copy")
@@ -169,6 +182,10 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
                               f"\\copy pg_temp.{name} FROM 'input.copy' WITH (FORMAT binary)"])
                     (session_dir / "input.copy").unlink()
                 exchange([accounting_sql.decode("utf-8")])
+            if include_approvals:
+                for table in ("approval_requests", "approval_events"):
+                    exchange([f'CREATE TEMP VIEW {table} AS SELECT * FROM ONLY "{schema}".{table};'])
+                exchange([approvals_sql.decode("utf-8")])
             for table, (columns, order) in projections.items():
                 descriptors = ",".join(f"('{col}','{kind}')" for col, kind in
                                        zip(columns.split(","), projection_types(columns), strict=True))
@@ -181,7 +198,8 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
                 shutil.move(session_dir / (table + ".copy"), directory / (table + ".copy"))
 
         result = load(archive, archive_digest, source_digest, stage_digest, conversion=project)
-        manifest = {"contract": "writ-migration-receipt-projection/" + ("2" if accounting is not None else "1"), **result, **extra_manifest,
+        version = "3" if include_approvals else ("2" if accounting is not None else "1")
+        manifest = {"contract": "writ-migration-receipt-projection/" + version, **result, **extra_manifest,
                     "assignment_sha256": assignments_digest, "projection_sql_sha256": hashlib.sha256(projection).hexdigest(),
                     "streams": {}}
 
@@ -207,6 +225,8 @@ if __name__ == "__main__":
         parser.add_argument(name, type=Path)
     for name in ("archive", "source-rows", "stage", "assignments"):
         parser.add_argument("--expected-" + name, required=True)
+    parser.add_argument("--include-approvals", action="store_true",
+                        help="also map approval request state and its original creation audit")
     parser.add_argument("--target-accounting", type=Path)
     parser.add_argument("--expected-target-accounting")
     args = parser.parse_args()
@@ -215,6 +235,6 @@ if __name__ == "__main__":
     try:
         print(convert(args.archive, args.expected_archive, args.expected_source_rows, args.expected_stage,
                       args.assignments, args.expected_assignments, args.destination, args.target_accounting,
-                      args.expected_target_accounting))
+                      args.expected_target_accounting, include_approvals=args.include_approvals))
     except (OSError, ValueError, KeyError, TypeError, csv.Error, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError):
         parser.exit(1, "receipt projection could not be verified and published\n")
