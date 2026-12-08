@@ -802,12 +802,19 @@ pub enum ReserveOutcome {
 pub(crate) struct GrantUse {
     label: GrantLabel,
     expected: Option<String>,
+    /// Presenting realm and project independent of optional agent identity.
+    realm: String,
+    project: String,
     /// The presenting request's agent under its ingress realm (X2).
     agent: Option<SubjectId>,
     now: Timestamp,
 }
 
 impl GrantUse {
+    pub(crate) fn realm_scope(&self) -> (&str, &str) {
+        (&self.realm, &self.project)
+    }
+
     /// X2 (S8): a grant with an M4 approval link is usable only by the
     /// approved request's exact agent, never another agent of the same
     /// principal (the binding compares the principal only).
@@ -930,6 +937,8 @@ impl<'a> ReserveRequest<'a> {
         let grant = match authorized.status() {
             UseTimeStatus::Allow => None,
             UseTimeStatus::RequireApproval => Some(GrantUse {
+                realm: authorized.request().principal.verified_by.clone(),
+                project: authorized.request().project_id.clone(),
                 label: grant.ok_or(Refusal::ApprovalRequired)?.clone(),
                 expected: GrantBinding::for_decision(authorized, Verdict::Approved)
                     .and_then(|b| b.canonical_text()),
@@ -974,6 +983,11 @@ impl<'a> ReserveRequest<'a> {
     /// was revoked.
     pub fn seal_key(&self) -> Option<(&'a KeyId, &'a MaterialDigest)> {
         self.seal_key
+    }
+
+    /// The presenting ingress realm and project when a grant is effective.
+    pub fn grant_realm_scope(&self) -> Option<(&str, &str)> {
+        self.grant.as_ref().map(GrantUse::realm_scope)
     }
 
     /// The effect context (kind, project, promotion attributes).

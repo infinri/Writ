@@ -86,8 +86,13 @@ cargo test --offline --locked -p writ-ledger-sqlite --test delegation_authority
 ```
 
 The installed writer and externally current issuer head need the verified
-M5b-03 and M5a-05 inputs and proof review. The production approval and signoff
-contexts currently record `unavailable`. The broker still needs to carry the
+M5b-03 and M5a-05 inputs and proof review. Production M4 contexts currently record `unavailable`. Once an issuer realm
+is provisioned, the M4 ceremony and protected promotion transactions refuse
+those historical contexts for that realm. Reservation and dispatch both
+check the presenting realm and project from the sealed request, even when
+the agent and parent labels are absent. A held grant use remains recorded
+if admission occurs between reserve and dispatch. Terminal receipts retain
+their original replay behavior. The broker still needs to carry the
 versioned delegated request and lineage binding into its own use-time decisions,
 approval and signoff contexts, grant reservation and dispatch, and promotion.
 The service writer introduces no host or admin socket operation.

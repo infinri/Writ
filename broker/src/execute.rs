@@ -318,6 +318,11 @@ pub struct DispatchIntent<'a> {
 }
 
 impl<'a> DispatchIntent<'a> {
+    /// Presenting ingress realm and project for use-time separation at dispatch.
+    pub fn grant_realm_scope(&self) -> Option<(&str, &str)> {
+        self.grant.map(GrantUse::realm_scope)
+    }
+
     pub(crate) fn new(request: &'a ReserveRequest<'_>) -> DispatchIntent<'a> {
         DispatchIntent {
             receipt: ReceiptRef {

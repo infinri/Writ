@@ -1345,6 +1345,68 @@ fn a_grant_revoked_before_reservation_is_never_used() {
     assert_eq!(m.count("SELECT count(*) FROM revocations"), 1);
 }
 
+pub(crate) fn require_session_lineage(ledger: &SqliteLedger, realm: &str) {
+    ledger
+        .db()
+        .conn
+        .execute(
+            "INSERT INTO delegation_authorities
+        (tenant,project,ledger,issuer,realm,generation,writer_key,ingress_key,revision,history)
+        VALUES(?1,?2,?3,'lifecycle',?4,1,'ingress/writer','ingress/adapter',0,?5)",
+            rusqlite::params![
+                T,
+                P,
+                ledger.ledger_id().as_str(),
+                realm,
+                writ_broker::writ_kernel::json::Digest::of_bytes(b"head").as_str()
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn governed_realm_refuses_unavailable_context_at_approval_reserve_and_dispatch() {
+    let m = M4::new("governed-separation");
+    let pending = CeremonyOp::Approve {
+        request_id: m.ask("pending", 1),
+    };
+    let approved = m.approved("unreserved", 2).1;
+    let reserved = m.approved("reserved", 3).1;
+    let b = m.w.broker();
+    b.grants()
+        .reserve(&verify(&action("reserved", 3)), revision(), Some(&reserved))
+        .unwrap();
+    let alice = human("alice");
+    let before = m.begin(&alice, &pending, "before-admission").unwrap();
+    require_session_lineage(m.l(), ADAPTER);
+    let refusal = ap(ApprovalCode::SeparationViolated);
+    assert_eq!(
+        m.begin(&alice, &pending, "after-admission"),
+        Err(refusal.clone())
+    );
+    assert_eq!(
+        m.finish(
+            &pending,
+            &before.challenge_id,
+            &ok(&alice),
+            "before-admission"
+        ),
+        Err(refusal.clone())
+    );
+    assert_eq!(
+        m.exec(&action("unreserved", 2), Some(&approved)).result,
+        Err(refusal.clone())
+    );
+    assert_eq!(uses(m.l(), approved.as_str()), Some(0));
+    assert_eq!(m.receipt("unreserved"), None);
+    assert_eq!(
+        m.exec(&action("reserved", 3), Some(&reserved)).result,
+        Err(refusal)
+    );
+    assert_eq!(uses(m.l(), reserved.as_str()), Some(1));
+    assert_eq!(m.receipt("reserved").as_deref(), Some("reserved"));
+    assert_eq!(m.count("SELECT count(*) FROM receipt_permits"), 0);
+}
 #[test]
 fn a_grant_revoked_between_reserve_and_dispatch_keeps_the_reservation_and_its_use() {
     let m = M4::new("revoke-reserved");

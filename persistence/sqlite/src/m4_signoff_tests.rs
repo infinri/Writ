@@ -785,6 +785,26 @@ fn a_signoff_request_needs_a_v2_record_naming_a_signoff_and_writes_no_authority(
 // M4-06: use-time verification and atomic consumption.
 
 #[test]
+fn governed_realm_refuses_an_unbound_signoff_at_issue_and_promotion() {
+    let w = W::new("governed-signoff", vec![]);
+    signed(&w, "sara").unwrap();
+    crate::m4_approval_tests::require_session_lineage(&w.ledger, ADAPTER);
+    assert_eq!(
+        w.promote(&accept("late", 1, "acc-1")),
+        Err(ap(ApprovalCode::SeparationViolated))
+    );
+    assert!(!w.ledger.signoff("so-1").unwrap().unwrap().consumed);
+    assert_eq!(w.state().1, 1);
+
+    let w = W::new("governed-signoff-pending", vec![]);
+    crate::m4_approval_tests::require_session_lineage(&w.ledger, ADAPTER);
+    assert_eq!(
+        signed(&w, "sara"),
+        Err(ap(ApprovalCode::SeparationViolated))
+    );
+    assert!(w.ledger.signoff("so-1").unwrap().is_none());
+}
+#[test]
 fn a_valid_signoff_is_consumed_atomically_with_the_promotion_and_retries_replay() {
     let w = W::new("m406-commit", vec![]);
     signed(&w, "sara").unwrap();

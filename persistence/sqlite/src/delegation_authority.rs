@@ -472,6 +472,55 @@ impl Authority<'_> {
     }
 }
 
+/// G4 historical contexts have no trusted chain. A provisioned realm owns
+/// separation-dependent operations regardless of whether a caller names a
+/// parent; the caller cannot opt out by dropping host identity labels.
+pub(crate) fn admitted_realm(
+    db: &Connection,
+    tenant: &str,
+    project: &str,
+) -> Result<Option<String>, crate::BodyError> {
+    use rusqlite::OptionalExtension;
+    match crate::meta_value(db, "schema_version")?.as_deref() {
+        Some(
+            crate::SCHEMA_VERSION_V6
+            | crate::EVALUATOR_LAB_SCHEMA_VERSION
+            | crate::QUORUM_SCHEMA_VERSION
+            | crate::WAIVER_SCHEMA_VERSION,
+        ) => return Ok(None),
+        None => return Err(crate::BodyError::Integrity),
+        // Version 7 and its validated derivatives carry the same authority table.
+        Some(_) => {}
+    }
+    let authority: Option<(String, String)> = db
+        .query_row(
+            "SELECT ledger,realm FROM delegation_authorities WHERE tenant=?1 AND project=?2",
+            (tenant, project),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match authority {
+        Some((ledger, realm))
+            if crate::meta_value(db, "ledger_id")?.as_deref() == Some(&ledger) =>
+        {
+            Ok(Some(realm))
+        }
+        Some(_) => Err(crate::BodyError::Integrity),
+        None => {
+            let retained: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM delegation_scopes WHERE tenant=?1 AND project=?2)",
+                (tenant, project),
+                |r| r.get(0),
+            )?;
+            if retained {
+                Err(crate::BodyError::Integrity)
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
 impl crate::SqliteLedger {
     /// Store an issuer-signed lifecycle change under the actual ledger owner epoch.
     /// On unknown commit, presenting the exact successor again is idempotent.

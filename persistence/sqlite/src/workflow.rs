@@ -1276,7 +1276,14 @@ impl WorkflowLedger for SqliteLedger {
             }
             // M4-06: the stored state of each signoff the record names, read here (C2).
             let mut signoffs = Vec::new();
-            for id in intent.signoff_ids() {
+            let signoff_ids = intent.signoff_ids();
+            if !signoff_ids.is_empty() {
+                let realm = crate::delegation_authority::admitted_realm(tx,&key.tenant_id,&key.project_id)?;
+                if realm.is_some_and(|realm| intent.parties().iter().any(|party| party.issuer == realm)) {
+                    return Ok(End::Rollback(Err(Refusal::Approval(writ_broker::approval::ApprovalCode::SeparationViolated))));
+                }
+            }
+            for id in signoff_ids {
                 if let Some(u) = signoff_use(tx, id)? {
                     signoffs.push(u);
                 }

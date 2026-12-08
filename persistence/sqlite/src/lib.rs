@@ -1221,6 +1221,11 @@ impl GrantLedger for SqliteLedger {
             if let Err(refusal) = workflow::check_prerequisite(tx, request)? {
                 return Ok(End::Rollback(Err(refusal)));
             }
+            if let Some((realm,project)) = request.grant_realm_scope() {
+                if delegation_authority::admitted_realm(tx,request.tenant_id(),project)?.as_deref() == Some(realm) {
+                    return Ok(End::Rollback(Err(Refusal::Approval(writ_broker::approval::ApprovalCode::SeparationViolated))));
+                }
+            }
             if let Some(label) = request.grant_label() {
                 let stored = stored_grant(tx, label)?;
                 match request.check_grant(stored.as_ref()) {
@@ -1323,6 +1328,15 @@ impl ExecuteLedger for SqliteLedger {
         let key = (intent.tenant_id(), intent.idempotency_key());
         self.transact("dispatch", |tx| {
             // J-3: and again inside T-dispatch; the receipt stays `reserved`.
+            if let Some((realm, project)) = intent.grant_realm_scope() {
+                if delegation_authority::admitted_realm(tx, intent.tenant_id(), project)?.as_deref()
+                    == Some(realm)
+                {
+                    return Ok(End::Rollback(Err(Refusal::Approval(
+                        writ_broker::approval::ApprovalCode::SeparationViolated,
+                    ))));
+                }
+            }
             if let Some((id, digest)) = intent.seal_key() {
                 if keys::revoked_in(tx, id, digest)? {
                     return Ok(End::Rollback(Err(Refusal::IngressUnauthenticated)));

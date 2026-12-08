@@ -179,6 +179,14 @@ pub(crate) fn approval_link(
     let Some((request, _)) = load_request(conn, &request_id)? else {
         return Err(BodyError::Integrity);
     };
+    let fields = request.fields();
+    if crate::delegation_authority::admitted_realm(conn, &fields.tenant_id, &fields.project_id)?
+        .as_deref()
+        == Some(fields.requester.issuer.as_str())
+    {
+        // This grant links to a G4 context which did not authenticate lineage.
+        return Ok(None);
+    }
     let expected = GrantBinding::for_approval_request(&request, Verdict::Approved)
         .canonical_text()
         .ok_or(BodyError::Integrity)?;
@@ -1292,12 +1300,21 @@ fn target(
             let Some((request, status)) = load_request(conn, request_id)? else {
                 return Ok(Err(ap(ApprovalCode::RequestUnknown)));
             };
+            let fields = request.fields();
+            let requires_chain = matches!(op, CeremonyOp::Approve { .. })
+                && crate::delegation_authority::admitted_realm(
+                    conn,
+                    &fields.tenant_id,
+                    &fields.project_id,
+                )?
+                .as_deref()
+                    == Some(fields.requester.issuer.as_str());
             Ok(Ok(Target {
                 binding: approval_binding(&request, op.operation()),
                 context: request.context().clone(),
                 permission: Permission::Approver,
                 expiry: Some(request.expires_at()),
-                blocked: None,
+                blocked: requires_chain.then(|| ap(ApprovalCode::SeparationViolated)),
                 kind: TargetKind::Request {
                     request: Box::new(request),
                     status,
@@ -1357,7 +1374,15 @@ fn target(
                 |r| r.get(0),
             )?;
             let current = signoff_current(conn, binding)?;
+            let realm = crate::delegation_authority::admitted_realm(
+                conn,
+                &binding.tenant_id,
+                &binding.project_id,
+            )?;
+            let needs_chain =
+                realm.is_some_and(|realm| excluded.requesters.iter().any(|r| r.issuer == realm));
             let blocked = context_blocked
+                .or_else(|| needs_chain.then(|| ap(ApprovalCode::SeparationViolated)))
                 .or_else(|| (taken || !current).then(|| ap(ApprovalCode::SignoffMismatch)))
                 .or(expiry_blocked);
             Ok(Ok(Target {
