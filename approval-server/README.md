@@ -149,4 +149,8 @@ admits new logins. The setting neither drops an existing refusal nor
 changes an authenticated action's audit. An unauthenticated peer sharing
 loopback with a human can still occupy the login capacity. Reserving
 per-human admission before verified identity requires a separate trusted
-ingress decision.
+ingress decision under D-044. The shared loopback address, a typed
+subject, an anonymous cookie and a page session cannot establish the
+person making the request. The installation owner would need to admit
+an authenticated ingress identity before a per-person reservation can
+be enforced. Existing authenticated work uses separate admission slots.

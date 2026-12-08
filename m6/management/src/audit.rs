@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+pub use writ_policy_publication_lab::verify_staged_registry;
 
 use rusqlite::{limits::Limit, params_from_iter, types::Value as SqlValue, Connection, OpenFlags};
 use writ_kernel::{

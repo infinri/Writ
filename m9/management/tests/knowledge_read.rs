@@ -166,6 +166,24 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
             [],
         )
         .unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let test =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/control_recovery.py");
+        let drill = Command::new("python3")
+            .args(["-E", "-s", "-S", "-B"])
+            .arg(test)
+            .arg(&root)
+            .arg(program)
+            .output()
+            .unwrap();
+        assert!(
+            drill.status.success(),
+            "{}",
+            String::from_utf8_lossy(&drill.stderr)
+        );
+        eprintln!("{}", String::from_utf8_lossy(&drill.stdout));
+    }
     let first_page = page("project", serde_json::json!({"limit":1}));
     assert_eq!(first_page["ok"], true);
     let first_page = &first_page["result"];

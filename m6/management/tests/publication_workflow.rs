@@ -407,6 +407,13 @@ fn headless_api_and_cli_share_the_same_workflow_and_authoritative_receipts() {
             .unwrap()
     );
     drop(reopened);
+    let scope = fixture::publication_scope().unwrap();
+    writ_policy_management_lab::audit::verify_staged_registry(
+        &lab.registry,
+        scope.tenant(),
+        scope.project(),
+    )
+    .unwrap();
     let history_after = lab.cli(&publisher, &history());
     assert_eq!(
         history_after,

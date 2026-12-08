@@ -516,6 +516,18 @@ fn data_version(connection: &Connection) -> Result<i64, Error> {
         .map_err(|_| Error::Recovery)
 }
 
+/// Rebuild the stored registry history in an inert, read-only recovery image.
+/// Its retained trust decisions stay historical and no publication is selected.
+pub fn verify_staged_registry(path: &Path, tenant: &str, project: &str) -> Result<(), Error> {
+    let scope = Scope::new(tenant, project)?;
+    let mut connection = connection_with_mode(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| Error::Recovery)?;
+    let snapshot = connection.transaction().map_err(|_| Error::Recovery)?;
+    verify_schema(&snapshot)?;
+    recover(&snapshot, &scope)?;
+    Ok(())
+}
+
 impl Store {
     pub(crate) fn create(path: &Path, scope: Scope) -> Result<Self, Error> {
         let name = path.file_name().ok_or(Error::Storage)?;

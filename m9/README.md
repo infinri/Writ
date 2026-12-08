@@ -404,6 +404,42 @@ Recall owner, changed receipt journal or missing owner prevents completion.
 The conventional source-loss exercise recovered a consented memory and its
 exact operation receipt from the encrypted four-store generation.
 
+For an installation with the local M6/M7 Control Center and SQLite Recall,
+use `writ-controlled-local-recovery/3`. Supply the same four owners and
+add the following arguments to capture:
+
+    --management MANAGEMENT_DB --identity IDENTITY_DB --knowledge-policy POLICY_DB \
+      --publication-registry REGISTRY_DB --catalog CATALOG_DIRECTORY
+
+The independently retained profile adds a `control` object. Its `stores`
+map contains complete SQLite schema, row and allocation-sequence commitments
+under `management`, `identity`, `knowledge_policy` and `publication_registry`.
+For each database run the installed
+`python3 -E -s -S -B m12/migration-fixtures/management_recovery.py DATABASE`
+against the independently retained checkpoint. Record `policy_digest`,
+`checkpoint_revision`, `checkpoint_digest` and `generation` from the
+scope's selected knowledge publication. Set `verifier_sha256` to the
+reviewed installation's `bin/writ-manage-local` executable digest. The
+capture and restore commands use that installed verifier by default.
+`--control-verifier PATH` selects an explicit executable with the same pin.
+
+Only the installation's recovery owner should acquire this whole-installation
+image. The encrypted cohort includes the identity catalog and management
+history. Capture holds writer reservations on all four additional SQLite
+stores, the publication owner lock and the M7 catalog lock with the previous
+four owners. The staged verifier reads the M7 checkpoint and selected
+generation, reconstructs publication and audit history, and checks stored
+management intent contexts. All nine members must verify together before
+the stage becomes visible. Activate recovered identity, publication, keys,
+browser sessions and effects only through their current authorities.
+
+A disposable capture of the nine members measured 241.70 ms and produced
+649,931 encrypted bytes. Restoring and verifying an inert stage measured
+244.74 ms. The source remained available for comparison. An active policy
+writer, a repinned malformed publication, and a repinned policy selecting
+the wrong M7 generation each prevented capture. The service recovery
+objectives and the accountable outage drill remain open.
+
 A subsequent loss rehearsal used the shipped controlled-cohort CLI on
 disposable copies of the actual provisioned v6 ledger, scoped immutable
 snapshot and bound controlled-effect database. With no intervening writes,

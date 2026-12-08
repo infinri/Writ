@@ -60,7 +60,7 @@ pub use policy::simulation_requirements;
 mod registry;
 mod store;
 pub use registry::{CurrentTrust, ManagedIntentSource, Registry, Selection, TrustAuthority};
-pub use store::{Audit, Commit};
+pub use store::{verify_staged_registry, Audit, Commit};
 
 mod evidence;
 pub use evidence::FixtureEvidence;

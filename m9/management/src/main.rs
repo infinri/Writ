@@ -1,4 +1,5 @@
 //! Local /manage/v1 knowledge and Recall operations. The launcher selects stores.
+mod recovery_catalog;
 mod source_graph;
 
 use std::{
@@ -111,6 +112,10 @@ fn run() -> Result<(Vec<u8>, bool)> {
         return Ok((views::error_help_page().into_bytes(), true));
     }
     if let [command, purge] = arguments.as_slice() {
+        if command == "verify-recovery-catalog" {
+            recovery_catalog::verify(Path::new(purge))?;
+            return Ok((b"verified private catalog".to_vec(), true));
+        }
         if command == "reconcile-source-graph" {
             return source_graph::run(purge.to_str().ok_or(Error::InvalidRequest)?)
                 .map(|bytes| (bytes, true));

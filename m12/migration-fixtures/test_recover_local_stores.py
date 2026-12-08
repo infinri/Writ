@@ -24,12 +24,13 @@ class ControlledRecovery(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.ledger_id = "a" * 32
         self.files = {}
+        tenant, project = getattr(self, "test_scope", ("t", "p"))
         fp = "sha256:" + "a" * 64
         b = b"example"
         blob = "sha256:" + hashlib.sha256(b).hexdigest()
         manifest = canonical_digest({"contract":"writ-snapshot-manifest/1", "files":[{"digest": blob, "path":"a"}]})
         snap = "snap-" + canonical_digest({"contract":"writ-snapshot-id/1", "manifest_digest":manifest,
-                                           "project_id":"p","tenant_id":"t"})[7:]
+                                           "project_id":project,"tenant_id":tenant})[7:]
         for name, schemas in (("ledger", SCHEMA_FILES), ("effects", ["effects.sql"]),
                               ("snapshots", ["snapshots.sql"])):
             path = self.root / (name + ".db")
@@ -41,16 +42,16 @@ class ControlledRecovery(unittest.TestCase):
                     db.executescript((SCHEMA_DIR / schema).read_text())
                 db.execute("INSERT INTO meta VALUES ('ledger_id',?)", (self.ledger_id,))
                 if name == "ledger":
-                    db.execute("INSERT INTO receipts VALUES ('t','req',?,NULL,'observed_success')", (fp,))
-                    db.execute("INSERT INTO receipt_permits VALUES ('t','req',1)")
-                    db.execute("INSERT INTO workflows VALUES('t','p','w','t','planning',1,?,?,NULL,NULL,NULL,NULL,NULL,NULL)", (snap, manifest))
+                    db.execute("INSERT INTO receipts VALUES (?,'req',?,NULL,'observed_success')", (tenant,fp))
+                    db.execute("INSERT INTO receipt_permits VALUES (?,'req',1)", (tenant,))
+                    db.execute("INSERT INTO workflows VALUES(?,?,'w','t','planning',1,?,?,NULL,NULL,NULL,NULL,NULL,NULL)", (tenant,project,snap, manifest))
                 if name == "effects":
-                    db.execute("INSERT INTO consumed_permits VALUES ('permit-1','t','req',?,'applied')", (fp,))
-                    db.execute("INSERT INTO effects VALUES (1,'permit-1','t','req',?)", (fp,))
+                    db.execute("INSERT INTO consumed_permits VALUES ('permit-1',?,'req',?,'applied')", (tenant,fp))
+                    db.execute("INSERT INTO effects VALUES (1,'permit-1',?,'req',?)", (tenant,fp))
                 if name == "snapshots":
-                    db.execute("INSERT INTO snapshots VALUES ('t','p',?,?,1,?)", (snap, manifest, len(b)))
+                    db.execute("INSERT INTO snapshots VALUES (?,?,?,?,1,?)", (tenant,project,snap, manifest, len(b)))
                     db.execute("INSERT INTO blobs VALUES(?,?,?)", (blob, len(b), b))
-                    db.execute("INSERT INTO snapshot_files VALUES ('t','p',?,'a',?,?)", (snap, blob, len(b)))
+                    db.execute("INSERT INTO snapshot_files VALUES (?,?,?,'a',?,?)", (tenant,project,snap, blob, len(b)))
                 db.commit()
         if delivery := os.environ.get("WRIT_TEST_NATIVE_DELIVERY"):
             installed = Path(delivery).resolve(strict=True)

@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from local_audit_segment import owned_path, source_view, stopped_writer
 from migration_plan import unique_fields
+import management_recovery
 from sqlite_preflight import SCHEMA_DIR, expected_schema, schema_objects
 
 NAMES = ("ledger", "effects", "snapshots")
@@ -46,7 +47,10 @@ def read_profile(path, pin):
     profile = json.loads(raw, object_pairs_hook=unique_fields)
     fields = {"contract", "ledger_id", "generation", "max_bytes", "recipient_sha256"}
     require(isinstance(profile, dict), "unexpected recovery profile")
-    if profile.get("contract") == "writ-controlled-local-recovery/2":
+    if profile.get("contract") == "writ-controlled-local-recovery/3":
+        fields.add("control")
+        management_recovery.profile(profile["control"])
+    if profile.get("contract") in ("writ-controlled-local-recovery/2", "writ-controlled-local-recovery/3"):
         fields.add("recall")
         recall_checkpoint(profile["recall"])
     else:
@@ -86,7 +90,7 @@ def verify_recall(path, record):
         raise ValueError("Recall state or journal differs from checkpoint") from exc
 
 
-def copy_databases(sources, directory, limit, recall=None):
+def copy_databases(sources, directory, limit, recall=None, controls=None, catalog=None):
     with ExitStack() as holds:
         checks = []
         for source in sources:
@@ -104,6 +108,19 @@ def copy_databases(sources, directory, limit, recall=None):
             writer.execute("PRAGMA trusted_schema=OFF")
             writer.execute("BEGIN IMMEDIATE")
             work.append((recall, "recall", "?mode=ro"))
+        if controls:
+            for name, source in controls.items():
+                if name == "publication_registry":
+                    _, check = holds.enter_context(stopped_writer(source))
+                    checks.append(check)
+                checks.append(management_recovery.reserve(source, holds))
+                work.append((source, name, "?mode=ro"))
+            checks.append(management_recovery.lock_catalog(catalog, holds))
+            target = directory / management_recovery.CATALOG
+            with (catalog / management_recovery.CATALOG).open("rb") as src, target.open("xb") as out:
+                copy_bounded(src, out, min(limit, 64 * 1024 * 1024))
+            target.chmod(0o600)
+            limit -= target.stat().st_size
         for source, name, uri in work:
             target = directory / name
             with closing(sqlite3.connect(source.as_uri() + uri, uri=True)) as db, closing(sqlite3.connect(target)) as dest:
@@ -113,6 +130,7 @@ def copy_databases(sources, directory, limit, recall=None):
                 page_size = db.execute("PRAGMA page_size").fetchone()[0]
                 require(pages * page_size <= limit, "snapshot exceeds configured budget")
                 db.backup(dest)
+            target.chmod(0o600)
             limit -= target.stat().st_size
             require(limit >= 0, "snapshot exceeds configured budget")
         for check in checks:
@@ -217,6 +235,13 @@ def run(args):
     profile = read_profile(args.profile, args.profile_sha256)
     record = profile.get("recall")
     names = (*NAMES, "recall") if record is not None else NAMES
+    control = profile.get("control")
+    if control is not None:
+        names = (*names, *management_recovery.DATABASES, management_recovery.CATALOG)
+    def verify_control(directory):
+        if control is not None:
+            management_recovery.verify(directory, control, (record["tenant"], record["project"]),
+                                         args.control_verifier, profile["max_bytes"])
     checked_file(args.recipient, 65536, private=False)
     cert = args.recipient.read_bytes()
     require(hashlib.sha256(cert).hexdigest() == profile["recipient_sha256"], "wrong recovery recipient")
@@ -230,12 +255,17 @@ def run(args):
         work = Path(private)
         recipient, plain, sealed, members = work/"recipient", work/"archive", work/"envelope", work/"members"
         recipient.write_bytes(cert)
-        members.mkdir()
+        members.mkdir(mode=0o700)
         if args.mode == "capture":
             sources = [getattr(args,name).absolute() for name in NAMES]
             require((args.recall is not None) == (record is not None), "Recall profile and source must agree")
             recall = args.recall.absolute() if record is not None else None
-            copy_databases(sources, members, limit, recall)
+            controls = {name: getattr(args, name) for name in management_recovery.DATABASES if getattr(args, name) is not None}
+            require((set(controls) == set(management_recovery.DATABASES) and args.catalog is not None)
+                    if control is not None else (not controls and args.catalog is None), "control owners and profile must agree")
+            copy_databases(sources, members, limit, recall, {name:path.absolute() for name,path in controls.items()},
+                           args.catalog.absolute() if args.catalog else None)
+            verify_control(members)
             if record is not None:
                 verify_recall(members / "recall", record)
             verify_cut(members, profile["ledger_id"])
@@ -280,6 +310,7 @@ def run(args):
         verify_cut(members, profile["ledger_id"])
         if record is not None:
             verify_recall(members / "recall", record)
+        verify_control(members)
         sync(members)
         with ExitStack() as stack:
             fd = os.open(parent,os.O_RDONLY | os.O_DIRECTORY)
@@ -324,14 +355,17 @@ def main():
         for name in ("profile","recipient","destination","scratch",*(NAMES if mode=="capture" else ("archive","key"))):
             command.add_argument("--"+name,type=Path,required=True)
         command.add_argument("--profile-sha256",required=True)
+        command.add_argument("--control-verifier", type=Path,
+                             default=Path(__file__).resolve().parents[2] / "bin/writ-manage-local")
         if mode == "capture":
-            command.add_argument("--recall", type=Path)
+            for name in ("recall", "catalog", *management_recovery.DATABASES):
+                command.add_argument("--" + name.replace("_", "-"), type=Path)
         if mode=="restore":
             command.add_argument("--archive-sha256",required=True)
     args=parser.parse_args()
     try:
         print(json.dumps(run(args),sort_keys=True))
-    except (ImportError,OSError,ValueError,TypeError,KeyError,sqlite3.Error,BadZipFile,subprocess.CalledProcessError):
+    except (ImportError,OSError,ValueError,TypeError,KeyError,sqlite3.Error,BadZipFile,subprocess.SubprocessError):
         parser.exit(1,"controlled local recovery unavailable\n")
 
 
