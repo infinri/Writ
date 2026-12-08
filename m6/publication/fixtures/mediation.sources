@@ -90,6 +90,10 @@
 ../../kernel/src/transition.rs
 ../../m1/fixtures/acceptance/acceptance-binding.cases.json
 ../../m1/fixtures/transition/m1-transition.bundle.json
+../../m5/host-contracts/delegation.rs
+../../m5/host-contracts/delegation_lifecycle.rs
+../../m5/host-contracts/delegation_store.rs
+../../m5/host-contracts/delegation_store_boundary.rs
 ../../m5/reference-vm/launcher/apparmor-writ-bwrap
 ../../persistence/sqlite/Cargo.toml
 ../../persistence/sqlite/src/approval_store.rs
@@ -98,6 +102,7 @@
 ../../persistence/sqlite/src/d038_tests.rs
 ../../persistence/sqlite/src/d042_tests.rs
 ../../persistence/sqlite/src/d044_tests.rs
+../../persistence/sqlite/src/delegation_authority.rs
 ../../persistence/sqlite/src/effects.rs
 ../../persistence/sqlite/src/effects.sql
 ../../persistence/sqlite/src/execute_tests.rs
@@ -115,6 +120,7 @@
 ../../persistence/sqlite/src/runner_store.rs
 ../../persistence/sqlite/src/runner_tests.rs
 ../../persistence/sqlite/src/schema.sql
+../../persistence/sqlite/src/schema_delegation.sql
 ../../persistence/sqlite/src/schema_quorum.sql
 ../../persistence/sqlite/src/schema_v4.sql
 ../../persistence/sqlite/src/schema_v5.sql
