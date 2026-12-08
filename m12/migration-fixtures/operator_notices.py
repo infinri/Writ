@@ -21,7 +21,7 @@ from runtime_bom import BOM_LIMIT, _read_regular
 from service_cargo_bom import NATIVE_INPUTS, TRIPLES
 from service_cargo_notices import add, ARCHIVE_LIMIT, REGISTRY, NOTICE
 from service_distribution_bom import binary_digest
-from service_platform_notices import distribution_notices, property_value
+from service_platform_notices import distribution_notices, property_value, system_link_inputs
 from service_runtime_bom import runtime_inventory
 
 OPERATORS = ("writ-legacy-approval-lookup", "writ-policy-compile", "writ-manage-local")
@@ -143,6 +143,8 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
     emitted = dict(platform["files"])
     distribution_packages = {}
     runtime_files = {}
+    link_files = {}
+    link_packages = {}
     packages = {}
     reports = {}
     sysroot = Path(subprocess.check_output(["rustc", "--print", "target-libdir", "--target", target], text=True).strip())
@@ -187,8 +189,10 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                                 or item["hashes"] != service_sqlite["hashes"]
                                 or property_value(item, "writ:sqlite:object-sha256") != property_value(service_sqlite, "writ:sqlite:object-sha256")):
                             raise ValueError("operator SQLite object differs from the shared service notices")
-                    elif not (ref.startswith("workspace/") or ref in shared_link_inputs):
+                    elif not (ref.startswith(("workspace/", "system-link/")) or ref in shared_link_inputs):
                         raise ValueError("unattributed operator link component: " + ref)
+                include_elf_notices(out, system_link_inputs(build), platform["system_link"]["elf_inputs"],
+                                    link_files, link_packages, emitted)
                 add(out, "build/" + binary + ".cdx.json", raw)
                 runtime = runtime_inventory(binaries / binary, target.split("-", 1)[0], commit, digest, binary_name=binary)
                 include_elf_notices(out, runtime, platform["distribution"]["elf_inputs"], runtime_files, distribution_packages, emitted)
@@ -216,7 +220,8 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                           packages=owners["packages"], supplied={"path": PYTHON_INVENTORY, "sha256": sha256(raw)})
             add(out, "index.json", encoded({"source_commit": commit, "target": target,
                 "service_notices_sha256": notices_pin, "operators": reports, "packages": packages,
-                "system_python": python, "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))
+                "system_python": python, "additional_system_link": {"elf_inputs": link_files, "packages": link_packages},
+                "additional_runtime": {"elf_inputs": runtime_files, "packages": distribution_packages}}))
         staged.flush()
         os.fsync(staged.fileno())
         os.link(staged.name, destination)

@@ -590,7 +590,13 @@ in the service notice archive by package identity and checksum. For additional
 registry packages it includes the locked source archive, the crate's declared
 licence and its readable notice files. SQLite object identity and Rust sysroot
 hashes bind the shared platform notices. Additional installed library files
-carry the native Debian package version and applicable licence texts.
+carry the native Debian package version and applicable licence texts. The build
+inventory also records system objects and archives under the Linux library
+directories that contribute bytes to allocated ELF sections. Each binary's
+link map identifies its own inputs. The notice archives bind their digests to
+the installed Debian package, version, copyright and referenced common licence
+texts. This includes the C and GCC runtime startup objects linked into the
+executable itself.
 
 The assembler checks the source,
 target and release profile, binds the notice indexes to those same build and

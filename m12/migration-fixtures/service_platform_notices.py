@@ -48,6 +48,18 @@ def sqlite_source(build, repo, commit, archive):
     return "platform/sqlite/" + stem + ".zip", raw
 
 
+def system_link_inputs(build):
+    files = []
+    for item in build["components"]:
+        ref = item["bom-ref"]
+        if ref.startswith("system-link/"):
+            name = item["name"]
+            if ref != "system-link" + name or not Path(name).is_absolute():
+                raise ValueError("invalid system linker input identity")
+            files.append({**item, "bom-ref": name})
+    return {"components": files}
+
+
 def platform_notices(build, repo, commit, sqlite_archive, toolchain):
     metadata = build["metadata"]
     triple = property_value(metadata, "writ:cargo:target")
@@ -80,10 +92,12 @@ def platform_notices(build, repo, commit, sqlite_archive, toolchain):
         if not re.fullmatch(r"[A-Za-z0-9_.+-]+", path.name):
             raise ValueError("invalid toolchain licence name")
         notices["platform/rust/" + path.relative_to(root).as_posix()] = _read_regular(path, BOM_LIMIT)
+    materials, link = distribution_notices(system_link_inputs(build))
+    notices.update(materials)
     name, raw = sqlite_source(build, repo, commit, sqlite_archive)
     notices[name] = raw
     return notices, {"source_commit": commit, "target": triple, "rustc": compiler,
-                     "mapped_sysroot": archives, "files": {k: sha256(v) for k, v in notices.items()}}
+                     "mapped_sysroot": archives, "system_link": link, "files": {k: sha256(v) for k, v in notices.items()}}
 
 
 def package_owners(paths, *, batch=True):

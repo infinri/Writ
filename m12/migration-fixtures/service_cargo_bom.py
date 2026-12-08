@@ -36,8 +36,9 @@ def allocated_sections(section_headers):
     return names
 
 
-def mapped_archives(lines, sections, base):
-    """Nonzero static archive contributions to allocated ELF output sections."""
+def mapped_inputs(lines, sections, base):
+    """Find retained archives and installed system objects contributing to allocated sections."""
+    system_objects = set()
     retained = {}
     first = next(lines, "").strip()
     lld = first.split() == ["VMA", "LMA", "Size", "Align", "Out", "In", "Symbol"]
@@ -49,17 +50,23 @@ def mapped_archives(lines, sections, base):
             continue
         if lld:
             section = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+\d+ (\.\S+)\s*", line)
-            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.(?:rlib|a))\(([^)]+)\):\(.+\)\s*", line)
+            row = re.fullmatch(r"\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(.+?\.(?:rlib|a|o))(?:\(([^)]+)\))?:\(.+\)\s*", line)
         else:
             section = re.match(r"^(\.\S+)(?:\s|$)", line)
-            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.(?:rlib|a))\(([^)]+)\)\s*", line)
+            row = re.fullmatch(r"\s+(?:\.\S+\s+)?0x[0-9a-f]+\s+0x([0-9a-f]+)\s+(.+?\.(?:rlib|a|o))(?:\(([^)]+)\))?\s*", line)
         if section:
             selected = section.group(1) in sections
         elif selected and row and int(row.group(1), 16):
-            retained.setdefault((base / row.group(2)).resolve(), set()).add(row.group(3))
+            location, member = row.group(2, 3)
+            if member is not None:
+                retained.setdefault((base / location).resolve(), set()).add(member)
+            elif location.endswith(".o"):
+                obj = (base / location).resolve()
+                if obj.is_relative_to("/usr/lib") or obj.is_relative_to("/lib"):
+                    system_objects.add(obj)
     if not in_map or not retained:
         raise ValueError("expected a GNU ld or LLVM lld map with retained archive contributions")
-    return retained
+    return retained, system_objects
 
 
 def sqlite_component(rlib, mapped_members, native_lib, header):
@@ -126,7 +133,7 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
         raise ValueError("ELF architecture mismatch")
     lock = {(p["name"], p["version"], p.get("source")): p for p in tomllib.loads(lock_bytes.decode())["package"]}
     with link_map.open() as stream:
-        retained = mapped_archives(iter(stream), allocated_sections(output(["readelf", "-SW", str(binary)], repo)), repo)
+        retained, system_objects = mapped_inputs(iter(stream), allocated_sections(output(["readelf", "-SW", str(binary)], repo)), repo)
     packages = {}
     sqlite = None
     matched = set()
@@ -165,6 +172,9 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
         record["properties"] = pins + [prop("cargo:unit", unit) for unit in sorted(units)]
         components.append(record)
     for path in sorted(retained.keys() - matched):
+        if path.is_relative_to("/usr/lib") or path.is_relative_to("/lib"):
+            system_objects.add(path)
+            continue
         if path.parent == sysroot_lib:
             record = component("rust-sysroot/" + path.name, path)
             record["properties"] = [prop("cargo:coverage", "sysroot archive with mapped allocated sections")]
@@ -176,6 +186,10 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
             record["properties"] = [prop("cargo:coverage", "additional archive with mapped allocated sections")]
             if all(item["bom-ref"] != record["bom-ref"] for item in components):
                 components.append(record)
+    for path in sorted(system_objects):
+        record = component(str(path), path)
+        record["bom-ref"] = "system-link" + str(path)
+        components.append(record)
     with link_map.open("rb") as f:
         map_hash = hashlib.file_digest(f, "sha256").hexdigest()
     root = component(binary_name, binary)
@@ -184,7 +198,7 @@ def inventory(repo, lock_bytes, messages, link_map, tree, triple, profile, commi
                 prop("source:commit", commit), prop("cargo:target", triple), prop("cargo:profile", profile),
                 prop("cargo:rustc", compiler.strip()), prop("cargo:lock-sha256", hashlib.sha256(lock_bytes).hexdigest()),
                 prop("cargo:link-map-sha256", map_hash), prop("cargo:resolved-feature-tree", tree.rstrip()),
-                prop("cargo:coverage", "Cargo build units and mapped static archives in allocated ELF sections"),
+                prop("cargo:coverage", "Cargo build units, mapped archives and system objects in allocated ELF sections"),
             ]}, "components": components}
 
 
