@@ -2,6 +2,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -21,8 +22,10 @@ class NativeDelivery(unittest.TestCase):
             (repo / "m9/management").mkdir(parents=True)
             for name in ("m9/access_review.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
                 (repo / name).write_text(name)
-            for name in ("install_policy_compiler.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
+            for name in ("LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
                 (source / name).write_text(name)
+            for name in ("install_policy_compiler.py", "install_inputs.py"):
+                (source / name).write_bytes(Path(__file__).with_name(name).read_bytes())
             static = "m12/migration-fixtures/stage_legacy_collision.py"
             (source / "legacy-approval-operator-files.json").write_text(json.dumps({
                 static: {"sha256": sha256((repo / static).read_bytes()), "mode": "0644"}}))
@@ -73,6 +76,18 @@ class NativeDelivery(unittest.TestCase):
                 for item in archive.getmembers():
                     self.assertEqual(sha256(archive.extractfile(item).read()), manifest[item.name]["sha256"])
                     self.assertEqual(item.mode, 0o755 if item.name.startswith("bin/") else 0o644)
+            # Execute using only the delivered modules and Python's standard library.
+            delivery = root / "delivery"
+            with tarfile.open(payload) as archive:
+                archive.extractall(delivery, filter="data")
+            prefix = root / "prefix"
+            prefix.mkdir(mode=0o700)
+            installed = delivery / "m12/migration-fixtures/install_policy_compiler.py"
+            subprocess.run([sys.executable, "-E", "-s", "-B", str(installed),
+                            str(delivery / "bin/writ-policy-compile"), "--root", str(prefix),
+                            "--sha256", pins["compiler"], "--expected-current", "empty"],
+                           cwd=prefix, capture_output=True, check=True)
+            self.assertEqual(sha256((prefix / "writ-policy-compile").read_bytes()), pins["compiler"])
             refused = root / "refused.tar"
             for key in pins:
                 with self.subTest(key=key), self.assertRaises(ValueError):

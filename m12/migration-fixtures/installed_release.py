@@ -13,14 +13,9 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 
+from install_inputs import _private_directory
 from release_evidence import sha256
 from release_review import PACKAGE_NAMES, _archive, _archive_entry, _package_entries, _pin, produce
-
-
-def _private_directory(metadata):
-    if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != os.geteuid()
-            or metadata.st_mode & 0o077):
-        raise ValueError("expected a private release directory owned by the staging user")
 
 
 class _ArchiveHash:

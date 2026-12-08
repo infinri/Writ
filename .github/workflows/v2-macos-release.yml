@@ -363,7 +363,11 @@ jobs:
             --archive "$archive" --sha256 "$digest" --source-commit "$GITHUB_SHA" --profile local \
             --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             prepare > "$delivery/assembly.intoto.json"
-          "$install/bin/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/delivery-policy.json"
+          prefix="$RUNNER_TEMP/delivery-compiler-prefix"
+          mkdir -m 700 "$prefix"
+          python3 -E -s -B "$install/m12/migration-fixtures/install_policy_compiler.py" \
+            "$install/bin/writ-policy-compile" --root "$prefix" --sha256 "$COMPILER" --expected-current empty
+          "$prefix/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/delivery-policy.json"
           python3 -B "$install/m12/migration-fixtures/stage_legacy_collision.py" prepare-review --help >/dev/null
           status=0
           "$install/bin/writ-legacy-approval-lookup" "$install/absent" tenant project request fingerprint \

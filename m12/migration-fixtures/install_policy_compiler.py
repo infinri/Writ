@@ -10,8 +10,7 @@ import secrets
 import shutil
 import stat
 
-from installed_release import _private_directory
-from release_review import _pin
+from install_inputs import _pin, _private_directory
 
 
 NAME = "writ-policy-compile"

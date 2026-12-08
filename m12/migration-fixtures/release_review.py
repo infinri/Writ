@@ -4,10 +4,10 @@ import argparse
 from io import BytesIO
 import json
 from pathlib import Path
-import re
 import sys
 import tarfile
 
+from install_inputs import _pin
 from migration_plan import exact_fields, plan_export, unique_fields
 from release_bom import cargo_input_bom
 from release_evidence import CATEGORIES, Candidate, inventory, sha256
@@ -25,12 +25,6 @@ def _json(raw):
 
 def _canonical(value):
     return (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
-
-
-def _pin(value):
-    if type(value) is not str or not re.fullmatch(r"[a-f0-9]{64}", value):
-        raise ValueError("expected a lowercase SHA-256 digest")
-    return value
 
 
 def produce(bindings, *, artifacts, lockfile, export):
