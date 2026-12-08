@@ -189,6 +189,18 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
 INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_observer');
 INSERT INTO writ_ledger.takeover_sink VALUES ('fixture-tenant','fixture-project','independent-test-sink','fixture_observer');
 GRANT EXECUTE ON FUNCTION writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
+INSERT INTO writ_migration.writer_admission VALUES ('integration','identity-driver',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES ('integration','identity-driver','fixture_takeover'),
+    ('integration','identity-driver','fixture_observer'),('integration','identity-driver','fixture_worker');
+INSERT INTO writ_ledger.enterprise_identity_profile VALUES ('integration','identity-driver','https://id.invalid',
+    'enterprise-test','fixture_observer','fixture_takeover','step-up',ARRAY['mfa'],90);
+GRANT EXECUTE ON FUNCTION writ_ledger.enterprise_enroll(text,text,text,text,bigint,uuid,text,text,text,boolean),
+ writ_ledger.enterprise_link_enrollment(text,text,text,text,bigint,uuid,jsonb) TO fixture_takeover;
+GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
+ writ_ledger.begin_enterprise_review(text,text,text,text,bigint,uuid,uuid,text,text,text),
+ writ_ledger.read_enterprise_review(text,text,text,text,bigint,uuid,text),
+ writ_ledger.verify_enterprise_challenge(text,text,text,text,bigint,uuid,uuid,text,text,text,text,text,text[],bigint,bigint,text)
+ TO fixture_observer;
 INSERT INTO writ_ledger.authorization_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');
 GRANT EXECUTE ON FUNCTION writ_ledger.publish_authorization(text,text,text,text,bigint,bigint,text) TO fixture_takeover;
 GRANT EXECUTE ON FUNCTION writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
@@ -289,6 +301,7 @@ export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
 export WRIT_M10_TEST_POSTGRES_WORKER_DSN="host=localhost port=$port dbname=postgres user=fixture_worker password=$worker_password"
 export WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN="host=localhost port=$port dbname=postgres user=fixture_takeover password=$takeover_password"
+export WRIT_M10_TEST_POSTGRES_OBSERVER_DSN="host=localhost port=$port dbname=postgres user=fixture_observer password=$observer_password"
 export WRIT_M10_TEST_POSTGRES_READONLY_DSN="host=localhost port=$port dbname=postgres user=fixture_readonly password=$readonly_password"
 owner_sql <<'SQL'
 INSERT INTO writ_migration.writer_admission VALUES ('observe-contest','project',repeat('a',64),repeat('b',64),1,1);
@@ -394,7 +407,7 @@ test "$(owner_sql -Atc "
       AND a.tenant = r.tenant AND a.project = r.project AND a.effective = r.created_at
       AND e.request_fingerprint = 'request-fingerprint' AND e.policy_bundle_sha = 'policy'
       AND e.provenance_version = 'writ-provenance-2'")" = 1
-test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval' AND code='request_created'")" = 2
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval' AND code='request_created'")" = 3
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.approval_expiry_event e
     JOIN writ_ledger.approval_request r USING(request_id) JOIN writ_ledger.audit_event a ON a.sequence=e.audit_seq
     WHERE r.status='expired' AND r.request_id IN ('pending','approval-race') AND a.epoch=1 AND a.code='expired'

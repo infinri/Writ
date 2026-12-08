@@ -1200,3 +1200,98 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     assert_eq!(reserve(request)?, Err(Refusal::IngressUnauthenticated));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn configured_enterprise_review_binds_one_provider_session_and_live_enrollment() -> io::Result<()> {
+    use writ_broker::grants::Verdict;
+    use writ_ledger_postgres::enterprise::{EnterpriseChannel, EnterpriseMfa, EnterpriseVerifier};
+
+    let fixture = || io::Error::other("enterprise identity fixture failed");
+    // Storage/driver fixture only. The independent OIDC test covers the actual signature and TLS code exchange.
+    struct FixtureProvider(i64);
+    impl EnterpriseVerifier for FixtureProvider {
+        type Pending = String;
+        type Presentation = ();
+        type Error = ();
+        fn begin(&self, nonce: &str, _session: &[u8]) -> Result<(String, ()), ()> {
+            Ok((nonce.to_owned(), ()))
+        }
+        fn finish(
+            &self,
+            nonce: &String,
+            session: &[u8],
+            reply: &[u8],
+        ) -> Result<EnterpriseMfa, ()> {
+            if session != b"browser" || reply != b"verified fixture callback" {
+                return Err(());
+            }
+            Ok(EnterpriseMfa {
+                subject: SubjectId::new("https://id.invalid", "approver"),
+                audience: "enterprise-test".into(),
+                credential: "device".into(),
+                nonce: nonce.clone(),
+                acr: "step-up".into(),
+                amr: vec!["mfa".into()],
+                authenticated: self.0,
+                expires: self.0 + 60,
+                token_digest: json::Digest::of_bytes(nonce.as_bytes()),
+            })
+        }
+    }
+    let (_, ca) = inputs()?;
+    let connect = |name: &str| -> io::Result<_> {
+        let config = std::env::var(name)
+            .map_err(io_error)?
+            .parse::<Config>()
+            .map_err(io_error)?;
+        PostgresLedger::connect_tls(&config, &ca, binding("identity-driver")?, 1).map_err(io_error)
+    };
+    let mut worker = connect("WRIT_M10_TEST_POSTGRES_WORKER_DSN")?;
+    let registrar = connect("WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN")?;
+    let reader = connect("WRIT_M10_TEST_POSTGRES_OBSERVER_DSN")?;
+    let at = Timestamp::parse_strict("2090-01-01T00:00:00Z").ok_or_else(fixture)?;
+    worker.raise_time_floor(at).map_err(io_error)?;
+    let request = ApprovalRequest::new(NewApprovalRequest {
+        request_id: "driver-mfa".into(),
+        tenant_id: "integration".into(),
+        project_id: "identity-driver".into(),
+        requester: SubjectId::new("ingress", "requester"),
+        agent: None,
+        action_kind: "fs.write".into(),
+        canonical_resource_id: "file:integration/identity-driver/root/sample".into(),
+        action_digest: "action".into(),
+        action: json::obj([("kind", json::s("fs.write"))]),
+        capabilities: vec![],
+        policy_bundle_sha: "policy".into(),
+        request_fingerprint: "fingerprint".into(),
+        created_at: at,
+        expires_at: at.plus_seconds(90),
+        required_approvers: 1,
+    })
+    .map_err(|_| fixture())?;
+    worker.record_approval_request(&request).map_err(io_error)?;
+    let subject = SubjectId::new("https://id.invalid", "approver");
+    assert!(registrar
+        .enroll_enterprise_approver(FIRST, &subject, "device", &[])
+        .map_err(io_error)?);
+    let provider = FixtureProvider(at.unix_seconds());
+    let channel = EnterpriseChannel::new(&reader, &provider);
+    let (review, ()) = channel
+        .begin(&request, SECOND, FIRST, Verdict::Denied, b"browser")
+        .map_err(|_| fixture())?;
+    assert!(review
+        .verify(b"foreign", b"verified fixture callback")
+        .is_err());
+    assert!(review.verify(b"browser", b"unverified").is_err());
+    let proof = review
+        .verify(b"browser", b"verified fixture callback")
+        .map_err(|_| fixture())?;
+    assert!(proof.record().map_err(io_error)?);
+    assert!(proof.record().map_err(io_error)?);
+    assert!(registrar
+        .revoke_enterprise_approver(FIRST, &subject, "device")
+        .map_err(io_error)?);
+    assert!(!proof.record().map_err(io_error)?);
+    Ok(())
+}

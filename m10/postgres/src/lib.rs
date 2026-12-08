@@ -5,6 +5,7 @@ mod ledger;
 mod migration;
 
 pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
+pub use ledger::enterprise;
 pub use ledger::{ExecutionReceipt, PostgresLedger};
 
 pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, MigrationStore};
