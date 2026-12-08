@@ -606,7 +606,9 @@ impl SqliteAuthorityWriter {
                             return Err(GraphError::Contract);
                         }
                     } else {
-                        if pending.contains_key(c.memory_id.as_str()) {
+                        if pending.contains_key(c.memory_id.as_str())
+                            || c.expires_at.min(memory.retained_until) <= state.purged_through
+                        {
                             return Err(GraphError::Contract);
                         }
                         present.insert((c.memory_id.clone(), c.revision), state.memories.len());
@@ -777,8 +779,16 @@ fn purge(state: &mut Image, at: i64) -> Result<RetentionReport, GraphError> {
         return Err(GraphError::Contract);
     }
     let before = state.memories.len();
+    let withdrawn: HashSet<_> = state
+        .revoked
+        .iter()
+        .filter(|(_, cutoff)| *cutoff <= at)
+        .map(|(id, _)| id.as_str())
+        .collect();
     for m in std::mem::take(&mut state.memories) {
-        if m.retained_until <= at {
+        if m.retained_until.min(m.consent.expires_at) <= at
+            || withdrawn.contains(m.consent.consent_id.as_str())
+        {
             state.expired.push((m.consent, m.retained_until));
         } else {
             state.memories.push(m);

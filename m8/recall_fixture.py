@@ -265,7 +265,7 @@ class RecallFixture:
             consent_key = scope, memory.consent.consent_id
             if consent_key in consents or consent_key in self._deleted_consents:
                 raise ValueError("consent identifier is already bound")
-            if memory.retained_until <= self._purged_through.get(scope, 0):
+            if min(memory.retained_until, memory.consent.expires_at) <= self._purged_through.get(scope, 0):
                 raise ValueError("new memory revision is past its retention deadline")
             if revision != (previous.revision + 1 if previous else 1):
                 raise ValueError("memory revisions must be contiguous")
@@ -337,8 +337,13 @@ class RecallFixture:
         timestamp(at)
         if at < self._purged_through.get(scope, 0):
             raise ValueError("retention sweep time cannot move backwards")
-        expired = [key for key, memory in self._memories.items()
-                   if key[0] == scope and memory.retained_until <= at]
+        expired = [
+            key for key, memory in self._memories.items()
+            if key[0] == scope and min(
+                memory.retained_until, memory.consent.expires_at,
+                self._revocations.get((scope, memory.consent.consent_id), memory.retained_until),
+            ) <= at
+        ]
         for key in expired:
             memory = self._memories.pop(key)
             self._expired_revisions[key] = memory.consent, memory.retained_until

@@ -830,6 +830,17 @@ impl State<'_> {
         let mut consent_ids = HashSet::new();
         for item in present.chain(expired) {
             let c = &item.consent;
+            // Legacy sweeps used the retention deadline alone. Their overdue
+            // payloads remain unreadable after consent ends and enter the next
+            // sweep. A tombstone needs a real cutoff at or before the sweep.
+            let consent_end = c
+                .expires_at
+                .min(revocations.get(&c.consent_id).copied().unwrap_or(i64::MAX));
+            let valid_retention = if item.text.is_some() {
+                item.retained_until > self.purged_through
+            } else {
+                item.retained_until.min(consent_end) <= self.purged_through
+            };
             if c.scope != binding.scope
                 || !c.evidence.valid()
                 || c.confidence_basis_points
@@ -848,7 +859,7 @@ impl State<'_> {
                 || revocations
                     .get(&c.consent_id)
                     .is_some_and(|time| *time < c.granted_at)
-                || item.text.is_some() != (item.retained_until > self.purged_through)
+                || !valid_retention
             {
                 return Err(invalid);
             }

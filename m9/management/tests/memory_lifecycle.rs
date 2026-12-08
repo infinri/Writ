@@ -328,9 +328,26 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             page.get("result").unwrap().get("memories"),
             Some(&Value::Arr(vec![head.clone()]))
         );
+        // First advance the retention watermark. A withdrawal arriving later
+        // with an earlier effective date produces the same still-stored shape
+        // as a legacy sweep which only knew the explicit retention deadline.
+        let old_sweep = importer.preview_retention(4).unwrap();
+        importer.apply_cleanup(&old_sweep, "prior-sweep").unwrap();
         importer
-            .withdraw_correction(7, &input, "withdraw-published", 3)
+            .withdraw_correction(8, &input, "withdraw-published", 3)
             .unwrap();
+        assert_eq!(
+            call("project", inspect)
+                .get("result")
+                .unwrap()
+                .get("memory"),
+            Some(&Value::Null)
+        );
+        // The same durable retention worker also consumes withdrawn consent.
+        // This successor's explicit storage deadline remains in 2100.
+        let sweep = importer.preview_retention(4).unwrap();
+        let swept = importer.apply_cleanup(&sweep, "sweep-withdrawn").unwrap();
+        assert_eq!(importer.apply_cleanup(&sweep, "sweep-withdrawn"), Ok(swept));
         assert_eq!(
             call("project", inspect)
                 .get("result")
@@ -355,7 +372,12 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
         let raw: String = sqlite
             .query_row("SELECT state FROM recall_state", [], |row| row.get(0))
             .unwrap();
+        assert!(!raw.contains(replacement));
         let image = json::parse(raw.as_bytes()).unwrap();
+        let Value::Arr(corrections) = image.get("correction_history").unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(corrections.len(), 1);
         assert!(image.get("memories").is_none());
         let Value::Arr(history) = image.get("visibility_history").unwrap() else {
             unreachable!()

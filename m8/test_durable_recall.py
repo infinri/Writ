@@ -72,6 +72,30 @@ class SQLiteRecallTests(unittest.TestCase):
         with self.assertRaises(GraphUnavailable):
             self.store.inspect_memory(SCOPE, "first", 5, max_state_bytes=1)
 
+    def test_sweep_erases_consent_expiry_and_withdrawal_before_retention(self):
+        first = memory()
+        ending = replace(first, consent=replace(first.consent, expires_at=6))
+        other = memory("second")
+        relationship = Edge(SCOPE, "first", 1, "second", 1, "supports", other.consent.evidence)
+        self.store.reconcile(0, [ending, other], [relationship])
+        self.store.revoke(1, other.consent.consent_id, 7)
+        self.assertEqual(self.store.preview_retention(5).report.removed_revisions, 0)
+        first_sweep = self.store.preview_retention(6)
+        self.assertEqual((first_sweep.report.removed_revisions, first_sweep.report.removed_edges), (1, 1))
+        self.store.apply_cleanup(first_sweep, operation_id="expiry")
+        second_sweep = self.reopen().preview_retention(7)
+        self.assertEqual(second_sweep.report.removed_revisions, 1)
+        receipt = self.store.apply_cleanup(second_sweep, operation_id="withdrawn")
+        self.assertEqual(self.reopen().apply_cleanup(second_sweep, operation_id="withdrawn"), receipt)
+        with sqlite3.connect(self.path) as db:
+            raw, = db.execute("SELECT state FROM recall_state").fetchone()
+        image = json.loads(raw)
+        self.assertEqual(image["memories"], [])
+        self.assertEqual(len(image["expired"]), 2)
+        self.assertEqual(image["edges"], [])
+        self.reopen().reconcile(receipt.binding.revision, [ending, other])
+        self.assertIsNone(self.reopen().inspect_memory(SCOPE, "first", 5, max_state_bytes=32768)["memory"])
+
     def test_confidence_is_immutable_and_bound_to_replay_and_source(self):
         item = memory()
         receipt = self.store.reconcile(0, [item], operation_id="import")

@@ -571,8 +571,12 @@ bindings and incident edges after the grace deadline, leaving the original
 receipt history, removal audit and reimport tombstones. Their confirmations
 are `delete ID`, `undo delete ID` and `permanently delete ID`, respectively.
 The same role, scope, head, evidence, revision and idempotency controls used
-for archive apply to each phase. Expiry sweeps can still erase expired content
-during the grace window. Pending removal blocks new versions and the ordinary
+for archive apply to each phase. The existing retention worker selects each
+revision when the earliest of its retention deadline, consent expiry and
+effective withdrawal arrives, including during the grace window. It removes
+the logical payload and incident edges, keeps the revision tombstone, and
+preserves the original receipt. The next sweep includes overdue payloads
+from stores last swept by retention-only readers, even at the same watermark. Pending removal blocks new versions and the ordinary
 single-phase cleanup route. The managed removal image uses `lifecycle_records`
 so readers that only understand archive cannot return a pending deletion.
 
