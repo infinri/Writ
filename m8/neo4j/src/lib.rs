@@ -13,8 +13,8 @@ pub use sqlite_authority::SqliteAuthorityView;
 #[cfg(feature = "sqlite-authority")]
 pub use sqlite_authority::{
     CorrectionEvidence, CorrectionRequest, HeadBinding, RemovalRequest, RemovalStep,
-    SqliteAuthority, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt,
-    SqliteRestoreCheckpoint, VisibilityRequest,
+    SqliteAuthority, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteMetadataAuthority,
+    SqliteOperationReceipt, SqliteRestoreCheckpoint, VisibilityRequest,
 };
 pub use transport::QueryApi;
 

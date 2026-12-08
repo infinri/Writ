@@ -312,7 +312,7 @@ impl SqliteAuthorityWriter {
                     // before making the image or its operation receipt visible.
                     let next: State =
                         serde_json::from_str(&raw).map_err(|_| GraphError::Contract)?;
-                    next.index(binding.clone(), &digest, &raw)
+                    next.index(binding.clone(), &digest, &raw, false)
                         .map_err(|_| GraphError::Contract)?;
                     JournalUpdate::StateAndReceipt { raw, digest }
                 }

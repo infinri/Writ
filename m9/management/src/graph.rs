@@ -4,7 +4,7 @@ use std::{path::Path, time::Duration};
 use writ_kernel::json::{self, Value};
 use writ_neo4j::{
     Admission, Budget, GraphError, Limits, Neo4jGraphPort, QueryApi, ReadAuthorization,
-    ReadRequest, RootCertStore, Scope as GraphScope, SqliteAuthority,
+    ReadRequest, RootCertStore, Scope as GraphScope, SqliteMetadataAuthority,
 };
 use writ_policy_management_lab::{
     memory::{MemoryGraph, Neighborhood},
@@ -14,7 +14,7 @@ use writ_policy_management_lab::{
 /// The authority store and projection are selected by the service configuration.
 pub struct GraphReader {
     scope: GraphScope,
-    authority: SqliteAuthority,
+    authority: SqliteMetadataAuthority,
     graph: Neo4jGraphPort,
 }
 
@@ -36,8 +36,9 @@ impl GraphReader {
             tenant: scope.tenant.clone(),
             project: scope.project.clone(),
         };
-        let authority = SqliteAuthority::new(database, scope.clone(), generation, max_state_bytes)
-            .map_err(map)?;
+        let authority =
+            SqliteMetadataAuthority::new(database, scope.clone(), generation, max_state_bytes)
+                .map_err(map)?;
         // This is the existing GraphPort's whole-projection ceiling. The
         // management walk has its own smaller node and edge budgets.
         let graph = Neo4jGraphPort::new(
@@ -130,12 +131,16 @@ impl MemoryGraph for GraphReader {
                     .read(&viewer, &self.authority, &viewer.session, &request),
             )
             .map_err(map)?;
+        let earliest_end = walk
+            .memories
+            .iter()
+            .map(|memory| memory.head.visible_until)
+            .min();
         let nodes: Vec<_> = walk
             .memories
             .into_iter()
-            .map(|memory| memory.head)
+            .map(|memory| memory.value)
             .collect();
-        let earliest_end = nodes.iter().map(|node| node.visible_until).min();
         let report = serde_json::json!({
             "contract":"writ-recall-neighborhood/1", "advisory":true,
             "scope":self.scope, "store_id":walk.checkpoint.binding.store_id,

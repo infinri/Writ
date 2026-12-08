@@ -32,6 +32,7 @@ pub struct SqliteAuthority {
     store_id: String,
     max_state_bytes: i64,
     index: Mutex<Option<Arc<ValidatedIndex>>>,
+    retain_metadata: bool,
 }
 
 const HASH_CHUNK_BYTES: usize = 64 * 1024;
@@ -61,6 +62,7 @@ impl SqliteAuthority {
         }
         Ok(Self {
             index: Mutex::new(None),
+            retain_metadata: false,
             path: std::path::absolute(path).map_err(|_| GraphError::Unavailable)?,
             scope,
             store_id,
@@ -286,7 +288,7 @@ impl SqliteAuthority {
             }
         }
         let state: State = serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?;
-        let index = Arc::new(state.index(binding, digest, raw)?);
+        let index = Arc::new(state.index(binding, digest, raw, self.retain_metadata)?);
         // An already pinned, older read may reach this lock after a newer one.
         if retained
             .as_ref()
@@ -297,6 +299,11 @@ impl SqliteAuthority {
         Ok(index)
     }
 }
+
+#[path = "sqlite_metadata.rs"]
+mod metadata;
+use metadata::ManagementMetadata;
+pub use metadata::SqliteMetadataAuthority;
 
 impl AuthorityReadPort for SqliteAuthority {
     type View<'a> = SqliteAuthorityView;
@@ -386,6 +393,7 @@ struct ValidatedIndex {
     digest: String,
     memories: HashMap<String, IndexedMemory>,
     edges: HashSet<Edge>,
+    metadata: Vec<ManagementMetadata>,
 }
 
 impl ValidatedIndex {
@@ -524,6 +532,13 @@ impl<C> IndexedView<C> {
             .get(id)
             .filter(|memory| memory.head.visible(self.at))
     }
+
+    fn visible_edge(&self, edge: &Edge) -> bool {
+        edge.observed_at <= self.at
+            && self.index.edges.contains(edge)
+            && self.visible_head(&edge.origin).is_some()
+            && self.visible_head(&edge.target).is_some()
+    }
 }
 
 impl<C: PayloadText> AuthorityView for IndexedView<C> {
@@ -548,10 +563,7 @@ impl<C: PayloadText> AuthorityView for IndexedView<C> {
     }
 
     fn contains_visible_edge(&self, edge: &Edge) -> Result<bool, GraphError> {
-        Ok(edge.observed_at <= self.at
-            && self.index.edges.contains(edge)
-            && self.visible_head(&edge.origin).is_some()
-            && self.visible_head(&edge.target).is_some())
+        Ok(self.visible_edge(edge))
     }
 }
 
@@ -762,6 +774,7 @@ impl State<'_> {
         binding: Binding,
         digest: &str,
         raw: &str,
+        retain_metadata: bool,
     ) -> Result<ValidatedIndex, GraphError> {
         let invalid = GraphError::Unavailable;
         if self.purged_through < 0 {
@@ -882,6 +895,7 @@ impl State<'_> {
         }
 
         let mut memories = HashMap::new();
+        let mut metadata = Vec::new();
         for (id, mut revisions) in groups {
             revisions.sort_unstable_by_key(|item| item.consent.revision);
             if revisions[0].consent.revision != 1
@@ -909,6 +923,16 @@ impl State<'_> {
                 if let Some(text) = last.text {
                     let text = raw.substr_range(text.get()).ok_or(invalid)?.into();
                     let slot = memories.len();
+                    if retain_metadata {
+                        metadata.push(ManagementMetadata {
+                            provenance: c.evidence,
+                            confidence: c.confidence_basis_points,
+                            consent_id: c.consent_id,
+                            granted_at: c.granted_at,
+                            expires_at: c.expires_at,
+                            retained_until: last.retained_until,
+                        });
+                    }
                     memories.insert(id, IndexedMemory { head, text, slot });
                 }
             }
@@ -963,6 +987,7 @@ impl State<'_> {
             digest: digest.into(),
             memories,
             edges,
+            metadata,
         })
     }
 }

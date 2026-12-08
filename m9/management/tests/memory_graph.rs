@@ -56,7 +56,7 @@ source = Provenance('source', 'sha256:' + 'a' * 64, 1)
 rows = []
 for i in range(205):
     text = f'private fixture content {i}'
-    consent = Consent(scope, f'consent-{i}', 'subject', f'm{i}', 1, source, sha256(text.encode()).hexdigest(), 1, 4102444800)
+    consent = Consent(scope, f'consent-{i}', 'subject', f'm{i}', 1, source, sha256(text.encode()).hexdigest(), 1, 4102444800, 0 if i == 1 else None)
     rows.append(Memory(consent, text, 4102444800))
 links = [(0,1),(1,2),(2,3)] + [(4,i) for i in range(5,205)]
 edges = [Edge(scope, f'm{origin}', 1, f'm{target}', 1, 'supports', source) for origin,target in links]
@@ -162,6 +162,15 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
         .map(|node| node["memory_id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["m0", "m1", "m2"]);
+    let heads = result["nodes"].as_array().unwrap();
+    assert!(heads[0]["confidence"].is_null());
+    assert_eq!(heads[1]["confidence"]["basis_points"], 0);
+    assert_eq!(heads[1]["confidence"]["source"], heads[1]["provenance"]);
+    assert_eq!(heads[1]["provenance"]["source_id"], "source");
+    assert_eq!(heads[1]["provenance"]["observed_at"], 1);
+    assert_eq!(heads[1]["consent"]["id"], "consent-1");
+    assert_eq!(heads[1]["consent"]["status"], "active");
+    assert_eq!(heads[1]["retained_until"], 4102444800_i64);
     assert_eq!(result["edges"].as_array().unwrap().len(), 2);
     assert_eq!(result["edges"][0]["source_id"], "source");
     assert_eq!(result["depth"], 2);

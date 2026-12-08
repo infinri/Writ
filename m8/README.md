@@ -617,9 +617,11 @@ The local management operation `memory.graph` accepts a scoped Viewer request
 with `memory_id`, optional `depth` (default 2, range 0 to 200) and optional
 `limit` (default and maximum 200 nodes). It returns the visible identifiers and
 revision intervals, authenticated relationship provenance, the projection
-digest, and a truncation flag. It caps verified edge traversal at 400. Follow
-an identifier with `memory.inspect` for its current source, confidence,
-consent, retention and correction lineage. Graph results exclude text.
+digest, and a truncation flag. Every returned head includes its authoritative
+origin, evidence digest and observation time, sourced confidence (null when
+unreported), consent and retention deadline from the same SQLite snapshot.
+The graph view omits text and caps verified edge traversal at 400. Follow
+an identifier with `memory.inspect` for its correction lineage.
 
 The service reads the configured `WRIT_RECALL_NEO4J_AUTHORITY` (host and
 port), `WRIT_RECALL_NEO4J_USER`, a trusted certificate in DER format from
