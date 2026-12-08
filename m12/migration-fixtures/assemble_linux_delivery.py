@@ -212,6 +212,10 @@ def assemble_native(repo, commit, target, binaries, evidence, pins, output, *, d
             (stage / "bin").mkdir(exist_ok=True)
             copy_input(binaries / name, stage / "bin" / name, elf_machine=TRIPLES[target])
             members["bin/" + name] = {"mode": "0755", "sha256": _pin(digest)}
+        # The public V2 CLI and the local management service invoke the same
+        # reviewed executable. The signed archive contains regular files only.
+        copy_input(stage / "bin/writ-manage-local", stage / "bin/writ")
+        members["bin/writ"] = dict(members["bin/writ-manage-local"])
         (stage / "share/writ").mkdir(parents=True)
         for name, pin in [("service-distribution.cdx.json", pins["bom"]), ("service-cargo-notices.tar", pins["notices"]),
                           ("operator-notices.tar", pins["operator-notices"])]:

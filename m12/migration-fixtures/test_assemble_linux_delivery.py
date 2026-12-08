@@ -116,6 +116,7 @@ class NativeDelivery(unittest.TestCase):
             manifest = json.loads(assemble_native(repo, commit, target, root, root, pins, payload))
             with tarfile.open(payload) as archive:
                 self.assertEqual(set(archive.getnames()), set(manifest))
+                self.assertEqual(manifest["bin/writ"], manifest["bin/writ-manage-local"])
                 self.assertEqual(archive.extractfile(terms).read(), b"committed terms")
                 self.assertEqual(archive.extractfile(static).read(), b"stage_legacy_collision.py")
                 for item in archive.getmembers():

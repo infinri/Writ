@@ -25,6 +25,41 @@ spec=importlib.util.spec_from_file_location("writ_browser",DELIVERY/"m9/browser_
 browser=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(browser)
 
+def check_cli_api_parity(case, request, headers, config, credential, scope):
+    """Compare actual CLI and HTTPS responses against the same current owners."""
+    cli = DELIVERY / "bin/writ" if "WRIT_TEST_NATIVE_DELIVERY" in os.environ else config.management
+    env = {**os.environ, "WRIT_MANAGEMENT_IDENTITY_DB": str(config.identity_db)}
+    cases = [
+        ("operations", "control.health", {}),
+        ("audit", "audit.search", {"action_kind": "draft.create"}),
+        ("approvals", "approval.channel", {}),
+        ("policy", "get", {"draft": {"id": "trial", "revision": 1}}),
+        ("policy", "validate", {"draft": {"id": "trial", "revision": 1}}),
+        ("contracts", "contracts.browse", {}),
+        ("contracts", "contracts.inspect", {"contract_id": "action-request"}),
+        ("identity", "identity.credential", {}),
+        ("search", "control.search", {"query": "trial", "limit": 10}),
+    ]
+    for family, operation, fields in cases:
+        with case.subTest(parity=operation):
+            body = json.dumps({"version": "/manage/v1", "scope": scope, "operation": operation, **fields})
+            start = int(time.time())
+            headless = subprocess.run([cli, family, config.management_db, credential], input=body,
+                                      text=True, capture_output=True, env=env, timeout=8)
+            code, _, response = request("POST", "/manage/v1/" + family, body, **headers)
+            case.assertEqual(headless.returncode, 0, headless.stdout)
+            case.assertEqual(code, 200, response)
+            direct, remote = json.loads(headless.stdout), json.loads(response)
+            case.assertTrue(direct["ok"])
+            clock_field = {"control.health": "observed_at", "identity.credential": "last_used"}.get(operation)
+            if clock_field:
+                for report in (direct, remote):
+                    sampled = report["result"].pop(clock_field)
+                    case.assertLessEqual(start, sampled)
+                    case.assertLessEqual(sampled, int(time.time()))
+            case.assertEqual(direct, remote)
+
+
 class BrowserTest(unittest.TestCase):
     @unittest.skipUnless("WRIT_TEST_MANAGEMENT" in os.environ, "requires built or staged writ-manage-local")
     def test_issuer_identity_and_origin_order_browser_access(self):
@@ -193,6 +228,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertIn(b'href="http://localhost:8844/"',channel)
                     self.assertNotIn(b"writ_session",channel)
                     self.assertEqual(submit("/view/approvals",{"port":"8888"})[0],403)
+                    check_cli_api_parity(self, request, headers, config, credential, body["scope"])
                     service_path.write_text(json.dumps(service|{"approval":{"port":8888}}))
                     self.assertEqual(submit("/view/approvals",{})[0],400)
                     service_path.write_text(json.dumps(service))
