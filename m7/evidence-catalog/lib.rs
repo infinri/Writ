@@ -19,7 +19,7 @@ pub use durable::PromotionCatalog;
 #[cfg(unix)]
 pub use durable::{DurableCatalog, DurableError, ReadLimits, ReadPin, ScopedReader, Snapshot};
 pub use generations::GenerationError;
-pub use index::{ActiveLexicalIndex, RetrievalInspection};
+pub use index::{ActiveLexicalIndex, RetrievalInspection, SourceWindows};
 
 pub const CONTRACT: &str = "writ-evidence-catalog-fixture/1";
 

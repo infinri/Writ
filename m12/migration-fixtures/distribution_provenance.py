@@ -1,0 +1,110 @@
+"""Prepare and verify signed provenance for Writ's reproducible distribution assembly."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from assemble_distribution import write_payload
+from installed_release import _ArchiveHash
+from release_evidence import Candidate, sha256
+from runtime_bom import BOM_LIMIT, _pin, _read_regular
+from service_distribution_bom import binary_digest
+
+SOURCE = "git+https://github.com/infinri/Writ.git"
+BUILD_TYPE = "https://github.com/infinri/Writ#distribution-assembly/v1"
+
+
+def statement(root, files, archive, *, source_commit, profile, builder, expected_sha256):
+    """Reproduce the payload from reviewed inputs and compare the delivered file."""
+    candidate = Candidate(source_commit, expected_sha256, profile)
+    if not builder.strip() or not builder.isprintable() or len(builder) > 512:
+        raise ValueError("expected a release builder identifier")
+    reconstructed = _ArchiveHash()
+    write_payload(root, files, reconstructed)
+    if (reconstructed.digest.hexdigest() != candidate.build_sha256
+            or binary_digest(archive) != candidate.build_sha256):
+        raise ValueError("delivered archive differs from the reviewed assembly")
+    provenance = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{"name": archive.name, "digest": {"sha256": candidate.build_sha256}}],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": BUILD_TYPE,
+                "externalParameters": {"profile": profile},
+                "resolvedDependencies": [
+                    {"uri": SOURCE, "digest": {"gitCommit": source_commit}},
+                    {"name": "delivery-file-list", "digest": {"sha256": sha256(files)}},
+                ],
+            },
+            "runDetails": {"builder": {"id": builder}},
+        },
+    }
+    return (json.dumps(provenance, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def verify_signature(payload, signature, keyring, *, expected_keyring_sha256, signer):
+    """Verify one detached binary-document signature using the admitted public keyring."""
+    if sha256(keyring) != _pin(expected_keyring_sha256):
+        raise ValueError("release keyring differs from the admitted digest")
+    if not re.fullmatch(r"(?:[0-9A-F]{40}|[0-9A-F]{64})", signer):
+        raise ValueError("expected the full uppercase primary signing-key fingerprint")
+    with TemporaryDirectory(prefix="writ-release-verify-") as directory:
+        root = Path(directory)
+        ring = root / "release.gpg"
+        sig = root / "provenance.sig"
+        ring.write_bytes(keyring)
+        sig.write_bytes(signature)
+        result = subprocess.run(
+            ["gpg", "--no-options", "--batch", "--no-tty", "--homedir", directory,
+             "--no-default-keyring", "--keyring", str(ring), "--no-auto-key-retrieve",
+             "--disable-dirmngr", "--status-fd", "1", "--verify", str(sig), "-"],
+            input=payload, capture_output=True, timeout=30, check=False,
+        )
+    # The private homedir has no agent keys, trust database, configuration or
+    # network key lookup. The admitted primary fingerprint covers a signing subkey.
+    status = [line.split() for line in result.stdout.splitlines() if line.startswith(b"[GNUPG:] ")]
+    valid = [fields for fields in status if fields[1:2] == [b"VALIDSIG"]]
+    refused = {b"EXPKEYSIG", b"EXPSIG", b"REVKEYSIG", b"KEYREVOKED", b"KEYEXPIRED",
+               b"SIGEXPIRED", b"BADSIG", b"ERRSIG", b"NO_PUBKEY", b"FAILURE"}
+    if (result.returncode or len(valid) != 1 or any(fields[1] in refused for fields in status)
+            or len(valid[0]) != 12 or valid[0][9] not in (b"8", b"9", b"10")
+            or valid[0][10] != b"00" or valid[0][11] != signer.encode("ascii")):
+        raise ValueError("release provenance signature or signer refused")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--files", required=True, type=Path)
+    parser.add_argument("--archive", required=True, type=Path)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--profile", required=True, choices=("local", "enterprise"))
+    parser.add_argument("--builder", required=True, help="independently expected assembly builder ID")
+    modes = parser.add_subparsers(dest="mode", required=True)
+    modes.add_parser("prepare")
+    verifier = modes.add_parser("verify")
+    verifier.add_argument("--signature", required=True, type=Path)
+    verifier.add_argument("--keyring", required=True, type=Path, help="current admitted OpenPGP public keyring")
+    verifier.add_argument("--keyring-sha256", required=True)
+    verifier.add_argument("--signer", required=True)
+    args = parser.parse_args()
+    try:
+        expected = statement(args.root, _read_regular(args.files, BOM_LIMIT), args.archive,
+                             source_commit=args.source_commit, profile=args.profile, builder=args.builder,
+                             expected_sha256=args.sha256)
+        if args.mode == "verify":
+            verify_signature(expected, _read_regular(args.signature, 65536), _read_regular(args.keyring, BOM_LIMIT),
+                             expected_keyring_sha256=args.keyring_sha256, signer=args.signer)
+        sys.stdout.buffer.write(expected)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

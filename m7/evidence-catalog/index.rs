@@ -5,6 +5,39 @@ use super::{
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+/// Source references and inclusive observation times selected by the trusted
+/// retrieval launcher. An empty selection excludes every observation.
+#[derive(Debug, Default)]
+pub struct SourceWindows(BTreeMap<String, (u64, u64)>);
+
+impl SourceWindows {
+    pub fn insert(&mut self, source: &str, first: u64, last: u64) -> Result<(), CatalogError> {
+        if source.trim().is_empty()
+            || source.len() > super::MAX_SOURCE_REF_BYTES
+            || first > last
+            || self.0.contains_key(source)
+        {
+            return Err(CatalogError::InvalidObservation);
+        }
+        self.0.insert(source.to_owned(), (first, last));
+        Ok(())
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&str, u64, u64)> {
+        self.0
+            .iter()
+            .map(|(source, &(first, last))| (source.as_str(), first, last))
+    }
+
+    fn includes(&self, evidence: &Evidence) -> bool {
+        evidence.observations().iter().any(|obs| {
+            self.0
+                .get(&obs.source_ref)
+                .is_some_and(|&(first, last)| (first..=last).contains(&obs.observed_at_unix_secs))
+        })
+    }
+}
+
 /// Reusable advisory index over the verified active evidence in one scope.
 /// It borrows the catalog so its results cannot outlive the pinned snapshot.
 #[derive(Debug)]
@@ -32,7 +65,19 @@ impl Catalog {
         scope: Scope<'_>,
         max_postings: usize,
     ) -> Result<ActiveLexicalIndex<'_>, GenerationError> {
+        self.index_selected(scope, max_postings, None)
+    }
+
+    pub(super) fn index_selected(
+        &self,
+        scope: Scope<'_>,
+        max_postings: usize,
+        windows: Option<&SourceWindows>,
+    ) -> Result<ActiveLexicalIndex<'_>, GenerationError> {
         let (revision, mut documents) = self.active_evidence(scope)?;
+        if let Some(windows) = windows {
+            documents.retain(|evidence| windows.includes(evidence));
+        }
         // Lower document IDs win score ties, in the same digest order as the scan.
         documents.sort_unstable_by(|first, second| first.digest.cmp(&second.digest));
         let mut postings = BTreeMap::<String, Vec<u32>>::new();

@@ -487,3 +487,30 @@ Replace `--output` with `--inventory-for PAYLOAD_SHA256 --created UTC_TIMESTAMP`
 to emit a CycloneDX 1.6 file inventory. The command reads the reviewed
 inputs again and checks the digest of the complete reconstructed archive,
 including member paths and modes, before emitting the inventory.
+
+### Verify assembly provenance
+
+The assembler's offline verifier reconstructs the reviewed USTAR payload,
+checks the delivered archive, and verifies a detached OpenPGP signature over
+an in-toto Statement v1 with a SLSA v1 provenance predicate. The statement
+binds the archive name and digest, delivery-list bytes, Writ source revision,
+profile and assembly builder ID. Obtain the expected values and current
+public keyring digest and primary signer fingerprint from the release
+authority independently of the delivery. The consumer checks those inputs
+with GnuPG in a temporary home with network key lookup disabled.
+
+```sh
+python3 -B m12/migration-fixtures/distribution_provenance.py \
+  --root "$STAGE" --files "$DELIVERY_LIST" --archive "$DELIVERED_ARCHIVE" \
+  --sha256 "$PAYLOAD_SHA256" --source-commit "$SOURCE_COMMIT" \
+  --profile "$PROFILE" --builder "$BUILDER_ID" verify \
+  --keyring "$PUBLIC_KEYRING" --keyring-sha256 "$KEYRING_SHA256" \
+  --signer "$PRIMARY_FINGERPRINT" --signature "$DETACHED_SIGNATURE"
+```
+
+The `prepare` subcommand emits the same unsigned statement from the reviewed
+inputs. The protected builder must establish their provenance and the
+release authority must admit the signer and current key state before use.
+This predicate covers assembly. Component build provenance, licence
+obligations, complete profile selection, release eligibility and the
+protected patch and rollback drill have their own evidence.

@@ -192,6 +192,17 @@ impl DurableCatalog {
         limits: ReadLimits,
         read: impl FnOnce(ScopedReader<'_>) -> T,
     ) -> Result<T, DurableError> {
+        Self::with_selected_reader(directory, pin, limits, None, read)
+    }
+
+    /// Apply the launcher's source and freshness selection before ranking or budgeting.
+    pub fn with_selected_reader<'a, T>(
+        directory: &Path,
+        pin: impl Into<ReadPin<'a, &'a str>>,
+        limits: ReadLimits,
+        windows: Option<&super::SourceWindows>,
+        read: impl FnOnce(ScopedReader<'_>) -> T,
+    ) -> Result<T, DurableError> {
         let store = Self::at(directory)?;
         let pin = pin.into();
         let snapshot = store.snapshot_at_digest(pin.checkpoint_revision, pin.checkpoint_digest)?;
@@ -206,7 +217,7 @@ impl DurableCatalog {
         }
         let index = snapshot
             .catalog
-            .index_active(pin.scope, limits.max_postings)
+            .index_selected(pin.scope, limits.max_postings, windows)
             .map_err(DurableError::Generation)?;
         Ok(read(ScopedReader { index, limits }))
     }

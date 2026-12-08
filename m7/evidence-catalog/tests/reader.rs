@@ -128,6 +128,64 @@ fn cli_uses_only_the_pinned_generation_and_bounds_query_input() {
         assert_eq!(trace.get("eligible_candidates"), Some(&eligible));
         assert!(trace.get("matches").unwrap().as_arr().unwrap().is_empty());
     }
+    // Source and freshness apply to the same catalogued observation. The
+    // reader and inspector must use the same filtered index and budgets.
+    let selected = ["--source-window", "source", "1", "1"];
+    assert_eq!(
+        read(b"one", "catalog", pin, "16", &selected).stdout,
+        result.stdout
+    );
+    for options in [
+        vec![
+            "--source-window",
+            "source",
+            "2",
+            "9",
+            "--source-window",
+            "other",
+            "0",
+            "1",
+        ],
+        vec!["--source-window", "source", "0", "0"],
+        vec!["--no-sources"],
+    ] {
+        let output = read(b"one", "catalog", pin, "16", &options);
+        assert!(output.status.success());
+        assert_eq!(
+            json::parse(&output.stdout).unwrap().get("matches"),
+            Some(&json::Value::Arr(vec![]))
+        );
+        let mut inspect = options;
+        inspect.push("--inspect");
+        let trace = read(b"one", "catalog", pin, "16", &inspect);
+        assert!(trace.status.success());
+        let doc = json::parse(&trace.stdout).unwrap();
+        assert_eq!(
+            doc.get("contract"),
+            Some(&json::s("writ-advisory-retrieval-inspection/2"))
+        );
+        assert_eq!(doc.get("eligible_candidates"), Some(&json::Value::Int(0)));
+        assert_eq!(doc.get("abstention"), Some(&json::s("no_matching_terms")));
+        assert!(doc.get("source_windows").is_some());
+    }
+    for options in [
+        vec!["--source-window", "source", "9", "1"],
+        vec![
+            "--source-window",
+            "source",
+            "0",
+            "1",
+            "--source-window",
+            "source",
+            "2",
+            "9",
+        ],
+        vec!["--no-sources", "--source-window", "source", "0", "1"],
+    ] {
+        let output = read(b"one", "catalog", pin, "16", &options);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
     let foreign = read(b"one", "other", pin, "16", &["--inspect"]);
     assert!(!foreign.status.success());
     assert!(foreign.stdout.is_empty());
