@@ -21,7 +21,7 @@ use writ_neo4j::{
 use writ_policy_management_lab::memory::{Removal, RemovalPhase};
 
 impl RecallLifecycle {
-    fn writer(&self, scope: &Scope) -> Result<SqliteAuthorityWriter> {
+    fn writer(&self, scope: &Scope, receipt_only: bool) -> Result<SqliteAuthorityWriter> {
         if scope != &self.scope {
             return Err(Error::NotFound);
         }
@@ -34,6 +34,13 @@ impl RecallLifecycle {
             self.generation.clone(),
             self.max_state_bytes,
         )
+        .map(|writer| {
+            if receipt_only {
+                writer.matching_receipts_only()
+            } else {
+                writer
+            }
+        })
         .map_err(map)
     }
 }
@@ -84,8 +91,9 @@ impl RecallLifecycle {
         guard: &dyn PinnedPrincipal,
         request: writ_policy_management_lab::memory::ConsentedRecord,
         capture: bool,
+        receipt_only: bool,
     ) -> Result<Value> {
-        let writer = self.writer(scope)?;
+        let writer = self.writer(scope, receipt_only)?;
         let successor = writ_neo4j::CorrectionRequest {
             memory_id: &request.memory_id,
             admission_id: &request.admission_id,
@@ -152,14 +160,15 @@ impl RecallLifecycle {
     }
 }
 
-impl MemoryLifecycle for RecallLifecycle {
-    fn visibility(
+impl RecallLifecycle {
+    fn visibility_action(
         &self,
         scope: &Scope,
         guard: &dyn PinnedPrincipal,
         request: Visibility,
+        receipt_only: bool,
     ) -> Result<Value> {
-        let writer = self.writer(scope)?;
+        let writer = self.writer(scope, receipt_only)?;
         if let Some(commit) = request.commit {
             writer
                 .set_visibility(
@@ -188,31 +197,14 @@ impl MemoryLifecycle for RecallLifecycle {
         }
     }
 
-    fn correction(
-        &self,
-        scope: &Scope,
-        guard: &dyn PinnedPrincipal,
-        request: writ_policy_management_lab::memory::Correction,
-    ) -> Result<Value> {
-        self.publish_consented_record(scope, guard, request, false)
-    }
-
-    fn capture(
-        &self,
-        scope: &Scope,
-        guard: &dyn PinnedPrincipal,
-        request: writ_policy_management_lab::memory::ConsentedRecord,
-    ) -> Result<Value> {
-        self.publish_consented_record(scope, guard, request, true)
-    }
-
-    fn removal(
+    fn removal_action(
         &self,
         scope: &Scope,
         guard: &dyn PinnedPrincipal,
         request: Removal,
+        receipt_only: bool,
     ) -> Result<Value> {
-        let writer = self.writer(scope)?;
+        let writer = self.writer(scope, receipt_only)?;
         let phase = match request.phase {
             RemovalPhase::Schedule => RemovalStep::Schedule,
             RemovalPhase::Undo => RemovalStep::Undo,
@@ -240,5 +232,91 @@ impl MemoryLifecycle for RecallLifecycle {
                 .map_err(map)?;
             reviewed_preview(preview, scope)
         }
+    }
+}
+
+impl MemoryLifecycle for RecallLifecycle {
+    fn receipt(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        action: writ_policy_management_lab::memory::StewardAction,
+    ) -> Result<Value> {
+        use writ_policy_management_lab::{memory::StewardAction, Realm, Role};
+        let principal = guard.principal();
+        if !guard.still_valid()
+            || principal.realm != Realm::Management
+            || !principal
+                .grants
+                .iter()
+                .any(|g| g.scope == *scope && g.role == Role::MemorySteward)
+        {
+            return Err(Error::NotFound);
+        }
+        let result = match action {
+            StewardAction::Visibility(req) if req.commit.is_some() => {
+                self.visibility_action(scope, guard, req, true)
+            }
+            StewardAction::Removal(req) if req.commit.is_some() => {
+                self.removal_action(scope, guard, req, true)
+            }
+            StewardAction::Capture(req) if req.commit.is_some() => {
+                self.publish_consented_record(scope, guard, req, true, true)
+            }
+            StewardAction::Correction(req) if req.commit.is_some() => {
+                self.publish_consented_record(scope, guard, req, false, true)
+            }
+            _ => Err(Error::InvalidRequest),
+        }
+        .map_err(|error| {
+            if error == Error::Unauthorized {
+                Error::NotFound
+            } else {
+                error
+            }
+        })?;
+        Ok(json::obj([
+            ("advisory", Value::Bool(true)),
+            (
+                "scope",
+                json::obj([
+                    ("tenant", json::s(&scope.tenant)),
+                    ("project", json::s(&scope.project)),
+                ]),
+            ),
+            ("receipt", result),
+        ]))
+    }
+    fn visibility(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: Visibility,
+    ) -> Result<Value> {
+        self.visibility_action(scope, guard, request, false)
+    }
+    fn removal(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: Removal,
+    ) -> Result<Value> {
+        self.removal_action(scope, guard, request, false)
+    }
+    fn capture(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: writ_policy_management_lab::memory::ConsentedRecord,
+    ) -> Result<Value> {
+        self.publish_consented_record(scope, guard, request, true, false)
+    }
+    fn correction(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        request: writ_policy_management_lab::memory::Correction,
+    ) -> Result<Value> {
+        self.publish_consented_record(scope, guard, request, false, false)
     }
 }

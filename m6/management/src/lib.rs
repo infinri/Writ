@@ -639,6 +639,14 @@ impl<'a> Service<'a> {
                     reauthorize,
                 )?)
             }
+            Operation::MemoryReceipt(action) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.memory_lifecycle
+                        .ok_or(Error::Unavailable)?
+                        .receipt(&scope, guard, action)?,
+                )
+            }
             Operation::MemoryCapture(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -962,7 +970,8 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::MemoryVisibility(_)
+        Operation::MemoryReceipt(_)
+        | Operation::MemoryVisibility(_)
         | Operation::MemoryRemoval(_)
         | Operation::MemoryCapture(_)
         | Operation::MemoryCorrection(_) => {

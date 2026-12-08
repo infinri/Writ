@@ -161,9 +161,26 @@ pub struct Removal {
     pub commit: Option<VisibilityCommit>,
 }
 
-/// The configured Recall owner applies a visibility change inside its own transaction.
+/// The reviewed operation whose original steward requests its committed receipt.
+pub enum StewardAction {
+    Visibility(Visibility),
+    Removal(Removal),
+    Correction(Correction),
+    Capture(ConsentedRecord),
+}
+
 /// The caller retains the scoped credential and grant snapshot through the entire call.
 pub trait MemoryLifecycle {
+    /// Look up a matching committed action without executing a mutation.
+    fn receipt(
+        &self,
+        _scope: &Scope,
+        _guard: &dyn crate::PinnedPrincipal,
+        _action: StewardAction,
+    ) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     fn capture(
         &self,
         _scope: &Scope,

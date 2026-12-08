@@ -91,6 +91,7 @@ fn load_receipt(
 /// responsible for authenticating and authorizing each mutation.
 pub struct SqliteAuthorityWriter {
     authority: SqliteAuthority,
+    receipt_only: bool,
 }
 
 /// Immutable preview for a specific authority scope, generation and revision.
@@ -155,7 +156,15 @@ impl SqliteAuthorityWriter {
     ) -> Result<Self, GraphError> {
         Ok(Self {
             authority: SqliteAuthority::new(path, scope, store_id, max_state_bytes)?,
+            receipt_only: false,
         })
+    }
+
+    /// Restrict steward requests to their original actor-bound operation receipt.
+    /// This mode opens only a read transaction and cannot create a journal or state.
+    pub fn matching_receipts_only(mut self) -> Self {
+        self.receipt_only = true;
+        self
     }
 
     /// Revokes an existing consent at the authorized effective time. A retry
@@ -222,6 +231,16 @@ impl SqliteAuthorityWriter {
             operation_id,
             payload,
         )?;
+        if self.receipt_only {
+            let check = before_commit.ok_or(GraphError::Unauthorized)?;
+            check()?;
+            let committed = authority
+                .read_operation_receipt(operation_id)?
+                .filter(|row| row.fingerprint == fingerprint)
+                .ok_or(GraphError::Unauthorized)?;
+            check()?;
+            return Ok(committed);
+        }
         let unavailable = |_| GraphError::Unavailable;
         let mut db = Connection::open_with_flags(
             &authority.path,

@@ -1,3 +1,4 @@
+use crate::memory::StewardAction;
 use writ_kernel::{
     ids::{is_digest, is_id, is_name},
     json::{self, Map, Value},
@@ -34,6 +35,7 @@ pub(crate) enum Operation {
     KnowledgeInspect(String, crate::knowledge::Browse),
     Memory(crate::memory::MemoryRead),
     MemoryGraph(crate::memory::Neighborhood),
+    MemoryReceipt(StewardAction),
     MemoryVisibility(crate::memory::Visibility),
     MemoryRemoval(crate::memory::Removal),
     MemoryCorrection(crate::memory::Correction),
@@ -238,6 +240,7 @@ impl RequestV1 {
             Operation::Memory(crate::memory::MemoryRead::Inspect(_)) => "memory.inspect",
             Operation::Memory(crate::memory::MemoryRead::List { .. }) => "memory.list",
             Operation::MemoryGraph(_) => "memory.graph",
+            Operation::MemoryReceipt(_) => "memory.receipt",
             Operation::MemoryVisibility(action) if action.commit.is_none() => {
                 if action.archived {
                     "memory.archive"
@@ -294,7 +297,11 @@ impl RequestV1 {
     pub fn requires_memory_evidence(&self) -> bool {
         matches!(
             self.operation,
-            Operation::MemoryCapture(_) | Operation::MemoryCorrection(_)
+            Operation::MemoryCapture(_)
+                | Operation::MemoryCorrection(_)
+                | Operation::MemoryReceipt(
+                    StewardAction::Capture(_) | StewardAction::Correction(_)
+                )
         )
     }
 
@@ -303,6 +310,7 @@ impl RequestV1 {
             self.operation,
             Operation::Memory(_)
                 | Operation::MemoryGraph(_)
+                | Operation::MemoryReceipt(_)
                 | Operation::MemoryVisibility(_)
                 | Operation::MemoryRemoval(_)
                 | Operation::MemoryCapture(_)
@@ -508,7 +516,14 @@ impl RequestV1 {
             | "memory.undo_delete"
             | "memory.finalize_delete"
             | "memory.correct"
-            | "memory.capture" => {
+            | "memory.capture"
+            | "memory.receipt" => {
+                let reading = operation == "memory.receipt";
+                let operation = if reading {
+                    label(&mut fields, "action", "/action")?
+                } else {
+                    operation
+                };
                 let (verb, removal) = match operation.as_str() {
                     "memory.correct" => ("correct", None),
                     "memory.capture" => ("capture", None),
@@ -521,12 +536,16 @@ impl RequestV1 {
                         Some(crate::memory::RemovalPhase::Finalize),
                     ),
                     "memory.archive" => ("archive", None),
-                    _ => ("restore", None),
+                    "memory.restore" => ("restore", None),
+                    _ => return Err(invalid("/action")),
                 };
                 let memory_id = memory_identifier(&mut fields, "memory_id", "/memory_id")?;
                 let preview = take(&mut fields, "preview", "/preview")?
                     .as_bool()
                     .ok_or_else(|| invalid("/preview"))?;
+                if reading && preview {
+                    return Err(invalid("/preview"));
+                }
                 let commit = if preview {
                     None
                 } else {
@@ -582,23 +601,36 @@ impl RequestV1 {
                         candidate: candidate.to_json_text(),
                         commit,
                     };
-                    if capture {
-                        Operation::MemoryCapture(record)
-                    } else {
-                        Operation::MemoryCorrection(record)
+                    match (reading, capture) {
+                        (true, true) => Operation::MemoryReceipt(StewardAction::Capture(record)),
+                        (true, false) => {
+                            Operation::MemoryReceipt(StewardAction::Correction(record))
+                        }
+                        (false, true) => Operation::MemoryCapture(record),
+                        (false, false) => Operation::MemoryCorrection(record),
                     }
                 } else if let Some(phase) = removal {
-                    Operation::MemoryRemoval(crate::memory::Removal {
+                    let action = crate::memory::Removal {
                         memory_id,
                         phase,
                         commit,
-                    })
+                    };
+                    if reading {
+                        Operation::MemoryReceipt(StewardAction::Removal(action))
+                    } else {
+                        Operation::MemoryRemoval(action)
+                    }
                 } else {
-                    Operation::MemoryVisibility(crate::memory::Visibility {
+                    let action = crate::memory::Visibility {
                         memory_id,
                         archived: verb == "archive",
                         commit,
-                    })
+                    };
+                    if reading {
+                        Operation::MemoryReceipt(StewardAction::Visibility(action))
+                    } else {
+                        Operation::MemoryVisibility(action)
+                    }
                 }
             }
             "memory.graph" => {

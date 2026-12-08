@@ -71,14 +71,18 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         )
         .unwrap();
     };
-    let raw = |project: &str, fields: &str, html: bool| {
+    let authenticated = |credential: &Path,
+                         tenant: &str,
+                         project: &str,
+                         fields: &str,
+                         html: bool| {
         let request = format!(
-            r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"{project}"}},{fields}}}"#
+            r#"{{"version":"/manage/v1","scope":{{"tenant":"{tenant}","project":"{project}"}},{fields}}}"#
         );
         let mut child = Command::new(&program)
             .arg("memory")
             .arg(&store)
-            .arg(&credential)
+            .arg(credential)
             .args(html.then_some("--html"))
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
             .env("WRIT_RECALL_PYTHON", python)
@@ -101,6 +105,16 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             .write_all(request.as_bytes())
             .unwrap();
         child.wait_with_output().unwrap()
+    };
+    let raw = |project: &str, fields: &str, html: bool| {
+        authenticated(&credential, "tenant", project, fields, html)
+    };
+    let receipt_read = |committed: &str| {
+        committed.replacen(
+            r#""operation":"#,
+            r#""operation":"memory.receipt","action":"#,
+            1,
+        )
     };
     let call = |project: &str, fields: &str| {
         let output = raw(project, fields, false);
@@ -173,7 +187,55 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         };
         let archive = commit("archive", 1, "hide");
         assert!(!raw("project", &archive, true).status.success());
+        let lookup = receipt_read(&archive);
+        let missing = call("project", &lookup);
+        assert_eq!(missing.get("ok"), Some(&Value::Bool(false)));
         let archived = call("project", &archive);
+        let found = call("project", &lookup);
+        assert_eq!(
+            found.get("result").unwrap().get("receipt"),
+            archived.get("result")
+        );
+        let rendered = raw("project", &lookup, true);
+        assert!(rendered.status.success());
+        let rendered = String::from_utf8(rendered.stdout).unwrap();
+        assert!(
+            rendered.contains("Memory operation receipt")
+                && rendered.contains("Request fingerprint")
+        );
+        assert!(!rendered.contains("sensitive"));
+        let unknown = lookup.replace(r#""hide""#, r#""absent""#);
+        assert_eq!(call("project", &unknown), missing);
+        assert_eq!(call("other", &lookup), call("other", &unknown));
+        db.execute(
+            "INSERT INTO memory_stewards VALUES ('alice','neighbor','project')",
+            [],
+        )
+        .unwrap();
+        let foreign_tenant =
+            |fields| authenticated(&credential, "neighbor", "project", fields, false);
+        let foreign = foreign_tenant(&lookup);
+        assert!(!foreign.status.success());
+        assert_eq!(foreign.stdout, foreign_tenant(&unknown).stdout);
+        let bob = root.join("bob");
+        let other_token = b"different-human-token-012345678901234567";
+        common::credential(&bob, other_token).unwrap();
+        db.execute_batch(
+            "INSERT INTO principals VALUES('bob','management',1);
+            INSERT INTO memory_stewards VALUES('bob','tenant','project');",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO credentials VALUES(?,'bob',0,4102444800,0)",
+            [Digest::of_bytes(other_token).as_str()],
+        )
+        .unwrap();
+        let other = authenticated(&bob, "tenant", "project", &lookup, false);
+        assert!(!other.status.success());
+        assert_eq!(
+            other.stdout,
+            authenticated(&bob, "tenant", "project", &unknown, false).stdout
+        );
         assert_eq!(
             archived.get("result").unwrap().get("committed_revision"),
             Some(&Value::Int(2))
@@ -203,6 +265,19 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             Some(&Value::Int(3))
         );
         assert_eq!(call("project", &archive), archived);
+        assert_eq!(call("project", &lookup), found);
+        db.execute("DELETE FROM memory_stewards WHERE subject='alice'", [])
+            .unwrap();
+        assert_eq!(call("project", &lookup), call("project", &unknown));
+        assert_eq!(
+            call("project", &lookup).get("ok"),
+            Some(&Value::Bool(false))
+        );
+        db.execute(
+            "INSERT INTO memory_stewards VALUES('alice','tenant','project')",
+            [],
+        )
+        .unwrap();
         assert_eq!(
             call("project", inspect)
                 .get("result")
@@ -211,7 +286,15 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             Some(metadata)
         );
         show(&preview.replace("archive", "delete"), "delete");
-        let scheduled = call("project", &commit("delete", 3, "pending"));
+        let schedule = commit("delete", 3, "pending");
+        let scheduled = call("project", &schedule);
+        assert_eq!(
+            call("project", &receipt_read(&schedule))
+                .get("result")
+                .unwrap()
+                .get("receipt"),
+            scheduled.get("result")
+        );
         assert_eq!(
             scheduled.get("result").unwrap().get("committed_revision"),
             Some(&Value::Int(4))
@@ -227,6 +310,10 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             .replace("finalize_delete memory", "permanently delete memory");
         assert_eq!(call("project", &early).get("ok"), Some(&Value::Bool(false)));
         show(&preview.replace("archive", "undo_delete"), "undo delete");
+        assert_eq!(
+            call("project", &receipt_read(&early)).get("ok"),
+            Some(&Value::Bool(false))
+        );
         let early_final = raw(
             "project",
             &preview.replace("archive", "finalize_delete"),
@@ -336,6 +423,13 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         );
         show(&preview, "correct");
         let corrected = call("project", &correction);
+        assert_eq!(
+            call("project", &receipt_read(&correction))
+                .get("result")
+                .unwrap()
+                .get("receipt"),
+            corrected.get("result")
+        );
         assert_eq!(
             corrected.get("result").unwrap().get("committed_revision"),
             Some(&Value::Int(6))
@@ -631,6 +725,22 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
                 "{result:?}"
             );
             assert_eq!(call("project", &commit), result);
+            let lookup = receipt_read(&commit);
+            assert_eq!(
+                call("project", &lookup)
+                    .get("result")
+                    .unwrap()
+                    .get("receipt"),
+                result.get("result")
+            );
+            let pin = root.join("admission/promotion.pin");
+            let held = root.join("admission/withheld");
+            std::fs::rename(&pin, &held).unwrap();
+            assert_eq!(
+                call("project", &lookup).get("ok"),
+                Some(&Value::Bool(false))
+            );
+            std::fs::rename(&held, &pin).unwrap();
             let inspect = format!(r#""operation":"memory.inspect","memory_id":"{id}""#);
             let detail = call("project", &inspect);
             let metadata = detail.get("result").unwrap().get("memory").unwrap();

@@ -563,6 +563,19 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             details.push_str("</dl>");
             "Component logging"
         }
+        "memory.receipt" => {
+            let receipt = field(&data, "receipt")?;
+            details.push_str("<dl>");
+            for (name, key) in [
+                ("Operation", "operation_id"),
+                ("Committed revision", "committed_revision"),
+                ("Request fingerprint", "fingerprint"),
+            ] {
+                item(&mut details, name, &value(receipt, key)?);
+            }
+            details.push_str("</dl>");
+            "Memory operation receipt"
+        }
         "memory.list" => {
             memory_list(&mut details, &data, false)?;
             "Memories"
@@ -707,6 +720,8 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         heading = title,
         status = if preview {
             "Preview — awaiting confirmation"
+        } else if operation == "memory.receipt" {
+            "Committed operation"
         } else {
             "Advisory evidence"
         },

@@ -233,6 +233,26 @@ installed Recall metadata reader. Visibility changes use the Recall
 writer in the management process while the scoped steward grant is pinned.
 See the [Recall lifecycle and authority](../../m8/README.md).
 
+### Retrieve a committed memory operation
+
+Use `writ-manage-local memory MANAGEMENT_DB CREDENTIAL_FILE` with the original
+scoped steward request. Move its operation name to `action` and set
+`operation` to `memory.receipt`. Keep the reviewed fields, confirmation,
+idempotency key and `preview: false`. This reads the receipt for the archive
+request retained in `archive.json`.
+
+```sh
+python3 -c 'import json,sys; r=json.load(sys.stdin); print(json.dumps(dict(r, action=r["operation"], operation="memory.receipt")))' < archive.json |
+    writ-manage-local memory "$management_db" "$credential_file" --html
+```
+
+The current scoped steward grant and the original actor and operation
+fingerprint must match. Capture and correction also verify their current
+independent M7 evidence admission. The read opens the existing Recall
+journal read-only. JSON and HTML show the operation identifier, committed
+revision and fingerprint. An absent receipt and another subject's receipt
+return the same refusal. The display contains no memory payload.
+
 ## Access review evidence
 
 A human with the scoped Security auditor role can use
