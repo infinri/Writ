@@ -68,7 +68,7 @@ VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$project/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
+owner_sql -f "$project/scanned_reconciliation.sql" -f "$project/observed_permit.sql" -f "$project/approval_requests.sql" -f "$project/ordinary_approval_context.sql" -f "$project/key_registry.sql" -f "$project/sealed_receipt.sql" -f "$project/acceptance_policy.sql" -f "$project/allow_reservation.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -269,6 +269,7 @@ SQL
     python3 -B "$project/test_key_order.py"
     python3 -B "$project/test_policy_order.py"
 )
+owner_sql -f "$project/test_ordinary_approval_context.sql"
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"

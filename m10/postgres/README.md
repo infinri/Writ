@@ -345,7 +345,7 @@ privileges and connecting the protected effect observer remain gated.
 
 ## Pending approval request transaction
 
-Apply `approval_requests.sql` following the staging installation order below. The Rust
+Apply `approval_requests.sql` and then `ordinary_approval_context.sql`. The Rust
 `record_approval_request` entry binds the validated approval request to
 the connection's tenant, project, exact admission and ownership epoch.
 It stores the broker's canonical display context, its fingerprint and
@@ -359,6 +359,13 @@ display context, including after denial. A global request ID already
 owned by another project discloses no request status. Losing the fence
 or failing to write the audit rolls back creation. Two concurrent
 workers recording the same request see one creation and one replay.
+
+The ordinary writer requires the v1 display context and its canonical-byte
+digest to match the request, scope, policy and timestamps. Delegated-session
+and stopped-recovery contexts require their own admitting owner. A replay
+checks the stored pending context and creation event before returning its
+status, including records written before this upgrade. Historical bytes are
+preserved. The upgrade retains the writer's existing EXECUTE grants.
 
 This transaction creates pending records only. PostgreSQL grant issuance
 requires the protected approval ceremony to persist and verify the exact
@@ -379,7 +386,7 @@ complete, scope-bound audit record survived.
 Fresh stages start with `writer_admission.sql`, `ledger_foundation.sql` and
 `enterprise_accounting.sql`, which match checkpoint `36eaca1`. On a verified,
 isolated copy of that checkpoint's database, install `enterprise_lifecycle.sql`,
-`scanned_reconciliation.sql`, `observed_permit.sql` and `approval_requests.sql`
+`scanned_reconciliation.sql`, `observed_permit.sql`, `approval_requests.sql` and `ordinary_approval_context.sql`
 as the staging schema owner to add the scoped execution and request transactions.
 Each file runs in a transaction. After a failure, inspect the schema to identify
 which file committed before retrying. The disposable installation in

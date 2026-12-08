@@ -493,6 +493,36 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
         .map_err(|_| io::Error::other("invalid conventional approval request"))
     };
     let original = request("pending", "approval", "original")?;
+    let mut delegated_fields = original.fields().clone();
+    delegated_fields.agent = Some(SubjectId::new("fixture", "agent"));
+    let delegation = json::obj([
+        ("contract", json::s("writ-approval-lineage/1")),
+        ("lineage", json::s(&format!("sha256:{}", "e".repeat(64)))),
+        (
+            "binding",
+            json::obj([
+                ("tenant", json::s("integration")),
+                ("project", json::s("approval")),
+                ("realm", json::s("fixture")),
+            ]),
+        ),
+        (
+            "members",
+            json::Value::Arr(vec![json::obj([
+                ("principal", json::s("requester")),
+                ("agent", json::s("agent")),
+            ])]),
+        ),
+    ]);
+    let delegated = ApprovalRequest::new(delegated_fields)
+        .and_then(|request| request.with_session_lineage(&delegation))
+        .map_err(|_| io::Error::other("invalid delegated approval fixture"))?;
+    let failure = worker
+        .record_approval_request(&delegated)
+        .err()
+        .ok_or_else(|| io::Error::other("delegated request used ordinary approval writer"))?;
+    assert_eq!(failure.error.code(), StoreError::STATE_CONFLICT);
+
     assert_eq!(
         worker
             .record_approval_request(&original)
