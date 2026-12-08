@@ -92,7 +92,13 @@ fn request(leaf: SessionBinding<'_>, parent: Option<&str>) -> Value {
             "action",
             json::obj([
                 ("kind", s("file.write")),
-                ("resource", json::obj([("uri", s("file:///a"))])),
+                (
+                    "resource",
+                    json::obj([
+                        ("uri", s("file:t/p/review/a")),
+                        ("canonical_resource_id", s("file:t/p/review/a")),
+                    ]),
+                ),
                 ("action_digest", s(Digest::of_bytes(b"write").as_str())),
             ]),
         ),
@@ -643,6 +649,7 @@ fn verify_service_preparation(
     assert!(
         verify_ingress_keyed(raw, Some(&prepared.ingress_seal), keys, &bindings, at.at()).is_err()
     );
+    let first_approval;
     {
         let attested = sign(&prepared.attestation, ISSUER, authority.key, 1);
         let mut reader =
@@ -656,6 +663,14 @@ fn verify_service_preparation(
             request_seal: &attested,
             ingress_seal: &prepared.ingress_seal,
         };
+        first_approval = check_pending_approval(
+            ledger,
+            authority,
+            keys,
+            at,
+            &evidence,
+            &prepared.attestation,
+        );
         let reviewer = SubjectId::new("passkey", "reviewer");
         assert_eq!(
             authority
@@ -697,6 +712,23 @@ fn verify_service_preparation(
         prepared.attestation.get("chain"),
         updated.attestation.get("chain")
     );
+    let current_evidence = Evidence {
+        connection: reissued,
+        request: updated.envelope.get("action_request").unwrap(),
+        current: &next,
+        head_seal: &seal,
+        request_seal: &sign(&updated.attestation, ISSUER, authority.key, 1),
+        ingress_seal: &updated.ingress_seal,
+    };
+    let next_approval = check_pending_approval(
+        ledger,
+        authority,
+        keys,
+        at,
+        &current_evidence,
+        &updated.attestation,
+    );
+    assert_ne!(first_approval, next_approval);
     ledger
         .revoke_key(
             &RevocationScope::KeyId {
@@ -710,4 +742,87 @@ fn verify_service_preparation(
         .unwrap()
         .unwrap();
     assert!(prepare(reissued, &next, &seal, "revoked").is_err());
+}
+
+fn check_pending_approval(
+    ledger: &writ_ledger_sqlite::SqliteLedger,
+    authority: &Authority<'_>,
+    keys: &MemoryKeySource,
+    at: writ_broker::clock::ObservedTime,
+    evidence: &Evidence<'_>,
+    attestation: &Value,
+) -> String {
+    use writ_broker::approval::ApprovalStatus;
+    use writ_broker::approval_store::ApprovalLedger;
+    use writ_broker::policy::{ActivePolicy, PolicyState};
+    use writ_broker::store::ExecuteLedger;
+    use writ_broker::writ_kernel::policy::load_bundle;
+    let bundle = json::parse(br#"{"contract_version":"2.0","bundle_id":"delegated","version":"1","publisher":"fixture",
+        "known_capabilities":["file.write"],"trusted_principal_issuers":["adapter"],
+        "statements":[{"statement_id":"review","effect":"require_approval","action_kinds":["file.write"],
+            "resource_prefixes":["file:t/p/"],"reason_code":"REVIEW_REQUIRED"}]}"#).unwrap();
+    let policy = ActivePolicy::new(PolicyState::loaded(load_bundle(&bundle).unwrap()));
+    let missing = ActivePolicy::new(PolicyState::Absent);
+    assert!(ledger
+        .record_delegated_approval(authority, keys, at, &missing.shared(), evidence)
+        .unwrap()
+        .is_err());
+    let forged = Evidence {
+        request_seal: evidence.ingress_seal,
+        ..*evidence
+    };
+    assert!(ledger
+        .record_delegated_approval(authority, keys, at, &policy.shared(), &forged)
+        .unwrap()
+        .is_err());
+    let id = ledger
+        .record_delegated_approval(authority, keys, at, &policy.shared(), evidence)
+        .unwrap()
+        .unwrap();
+    let (stored, status) = ledger.approval_request(&id).unwrap().unwrap();
+    assert_eq!(status, ApprovalStatus::Pending);
+    assert_eq!(
+        stored.context().get("context"),
+        Some(&s("writ.approval-request-context.v2"))
+    );
+    assert_eq!(
+        stored.context().get("request_fingerprint"),
+        attestation.get("request")
+    );
+    let reviewer = SubjectId::new("passkey", "reviewer");
+    for (name, allowed) in [
+        ("actor", false),
+        ("agent", false),
+        ("actor2", false),
+        ("agent2", false),
+        ("independent", true),
+    ] {
+        let enrollment = writ_broker::human::EnrollmentRecord::new(
+            &writ_broker::human::LedgerCapability::for_ledger_implementation(),
+            reviewer.clone(),
+            vec![SubjectId::new(REALM, name)],
+            at.at(),
+            SubjectId::new("ops", "enroller"),
+        )
+        .unwrap();
+        assert_eq!(
+            stored.check_reviewer(&reviewer, Some(&enrollment)).is_ok(),
+            allowed
+        );
+    }
+    let lineage = stored.session_lineage().unwrap();
+    assert_eq!(lineage.get("members").unwrap().as_arr().unwrap().len(), 2);
+    assert_eq!(
+        lineage.get("binding").unwrap().get("issuer"),
+        Some(&s(ISSUER))
+    );
+    assert_eq!(
+        ledger
+            .record_delegated_approval(authority, keys, at, &policy.shared(), evidence)
+            .unwrap()
+            .unwrap(),
+        id
+    );
+    assert!(ledger.record_approval_request(&stored).is_err());
+    id
 }

@@ -176,14 +176,67 @@ pub fn approval_request_for(
     if authorized.status() != UseTimeStatus::RequireApproval {
         return None;
     }
-    let request = authorized.request();
+    request_from_decision(
+        authorized.request(),
+        authorized.verified().request(),
+        authorized.decision(),
+        authorized.verified().fingerprint().as_str(),
+        observed,
+    )
+}
+
+/// Evaluate the nested action solely to prepare a pending approval. The
+/// caller authenticates the exact envelope, lineage and request proof under
+/// its owner transaction. This operation returns no execution capability.
+pub fn delegated_approval_request(
+    envelope: &crate::ingress::VerifiedRequest,
+    inputs: &crate::authorize::TrustedInputs<'_>,
+    observed: ObservedTime,
+    lineage: &Value,
+) -> Option<ApprovalRequest> {
+    envelope.seal_key()?;
+    let wrapper = envelope.request();
+    if wrapper.get("contract")?.as_str()? != "writ-delegated-action/1" {
+        return None;
+    }
+    let action = wrapper.get("action_request")?;
+    let request = writ_kernel::contracts::ActionRequest::from_value(action).ok()?;
+    let decision = writ_kernel::decision::decide(
+        action,
+        inputs.policy(),
+        inputs.state_revision(),
+        observed.at(),
+    );
+    if decision.status != writ_kernel::contracts::DecisionStatus::RequireApproval
+        || request.principal.verified_by != envelope.adapter_id()
+    {
+        return None;
+    }
+    request_from_decision(
+        &request,
+        action,
+        &decision,
+        envelope.fingerprint().as_str(),
+        observed,
+    )?
+    .with_session_lineage(lineage)
+    .ok()
+}
+
+fn request_from_decision(
+    request: &writ_kernel::contracts::ActionRequest,
+    raw: &Value,
+    decision: &writ_kernel::contracts::Decision,
+    fingerprint: &str,
+    observed: ObservedTime,
+) -> Option<ApprovalRequest> {
     let created_at = observed.at();
     let ttl = created_at.plus_seconds(APPROVAL_REQUEST_TTL_SECONDS);
     let expires_at = request.deadline_at.map_or(ttl, |d| d.min(ttl));
     let realm = &request.principal.verified_by;
-    let action = authorized.verified().request().get("action")?.clone();
+    let action = raw.get("action")?.clone();
     ApprovalRequest::new(NewApprovalRequest {
-        request_id: authorized.decision().approval_request_reference.clone()?,
+        request_id: decision.approval_request_reference.clone()?,
         tenant_id: request.tenant_id.clone(),
         project_id: request.project_id.clone(),
         requester: SubjectId::new(realm, &request.principal.id),
@@ -196,8 +249,8 @@ pub fn approval_request_for(
         action_digest: request.action.action_digest.clone(),
         action,
         capabilities: request.capability_set(),
-        policy_bundle_sha: authorized.policy_bundle_sha().to_string(),
-        request_fingerprint: authorized.verified().fingerprint().as_str().to_string(),
+        policy_bundle_sha: decision.policy_bundle_sha.clone(),
+        request_fingerprint: fingerprint.to_string(),
         created_at,
         expires_at,
         required_approvers: 1,

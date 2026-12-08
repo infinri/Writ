@@ -617,6 +617,43 @@ impl ActorRows {
     }
 }
 
+pub(super) fn insert_pending(
+    tx: &Transaction<'_>,
+    request: &ApprovalRequest,
+) -> Result<(), BodyError> {
+    let r = request.fields();
+    let context = json::canonical(request.context()).map_err(|_| BodyError::Integrity)?;
+    tx.execute(
+        "INSERT INTO approval_requests (request_id, tenant_id, project_id, context, \
+                 context_fingerprint, created_at, expires_at, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
+        rusqlite::params![
+            r.request_id,
+            r.tenant_id,
+            r.project_id,
+            context,
+            request.fingerprint().as_str(),
+            r.created_at.to_string(),
+            r.expires_at.to_string(),
+        ],
+    )?;
+    approval_event(
+        tx,
+        "request_created",
+        &r.request_id,
+        &r.tenant_id,
+        &r.project_id,
+        None,
+        None,
+        None,
+        r.created_at,
+        None,
+        Some((&r.request_fingerprint, &r.policy_bundle_sha)),
+        None,
+    )?;
+    Ok(())
+}
+
 fn request_from_context(v: &Value) -> Option<NewApprovalRequest> {
     let s = |k: &str| v.get(k)?.as_str().map(str::to_string);
     let subject = |v: &Value| {
@@ -631,7 +668,9 @@ fn request_from_context(v: &Value) -> Option<NewApprovalRequest> {
         a => Some(subject(a)?),
     };
     // G4, L4: the stored context records the chain as unavailable, never a list.
-    if s("delegation_chain")? != writ_broker::approval::DELEGATION_CHAIN_UNAVAILABLE {
+    if !matches!(v.get("delegation_chain"), Some(Value::Obj(_)))
+        && s("delegation_chain")? != writ_broker::approval::DELEGATION_CHAIN_UNAVAILABLE
+    {
         return None;
     }
     Some(NewApprovalRequest {
@@ -692,6 +731,7 @@ fn review_successor(
     let mut fields = request_from_context(&original).ok_or(BodyError::Integrity)?;
     if fields.request_fingerprint == r.request_fingerprint
         || original.get("recovery_lineage").is_some()
+        || matches!(original.get("delegation_chain"), Some(Value::Obj(_)))
     {
         return Err(BodyError::Integrity);
     }
@@ -710,7 +750,7 @@ fn review_successor(
         .map_err(|_| BodyError::Integrity)
 }
 
-fn load_request(
+pub(super) fn load_request(
     conn: &Connection,
     request_id: &str,
 ) -> Result<Option<(ApprovalRequest, ApprovalStatus)>, BodyError> {
@@ -740,12 +780,23 @@ fn load_request(
             .to_owned();
         let fresh = ApprovalRequest::new(fields).map_err(|_| BodyError::Integrity)?;
         review_successor(conn, &fresh)?.ok_or(BodyError::Integrity)?
+    } else if let Some(lineage @ Value::Obj(_)) = value.get("delegation_chain") {
+        fields.request_id = value
+            .get("kernel_reference")
+            .and_then(Value::as_str)
+            .ok_or(BodyError::Integrity)?
+            .to_owned();
+        ApprovalRequest::new(fields)
+            .and_then(|request| request.with_session_lineage(lineage))
+            .map_err(|_| BodyError::Integrity)?
     } else {
         ApprovalRequest::new(fields).map_err(|_| BodyError::Integrity)?
     };
     if request.fingerprint().as_str() != fingerprint
         || request.request_id() != request_id
-        || (request.recovery_kernel_reference().is_some() && request.context() != &value)
+        || (request.context() != &value
+            && (request.recovery_kernel_reference().is_some()
+                || request.session_lineage().is_some()))
     {
         return Err(BodyError::Integrity);
     }
@@ -1387,13 +1438,14 @@ fn target(
             };
             let fields = request.fields();
             let requires_chain = matches!(op, CeremonyOp::Approve { .. })
-                && crate::delegation_authority::admitted_realm(
-                    conn,
-                    &fields.tenant_id,
-                    &fields.project_id,
-                )?
-                .as_deref()
-                    == Some(fields.requester.issuer.as_str());
+                && (request.session_lineage().is_some()
+                    || crate::delegation_authority::admitted_realm(
+                        conn,
+                        &fields.tenant_id,
+                        &fields.project_id,
+                    )?
+                    .as_deref()
+                        == Some(fields.requester.issuer.as_str()));
             Ok(Ok(Target {
                 binding: approval_binding(&request, op.operation()),
                 context: request.context().clone(),
@@ -2929,7 +2981,8 @@ impl SqliteLedger {
         request: &ApprovalRequest,
     ) -> Result<RequestRecorded, TxFailure> {
         self.transact("approval_request", |tx| {
-            if request.recovery_kernel_reference().is_some() {
+            if request.recovery_kernel_reference().is_some() || request.session_lineage().is_some()
+            {
                 return Err(BodyError::Integrity);
             }
             let successor = if self.collision_review {
@@ -2958,36 +3011,7 @@ impl SqliteLedger {
                 let status = ApprovalStatus::parse(&status).ok_or(BodyError::Integrity)?;
                 return Ok(End::Rollback(RequestRecorded::Exists(status)));
             }
-            let r = request.fields();
-            let context = json::canonical(request.context()).map_err(|_| BodyError::Integrity)?;
-            tx.execute(
-                "INSERT INTO approval_requests (request_id, tenant_id, project_id, context, \
-                 context_fingerprint, created_at, expires_at, status) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
-                rusqlite::params![
-                    r.request_id,
-                    r.tenant_id,
-                    r.project_id,
-                    context,
-                    request.fingerprint().as_str(),
-                    r.created_at.to_string(),
-                    r.expires_at.to_string(),
-                ],
-            )?;
-            approval_event(
-                tx,
-                "request_created",
-                &r.request_id,
-                &r.tenant_id,
-                &r.project_id,
-                None,
-                None,
-                None,
-                r.created_at,
-                None,
-                Some((&r.request_fingerprint, &r.policy_bundle_sha)),
-                None,
-            )?;
+            insert_pending(tx, request)?;
             Ok(End::Commit(RequestRecorded::Created))
         })
     }

@@ -355,6 +355,7 @@ pub struct ApprovalRequest {
     fields: NewApprovalRequest,
     displayed: DisplayedContext,
     kernel_reference: Option<String>,
+    lineage_exclusions: Vec<SubjectId>,
 }
 
 impl ApprovalRequest {
@@ -392,6 +393,7 @@ impl ApprovalRequest {
             fields,
             displayed,
             kernel_reference: None,
+            lineage_exclusions: Vec::new(),
         })
     }
 
@@ -410,6 +412,7 @@ impl ApprovalRequest {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         };
         if self.kernel_reference.is_some()
+            || self.session_lineage().is_some()
             || !lower_hex(ledger_id, 32)
             || !lower_hex(source_rows, 64)
             || challenge_id.is_empty()
@@ -440,6 +443,100 @@ impl ApprovalRequest {
             DisplayedContext::of(Value::Obj(context)).map_err(|_| RequestInvalid::Malformed)?;
         self.kernel_reference = Some(reference);
         Ok(self)
+    }
+
+    /// Freeze the versioned human-visible context manifest. The store accepts
+    /// a new delegated request only after verifying its contents in the same
+    /// transaction that records the pending decision.
+    pub fn with_session_lineage(mut self, lineage: &Value) -> Result<Self, RequestInvalid> {
+        if self.kernel_reference.is_some()
+            || self.session_lineage().is_some()
+            || self.fields.agent.is_none()
+            || lineage.get("contract").and_then(Value::as_str) != Some("writ-approval-lineage/1")
+        {
+            return Err(RequestInvalid::Malformed);
+        }
+        let binding = lineage.get("binding").ok_or(RequestInvalid::Malformed)?;
+        let text = |key| binding.get(key).and_then(Value::as_str);
+        let realm = self.fields.requester.issuer.as_str();
+        if text("tenant") != Some(&self.fields.tenant_id)
+            || text("project") != Some(&self.fields.project_id)
+            || text("realm") != Some(realm)
+            || !lineage
+                .get("lineage")
+                .and_then(Value::as_str)
+                .is_some_and(writ_kernel::ids::is_digest)
+        {
+            return Err(RequestInvalid::Malformed);
+        }
+        let members = lineage
+            .get("members")
+            .and_then(Value::as_arr)
+            .ok_or(RequestInvalid::Malformed)?;
+        let mut exclusions = Vec::new();
+        for member in members {
+            for key in ["principal", "agent"] {
+                let subject = member
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .ok_or(RequestInvalid::Malformed)?;
+                let id = SubjectId::new(realm, subject);
+                if !id.is_well_formed() {
+                    return Err(RequestInvalid::Malformed);
+                }
+                exclusions.push(id);
+            }
+        }
+        if !exclusions.ends_with(&[
+            self.fields.requester.clone(),
+            self.fields.agent.clone().ok_or(RequestInvalid::Malformed)?,
+        ]) {
+            return Err(RequestInvalid::Malformed);
+        }
+        self.lineage_exclusions = exclusions;
+        let reference = self.fields.request_id.clone();
+        let key = json::digest(&json::obj([
+            ("contract", json::s("writ-delegated-approval-id/1")),
+            ("kernel_reference", json::s(&reference)),
+            ("request", json::s(&self.fields.request_fingerprint)),
+            ("lineage", lineage.clone()),
+        ]))
+        .map_err(|_| RequestInvalid::Malformed)?;
+        self.fields.request_id = format!("delegated-{}", key.hex());
+        let Value::Obj(mut context) = Self::context_of(&self.fields) else {
+            return Err(RequestInvalid::Malformed);
+        };
+        context.insert(
+            "context".into(),
+            json::s("writ.approval-request-context.v2"),
+        );
+        context.insert("kernel_reference".into(), json::s(&reference));
+        context.insert("delegation_chain".into(), lineage.clone());
+        self.displayed =
+            DisplayedContext::of(Value::Obj(context)).map_err(|_| RequestInvalid::Malformed)?;
+        Ok(self)
+    }
+
+    /// Enforce reviewer and linked-identity separation over the parties
+    /// frozen into this exact challenge. A delegated authorization also needs
+    /// its live issuer proof under the relying ledger transaction.
+    pub fn check_reviewer(
+        &self,
+        reviewer: &SubjectId,
+        enrollment: Option<&crate::human::EnrollmentRecord>,
+    ) -> Result<(), ApprovalCode> {
+        approval_separation(reviewer, enrollment, &self.parties())?;
+        if !self.lineage_exclusions.is_empty() {
+            signoff_separation(reviewer, enrollment, &self.lineage_exclusions)?;
+        }
+        Ok(())
+    }
+
+    /// The persisted, human-visible versioned lineage of a delegated request.
+    pub fn session_lineage(&self) -> Option<&Value> {
+        self.context()
+            .get("delegation_chain")
+            .filter(|v| matches!(v, Value::Obj(_)))
     }
 
     /// Original use-time decision reference for a versioned recovery request.
@@ -708,7 +805,7 @@ pub fn decide(
         return refuse(ChallengeRefusal::ContextMismatch);
     }
     check_actor(approver, accepted, Permission::Approver)?;
-    approval_separation(accepted.subject(), approver.enrollment, &request.parties())?;
+    request.check_reviewer(accepted.subject(), approver.enrollment)?;
     let status = transition(from, accepted, request.expires_at())?;
     let verdict = match status {
         ApprovalStatus::Approved => Verdict::Approved,

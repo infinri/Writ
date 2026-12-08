@@ -225,8 +225,10 @@ enum RevisionSource<L: ?Sized> {
     Ledger(ReadRevision<L>),
 }
 
-fn execution_workflow(verified: &VerifiedRequest) -> Result<Option<WorkflowKey>, Refusal> {
-    let request = ActionRequest::from_value(verified.request()).map_err(|_| Refusal::Decision {
+/// Resolve a request's workflow for a ledger-backed decision, requiring its
+/// action attribute and canonical resource to agree on the scoped identity.
+pub fn execution_workflow(value: &Value) -> Result<Option<WorkflowKey>, Refusal> {
+    let request = ActionRequest::from_value(value).map_err(|_| Refusal::Decision {
         status: DecisionStatus::Invalid,
         reason: ReasonCode::Kernel(KernelCode::RequestSchemaInvalid),
     })?;
@@ -1045,7 +1047,7 @@ where
         let (state_revision, held_workflow) = match revision {
             RevisionSource::Supplied(revision) => (revision, None),
             RevisionSource::Ledger(read) => {
-                let key = execution_workflow(verified)?;
+                let key = execution_workflow(verified.request())?;
                 let guard = key.as_ref().map(|key| {
                     self.workflow_locks
                         .lock(&key.tenant_id, &workflow_lock_name(key))

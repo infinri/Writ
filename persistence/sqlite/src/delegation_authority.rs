@@ -485,17 +485,20 @@ impl SeparatedLeaf<'_> {
     }
 }
 
+struct AuthenticatedAction {
+    request: VerifiedRequest,
+    excluded: Vec<SubjectId>,
+    lineage: Digest,
+    context: Value,
+}
+
 impl Authority<'_> {
-    /// Rebuild the chain and return its grant binding for the indicated reviewer.
-    /// The ceremony owner authenticates that reviewer, verifies the challenge and
-    /// permissions, and compares the binding within the same committing transaction.
-    pub fn separation_binding<'view>(
+    fn authenticated_action(
         &self,
-        tx: &'view Transaction<'_>,
+        tx: &Transaction<'_>,
         verifier: &Verifier<'_>,
-        evidence: &'view Evidence<'_>,
-        actor: &SubjectId,
-    ) -> Result<SeparatedLeaf<'view>, StoreError> {
+        evidence: &Evidence<'_>,
+    ) -> Result<AuthenticatedAction, StoreError> {
         let connection = evidence.connection;
         let request = evidence.request;
         let issuer_material = self.verify(
@@ -549,6 +552,40 @@ impl Authority<'_> {
                 ]
             })
             .collect();
+        let lineage = json::digest(&obj([
+            ("contract", s("writ-grant-lineage/1")),
+            ("binding", self.binding()?),
+            ("chain", s(chain.fingerprint().as_str())),
+        ]))
+        .map_err(|_| StoreError::Authority)?;
+        let context = obj([
+            ("contract", s("writ-approval-lineage/1")),
+            ("binding", self.binding()?),
+            ("lineage", s(lineage.as_str())),
+            (
+                "members",
+                Value::Arr(chain.members().iter().map(record_value).collect()),
+            ),
+        ]);
+        Ok(AuthenticatedAction {
+            request,
+            excluded,
+            lineage,
+            context,
+        })
+    }
+
+    /// Rebuild the chain and return its grant binding for the indicated reviewer.
+    /// The ceremony owner authenticates that reviewer, verifies the challenge and
+    /// permissions, and compares the binding within the same committing transaction.
+    pub fn separation_binding<'view>(
+        &self,
+        tx: &'view Transaction<'_>,
+        verifier: &Verifier<'_>,
+        evidence: &'view Evidence<'_>,
+        actor: &SubjectId,
+    ) -> Result<SeparatedLeaf<'view>, StoreError> {
+        let bound = self.authenticated_action(tx, verifier, evidence)?;
         let subject = crate::approval_store::subject_record(tx, actor)
             .map_err(|_| StoreError::Authority)?
             .ok_or(StoreError::Separation)?;
@@ -557,16 +594,11 @@ impl Authority<'_> {
         }
         let enrollment =
             crate::approval_store::enrollment(tx, actor).map_err(|_| StoreError::Authority)?;
-        signoff_separation(actor, enrollment.as_ref(), &excluded)
+        signoff_separation(actor, enrollment.as_ref(), &bound.excluded)
             .map_err(|_| StoreError::Separation)?;
         Ok(SeparatedLeaf {
-            agent: connection.agent,
-            lineage: json::digest(&obj([
-                ("contract", s("writ-grant-lineage/1")),
-                ("binding", self.binding()?),
-                ("chain", s(chain.fingerprint().as_str())),
-            ]))
-            .map_err(|_| StoreError::Authority)?,
+            agent: evidence.connection.agent,
+            lineage: bound.lineage,
         })
     }
 }
@@ -621,6 +653,69 @@ pub(crate) fn admitted_realm(
 }
 
 impl crate::SqliteLedger {
+    /// Evaluate an issuer-attested action against the active policy and the
+    /// workflow revision in this transaction. Only a real require-approval
+    /// decision can persist the frozen context; no permit or grant is issued.
+    pub fn record_delegated_approval(
+        &self,
+        authority: &Authority<'_>,
+        keys: &dyn KeySource,
+        observed: writ_broker::clock::ObservedTime,
+        policy: &writ_broker::policy::SharedPolicy<'_>,
+        evidence: &Evidence<'_>,
+    ) -> Result<Result<String, StoreError>, writ_broker::store::TxFailure> {
+        self.transact("delegated_approval_request", |tx| {
+            let authenticated = match authority.authenticated_action(
+                tx,
+                &Verifier {
+                    keys,
+                    now: observed.at(),
+                },
+                evidence,
+            ) {
+                Ok(bound) => bound,
+                Err(StoreError::Sqlite(e)) => return Err(e.into()),
+                Err(reason) => return Ok(crate::End::Rollback(Err(reason))),
+            };
+            let revision = match writ_broker::execute::execution_workflow(evidence.request) {
+                Ok(Some(key)) => crate::workflow::read_workflow(
+                    tx,
+                    &key.tenant_id,
+                    &key.project_id,
+                    &key.workflow_id,
+                )?
+                .map(|w| w.revision),
+                Ok(None) => Some(0),
+                Err(_) => None,
+            };
+            let Some(revision) =
+                revision.and_then(crate::writ_kernel::contracts::StateRevision::new)
+            else {
+                return Ok(crate::End::Rollback(Err(StoreError::Authority)));
+            };
+            let Some(request) = writ_broker::approval_store::delegated_approval_request(
+                &authenticated.request,
+                &policy.trusted_inputs(revision),
+                observed,
+                &authenticated.context,
+            ) else {
+                return Ok(crate::End::Rollback(Err(StoreError::Authority)));
+            };
+            let id = request.request_id().to_owned();
+            if let Some((old, _)) = crate::approval_store::load_request(tx, &id)? {
+                if old.fields().request_fingerprint == request.fields().request_fingerprint
+                    && old.fields().policy_bundle_sha == request.fields().policy_bundle_sha
+                    && old.session_lineage() == request.session_lineage()
+                {
+                    return Ok(crate::End::Rollback(Ok(id)));
+                }
+                return Ok(crate::End::Rollback(Err(StoreError::Authority)));
+            }
+            crate::approval_store::insert_pending(tx, &request)?;
+            Ok(crate::End::Commit(Ok(id)))
+        })
+    }
+
     /// Authenticate the current journal under the ledger owner's fence and
     /// issue a host seal for precisely that connection, action and lineage.
     pub fn prepare_session_request(

@@ -6,7 +6,9 @@ use writ_broker::store::TxFailure;
 use writ_broker::writ_kernel::json::Value;
 use writ_ledger_sqlite::delegation::lifecycle::{Row, Transition};
 use writ_ledger_sqlite::delegation::{SessionBinding, SessionRef};
-use writ_ledger_sqlite::delegation_authority::{Authority, Head, Preparation, PreparedRequest};
+use writ_ledger_sqlite::delegation_authority::{
+    Authority, Evidence, Head, Preparation, PreparedRequest,
+};
 use writ_ledger_sqlite::delegation_store::StoreError;
 use writ_ledger_sqlite::SqliteLedger;
 
@@ -107,6 +109,18 @@ impl Service {
 }
 
 impl BoundSession<'_> {
+    fn binding(&self) -> SessionBinding<'_> {
+        SessionBinding {
+            scope: self.authority.scope,
+            principal: &self.connection.binding.principal_id,
+            agent: &self.agent,
+            session: SessionRef {
+                id: &self.connection.session_id,
+                generation: self.generation,
+            },
+        }
+    }
+
     /// Seal the exact host proposal and return the document the independently
     /// admitted issuer must attest. The integration keeps its head fenced.
     pub fn prepare(
@@ -129,15 +143,7 @@ impl BoundSession<'_> {
                 self.service.keys(),
                 &observed,
                 Preparation {
-                    connection: SessionBinding {
-                        scope: self.authority.scope,
-                        principal: &self.connection.binding.principal_id,
-                        agent: &self.agent,
-                        session: SessionRef {
-                            id: &self.connection.session_id,
-                            generation: self.generation,
-                        },
-                    },
+                    connection: self.binding(),
                     current,
                     head_seal,
                     base,
@@ -146,5 +152,80 @@ impl BoundSession<'_> {
             )
             .map_err(SessionWriteError::Ledger)?
             .map_err(SessionWriteError::Refused)
+    }
+}
+
+/// Signed response for a prepared action presented under its fresh issuer fence.
+pub struct AttestedAction<'a> {
+    /// Producer's full versioned envelope.
+    pub envelope: &'a Value,
+    /// Authenticated host seal over that exact envelope.
+    pub ingress_seal: &'a Value,
+    /// Independently held current issuer head.
+    pub current: &'a Head,
+    /// Issuer's current-head signature.
+    pub head_seal: &'a Value,
+    /// Issuer's signature over the producer's request attestation.
+    pub request_seal: &'a Value,
+}
+
+impl crate::Running {
+    /// Serve trusted delegated approval intake under the reconciled broker's
+    /// actual policy and ledger. No installed listener registers this callback.
+    pub fn with_delegated_approval_intake<R>(
+        &self,
+        inputs: crate::LauncherBrokerConfig<'_>,
+        serve: impl FnOnce(
+            &dyn Fn(&BoundSession<'_>, AttestedAction<'_>) -> Result<String, SessionWriteError>,
+        ) -> R,
+    ) -> Result<R, crate::StartError> {
+        let policy = inputs.policy;
+        self.with_launcher_broker(inputs, |_| {
+            serve(&|session, attested| {
+                let _in_flight = self
+                    .lifecycle()
+                    .enter()
+                    .ok_or(SessionWriteError::Unavailable)?;
+                if !std::ptr::eq(session.service, self.service().as_ref())
+                    || !self.launcher_broker_reconciled()
+                {
+                    return Err(SessionWriteError::Unavailable);
+                }
+                let hold = policy.shared();
+                let mut ledger: &SqliteLedger = self.service().ledger();
+                let observed = observe(self.service().clock.as_ref(), &mut ledger)
+                    .map_err(|_| SessionWriteError::Time)?;
+                let raw = attested
+                    .envelope
+                    .get("action_request")
+                    .ok_or(SessionWriteError::Unavailable)?;
+                if &session
+                    .authority
+                    .ingress_document(raw, session.binding())
+                    .map_err(SessionWriteError::Refused)?
+                    != attested.envelope
+                {
+                    return Err(SessionWriteError::Unavailable);
+                }
+                let evidence = Evidence {
+                    connection: session.binding(),
+                    request: raw,
+                    current: attested.current,
+                    head_seal: attested.head_seal,
+                    request_seal: attested.request_seal,
+                    ingress_seal: attested.ingress_seal,
+                };
+                ledger
+                    .record_delegated_approval(
+                        session.authority,
+                        self.service().keys(),
+                        observed,
+                        &hold,
+                        &evidence,
+                    )
+                    .map_err(SessionWriteError::Ledger)?
+                    .map_err(SessionWriteError::Refused)
+            })
+        })
     }
 }
