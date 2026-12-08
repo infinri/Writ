@@ -210,10 +210,16 @@ impl Catalog {
             .observations
             .get(observation)
             .ok_or(CatalogError::Unavailable)?;
-        let observed = i64::try_from(recorded.observed_at_unix_secs)
-            .ok()
-            .and_then(Timestamp::from_unix_seconds)
+        let seconds = i64::try_from(recorded.observed_at_unix_secs)
+            .map_err(|_| CatalogError::InvalidObservation)?;
+        let epoch = Timestamp::parse_strict("1970-01-01T00:00:00Z")
             .ok_or(CatalogError::InvalidObservation)?;
+        let last = Timestamp::parse_strict("9999-12-31T23:59:59Z")
+            .ok_or(CatalogError::InvalidObservation)?;
+        if seconds > last.unix_seconds() {
+            return Err(CatalogError::InvalidObservation);
+        }
+        let observed = epoch.plus_seconds(seconds);
         Ok(json::obj([
             ("contract_version", json::s("2.0")),
             ("evidence_id", json::s(evidence_id)),
