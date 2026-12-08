@@ -13,7 +13,7 @@ use writ_ledger_sqlite::delegation::lifecycle::{Row, Transition};
 use writ_ledger_sqlite::delegation::{
     derive_delegation, Delegation, SessionBinding, SessionRef, SessionScope,
 };
-use writ_ledger_sqlite::delegation_authority::{Authority, Evidence, Head, Verifier};
+use writ_ledger_sqlite::delegation_authority::{Authority, Evidence, Head, Preparation, Verifier};
 use writ_ledger_sqlite::delegation_store::{inspect, StoreError};
 
 const SCOPE: SessionScope<'static> = SessionScope {
@@ -45,6 +45,12 @@ fn sign(value: &Value, issuer: &str, key: &KeyId, byte: u8) -> Value {
     )
     .unwrap()
     .to_value()
+}
+
+fn add_reviewer(db: &Connection, s: &SubjectId) {
+    db.execute("INSERT INTO subjects (issuer,subject,kind,created_at) VALUES (?1,?2,'human','2026-12-08T00:00:00Z')",
+        (&s.issuer,&s.subject)).unwrap();
+    db.execute("INSERT INTO enrollments (issuer, subject, enrolled_at,enrolled_by_issuer,enrolled_by) VALUES (?1,?2,'2026-12-08T00:00:00Z','humans','admin')",(&s.issuer,&s.subject)).unwrap();
 }
 
 fn now() -> Timestamp {
@@ -228,11 +234,6 @@ fn issuer_verified_history_separates_all_members_and_fences_changed_requests_and
     let parent_request = request(root, None);
     let (parent_ingress, parent_proof) = proof(&mut db, &auth, &v, &parent_request, root);
     let reviewer = SubjectId::new("passkey", "reviewer");
-    fn add_reviewer(db: &Connection, s: &SubjectId) {
-        db.execute("INSERT INTO subjects (issuer,subject,kind,created_at) VALUES (?1,?2,'human','2026-12-08T00:00:00Z')",
-            (&s.issuer,&s.subject)).unwrap();
-        db.execute("INSERT INTO enrollments (issuer, subject, enrolled_at,enrolled_by_issuer,enrolled_by) VALUES (?1,?2,'2026-12-08T00:00:00Z','humans','admin')",(&s.issuer,&s.subject)).unwrap();
-    }
     add_reviewer(&db, &reviewer);
     let head_seal = sign(&auth.head_document(&first).unwrap(), ISSUER, &writer, 1);
     let tx = db.transaction().unwrap();
@@ -485,6 +486,7 @@ fn version_six_upgrade_preserves_history_and_only_the_pinned_writer_appends_acro
     drop(ledger);
     {
         let db = Connection::open(&path).unwrap();
+        add_reviewer(&db, &SubjectId::new("passkey", "reviewer"));
         for (id, byte) in [(&writer, 1), (&adapter, 2)] {
             db.execute(
                 "INSERT INTO key_registry VALUES (?1,'ingress',?2)",
@@ -552,5 +554,160 @@ fn version_six_upgrade_preserves_history_and_only_the_pinned_writer_appends_acro
         1
     );
     drop(db);
+    {
+        let ledger = SqliteLedger::open(&path).unwrap();
+        verify_service_preparation(&ledger, &path, &authority, &keys, &first, &seal);
+    }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn verify_service_preparation(
+    mut ledger: &writ_ledger_sqlite::SqliteLedger,
+    path: &std::path::Path,
+    authority: &Authority<'_>,
+    keys: &MemoryKeySource,
+    first: &Head,
+    first_seal: &Value,
+) {
+    use writ_broker::clock::{observe, FixedClock};
+    use writ_ledger_sqlite::{OsActor, RevocationScope};
+    let at = observe(&FixedClock::new(now()), &mut ledger).unwrap();
+    let root = session("s", "actor", "agent");
+    let write = |previous: &Head, transition| {
+        let row = Row {
+            scope: SCOPE,
+            revision: previous.revision + 1,
+            transition,
+        };
+        let head = Head {
+            revision: row.revision,
+            history: authority.next_history(previous, row).unwrap(),
+        };
+        let seal = sign(
+            &authority.head_document(&head).unwrap(),
+            ISSUER,
+            authority.key,
+            1,
+        );
+        ledger
+            .record_session_event(authority, keys, &at, previous, row, &seal)
+            .unwrap()
+            .unwrap();
+        (head, seal)
+    };
+    let child = session("sub", "actor2", "agent2");
+    let (current, head_seal) = write(
+        first,
+        Transition::Open {
+            binding: child,
+            parent: Some(root.session),
+        },
+    );
+    let prepare = |connection, current, head_seal, client_key| {
+        let mut fields = request(connection, None).as_obj().unwrap().clone();
+        fields.insert("agent_id".into(), Value::Null);
+        fields.insert("idempotency_key".into(), s(client_key));
+        ledger
+            .prepare_session_request(
+                authority,
+                keys,
+                &at,
+                Preparation {
+                    connection,
+                    current,
+                    head_seal,
+                    base: Value::Obj(fields),
+                },
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap()
+    };
+    let prepared = prepare(child, &current, &head_seal, "original").unwrap();
+    let mut bindings = IngressBindings::new();
+    assert!(bindings.bind(REALM, authority.ingress_key.clone()));
+    let verified = verify_ingress_keyed(
+        &prepared.envelope,
+        Some(&prepared.ingress_seal),
+        keys,
+        &bindings,
+        at.at(),
+    )
+    .unwrap();
+    let raw = prepared.envelope.get("action_request").unwrap();
+    assert_eq!(raw.get("agent_id"), Some(&s(child.agent)));
+    assert_eq!(raw.get("parent_session_id"), Some(&s(root.session.id)));
+    assert_eq!(
+        prepared.attestation.get("request"),
+        Some(&s(verified.fingerprint().as_str()))
+    );
+    assert!(
+        verify_ingress_keyed(raw, Some(&prepared.ingress_seal), keys, &bindings, at.at()).is_err()
+    );
+    {
+        let attested = sign(&prepared.attestation, ISSUER, authority.key, 1);
+        let mut reader =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let tx = reader.transaction().unwrap();
+        let evidence = Evidence {
+            connection: child,
+            request: raw,
+            current: &current,
+            head_seal: &head_seal,
+            request_seal: &attested,
+            ingress_seal: &prepared.ingress_seal,
+        };
+        let reviewer = SubjectId::new("passkey", "reviewer");
+        assert_eq!(
+            authority
+                .separation_binding(&tx, &Verifier { keys, now: at.at() }, &evidence, &reviewer)
+                .unwrap()
+                .agent(),
+            child.agent
+        );
+    }
+    let changed = prepare(child, &current, &head_seal, "changed").unwrap();
+    assert_eq!(
+        prepared.attestation.get("chain"),
+        changed.attestation.get("chain")
+    );
+    assert_ne!(
+        prepared.attestation.get("request"),
+        changed.attestation.get("request")
+    );
+    assert!(prepare(child, first, first_seal, "old-head").is_err());
+    assert!(prepare(child, &current, first_seal, "wrong-seal").is_err());
+    let (closed, _) = write(&current, Transition::Close(child.session));
+    let reissued = SessionBinding {
+        session: SessionRef {
+            generation: 2,
+            ..child.session
+        },
+        ..child
+    };
+    let (next, seal) = write(
+        &closed,
+        Transition::Open {
+            binding: reissued,
+            parent: Some(root.session),
+        },
+    );
+    assert!(prepare(child, &next, &seal, "old-generation").is_err());
+    let updated = prepare(reissued, &next, &seal, "after-reissue").unwrap();
+    assert_ne!(
+        prepared.attestation.get("chain"),
+        updated.attestation.get("chain")
+    );
+    ledger
+        .revoke_key(
+            &RevocationScope::KeyId {
+                purpose: KeyPurpose::Ingress,
+                key_id: authority.ingress_key.clone(),
+            },
+            "retired",
+            &OsActor { uid: 0, pid: 1 },
+            at.at(),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(prepare(reissued, &next, &seal, "revoked").is_err());
 }

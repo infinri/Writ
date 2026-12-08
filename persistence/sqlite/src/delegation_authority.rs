@@ -8,8 +8,8 @@ use crate::writ_kernel::json::{self, obj, s, Digest, Value};
 use crate::writ_kernel::time::Timestamp;
 use rusqlite::{params, Connection, Transaction};
 use writ_broker::human::{signoff_separation, PrincipalKind, SubjectId};
-use writ_broker::ingress::{verify_ingress_keyed, IngressBindings, VerifiedRequest};
-use writ_broker::keys::{KeyId, KeySource, MaterialDigest};
+use writ_broker::ingress::{verify_ingress_keyed, IngressBindings, Seal, VerifiedRequest};
+use writ_broker::keys::{KeyId, KeyPurpose, KeySource, MaterialDigest};
 
 use crate::delegation::lifecycle::{Row, Transition};
 use crate::delegation::{
@@ -339,6 +339,105 @@ impl Authority<'_> {
     }
 }
 
+/// Service input pinned to an admitted connection and an externally current
+/// head. The caller holds that head current through the operation.
+pub struct Preparation<'a> {
+    /// Exact session generation registered when this connection opened.
+    pub connection: SessionBinding<'a>,
+    /// Issuer's held current head.
+    pub current: &'a Head,
+    /// Issuer's seal over that exact head.
+    pub head_seal: &'a Value,
+    /// J-6 request constructed by the service with null delegation fields.
+    pub base: Value,
+}
+
+/// Documents to transmit to the independent issuer for request attestation.
+pub struct PreparedRequest {
+    /// Complete versioned envelope including the canonical action.
+    pub envelope: Value,
+    /// Service ingress seal over the envelope.
+    pub ingress_seal: Value,
+    /// Issuer document binding both the envelope and the exact lineage.
+    pub attestation: Value,
+}
+
+impl Authority<'_> {
+    fn prepare(
+        &self,
+        tx: &Transaction<'_>,
+        verifier: &Verifier<'_>,
+        input: Preparation<'_>,
+        lifetime: std::time::Duration,
+    ) -> Result<PreparedRequest, StoreError> {
+        let issuer_material = self.verify(
+            tx,
+            verifier,
+            &self.head_document(input.current)?,
+            input.head_seal,
+        )?;
+        let log = self.current_log(tx, input.current)?;
+        let snapshot = log.snapshot(self.scope)?;
+        let Delegation::Available(chain) = derive_delegation(input.connection, &snapshot) else {
+            return Err(StoreError::Authority);
+        };
+        let leaf = chain.members().last().ok_or(StoreError::Authority)?;
+        let Value::Obj(mut fields) = input.base else {
+            return Err(StoreError::Authority);
+        };
+        for field in ["agent_id", "parent_session_id"] {
+            if fields.get(field) != Some(&Value::Null) {
+                return Err(StoreError::Authority);
+            }
+        }
+        fields.insert("agent_id".into(), s(leaf.binding.agent));
+        fields.insert(
+            "parent_session_id".into(),
+            leaf.parent.map_or(Value::Null, |p| s(p.id)),
+        );
+        let envelope = self.ingress_document(&Value::Obj(fields), leaf.binding)?;
+        let material = verifier
+            .keys
+            .issuing_named_key(
+                KeyPurpose::Ingress,
+                self.ingress_key,
+                verifier.now,
+                lifetime,
+            )
+            .map_err(|_| StoreError::Authority)?;
+        Self::require_current_key(tx, self.ingress_key, material.digest())?;
+        if material.digest() == &issuer_material {
+            return Err(StoreError::Authority);
+        }
+        let ingress_seal = Seal::create_keyed(
+            &envelope,
+            self.realm,
+            self.ingress_key,
+            material.ingress().ok_or(StoreError::Authority)?,
+        )
+        .ok_or(StoreError::Authority)?
+        .to_value();
+        let mut bindings = IngressBindings::new();
+        if !bindings.bind(self.realm, self.ingress_key.clone()) {
+            return Err(StoreError::Authority);
+        }
+        let verified = verify_ingress_keyed(
+            &envelope,
+            Some(&ingress_seal),
+            verifier.keys,
+            &bindings,
+            verifier.now,
+        )
+        .map_err(|_| StoreError::Authority)?;
+        let attestation = self.request_document(&verified, chain.fingerprint())?;
+        Ok(PreparedRequest {
+            envelope,
+            ingress_seal,
+            attestation,
+        })
+    }
+}
+
 /// Proofs for the issuer's current history and this exact sealed request.
 pub struct Evidence<'a> {
     /// Service-admitted exact session, independent of the presented request.
@@ -522,6 +621,29 @@ pub(crate) fn admitted_realm(
 }
 
 impl crate::SqliteLedger {
+    /// Authenticate the current journal under the ledger owner's fence and
+    /// issue a host seal for precisely that connection, action and lineage.
+    pub fn prepare_session_request(
+        &self,
+        authority: &Authority<'_>,
+        keys: &dyn KeySource,
+        observed: &writ_broker::clock::ObservedTime,
+        input: Preparation<'_>,
+        lifetime: std::time::Duration,
+    ) -> Result<Result<PreparedRequest, StoreError>, writ_broker::store::TxFailure> {
+        let verifier = Verifier {
+            keys,
+            now: observed.at(),
+        };
+        self.transact("prepare_session_request", |tx| {
+            match authority.prepare(tx, &verifier, input, lifetime) {
+                Ok(prepared) => Ok(crate::End::Commit(Ok(prepared))),
+                Err(StoreError::Sqlite(error)) => Err(error.into()),
+                Err(reason) => Ok(crate::End::Rollback(Err(reason))),
+            }
+        })
+    }
+
     /// Store an issuer-signed lifecycle change under the actual ledger owner epoch.
     /// On unknown commit, presenting the exact successor again is idempotent.
     /// An installation must have admitted the issuer independently beforehand.
