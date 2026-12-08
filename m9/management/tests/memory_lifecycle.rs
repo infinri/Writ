@@ -437,11 +437,11 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             Some(&Value::Bool(false))
         );
         let sqlite = Connection::open(&database).unwrap();
-        let raw: String = sqlite
+        let image_text: String = sqlite
             .query_row("SELECT state FROM recall_state", [], |row| row.get(0))
             .unwrap();
-        assert!(!raw.contains(replacement));
-        let image = json::parse(raw.as_bytes()).unwrap();
+        assert!(!image_text.contains(replacement));
+        let image = json::parse(image_text.as_bytes()).unwrap();
         let Value::Arr(corrections) = image.get("correction_history").unwrap() else {
             unreachable!()
         };
@@ -455,6 +455,237 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             history[0].get("actor").and_then(Value::as_str),
             Some("alice")
         );
+        // First revisions are independently consented by the import owner. The
+        // steward can publish only the exact documents and citations in the active catalog.
+        let evidence = Digest::of_bytes(evidence_bytes);
+        let decision = serde_json::json!({
+            "kind":"decision", "rationale":"Use the independently inspected material",
+            "affected_artifacts":["design.md"], "reported_approval":"approved", "evidence":[evidence.as_str()]
+        }).to_string();
+        let experience = serde_json::json!({
+            "kind":"experience", "observation":"The test completed", "outcome":"The inspected check passed",
+            "reported_by":"tool", "evidence":[evidence.as_str()]
+        }).to_string();
+        let missing = serde_json::json!({
+            "kind":"experience", "observation":"Unpublished reference", "outcome":"Reported without source",
+            "reported_by":"user", "evidence":[format!("sha256:{}", "f".repeat(64))]
+        }).to_string();
+        let documents = [
+            ("design-choice", "decision", &decision),
+            ("check-result", "experience", &experience),
+            ("missing-citation", "experience", &missing),
+        ];
+        let mut entries = Vec::new();
+        let mut manifest = vec![evidence.to_string()];
+        for (id, _, body) in documents {
+            manifest.push(Digest::of_bytes(body.as_bytes()).to_string());
+            entries.push((
+                body.as_bytes().to_vec(),
+                evidence_catalog::Observation {
+                    source_ref: id.into(),
+                    observed_at_unix_secs: 20,
+                },
+            ));
+        }
+        let digests: Vec<_> = manifest.iter().map(String::as_str).collect();
+        let previous_catalog = catalog.snapshot().unwrap();
+        let (_, active) = catalog
+            .record_and_refresh(
+                previous_catalog.revision(),
+                scope,
+                previous_catalog.catalog().active_revision(scope).unwrap(),
+                entries,
+                &digests,
+            )
+            .unwrap();
+        let published = catalog.snapshot().unwrap();
+        catalog_authority
+            .admit(
+                Some(pin),
+                evidence_catalog::ReadPin {
+                    checkpoint_revision: published.revision(),
+                    checkpoint_digest: published.checkpoint_digest(),
+                    scope,
+                    generation: active,
+                },
+            )
+            .unwrap();
+        let capture_scope = writ_neo4j::Scope {
+            tenant: "tenant".into(),
+            project: "project".into(),
+        };
+        let reader = writ_neo4j::SqliteAuthority::new(
+            &database,
+            capture_scope.clone(),
+            "generation".into(),
+            65536,
+        )
+        .unwrap();
+        for (id, kind, body) in documents {
+            let digest = Digest::of_bytes(body.as_bytes());
+            let admission = format!("consent-admit-{id}");
+            let record = serde_json::json!({
+                "consent":{"scope":{"tenant":"tenant","project":"project"},"consent_id":format!("consent-{id}"),
+                "subject_id":"subject","memory_id":id,"revision":1,"evidence":{"source_id":id,"evidence_sha256":digest.to_string(),"observed_at":20},
+                "content_sha256":digest.hex(),"granted_at":20,"expires_at":4102444800_i64,"record_kind":kind},
+                "retained_until":4102444800_i64,"text":body
+            });
+            let candidate = record.to_string();
+            let input = writ_neo4j::ConsentedMemory {
+                memory_id: id,
+                admission_id: &admission,
+                candidate: &candidate,
+            };
+            let preview = format!(
+                r#""operation":"memory.capture","preview":true,"memory_id":"{id}","admission_id":"{admission}","record":{candidate}"#
+            );
+            let revision = reader.restore_checkpoint().unwrap().binding.revision;
+            assert_eq!(
+                call("project", &preview).get("ok"),
+                Some(&Value::Bool(false))
+            );
+            importer.admit_capture(revision, &input, 20).unwrap();
+            if kind == "decision" {
+                assert_eq!(
+                    call("project", &preview).get("ok"),
+                    Some(&Value::Bool(false))
+                );
+                db.execute(
+                    "INSERT INTO memory_stewards VALUES ('alice','tenant','project')",
+                    [],
+                )
+                .unwrap();
+            }
+            assert_eq!(call("other", &preview).get("ok"), Some(&Value::Bool(false)));
+            if id == "missing-citation" {
+                assert_eq!(
+                    call("project", &preview).get("ok"),
+                    Some(&Value::Bool(false))
+                );
+                assert_eq!(
+                    reader.restore_checkpoint().unwrap().binding.revision,
+                    revision
+                );
+                importer
+                    .withdraw_capture(revision, &input, "cancel-unused-consent", 21)
+                    .unwrap();
+                assert!(importer.preview_capture(&input, 22).is_err());
+                continue;
+            }
+            if kind == "decision" {
+                let checkpoint = reader.restore_checkpoint().unwrap();
+                let calls = std::cell::Cell::new(0);
+                let clock = || {
+                    calls.set(calls.get() + 1);
+                    Ok(if calls.get() == 3 { 4102444800 } else { 20 })
+                };
+                assert_eq!(
+                    importer.capture_memory(
+                        &input,
+                        &writ_neo4j::HeadBinding {
+                            expected_revision: revision,
+                            head_revision: 0,
+                            evidence_sha256: digest.as_str(),
+                        },
+                        "alice",
+                        "expired-before-commit",
+                        &clock
+                    ),
+                    Err(writ_neo4j::GraphError::Unauthorized)
+                );
+                assert_eq!(reader.restore_checkpoint().unwrap(), checkpoint);
+            }
+            let reviewed = call("project", &preview);
+            assert_eq!(
+                reviewed.get("result").and_then(|v| v.get("record_kind")),
+                Some(&json::s(kind)),
+                "{reviewed:?}"
+            );
+            assert!(raw("project", &preview, true).status.success());
+            let commit = format!(
+                r#""operation":"memory.capture","preview":false,"confirmation":"capture {id}","idempotency_key":"capture-{id}","expected_revision":{revision},"head_revision":0,"evidence_sha256":"{digest}","memory_id":"{id}","admission_id":"{admission}","record":{candidate}"#
+            );
+            let result = call("project", &commit);
+            assert_eq!(
+                result
+                    .get("result")
+                    .and_then(|v| v.get("committed_revision")),
+                Some(&Value::Int(revision + 1)),
+                "{result:?}"
+            );
+            assert_eq!(call("project", &commit), result);
+            let inspect = format!(r#""operation":"memory.inspect","memory_id":"{id}""#);
+            let detail = call("project", &inspect);
+            let metadata = detail.get("result").unwrap().get("memory").unwrap();
+            assert_eq!(metadata.get("record_kind"), Some(&json::s(kind)));
+            let provenance = metadata.get("capture").unwrap();
+            assert_eq!(provenance.get("actor"), Some(&json::s("alice")));
+            assert_eq!(
+                provenance.get("operation_id"),
+                Some(&json::s(&format!("capture-{id}")))
+            );
+            assert_eq!(
+                metadata.get("evidence_links"),
+                Some(&Value::Arr(vec![json::s(evidence.as_str())]))
+            );
+            assert!(metadata.get("record").is_none());
+            let graph = writ_neo4j::SqliteMetadataAuthority::new(
+                &database,
+                capture_scope.clone(),
+                "generation".into(),
+                65536,
+            )
+            .unwrap();
+            use writ_neo4j::{AuthorityReadPort, AuthorityView};
+            let view = graph.read_view(&capture_scope, 21).unwrap();
+            assert_eq!(
+                view.visible_memory(id).unwrap().unwrap().value["record_kind"],
+                kind
+            );
+            let page = raw("project", &inspect, true);
+            assert!(
+                page.status.success()
+                    && String::from_utf8(page.stdout)
+                        .unwrap()
+                        .contains("Cited evidence")
+            );
+            if kind == "experience" {
+                importer
+                    .withdraw_capture(revision + 1, &input, "withdraw-observation", 22)
+                    .unwrap();
+                assert_eq!(
+                    call("project", &inspect)
+                        .get("result")
+                        .unwrap()
+                        .get("memory"),
+                    Some(&Value::Null)
+                );
+            }
+        }
+        let cleanup = importer.preview_retention(24).unwrap();
+        importer
+            .apply_cleanup(&cleanup, "capture-retention")
+            .unwrap();
+        let image_text: String = sqlite
+            .query_row("SELECT state FROM recall_state", [], |row| row.get(0))
+            .unwrap();
+        assert!(!image_text.contains("The inspected check passed"));
+        let image = json::parse(image_text.as_bytes()).unwrap();
+        let audit = image.get("capture_history").unwrap().as_arr().unwrap();
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[1].get("actor"), Some(&json::s("alice")));
+        assert_eq!(
+            audit[1].get("evidence"),
+            Some(&json::s(Digest::of_bytes(experience.as_bytes()).as_str()))
+        );
+        assert_eq!(
+            audit[1].get("operation_id"),
+            Some(&json::s("capture-check-result"))
+        );
+        assert!(reader
+            .read_operation_receipt("capture-check-result")
+            .unwrap()
+            .is_some());
     }
     drop(db);
     std::fs::remove_dir_all(root).unwrap();

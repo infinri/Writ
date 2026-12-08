@@ -145,12 +145,15 @@ pub enum RemovalPhase {
     Finalize,
 }
 
-pub struct Correction {
+pub struct ConsentedRecord {
     pub memory_id: String,
     pub admission_id: String,
     pub candidate: String,
     pub commit: Option<VisibilityCommit>,
 }
+
+/// An independently authorized successor of an existing memory.
+pub type Correction = ConsentedRecord;
 
 pub struct Removal {
     pub phase: RemovalPhase,
@@ -161,6 +164,15 @@ pub struct Removal {
 /// The configured Recall owner applies a visibility change inside its own transaction.
 /// The caller retains the scoped credential and grant snapshot through the entire call.
 pub trait MemoryLifecycle {
+    fn capture(
+        &self,
+        _scope: &Scope,
+        _guard: &dyn crate::PinnedPrincipal,
+        _request: ConsentedRecord,
+    ) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     fn correction(
         &self,
         _scope: &Scope,

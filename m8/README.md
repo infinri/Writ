@@ -613,6 +613,36 @@ superseded content stays excluded. The inner image uses `correction_records`
 once a correction commits so incompatible readers refuse. The deployed
 consent importer still needs its independently admitted issuer.
 
+### Capture a scoped decision or experience
+
+The consent import owner uses `SqliteAuthorityWriter::admit_capture` for an
+independently consented first revision. The candidate contains the exact source
+document as `text`, an ordinary content-bound consent with `record_kind` set
+to `decision` or `experience`, and the retention deadline. The document's
+SHA-256 must match both the consented content and its published M7 evidence.
+A decision supplies `kind`, `rationale`, `affected_artifacts`,
+`reported_approval` and `evidence`. An experience supplies `kind`,
+`observation`, `outcome`, `reported_by` and `evidence`. Each cites one to
+32 distinct published evidence digests. Approval and observation labels
+describe the source report and carry advisory authority only.
+
+The scoped Memory steward calls `memory.capture` with `memory_id`,
+`admission_id`, `record` and `preview: true`. Commit uses the same record,
+`preview: false`, the returned `expected_revision`, `head_revision` of zero
+and `evidence_sha256`, a unique `idempotency_key`, and the confirmation
+`capture ID`. The service holds the active M7 catalog, its primary source
+observation and every cited digest through the Recall transaction. It also
+rechecks the scoped steward, consent lifetime and retained deadline. List
+and graph views show the type. Inspection shows cited evidence without
+returning the consented text. The original capture actor, source commitment,
+time and receipt identities remain in the payload-free capture history.
+
+`withdraw_capture` lets the consent owner withdraw a staged or published
+record. The existing correction, archive, deletion and retention operations
+handle captured lineages. A correction keeps the record type and verifies
+its new source and citations. A deployed consent issuer and its independent
+admission remain prerequisites for installed capture.
+
 The local management operation `memory.graph` accepts a scoped Viewer request
 with `memory_id`, optional `depth` (default 2, range 0 to 200) and optional
 `limit` (default and maximum 200 nodes). It returns the visible identifiers and

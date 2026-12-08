@@ -38,6 +38,21 @@ fn memory(out: &mut String, row: &Value) -> Result<()> {
     let source = field(row, "provenance")?;
     let consent = field(row, "consent")?;
     out.push_str("<dl>");
+    if row.get("record_kind").is_some() {
+        item(out, "Record type", &value(row, "record_kind")?);
+        let capture = field(row, "capture")?;
+        item(out, "Captured by", &value(capture, "actor")?);
+        item(out, "Capture receipt", &value(capture, "operation_id")?);
+    }
+    if let Some(links) = row.get("evidence_links") {
+        for digest in links.as_arr().ok_or(Error::Unavailable)? {
+            item(
+                out,
+                "Cited evidence",
+                &escape(digest.as_str().ok_or(Error::Unavailable)?),
+            );
+        }
+    }
     item(out, "Revision", &value(row, "revision")?);
     item(out, "Source", &value(source, "source_id")?);
     item(out, "Evidence digest", &value(source, "evidence_sha256")?);
@@ -417,6 +432,7 @@ fn steward_preview(out: &mut String, data: &Value, operation: &str) -> Result<&'
         "memory.delete" => ("Schedule memory deletion", "delete", "Exclude the memory immediately and start its seven-day undo window."),
         "memory.undo_delete" => ("Undo scheduled deletion", "undo delete", "Restore the prior visibility before the grace deadline if consent and retention still permit it."),
         "memory.finalize_delete" => ("Permanently delete memory", "permanently delete", "Remove stored lineage payloads and incident relationships. The removal history and reimport tombstone remain."),
+        "memory.capture" => ("Capture project record", "capture", "Publish the consented project record with its observed source and evidence."),
         "memory.correct" => ("Correct memory", "correct", "Publish the independently admitted successor and supersede the current head."),
         _ => return Err(Error::InvalidRequest),
     };
@@ -439,7 +455,16 @@ fn steward_preview(out: &mut String, data: &Value, operation: &str) -> Result<&'
         "Retained until (Unix seconds)",
         &value(data, "retained_until")?,
     );
-    if operation == "memory.correct" {
+    if operation == "memory.capture" {
+        item(out, "Record type", &value(data, "record_kind")?);
+        item(
+            out,
+            "Source",
+            &value(field(data, "provenance")?, "source_id")?,
+        );
+        item(out, "Consent admission", &value(data, "admission_id")?);
+        item(out, "Consent", &value(data, "consent_id")?);
+    } else if operation == "memory.correct" {
         let source = field(data, "successor_evidence")?;
         item(out, "New revision", &value(data, "successor_revision")?);
         item(

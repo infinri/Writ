@@ -15,12 +15,15 @@ use super::{
 use crate::graph::{digest_valid, identifier};
 use crate::{Binding, GraphError, Scope};
 
+#[path = "sqlite_capture.rs"]
+mod capture;
 #[path = "sqlite_correction.rs"]
 mod correction;
 #[path = "sqlite_removal.rs"]
 mod removal;
+pub(super) use capture::CaptureEvent;
 pub(super) use correction::CorrectionEvent;
-pub use correction::{CorrectionEvidence, CorrectionRequest};
+pub use correction::{ConsentedMemory, CorrectionEvidence, CorrectionRequest};
 pub(super) use removal::{pending_removals, RemovalEvent};
 pub use removal::{RemovalRequest, RemovalStep};
 
@@ -286,14 +289,17 @@ impl SqliteAuthorityWriter {
                     // switches the wire shape so they refuse instead of showing archived content.
                     let managed = !state.visibility_history.is_empty();
                     let removal = !state.removal_history.is_empty();
+                    let captured = !state.capture_history.is_empty();
                     let corrected = !state.correction_history.is_empty();
                     let mut value =
                         serde_json::to_value(state).map_err(|_| GraphError::Contract)?;
-                    if managed || removal || corrected {
+                    if managed || removal || corrected || captured {
                         let object = value.as_object_mut().ok_or(GraphError::Contract)?;
                         let records = object.remove("memories").ok_or(GraphError::Contract)?;
                         object.insert(
-                            if corrected {
+                            if captured {
+                                "capture_records".into()
+                            } else if corrected {
                                 "correction_records".into()
                             } else if removal {
                                 "lifecycle_records".into()
@@ -545,7 +551,8 @@ impl SqliteAuthorityWriter {
         let mut batch: Batch =
             serde_json::from_str(batch_json).map_err(|_| GraphError::Contract)?;
         for memory in &batch.memories {
-            if memory.consent.scope != self.authority.scope
+            if memory.consent.record_kind.is_some()
+                || memory.consent.scope != self.authority.scope
                 || memory.text.is_empty()
                 || !super::matches_digest(
                     &Sha256::digest(memory.text.as_bytes()),

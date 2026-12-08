@@ -83,6 +83,7 @@ class RecallManagement:
         self._receipts = {}
         self._visibility_history = []
         self._removal_history = []
+        self._capture_history = []
         self._correction_history = []
 
     @property

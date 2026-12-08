@@ -58,6 +58,7 @@ class Consent:
     granted_at: int
     expires_at: int
     confidence_basis_points: int | None = None
+    record_kind: str | None = None
 
     def __post_init__(self):
         for value in (self.consent_id, self.subject_id, self.memory_id):
@@ -66,12 +67,16 @@ class Consent:
         timestamp(self.granted_at)
         timestamp(self.expires_at)
         digest(self.content_sha256)
+        if self.record_kind not in (None, "decision", "experience"):
+            raise ValueError("unknown Recall record kind")
         if self.confidence_basis_points is not None and (type(self.confidence_basis_points) is not int
                 or not 0 <= self.confidence_basis_points <= 10_000):
             raise ValueError("expected a source-reported confidence in basis points")
         if (type(self.scope) is not Scope or type(self.evidence) is not Provenance
                 or self.revision == 0 or self.granted_at >= self.expires_at):
             raise ValueError("invalid consent binding or lifetime")
+        if self.record_kind is not None and self.evidence.evidence_sha256 != "sha256:" + self.content_sha256:
+            raise ValueError("typed source differs from consented content")
 
 
 @dataclass(frozen=True)
@@ -262,6 +267,8 @@ class RecallFixture:
             if lineage in self._pending_removal:
                 raise ValueError("memory has a pending removal")
             previous = heads.get(lineage)
+            if previous is not None and previous.record_kind != memory.consent.record_kind:
+                raise ValueError("a revision cannot change record kind")
             consent_key = scope, memory.consent.consent_id
             if consent_key in consents or consent_key in self._deleted_consents:
                 raise ValueError("consent identifier is already bound")

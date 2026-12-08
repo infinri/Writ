@@ -626,6 +626,14 @@ impl<'a> Service<'a> {
                     reauthorize,
                 )?)
             }
+            Operation::MemoryCapture(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.memory_lifecycle
+                        .ok_or(Error::Unavailable)?
+                        .capture(&scope, guard, request)?,
+                )
+            }
             Operation::MemoryCorrection(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -932,6 +940,7 @@ fn authorize_resource(
         }
         Operation::MemoryVisibility(_)
         | Operation::MemoryRemoval(_)
+        | Operation::MemoryCapture(_)
         | Operation::MemoryCorrection(_) => {
             if principal.realm == Realm::Management
                 && principal

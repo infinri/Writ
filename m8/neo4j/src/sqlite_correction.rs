@@ -52,21 +52,27 @@ pub struct CorrectionEvidence {
     pub digest: String,
     /// Exact observed time recorded by the source.
     pub observed_at: u64,
+    /// Additional evidence linked by a typed project record.
+    pub references: Vec<String>,
 }
 
-/// Exact source-admitted successor presented by a steward.
-pub struct CorrectionRequest<'a> {
+/// Exact content-bound consent and source document presented by a steward.
+pub struct ConsentedMemory<'a> {
     /// Original memory lineage.
     pub memory_id: &'a str,
     /// Immutable admission receipt id from the authorized consent producer.
     pub admission_id: &'a str,
-    /// Serialized memory with the renewed exact consent, retained deadline and corrected text.
+    /// Serialized memory with the exact consent, retention deadline and source text.
     pub candidate: &'a str,
 }
 
-fn parse_candidate(
+/// An independently consented successor to an existing head.
+pub type CorrectionRequest<'a> = ConsentedMemory<'a>;
+
+pub(super) fn parse_candidate_for(
     writer: &SqliteAuthorityWriter,
     request: &CorrectionRequest<'_>,
+    initial: bool,
 ) -> Result<ImportMemory, GraphError> {
     if request.candidate.len() as u64 > writer.authority.max_state_bytes as u64
         || !identifier(request.admission_id)
@@ -82,7 +88,11 @@ fn parse_candidate(
         || !identifier(&c.consent_id)
         || !identifier(&c.subject_id)
         || !c.evidence.valid()
-        || c.revision <= 1
+        || (if initial {
+            c.revision != 1
+        } else {
+            c.revision <= 1
+        })
         || !digest_valid(&c.content_sha256)
         || m.text.is_empty()
         || !super::super::matches_digest(&Sha256::digest(m.text.as_bytes()), &c.content_sha256)
@@ -93,7 +103,15 @@ fn parse_candidate(
     {
         return Err(GraphError::Contract);
     }
+    super::capture::references(&m)?;
     Ok(m)
+}
+
+fn parse_candidate(
+    writer: &SqliteAuthorityWriter,
+    request: &CorrectionRequest<'_>,
+) -> Result<ImportMemory, GraphError> {
+    parse_candidate_for(writer, request, false)
 }
 
 fn predecessor<'a>(image: &'a Image, candidate: &Consent) -> Result<&'a Consent, GraphError> {
@@ -106,6 +124,7 @@ fn predecessor<'a>(image: &'a Image, candidate: &Consent) -> Result<&'a Consent,
             p.memory_id == candidate.memory_id
                 && p.revision == candidate.revision - 1
                 && p.subject_id == candidate.subject_id
+                && p.record_kind == candidate.record_kind
                 && p.evidence.observed_at <= candidate.evidence.observed_at
         })
         .ok_or(GraphError::RevisionConflict)
@@ -171,8 +190,11 @@ impl SqliteAuthorityWriter {
         &self,
         request: &CorrectionRequest<'_>,
     ) -> Result<CorrectionEvidence, GraphError> {
-        let evidence = parse_candidate(self, request)?.consent.evidence;
+        let record = parse_candidate(self, request)?;
+        let references = super::capture::references(&record)?;
+        let evidence = record.consent.evidence;
         Ok(CorrectionEvidence {
+            references,
             source_id: evidence.source_id,
             digest: evidence.evidence_sha256,
             observed_at: u64::try_from(evidence.observed_at).map_err(|_| GraphError::Contract)?,

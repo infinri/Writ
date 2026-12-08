@@ -124,6 +124,26 @@ impl PromotionCatalog {
         Ok(consume())
     }
 
+    /// Hold the primary source observation and every cited evidence digest in
+    /// one active generation through the consuming transaction.
+    pub fn with_current_references<T>(
+        &self,
+        scope: Scope<'_>,
+        primary: &str,
+        observation: &crate::Observation,
+        references: &[String],
+        consume: impl FnOnce() -> T,
+    ) -> Result<T, SourceUnavailable> {
+        if references.len() > 32 {
+            return Err(SourceUnavailable);
+        }
+        let digests: Vec<_> = std::iter::once(primary)
+            .chain(references.iter().map(String::as_str))
+            .collect();
+        let _fence = self.resolve_current(scope, &digests, Some(observation))?;
+        Ok(consume())
+    }
+
     fn resolve_current(
         &self,
         scope: Scope<'_>,
@@ -165,7 +185,10 @@ impl PromotionCatalog {
             .resolve_all(scope, digests)
             .map_err(|_| SourceUnavailable)?;
         if let Some(observation) = observation {
-            if !matches!(evidence.as_slice(), [item] if item.observations().contains(observation)) {
+            if evidence
+                .first()
+                .is_none_or(|primary| !primary.observations().contains(observation))
+            {
                 return Err(SourceUnavailable);
             }
         }

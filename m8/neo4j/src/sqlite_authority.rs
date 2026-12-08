@@ -20,8 +20,9 @@ use crate::{
 #[path = "sqlite_writer.rs"]
 mod writer;
 pub use writer::{
-    CorrectionEvidence, CorrectionRequest, HeadBinding, RemovalRequest, RemovalStep,
-    SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt, VisibilityRequest,
+    ConsentedMemory, CorrectionEvidence, CorrectionRequest, HeadBinding, RemovalRequest,
+    RemovalStep, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt,
+    VisibilityRequest,
 };
 
 /// Existing SQLite authority file for one caller-pinned scope and store generation.
@@ -600,6 +601,16 @@ struct Consent {
     expires_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confidence_basis_points: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record_kind: Option<RecordKind>,
+}
+
+/// Advisory project knowledge with an independently consented source document.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RecordKind {
+    Decision,
+    Experience,
 }
 
 #[derive(Deserialize)]
@@ -631,7 +642,8 @@ struct StateImage<M> {
     #[serde(
         alias = "managed_records",
         alias = "lifecycle_records",
-        alias = "correction_records"
+        alias = "correction_records",
+        alias = "capture_records"
     )]
     memories: Vec<M>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -640,6 +652,8 @@ struct StateImage<M> {
     removal_history: Vec<writer::RemovalEvent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     correction_history: Vec<writer::CorrectionEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    capture_history: Vec<writer::CaptureEvent>,
     expired: Vec<(Consent, i64)>,
     edges: Vec<StoredEdge>,
     revoked: Vec<(String, i64)>,
@@ -787,17 +801,32 @@ impl State<'_> {
             managed_records: Option<serde::de::IgnoredAny>,
             lifecycle_records: Option<serde::de::IgnoredAny>,
             correction_records: Option<serde::de::IgnoredAny>,
+            capture_records: Option<serde::de::IgnoredAny>,
         }
         let shape: WireShape = serde_json::from_str(raw).map_err(|_| invalid)?;
+        let captured = !self.capture_history.is_empty();
         let corrected = !self.correction_history.is_empty();
-        if shape.correction_records.is_some() != corrected
-            || shape.lifecycle_records.is_some() != (!corrected && !self.removal_history.is_empty())
+        if shape.capture_records.is_some() != captured
+            || shape.correction_records.is_some() != (!captured && corrected)
+            || shape.lifecycle_records.is_some()
+                != (!captured && !corrected && !self.removal_history.is_empty())
             || shape.managed_records.is_some()
-                != (!corrected
+                != (!captured
+                    && !corrected
                     && self.removal_history.is_empty()
                     && !self.visibility_history.is_empty())
         {
             return Err(invalid);
+        }
+        let mut captures = HashMap::new();
+        let mut prior_capture = 0;
+        for event in &self.capture_history {
+            if !event.valid(prior_capture, binding.revision)
+                || captures.insert(event.memory_id.as_str(), event).is_some()
+            {
+                return Err(invalid);
+            }
+            prior_capture = event.committed_revision;
         }
         let mut prior_correction = 0;
         for event in &self.correction_history {
@@ -854,6 +883,19 @@ impl State<'_> {
             } else {
                 item.retained_until.min(consent_end) <= self.purged_through
             };
+            let capture = captures.get(c.memory_id.as_str());
+            if c.record_kind != capture.map(|event| event.kind)
+                || (c.revision == 1
+                    && capture.is_some_and(|event| event.evidence != c.evidence.evidence_sha256))
+            {
+                return Err(invalid);
+            }
+            if c.record_kind.is_some()
+                && c.evidence.evidence_sha256.strip_prefix("sha256:")
+                    != Some(c.content_sha256.as_str())
+            {
+                return Err(invalid);
+            }
             if c.scope != binding.scope
                 || !c.evidence.valid()
                 || c.confidence_basis_points
@@ -903,6 +945,7 @@ impl State<'_> {
                     let (left, right) = (&pair[0].consent, &pair[1].consent);
                     right.revision - 1 != left.revision
                         || right.subject_id != left.subject_id
+                        || right.record_kind != left.record_kind
                         || right.evidence.observed_at < left.evidence.observed_at
                 })
             {
@@ -927,6 +970,8 @@ impl State<'_> {
                         metadata.push(ManagementMetadata {
                             provenance: c.evidence,
                             confidence: c.confidence_basis_points,
+                            record_kind: c.record_kind,
+                            capture: captures.get(id.as_str()).map(|event| event.provenance()),
                             consent_id: c.consent_id,
                             granted_at: c.granted_at,
                             expires_at: c.expires_at,

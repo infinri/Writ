@@ -169,7 +169,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
                 generation,
                 max_state_bytes,
             };
-            let evidence = if request.corrects_memory() {
+            let evidence = if request.requires_memory_evidence() {
                 Some(
                     evidence_catalog::PromotionCatalog::open(
                         &configured_path("WRIT_RECALL_EVIDENCE_CATALOG")?,

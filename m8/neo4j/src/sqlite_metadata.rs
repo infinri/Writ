@@ -6,6 +6,8 @@ use std::path::Path;
 
 pub(super) struct ManagementMetadata {
     pub(super) provenance: Evidence,
+    pub(super) record_kind: Option<super::RecordKind>,
+    pub(super) capture: Option<Value>,
     pub(super) confidence: Option<u16>,
     pub(super) consent_id: String,
     pub(super) granted_at: i64,
@@ -54,7 +56,7 @@ impl AuthorityView for MetadataView {
             .metadata
             .get(memory.slot)
             .ok_or(GraphError::Unavailable)?;
-        let value = json!({
+        let mut value = json!({
             "memory_id": memory.head.memory_id, "revision": memory.head.revision,
             "visible_from": memory.head.visible_from, "visible_until": memory.head.visible_until,
             "provenance": m.provenance,
@@ -62,6 +64,10 @@ impl AuthorityView for MetadataView {
             "consent": {"id":m.consent_id, "status":"active", "granted_at":m.granted_at, "expires_at":m.expires_at},
             "retained_until": m.retained_until
         });
+        if let Some(kind) = m.record_kind {
+            value["record_kind"] = json!(kind);
+            value["capture"] = m.capture.clone().ok_or(GraphError::Unavailable)?;
+        }
         Ok(Some(Memory {
             scope: self.binding().scope.clone(),
             head: memory.head.clone(),

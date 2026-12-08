@@ -112,6 +112,8 @@ def _consent_record(consent):
     # Retain the original bytes of imported consents and replay fingerprints.
     if consent.confidence_basis_points is None:
         del record["confidence_basis_points"]
+    if consent.record_kind is None:
+        del record["record_kind"]
     return record
 
 
@@ -145,6 +147,10 @@ def _encode(management, scope):
         state["lifecycle_records"] = state.pop("memories")
     elif management._visibility_history:
         state["managed_records"] = state.pop("memories")
+    if management._capture_history:
+        shape = next(k for k in ("correction_records", "lifecycle_records", "managed_records", "memories") if k in state)
+        state["capture_records"] = state.pop(shape)
+        state["capture_history"] = management._capture_history
     if management._removal_history:
         state["removal_history"] = management._removal_history
     if management._visibility_history:
@@ -158,10 +164,11 @@ def _decode(binding, raw):
     management._revision = binding.revision
     graph = management._graph
     state = json.loads(raw)
-    shape = ("correction_records" if state.get("correction_history") else
+    shape = ("capture_records" if state.get("capture_history") else
+             "correction_records" if state.get("correction_history") else
              "lifecycle_records" if state.get("removal_history") else
              "managed_records" if state.get("visibility_history") else "memories")
-    shapes = {"memories", "managed_records", "lifecycle_records", "correction_records"}
+    shapes = {"capture_records", "memories", "managed_records", "lifecycle_records", "correction_records"}
     if state.keys() & shapes != {shape}:
         raise ValueError("invalid Recall authority image version")
     records = state[shape]
@@ -171,6 +178,30 @@ def _decode(binding, raw):
         graph._pending_removal.update((scope, memory_id) for memory_id in
                                       pending_removals(state["removal_history"], binding.revision))
         management._removal_history = state["removal_history"]
+    captures = {}
+    if "capture_history" in state:
+        previous = 0
+        for event in state["capture_history"]:
+            if not isinstance(event, dict) or set(event) != {"memory_id", "kind", "evidence", "actor", "at", "admission_id", "operation_id", "committed_revision"}:
+                raise ValueError("invalid capture fields")
+            for name in ("memory_id", "admission_id", "operation_id"):
+                identifier(event[name])
+            if (event["kind"] not in ("decision", "experience")
+                    or not isinstance(event["evidence"], str)
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", event["evidence"])
+                    or not isinstance(event["actor"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", event["actor"])
+                    or event["memory_id"] in captures):
+                raise ValueError("invalid source capture")
+            timestamp(event["at"])
+            timestamp(event["committed_revision"])
+            if not previous < event["committed_revision"] <= binding.revision:
+                raise ValueError("invalid source capture order")
+            previous = event["committed_revision"]
+            captures[event["memory_id"]] = event
+        if not captures:
+            raise ValueError("empty capture history")
+        management._capture_history = state["capture_history"]
     if "correction_history" in state:
         previous = 0
         for event in state["correction_history"]:
@@ -232,6 +263,10 @@ def _decode(binding, raw):
         graph._expired_revisions[scope, consent.memory_id, consent.revision] = consent, until
         consents.append(consent)
     for consent in sorted(consents, key=lambda value: value.revision):
+        capture = captures.get(consent.memory_id)
+        if ((capture["kind"] if capture else None) != consent.record_kind or
+                (capture and consent.revision == 1 and capture["evidence"] != consent.evidence.evidence_sha256)):
+            raise ValueError("capture differs from consented lineage")
         graph._consents[scope, consent.consent_id] = consent
         graph._heads[scope, consent.memory_id] = consent
     edges = []
@@ -551,7 +586,7 @@ class SQLiteRecall:
             raise GraphUnavailable("Recall inspection unavailable") from error
 
     @staticmethod
-    def _metadata(memory, corrections):
+    def _metadata(memory, corrections, captures):
         consent = memory.consent
         metadata = {
             "id": consent.memory_id, "revision": consent.revision,
@@ -564,6 +599,11 @@ class SQLiteRecall:
             "retained_until": memory.retained_until,
         }
 
+        if consent.record_kind is not None:
+            metadata["record_kind"] = consent.record_kind
+            capture = captures[consent.memory_id]
+            metadata["capture"] = {name: capture[name] for name in
+                                   ("actor", "at", "operation_id", "committed_revision", "evidence")}
         event = corrections.get((consent.memory_id, consent.revision))
         if event:
             metadata["supersedes"] = {"memory_id": consent.memory_id, "revision": event["predecessor_revision"],
@@ -579,7 +619,10 @@ class SQLiteRecall:
         identifier(memory_id)
         with self._inspection(scope, at, max_state_bytes) as (state, report):
             memory = state.get(memory_id, at)
-            metadata = self._metadata(memory, self._corrections(state)) if memory else None
+            captures = {r["memory_id"]: r for r in state._capture_history}
+            metadata = self._metadata(memory, self._corrections(state), captures) if memory else None
+            if metadata and memory.consent.record_kind is not None:
+                metadata["evidence_links"] = json.loads(memory.text)["evidence"]
             return {**report, "contract": "writ-recall-memory-inspection/1", "memory": metadata}
 
     def list_memories(self, scope, at, *, limit, max_state_bytes, after=None, expected_revision=None):
@@ -598,7 +641,8 @@ class SQLiteRecall:
                        and (after is None or memory_id > after) and state.get(memory_id, at) is not None)
             ids = nsmallest(limit + 1, visible)
             corrections = self._corrections(state)
-            page = [self._metadata(state.get(memory_id, at), corrections) for memory_id in ids[:limit]]
+            captures = {r["memory_id"]: r for r in state._capture_history}
+            page = [self._metadata(state.get(memory_id, at), corrections, captures) for memory_id in ids[:limit]]
             return {**report, "contract": "writ-recall-memory-list/1", "memories": page,
                     "next_after": ids[limit - 1] if len(ids) > limit else None}
 
@@ -617,6 +661,9 @@ class SQLiteRecall:
 
     def reconcile(self, expected_revision, memories=(), edges=(), *, operation_id=None):
         timestamp(expected_revision)
+        memories = tuple(memories)
+        if any(isinstance(memory, Memory) and memory.consent.record_kind is not None for memory in memories):
+            raise ValueError("typed capture requires its admitted source and subject consent")
         fingerprint = None
         if operation_id is not None:
             memories, edges = tuple(memories), tuple(edges)
