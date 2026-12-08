@@ -20,6 +20,53 @@ CLI = os.environ.get("WRIT_TEST_MANAGEMENT") or (str(ROOT / "bin/writ-manage-loc
 
 @unittest.skipUnless(CLI, "requires the built or staged writ-manage-local")
 class InstallationTest(unittest.TestCase):
+    def test_offline_first_management_administrator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            sql=ROOT/"m6/management/src"
+            identity=root/"identity"
+            db=sqlite3.connect(identity)
+            for name in ("identity","installation_admins","memory_stewards","knowledge_curators",
+                         "identity_audit_order","knowledge_operators","local_administration"):
+                db.executescript((sql/(name+".sql")).read_text())
+            expires=int(time.time())+600
+            for subject in ("first","second"):
+                secret=secrets.token_bytes(40)
+                fp="sha256:"+hashlib.sha256(secret).hexdigest()
+                db.execute("INSERT INTO principals VALUES(?,'management',1)",(subject,))
+                db.execute("INSERT INTO credentials VALUES(?,?,0,?,0)",(fp,subject,expires))
+                db.execute("INSERT INTO scoped_grants VALUES(?,'tenant','project','viewer')",(subject,))
+                (root/subject).write_bytes(secret)
+                (root/subject).chmod(0o600)
+            db.execute("INSERT INTO local_admin_installation VALUES(1,'site','generation','tenant')")
+            db.commit()
+            def run(subject,confirm=None,project="project"):
+                body={"installation":"site","generation":"generation","scope":{"tenant":"tenant","project":project}}
+                if confirm is not None:
+                    body["confirmation"]=confirm
+                result=subprocess.run([CLI,"bootstrap-admin",identity,root/subject,"--apply" if confirm else "--preview"],
+                                      input=json.dumps(body),capture_output=True,text=True)
+                return json.loads(result.stdout)
+            self.assertFalse(run("first",project="other")["ok"])
+            previews={name:run(name)["result"] for name in ("first","second")}
+            self.assertEqual(previews["first"]["plan"]["subject"],"first")
+            self.assertEqual(db.execute("SELECT count(*) FROM installation_admins").fetchone(),(0,))
+            self.assertFalse(run("second",previews["first"]["confirmation"])["ok"])
+            with ThreadPoolExecutor(2) as pool:
+                commits=list(pool.map(lambda name: run(name,previews[name]["confirmation"]),["first","second"]))
+            self.assertEqual(sum(r["ok"] for r in commits),1)
+            winner=next(r["result"] for r in commits if r["ok"])
+            subject=winner["plan"]["subject"]
+            self.assertEqual(run(subject,previews[subject]["confirmation"])["result"],winner)
+            who=db.execute("SELECT a.subject,a.role FROM installation_grant_sources s JOIN credential_audit a USING(seq) WHERE s.seq=?",
+                           (winner["grant_audit_sequence"],)).fetchone()
+            self.assertEqual(who,(subject,"installation-admin"))
+            db.execute("DELETE FROM installation_admins")
+            db.commit()
+            self.assertFalse(run(subject,previews[subject]["confirmation"])["ok"])
+            self.assertFalse(run("second")["ok"])
+            db.close()
+
     def test_owner_transactions_and_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

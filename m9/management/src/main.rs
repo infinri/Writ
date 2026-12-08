@@ -1,4 +1,5 @@
 //! Local /manage/v1 knowledge and Recall operations. The launcher selects stores.
+mod bootstrap_management;
 mod recovery_catalog;
 mod source_graph;
 
@@ -108,6 +109,17 @@ fn recall_reader() -> Result<MemoryReader> {
 
 fn run() -> Result<(Vec<u8>, bool)> {
     let arguments: Vec<_> = env::args_os().skip(1).take(5).collect();
+    if let [command, catalog, credential, mode] = arguments.as_slice() {
+        if command == "bootstrap-admin" {
+            if mode != "--preview" && mode != "--apply" {
+                return Err(Error::InvalidRequest);
+            }
+            let token = input(credential_file(Path::new(credential))?, MAX_CREDENTIAL)?;
+            let body = input(io::stdin().lock(), 4096)?;
+            return bootstrap_management::run(Path::new(catalog), &token, &body, mode == "--apply")
+                .map(|bytes| (bytes, true));
+        }
+    }
     if arguments.len() == 1 && arguments[0] == "help" {
         return Ok((views::error_help_page().into_bytes(), true));
     }

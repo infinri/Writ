@@ -939,3 +939,28 @@ The owner records the intent before native dispatch. An exact retry
 reauthenticates, resumes an uncertain dispatch or returns its recorded
 outcome. Revocation returns its original broker-ledger sequence. A custom
 or enterprise external KMS requires its own admitted custodian.
+
+### Bootstrap the first local management administrator
+
+Run `writ bootstrap-admin IDENTITY_DB CREDENTIAL_FILE --preview` as the
+operating-system owner of the installation's private credential catalog.
+Supply the installed identity binding and the intended project on standard
+input. For example:
+
+```json
+{"installation":"site","generation":"local","scope":{"tenant":"example","project":"docs"}}
+```
+
+The account must already be an active human admitted by the actual management
+credential owner in the selected project. The owner checks the protected
+catalog directory and file, exact installation and generation, current
+credential lifetime, project state and retained administration grant history.
+The preview returns the specific subject and confirmation digest. Add
+`confirmation` to the same request and use `--apply` to commit. The first
+grant and its linked historical receipt commit atomically. Exact retries
+recover that receipt. Concurrent candidates cannot both acquire the grant,
+and revoking the first grant does not reopen bootstrap.
+
+The human signs in to Overview using the installation's admitted management
+session issuer. The stopped `writ-serviced --bootstrap-admin` command
+continues to enroll the separate M4 operator and revoker.
