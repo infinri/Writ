@@ -249,6 +249,7 @@ jobs:
           cat "$evidence/installation.log"
           printf 'bom_sha256=%s\n' "$(sha256sum "$evidence/installed.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Bind and validate the native service distribution SBOM
+        id: distribution
         shell: bash
         env:
           BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
@@ -281,7 +282,9 @@ jobs:
               validate(json.loads(report.read_bytes()))
           PYTHON
           mv "$RUNNER_TEMP/service-distribution.cdx.json" "$evidence/service-distribution.cdx.json"
+          printf 'sha256=%s\n' "$(sha256sum "$evidence/service-distribution.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Assemble corresponding Cargo sources and third-party notices for the native build
+        id: notices
         shell: bash
         env:
           BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
@@ -301,6 +304,69 @@ jobs:
             --installed-bom "$evidence/installed.cdx.json" --installed-sha256 "$INSTALLED_BOM_SHA256" \
             --sqlite-source "$RUNNER_TEMP/dl/sqlite-amalgamation-3540100.zip" --rust-sysroot "$(rustc --print sysroot)" \
             "${args[@]}" --output "$evidence/service-cargo-notices.tar"
+          printf 'sha256=%s\n' "$(sha256sum "$evidence/service-cargo-notices.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Build the native operator tools and offline compiler
+        id: operators
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-linux
+          RUSTUP_TOOLCHAIN: 1.99.1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD --
+          sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
+          export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
+          dir="$CARGO_TARGET_DIR/$NATIVE_TARGET/release"
+          cargo build --locked --release --target "$NATIVE_TARGET" -p writ-ledger-sqlite \
+            --features legacy-collision-review --bin writ-legacy-approval-lookup
+          python3 -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" \
+            --output "$dir/writ-policy-compile"
+          cargo build --locked --release --target "$NATIVE_TARGET" --manifest-path m9/management/Cargo.toml --bin writ-manage-local
+          printf 'management=%s\n' "$(sha256sum "$dir/writ-manage-local" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'lookup=%s\n' "$(sha256sum "$dir/writ-legacy-approval-lookup" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'compiler=%s\n' "$(sha256sum "$dir/writ-policy-compile" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Assemble and exercise the unsigned Linux service and operator delivery
+        shell: bash
+        env:
+          LOOKUP: ${{ steps.operators.outputs.lookup }}
+          COMPILER: ${{ steps.operators.outputs.compiler }}
+          MANAGEMENT: ${{ steps.operators.outputs.management }}
+          BOM: ${{ steps.distribution.outputs.sha256 }}
+          NOTICES: ${{ steps.notices.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          delivery="$RUNNER_TEMP/native-delivery"
+          install="$RUNNER_TEMP/delivery-install"
+          mkdir -m 700 "$delivery" "$install"
+          archive="$delivery/writ-service-operators-$NATIVE_TARGET.tar"
+          python3 -B m12/migration-fixtures/assemble_linux_delivery.py --source-commit "$GITHUB_SHA" \
+            --target "$NATIVE_TARGET" --binaries "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release" --evidence "$evidence" \
+            --lookup-sha256 "$LOOKUP" --compiler-sha256 "$COMPILER" --management-sha256 "$MANAGEMENT" \
+            --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" \
+            --output "$archive" > "$delivery/files.json"
+          tar -xf "$archive" -C "$install"
+          digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+          python3 -B m12/migration-fixtures/distribution_provenance.py --root "$install" --files "$delivery/files.json" \
+            --archive "$archive" --sha256 "$digest" --source-commit "$GITHUB_SHA" --profile local \
+            --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            prepare > "$delivery/assembly.intoto.json"
+          "$install/bin/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/delivery-policy.json"
+          python3 -B "$install/m12/migration-fixtures/stage_legacy_collision.py" prepare-review --help >/dev/null
+          status=0
+          "$install/bin/writ-legacy-approval-lookup" "$install/absent" tenant project request fingerprint \
+            > "$RUNNER_TEMP/lookup.out" 2> "$RUNNER_TEMP/lookup.err" || status=$?
+          test "$status" = 1
+          test ! -s "$RUNNER_TEMP/lookup.out"
+          grep -Fx 'review successor unavailable' "$RUNNER_TEMP/lookup.err"
+          python3 -B "$install/m9/access_review.py" export --help >/dev/null
+          status=0
+          "$install/bin/writ-manage-local" audit "$install/absent-management" "$install/absent-credential" \
+            </dev/null > "$RUNNER_TEMP/management.out" || status=$?
+          test "$status" = 1
+          cmp "$install/bin/writ-serviced" "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
+          mv "$delivery" "$evidence/native-delivery"
       - name: Retain the unsigned build inventory and link evidence
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4

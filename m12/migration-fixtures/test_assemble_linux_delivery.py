@@ -1,0 +1,82 @@
+from io import BytesIO
+import json
+from pathlib import Path
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+
+from assemble_linux_delivery import assemble_native
+from release_evidence import sha256
+
+
+class NativeDelivery(unittest.TestCase):
+    def test_build_source_scope_elf_and_operator_inputs_are_bound_before_publication(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            repo = root / "repo"
+            repo.mkdir()
+            source = repo / "m12/migration-fixtures"
+            source.mkdir(parents=True)
+            (repo / "m9/management").mkdir(parents=True)
+            for name in ("m9/access_review.py", "m9/management/README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+                (repo / name).write_text(name)
+            for name in ("install_policy_compiler.py", "LEGACY-APPROVAL-RECOVERY.md", "stage_legacy_collision.py"):
+                (source / name).write_text(name)
+            static = "m12/migration-fixtures/stage_legacy_collision.py"
+            (source / "legacy-approval-operator-files.json").write_text(json.dumps({
+                static: {"sha256": sha256((repo / static).read_bytes()), "mode": "0644"}}))
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", "distribution fixture"], cwd=repo, check=True)
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            target = "x86_64-unknown-linux-gnu"
+            (repo / static).write_text("uncommitted content")
+            for name in ("writ-serviced", "writ-policy-compile", "writ-legacy-approval-lookup", "writ-manage-local"):
+                (root / name).write_bytes(b"\x7fELF\x02\x01\x01" + bytes(11) + bytes([62, 0]) + name.encode())
+            service = sha256((root / "writ-serviced").read_bytes())
+            props = {"writ:source:commit": commit, "writ:cargo:target": target, "writ:cargo:profile": "release",
+                     "writ:inventory:build-sha256": "1" * 64, "writ:inventory:installed-sha256": "2" * 64,
+                     "writ:target:architecture": "x86_64", "writ:runtime:coverage": "installed-service-and-resolved-elf-files"}
+            doc = {"bomFormat": "CycloneDX", "specVersion": "1.6", "version": 1, "components": [{"bom-ref": "test"}],
+                   "dependencies": [], "metadata": {"component": {"type": "file", "name": "writ-serviced",
+                   "bom-ref": "writ-serviced", "hashes": [{"alg": "SHA-256", "content": service}]},
+                   "properties": [{"name": key, "value": value} for key, value in props.items()]}}
+            (root / "service-distribution.cdx.json").write_text(json.dumps(doc))
+            def write_notices(source_commit):
+                with tarfile.open(root / "service-cargo-notices.tar", "w") as tar:
+                    for path, index in [("index.json", {"source_commit": source_commit, "build_bom_sha256": "1"*64}),
+                                        ("platform/index.json", {"source_commit": source_commit, "target": target, "build_bom_sha256": "1"*64,
+                                                                 "installed_bom_sha256": "2"*64})]:
+                        raw = json.dumps(index).encode()
+                        member = tarfile.TarInfo(path)
+                        member.size = len(raw)
+                        tar.addfile(member, BytesIO(raw))
+            write_notices(commit)
+            files = {"bom": "service-distribution.cdx.json", "notices": "service-cargo-notices.tar",
+                     "compiler": "writ-policy-compile", "lookup": "writ-legacy-approval-lookup", "management": "writ-manage-local"}
+            pins = {key: sha256((root / path).read_bytes()) for key, path in files.items()}
+            payload = root / "service.tar"
+            manifest = json.loads(assemble_native(repo, commit, target, root, root, pins, payload))
+            with tarfile.open(payload) as archive:
+                self.assertEqual(set(archive.getnames()), set(manifest))
+                self.assertEqual(archive.extractfile(static).read(), b"stage_legacy_collision.py")
+                for item in archive.getmembers():
+                    self.assertEqual(sha256(archive.extractfile(item).read()), manifest[item.name]["sha256"])
+                    self.assertEqual(item.mode, 0o755 if item.name.startswith("bin/") else 0o644)
+            refused = root / "refused.tar"
+            for key in pins:
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    assemble_native(repo, commit, target, root, root, {**pins, key: "f"*64}, refused)
+                self.assertFalse(refused.exists())
+            with self.assertRaises(ValueError):
+                assemble_native(repo, commit, "aarch64-unknown-linux-gnu", root, root, pins, refused)
+            write_notices("0" * 40)
+            with self.assertRaisesRegex(ValueError, "notices differ"):
+                assemble_native(repo, commit, target, root, root,
+                                {**pins, "notices": sha256((root / files["notices"]).read_bytes())}, refused)
+            (root / files["lookup"]).write_bytes(b"other build")
+            with self.assertRaises(ValueError):
+                assemble_native(repo, commit, target, root, root, pins, refused)
+            self.assertFalse(refused.exists())

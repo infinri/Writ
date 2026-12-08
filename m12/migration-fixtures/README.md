@@ -534,3 +534,35 @@ copyrights and referenced common licence texts for the actual ELF inputs.
 Its platform index records the linked Rust archive hashes, installed ELF
 hashes, package versions and licence paths. Other product components,
 late-loaded modules and release signatures require their own evidence.
+
+### Native Linux service and operator delivery
+
+The existing x86-64 and ARM64 native jobs assemble
+`native-delivery/writ-service-operators-<target>.tar`.
+The unsigned archive installs four executables under `bin/`:
+
+- `writ-serviced` matches the exact executable used for the stopped bootstrap rehearsal.
+- `writ-policy-compile` comes from the source-bound offline distribution build.
+- `writ-legacy-approval-lookup` uses its separately enabled stopped-candidate feature.
+- `writ-manage-local` uses the local management workspace's isolated lock.
+
+The archive includes the Python stopped-ledger staging and lookup prerequisites
+at their reviewed relative paths, the compiler installer, scoped access-review
+exporter, the two operator procedures, project licence and third-party notices.
+The service's existing distribution SBOM and corresponding source and platform
+notice archive are installed under `share/writ/`. The assembler checks the source,
+target and release profile, binds the notice indexes to those same build and
+installation inventories and checks every delivered byte against its digest.
+The native run extracts the archive, exercises the installed commands, rebuilds
+the archive commitment from `files.json` and retains the unsigned in-toto statement.
+
+These files cover the listed operators and native service. Closure of ENT-04
+still requires the corresponding licence and runtime inventory of the other
+executables and the system Python runtime, the complete supported Control
+Center and authenticated host/service installation, protected release
+builder and signer, and patch and rollback evidence for the selected
+distribution. The enterprise deployment additionally depends on the admitted
+PostgreSQL broker/effect path, Neo4j service, identity and key providers.
+The release dependency gate applies to both profiles.
+[Deployment profiles](../../docs/operations/deployment.md) ·
+[Release gates](../../docs/implementation/Writ-V2-sequencing-amendment.md)
