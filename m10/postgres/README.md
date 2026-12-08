@@ -577,3 +577,34 @@ private migration archive. Preserving historical approval status grants no
 authority. Target audit-sequence allocation, validation of decision/challenge
 and grant lineage, current credential and role revocation, and fenced target
 installation remain required before admitting a writer.
+
+### Broker key registry and revocation
+
+After the ledger foundation, install `key_registry.sql` as the schema owner.
+`&PostgresLedger` implements the broker's J-3 `KeyRegistry` and
+`KeyRevocations` contracts. The registry stores key IDs, purposes and
+domain-separated material digests. Key material stays in the protected key
+source. Each revocation records its ordering sequence, original reason, OS
+peer, database login, admitted tenant/project and ownership epoch. A replay
+preserves the original row. A material revocation also covers a future ID
+or another purpose. A stale fence or unavailable database refuses lookup.
+
+Within one ledger database, IDs and digests have ledger-wide uniqueness and
+revocation scope. Grant only `key_revoked` to admitted runtime workers. The
+separate registry custodian requires `admit_key` and `revoke_key` and the
+usual admitted scope and fence. Direct table access stays with the schema
+owner. Schema installation grants no routine to PUBLIC.
+
+The T-reserve terminal replay reader in `sealed_receipt.sql` calls
+`key_revoked` in READ COMMITTED
+and holds its scope and registry locks through its own commit. Another
+admitted project's revocation waits for this read. The standalone broker
+lookup establishes current status only for the duration of the call.
+The real broker `GrantService::reserve` verifies the request, evaluates its
+policy and checks the exact tenant, project, idempotency key, fingerprint and
+grant binding before returning an observed outcome. Conflicts disclose no
+other receipt contents. This path also preserves reconciliation-required for
+an already dispatched or uncertain receipt. New reservations and resumes
+remain unavailable until the PostgreSQL policy, promotion and approval facts
+can authorize them. No permit or effect is issued by a replay. Dispatch and
+promotion still require their own transactional key and authority checks.

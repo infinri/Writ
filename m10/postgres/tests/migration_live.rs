@@ -623,3 +623,215 @@ fn failure_audit_is_atomic_and_fenced() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn registry_preserves_immutable_material_and_orders_global_revocations() -> io::Result<()> {
+    use writ_broker::keys::{
+        Admission as KeyAdmission, KeyId, KeyPurpose, KeyRegistry, KeyRevocation, KeyRevocations,
+        MaterialDigest, OsActor,
+    };
+    let (migrator, ca) = inputs()?;
+    let open = |variable, project| -> io::Result<PostgresLedger> {
+        let config = std::env::var(variable)
+            .map_err(io_error)?
+            .parse::<Config>()
+            .map_err(io_error)?;
+        PostgresLedger::connect_tls(&config, &ca, binding(project)?, 1).map_err(io_error)
+    };
+    let custodian = open("WRIT_M10_TEST_POSTGRES_WORKER_DSN", "key-custodian")?;
+    let consumer = open("WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN", "key-consumer")?;
+    let mut writer = &custodian;
+    let mut reader = &consumer;
+    let id = KeyId::parse("ingress/alpha")
+        .ok_or_else(|| io::Error::other("invalid fixture ingress ID"))?;
+    let alias = KeyId::parse("permit/alternate")
+        .ok_or_else(|| io::Error::other("invalid fixture permit ID"))?;
+    let digest = MaterialDigest::of(b"conventional registry input");
+    let replacement = MaterialDigest::of(b"replacement input");
+    let preempted = MaterialDigest::of(b"unregistered input");
+    let ingress = KeyPurpose::Ingress;
+    let permit = KeyPurpose::Permit;
+    assert!(reader.admit(&id, ingress, &digest).is_err());
+    assert!(open("WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN", "key-custodian").is_err());
+    assert_eq!(
+        writer.admit(&id, ingress, &digest),
+        Ok(KeyAdmission::Admitted)
+    );
+    assert_eq!(
+        writer.admit(&id, ingress, &digest),
+        Ok(KeyAdmission::Admitted)
+    );
+    assert_eq!(
+        writer.admit(&id, ingress, &replacement),
+        Ok(KeyAdmission::IdConflict)
+    );
+    assert_eq!(
+        writer.admit(&alias, permit, &digest),
+        Ok(KeyAdmission::MaterialConflict)
+    );
+    assert_eq!(reader.is_revoked(&id, &digest), Ok(false));
+
+    let actor = OsActor {
+        uid: 12345,
+        pid: 4321,
+    };
+    let revoked_at = Timestamp::parse_strict("2026-12-08T00:00:00Z")
+        .ok_or_else(|| io::Error::other("invalid fixture clock"))?;
+    let revocation = KeyRevocation {
+        key_id: id.clone(),
+        material: digest.clone(),
+        purpose: ingress,
+        revoked_at,
+        actor: actor
+            .document()
+            .ok_or_else(|| io::Error::other("invalid fixture peer"))?,
+        reason: "original".into(),
+    };
+    assert!(reader.revoke(revocation.clone()).is_err());
+    assert!(writer
+        .revoke(KeyRevocation {
+            actor: "unbound".into(),
+            ..revocation.clone()
+        })
+        .is_err());
+    assert!(writer
+        .revoke(KeyRevocation {
+            material: replacement.clone(),
+            ..revocation.clone()
+        })
+        .is_err());
+    assert_eq!(writer.revoke(revocation.clone()), Ok(()));
+    assert_eq!(
+        writer.revoke(KeyRevocation {
+            reason: "replay".into(),
+            ..revocation
+        }),
+        Ok(())
+    );
+    assert_eq!(reader.is_revoked(&alias, &digest), Ok(true));
+    assert_eq!(reader.is_revoked(&id, &replacement), Ok(true));
+    assert_eq!(
+        writer.admit(&alias, permit, &digest),
+        Ok(KeyAdmission::Revoked)
+    );
+    assert_eq!(
+        custodian.revoke_key_material(&preempted, ingress, revoked_at, &actor, "before load"),
+        Ok(())
+    );
+    assert!(custodian
+        .revoke_key_material(&preempted, permit, revoked_at, &actor, "other purpose")
+        .is_err());
+    assert_eq!(
+        writer.admit(&alias, permit, &preempted),
+        Ok(KeyAdmission::Revoked)
+    );
+
+    let mut migration = store(&migrator, &ca, "key-custodian")?;
+    assert!(migration
+        .advance_fence(1, FIRST)
+        .map_err(io_error)?
+        .is_some());
+    assert!(writer.admit(&alias, permit, &replacement).is_err());
+    assert!(writer.is_revoked(&id, &digest).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
+fn broker_replays_only_the_exact_terminal_receipt_under_a_current_seal() -> io::Result<()> {
+    use writ_broker::clock::FixedClock;
+    use writ_broker::grants::{GrantService, Replay, ReserveOutcome};
+    use writ_broker::ingress::{verify_ingress_keyed, IngressBindings, Seal};
+    use writ_broker::keys::{
+        Admission as KeyAdmission, IngressKey, KeyId, KeyPurpose, KeyRegistry, KeyValidity,
+        Material, MaterialDigest, MemoryKeySource, OsActor,
+    };
+    use writ_broker::policy::{ActivePolicy, PolicyState};
+    use writ_broker::refusal::Refusal;
+    use writ_broker::writ_kernel::{contracts::StateRevision, policy::load_bundle};
+
+    let fixture = || io::Error::other("invalid M0 replay fixture");
+    let (_, ca) = inputs()?;
+    let config: Config = std::env::var("WRIT_M10_TEST_POSTGRES_WORKER_DSN")
+        .map_err(io_error)?
+        .parse()
+        .map_err(io_error)?;
+    let binding = MigrationBinding::new(
+        "fixture-tenant".into(),
+        "fixture-project".into(),
+        "a".repeat(64),
+        "b".repeat(64),
+    )
+    .map_err(io_error)?;
+    let ledger = PostgresLedger::connect_tls(&config, &ca, binding, 1).map_err(io_error)?;
+    let document = json::parse(include_bytes!(
+        "../../../docs/contracts/fixtures/policy/m0-reference.bundle.json"
+    ))
+    .map_err(|_| fixture())?;
+    let active = ActivePolicy::new(PolicyState::loaded(
+        load_bundle(&document).map_err(|_| fixture())?,
+    ));
+    let cases = json::parse(include_bytes!(
+        "../../../docs/contracts/fixtures/decisions/m0-golden.json"
+    ))
+    .map_err(|_| fixture())?;
+    let request = cases.get("base_request").ok_or_else(fixture)?;
+    let at = Timestamp::parse_strict("2026-11-05T12:00:00Z").ok_or_else(fixture)?;
+    let validity = KeyValidity::new(at, at.plus_seconds(600)).ok_or_else(fixture)?;
+    let clock = FixedClock::new(at);
+    let broker = GrantService::new(&active, &clock, &ledger);
+    let key = KeyId::parse("ingress/receipt").ok_or_else(fixture)?;
+    let digest = MaterialDigest::of(&[0x12; 32]);
+    let mut writer = &ledger;
+    let mut source = MemoryKeySource::new(0);
+    assert!(source.insert(
+        key.clone(),
+        Material::new(KeyPurpose::Ingress, vec![0x12; 32]).map_err(|_| fixture())?,
+        validity
+    ));
+    let adapter = "writ-host-adapter:fixture";
+    let mut bindings = IngressBindings::new();
+    assert!(bindings.bind(adapter, key.clone()));
+    let material = IngressKey::from_bytes(vec![0x12; 32]).map_err(|_| fixture())?;
+    let reserve = |request: &json::Value| -> io::Result<_> {
+        let seal = Seal::create_keyed(request, adapter, &key, &material).ok_or_else(fixture)?;
+        let verified =
+            verify_ingress_keyed(request, Some(&seal.to_value()), &source, &bindings, at)
+                .map_err(io_error)?;
+        Ok(broker.reserve(&verified, StateRevision::new(5).ok_or_else(fixture)?, None))
+    };
+    assert_eq!(reserve(request)?, Err(Refusal::IngressUnauthenticated));
+    assert_eq!(
+        writer.admit(&key, KeyPurpose::Ingress, &digest),
+        Ok(KeyAdmission::Admitted)
+    );
+    assert_eq!(
+        reserve(request)?,
+        Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
+    );
+    let mut altered = request.clone();
+    let json::Value::Obj(ref mut fields) = altered else {
+        return Err(fixture());
+    };
+    fields.insert("request_id".into(), json::s("changed-request"));
+    assert_eq!(reserve(&altered)?, Err(Refusal::IdempotencyConflict));
+    if let json::Value::Obj(ref mut fields) = altered {
+        fields.insert("idempotency_key".into(), json::s("new-receipt"));
+    }
+    assert!(matches!(
+        reserve(&altered)?,
+        Err(Refusal::LedgerUnavailable(_))
+    ));
+    ledger
+        .revoke_key_material(
+            &digest,
+            KeyPurpose::Ingress,
+            at,
+            &OsActor { uid: 1234, pid: 7 },
+            "end ingress",
+        )
+        .map_err(|_| fixture())?;
+    assert_eq!(reserve(request)?, Err(Refusal::IngressUnauthenticated));
+    Ok(())
+}

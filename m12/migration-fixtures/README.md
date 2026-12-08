@@ -514,3 +514,18 @@ release authority must admit the signer and current key state before use.
 This predicate covers assembly. Component build provenance, licence
 obligations, complete profile selection, release eligibility and the
 protected patch and rollback drill have their own evidence.
+
+### Distribute Cargo sources and third-party notices
+
+Both native Linux build jobs run `service_cargo_notices.py` after linking
+the service. The tarball includes the project's licence and notices from
+the build's Git revision, a copy of every registry archive identified in
+the native Cargo inventory, and separately readable notice files found in
+those archives. The index preserves each crate's declared licence, review
+properties and exact archive SHA-256. A crate with no separate notice file
+retains its full source, including notices in source headers. The command
+checks each selected package against the dependency gate's reviewed SBOM,
+verifies archived bytes, and publishes the result without replacing an
+existing destination. Include this tarball with the reviewed service
+delivery list. Toolchain, OS, SQLite and other product components require
+their respective source and licence coverage.

@@ -266,6 +266,23 @@ jobs:
               validate(json.loads(report.read_bytes()))
           PYTHON
           mv "$RUNNER_TEMP/service-distribution.cdx.json" "$evidence/service-distribution.cdx.json"
+      - name: Assemble corresponding Cargo sources and third-party notices for the native build
+        shell: bash
+        env:
+          BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
+          RUSTUP_TOOLCHAIN: 1.99.1
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          python3 -B kernel/tools/check_deps.py --osv --sbom "$evidence/locked.cdx.json"
+          cache=("${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*)
+          args=()
+          for directory in "${cache[@]}"; do args+=(--crate-dir "$directory"); done
+          python3 -B m12/migration-fixtures/service_cargo_notices.py \
+            --repo . --source-commit "$GITHUB_SHA" --build-bom "$evidence/service.cdx.json" \
+            --build-sha256 "$BUILD_BOM_SHA256" --dependency-bom "$evidence/locked.cdx.json" \
+            --dependency-sha256 "$(sha256sum "$evidence/locked.cdx.json" | cut -d' ' -f1)" \
+            "${args[@]}" --output "$evidence/service-cargo-notices.tar"
       - name: Retain the unsigned build inventory and link evidence
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
