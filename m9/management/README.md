@@ -329,6 +329,35 @@ python3 m9/access_review.py verify "$private/grants.jsonl" --tenant "$tenant" --
 The verifier returns the final sequence and event count. Pass that sequence
 as `--through` when repeating an export after subsequent grant changes.
 
+During a restore drill, compare the recovered identity catalog's scoped
+grant-change history with the checkpoint retained for that recovery point.
+Configure `WRIT_MANAGEMENT_IDENTITY_DB` with the current management
+authority and use its installed management executable. The recovered
+identity catalog and management database are separate drill inputs.
+
+```sh
+python3 m9/access_review.py verify-restored "$archive" --sha256 "$retained_digest" \
+  --tenant "$tenant" --project "$project" --management-db "$recovered_management_db" \
+  --identity-db "$recovered_identity_db" --credential "$auditor_credential_file"
+```
+
+The installed management executable authenticates the current scoped Security
+auditor before the local comparison. The verifier reads the recovered history
+in a separate read-only snapshot, leaving live revocations free to commit
+throughout the scan. It compares each scoped event, including the final head,
+against the retained archive. At publication it pins the current authority
+with a rollback-journal read transaction, authenticates again with a five-second
+timeout, and writes the receipt without waiting for a full output pipe.
+Revocations committed before the final check refuse disclosure. Recovered
+credentials never authenticate the reader.
+
+The receipt contains the scope, sequence, event count and digest. It counts
+historical installation-admin changes whose v1 export did not record an
+installation identity. For those events only the originally recorded fields
+are verified. The coordinated restore drill still
+requires the other authoritative stores, integrity checks and the
+accountable operator's recovery measurements.
+
 ## Authorized Control Center read views
 
 Append `--html` to a local `writ-manage-local memory` or `knowledge`

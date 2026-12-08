@@ -76,6 +76,11 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         fs::remove_file(&credential).unwrap();
         fs::rename(&pinned, &credential).unwrap();
     }
+    // Private conventional copies at two recovery points. The installed read still
+    // authenticates against whichever restored identity catalog is selected.
+    let stale = root.join("stale.sqlite");
+    db.execute("VACUUM INTO ?", [stale.to_str().unwrap()])
+        .unwrap();
     for _ in 0..50 {
         db.execute(
             "INSERT INTO memory_stewards VALUES('reader','tenant','one')",
@@ -99,6 +104,14 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
     assert!(!page.to_json_text().contains("fingerprint"));
     let end = page.get("through").unwrap().as_int().unwrap();
     let next = page.get("next_after").unwrap().as_int().unwrap();
+    let restored = root.join("restored-identity.sqlite");
+    db.execute("VACUUM INTO ?", [restored.to_str().unwrap()])
+        .unwrap();
+    let restored_store = root.join("restored-management.sqlite");
+    Connection::open(&store)
+        .unwrap()
+        .execute("VACUUM INTO ?", [restored_store.to_str().unwrap()])
+        .unwrap();
     let cursor = format!(r#","after":{next},"through":{end}"#);
     db.execute(
         "INSERT INTO scoped_grants VALUES('reader','tenant','one','viewer')",
@@ -168,6 +181,85 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
             json::parse(&verified.stdout).unwrap().get("events"),
             Some(&Value::Int(102))
         );
+        let compare = |identity: &std::path::Path| {
+            review("verify-restored")
+                .args([
+                    "--sha256",
+                    digest,
+                    "--manage",
+                    env!("CARGO_BIN_EXE_writ-manage-local"),
+                    "--management-db",
+                ])
+                .arg(&restored_store)
+                .arg("--identity-db")
+                .arg(identity)
+                .arg("--credential")
+                .arg(&credential)
+                .output()
+                .unwrap()
+        };
+        let verified_restore = compare(&restored);
+        assert!(
+            verified_restore.status.success(),
+            "{}",
+            String::from_utf8_lossy(&verified_restore.stderr)
+        );
+        assert_eq!(
+            json::parse(&verified_restore.stdout)
+                .unwrap()
+                .get("through"),
+            Some(&Value::Int(end))
+        );
+        // The ambient source has gained another grant, and the earlier copy misses the tail.
+        let later = root.join("later.sqlite");
+        db.execute("VACUUM INTO ?", [later.to_str().unwrap()])
+            .unwrap();
+        for catalog in [&later, &stale, &identity] {
+            let rejected = compare(catalog);
+            assert!(!rejected.status.success());
+            assert!(rejected.stdout.is_empty());
+        }
+        // Rebuild a different history up to exactly the retained sequence, through the
+        // normal insert/delete triggers. A matching head alone cannot pass.
+        let divergent = Connection::open(&stale).unwrap();
+        for _ in 0..50 {
+            divergent
+                .execute(
+                    "INSERT INTO scoped_grants VALUES('reader','tenant','one','viewer')",
+                    [],
+                )
+                .unwrap();
+            divergent.execute("DELETE FROM scoped_grants WHERE subject='reader' AND tenant='tenant' AND project='one' AND role='viewer'", []).unwrap();
+        }
+        assert_eq!(
+            divergent
+                .query_row(
+                    "SELECT max(seq) FROM credential_audit WHERE tenant='tenant' AND project='one'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            end
+        );
+        let rejected = compare(&stale);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+        // Recovered credentials and grants never authenticate a reader. A change
+        // to a credential in a recovered copy cannot revoke the live reviewer.
+        let old_credential = root.join("old-credential.sqlite");
+        Connection::open(&restored)
+            .unwrap()
+            .execute("VACUUM INTO ?", [old_credential.to_str().unwrap()])
+            .unwrap();
+        Connection::open(&old_credential)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET revoked=1 WHERE subject='reviewer'",
+                [],
+            )
+            .unwrap();
+        assert!(compare(&old_credential).status.success());
+        assert!(!String::from_utf8_lossy(&verified_restore.stdout).contains(root.to_str().unwrap()));
         let assignments = || {
             review("assignments")
                 .args(["--sha256", digest])
@@ -201,6 +293,46 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
             assert!(refused.stdout.is_empty());
             assert!(!write().status.success());
         }
+        fs::write(&archive, bytes).unwrap();
+        let assert_denied = || {
+            let rejected = compare(&restored);
+            assert!(!rejected.status.success());
+            assert!(rejected.stdout.is_empty());
+            assert_eq!(
+                rejected.stderr,
+                b"restored grant history could not be verified\n"
+            );
+        };
+        // Revoke only at the current authority. The recovered file still has
+        // the original role and active credential, even after both refusals.
+        db.execute(
+            "DELETE FROM scoped_grants WHERE subject='reviewer' AND role='security-auditor'",
+            [],
+        )
+        .unwrap();
+        assert_denied();
+        db.execute(
+            "INSERT INTO scoped_grants VALUES('reviewer','tenant','one','security-auditor')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE credentials SET revoked=1 WHERE subject='reviewer'",
+            [],
+        )
+        .unwrap();
+        assert_denied();
+        assert_eq!(
+            Connection::open(&restored)
+                .unwrap()
+                .query_row(
+                    "SELECT revoked FROM credentials WHERE subject='reviewer'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            0
+        );
     }
     db.execute(
         "DELETE FROM scoped_grants WHERE subject='reviewer' AND role='security-auditor'",
