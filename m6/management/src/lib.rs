@@ -242,7 +242,13 @@ pub trait OperationsBoundary {
     fn health(&self, scope: &Scope, guard: &dyn PinnedPrincipal) -> Result<Value>;
 }
 
+/// The independently admitted installation's local approval listener. The management plane only locates it.
+pub trait ApprovalChannelBoundary {
+    fn landing(&self, scope: &Scope, guard: &dyn PinnedPrincipal) -> Result<Value>;
+}
+
 pub struct Service<'a> {
+    approval_channel: Option<&'a dyn ApprovalChannelBoundary>,
     operations: Option<&'a dyn OperationsBoundary>,
     store: &'a Store,
     authority: Option<&'a dyn Authenticator>,
@@ -271,6 +277,7 @@ impl<'a> Service<'a> {
             store,
             authority,
             operations: None,
+            approval_channel: None,
             publication: None,
             records: None,
             audit: None,
@@ -332,6 +339,11 @@ impl<'a> Service<'a> {
 
     pub fn with_knowledge(mut self, knowledge: &'a dyn knowledge::KnowledgeBoundary) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    pub fn with_approval_channel(mut self, owner: &'a dyn ApprovalChannelBoundary) -> Self {
+        self.approval_channel = Some(owner);
         self
     }
 
@@ -703,6 +715,11 @@ impl<'a> Service<'a> {
                         .visibility(&scope, guard, request)?,
                 )
             }
+            Operation::ApprovalChannel => ResponseV1::Metadata(
+                self.approval_channel
+                    .ok_or(Error::Unavailable)?
+                    .landing(&scope, _identity_guard.ok_or(Error::Unauthorized)?)?,
+            ),
             Operation::ComponentHealth => ResponseV1::Metadata(
                 self.operations
                     .ok_or(Error::Unavailable)?
@@ -1030,7 +1047,9 @@ fn authorize_resource(
         | Operation::KnowledgeBrowse(_)
         | Operation::Memory(_)
         | Operation::MemoryGraph(_) => authorize_viewer(principal, scope),
-        Operation::ComponentHealth => authorize_viewer(principal, scope),
+        Operation::ApprovalChannel | Operation::ComponentHealth => {
+            authorize_viewer(principal, scope)
+        }
         Operation::Search { .. } => {
             if principal.realm == Realm::Management
                 && principal.grants.iter().any(|g| g.scope == *scope)

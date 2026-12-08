@@ -16,7 +16,7 @@ pub struct Observer {
     pub generation: String,
 }
 impl Observer {
-    fn open(&self) -> Result<Connection> {
+    pub(crate) fn open(&self) -> Result<Connection> {
         if !self.path.is_absolute() || !ids::is_id(&self.identity) || !ids::is_id(&self.generation)
         {
             return Err(Error::Unavailable);

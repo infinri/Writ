@@ -655,3 +655,26 @@ adapter, index and graph observations. A missing measurement or one older
 than twice the sampling interval displays UNKNOWN. A measured failure
 displays the owner's UNAVAILABLE state. This metadata grants no execution
 authority and makes no host coverage or governance claim.
+
+### Approval inbox and step-up
+
+The installed `writ-manage-local approvals MANAGEMENT_DB CREDENTIAL_FILE`
+accepts a `/manage/v1` request with `operation: "approval.channel"` and
+the viewer's tenant and project. The management browser exposes the same
+operation under Approvals. Both return the public sign-in address of the
+separate M4 owner. The independently configured operations catalog must
+contain a current scoped admission for the continuously held approval
+socket. Set `WRIT_APPROVAL_SERVICE_CONFIG` to the service owner's absolute
+configuration and `WRIT_APPROVAL_SERVICE_DIGEST` to its pinned SHA-256.
+The admission covers that exact configuration. Supplied URLs, credentials,
+request IDs and verdicts have no place in the handoff request.
+
+On a local desktop, append `--open` to the CLI command to open the admitted login page in the user’s browser. The command receives the same scoped request on standard input. After signing in at the approval origin, open Approval inbox. The ledger
+checks the authenticated read session, active credential and current scoped
+approver permission on every page. Each row opens the stored context and
+its displayed fingerprint. Approve, deny and revoke each use the existing
+operation-bound WebAuthn ceremony. Management receives no passkey assertion,
+approval cookie or executable grant. A headless client can discover the
+current channel; completing a local WebAuthn ceremony requires the approval
+origin and its enrolled authenticator. Production admission and browser
+and physical-authenticator qualification retain their original gates.

@@ -116,12 +116,16 @@ fn run() -> Result<(Vec<u8>, bool)> {
                 .map(|bytes| (bytes, true));
         }
     }
-    let (command, store, credential, html) = match arguments.as_slice() {
-        [cmd, db, token] => (cmd, db, token, false),
-        [cmd, db, token, format] if format == "--html" => (cmd, db, token, true),
+    let (command, store, credential, html, open_page) = match arguments.as_slice() {
+        [cmd, db, token] => (cmd, db, token, false, false),
+        [cmd, db, token, format] if format == "--html" => (cmd, db, token, true, false),
+        [cmd, db, token, flag] if cmd == "approvals" && flag == "--open" => {
+            (cmd, db, token, false, true)
+        }
         _ => return Err(Error::InvalidRequest),
     };
-    if command != "identity"
+    if command != "approvals"
+        && command != "identity"
         && command != "contracts"
         && command != "operations"
         && command != "search"
@@ -146,7 +150,11 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Ok(req) => req,
         Err(report) => return Ok((report, false)),
     };
-    if !(command == "identity" && request.reads_credential_metadata()
+    if !(command == "approvals"
+        && request
+            .advisory_view()
+            .is_some_and(|(_, op)| op == "approval.channel")
+        || command == "identity" && request.reads_credential_metadata()
         || command == "contracts"
             && request
                 .advisory_view()
@@ -188,7 +196,14 @@ fn run() -> Result<(Vec<u8>, bool)> {
             generation: env::var("WRIT_OPERATIONS_GENERATION").map_err(|_| Error::Unavailable)?,
         })
     };
-    let response = if command == "operations" {
+    let response = if command == "approvals" {
+        let owner = writ_local_management::approval_channel::LocalApproval {
+            observer: observer()?,
+            config: configured_path("WRIT_APPROVAL_SERVICE_CONFIG")?,
+            digest: env::var("WRIT_APPROVAL_SERVICE_DIGEST").map_err(|_| Error::Unavailable)?,
+        };
+        output(service.with_approval_channel(&owner), &token, request, html)?
+    } else if command == "operations" {
         let owner = observer()?;
         output(service.with_operations(&owner), &token, request, html)?
     } else if command == "search" {
@@ -380,6 +395,30 @@ fn run() -> Result<(Vec<u8>, bool)> {
             )?
         }
     };
+    if open_page {
+        let data = writ_kernel::json::parse(&response).map_err(|_| Error::Unavailable)?;
+        let port = data
+            .get("result")
+            .and_then(|v| v.get("port"))
+            .and_then(writ_kernel::json::Value::as_int)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p > 0)
+            .ok_or(Error::Unavailable)?;
+        let opener = if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "/usr/bin/xdg-open"
+        };
+        let status = std::process::Command::new(opener)
+            .arg(format!("http://localhost:{port}/"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .map_err(|_| Error::Unavailable)?;
+        if !status.success() {
+            return Err(Error::Unavailable);
+        }
+    }
     Ok((response, true))
 }
 

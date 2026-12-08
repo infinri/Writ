@@ -25,6 +25,7 @@ pub struct RequestV1 {
 
 pub(crate) enum Operation {
     ComponentHealth,
+    ApprovalChannel,
     Search {
         term: String,
         limit: usize,
@@ -225,6 +226,7 @@ impl RequestV1 {
                 "contracts.validate-example"
             }
             Operation::ComponentHealth => "control.health",
+            Operation::ApprovalChannel => "approval.channel",
             Operation::Search { .. } => "control.search",
             Operation::CredentialMetadata => "identity.credential",
             Operation::GrantHistory { .. } => "identity.grant-history",
@@ -447,6 +449,7 @@ impl RequestV1 {
         };
         let operation = match operation.as_str() {
             "control.health" => Operation::ComponentHealth,
+            "approval.channel" => Operation::ApprovalChannel,
             "control.search" => {
                 let term = take(&mut fields, "query", "/query")?;
                 let term = term

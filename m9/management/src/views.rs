@@ -736,6 +736,16 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     let ResponseV1::Metadata(data) = response else {
         return Err(Error::Unavailable);
     };
+    if operation == "approval.channel" {
+        let port = field(&data, "port")?
+            .as_int()
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or(Error::Unavailable)?;
+        let details = format!("<p><a rel=\"noreferrer\" href=\"http://localhost:{port}/\">Open approval sign-in</a></p>\
+            <p>Sign in there with your passkey to review requests or revoke a grant. Each decision requires fresh verification.</p>");
+        return Ok(document(scope, "Approvals", "Approval service", &details));
+    }
     if operation == "control.health" {
         let mut details = String::new();
         for row in array(&data, "components")? {

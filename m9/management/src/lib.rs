@@ -1,3 +1,4 @@
+pub mod approval_channel;
 pub mod graph;
 pub mod health;
 pub mod imports;

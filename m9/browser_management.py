@@ -16,9 +16,10 @@ import time
 from urllib.parse import parse_qs, urlencode
 
 COOKIE = "__Host-writ-session"
-FAMILIES = {"audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+FAMILIES = {"approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
 MAX_REQUEST = 40 * 1024
 FORMS = {
+    "approvals": ("approvals","approval.channel",(),"Open approval channel"),
     "components": ("operations","control.health",(),"Component health"),
     "global": ("search","control.search",("query","limit"),"Search Control Center"),
     "account": ("identity", "identity.credential", (), "Current management credential"),
@@ -158,7 +159,7 @@ def overview(scope,csrf):
         action="Review" if name in CHANGES else "Open"
         groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
             +hidden("csrf",csrf)+"".join(control(field) for field in fields)+f'<button>{action}</button></form></details>')
-    titles={"operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
+    titles={"approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
             "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
     return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
                                                     for group,forms in groups.items()))

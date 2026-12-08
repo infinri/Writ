@@ -70,9 +70,17 @@ class BrowserTest(unittest.TestCase):
                                  (project,adapter,attestation,sample_time,sample_time+600))
             observer.execute("INSERT INTO component_health VALUES('tenant','project','kernel','HEALTHY',?,2,?)",(sample_time-300,attestation))
             observer.execute("INSERT INTO component_health VALUES('tenant','project','broker','HEALTHY',?,30,?)",(sample_time,attestation))
+            service = {"contract":"writ-service-config/1","sockets":{"activation":"systemd"},
+                       "host_bindings":[{"tenant_id":"tenant","project_id":"project"}],"approval":{"port":8844}}
+            service_path = root/"service.json"
+            service_path.write_text(json.dumps(service))
+            service_digest = browser.digest(service_path.read_bytes())
+            observer.execute("INSERT INTO admitted_approval_channels VALUES('tenant','project',?,?,?,?)",
+                             (service_digest,attestation,sample_time,sample_time+600))
             observer.commit()
             settings={"WRIT_OPERATIONS_DB":str(root/"observations"),"WRIT_OPERATIONS_OWNER":"monitor",
-                      "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner"}
+                      "WRIT_OPERATIONS_GENERATION":"head","WRIT_MANAGEMENT_AUDIT_SOURCE":"draft-owner",
+                      "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
             with patch.dict(os.environ,settings), browser.server(config) as server:
                 thread=threading.Thread(target=server.serve_forever,daemon=True)
                 thread.start()
@@ -147,6 +155,17 @@ class BrowserTest(unittest.TestCase):
                     self.assertIn(b"trial",matches)
                     self.assertNotIn(b"trial-private",matches)
                     self.assertNotIn(b"<h2>users</h2>",matches)
+                    code,_,channel=submit("/view/approvals",{})
+                    self.assertEqual(code,200,channel)
+                    self.assertIn(b'href="http://localhost:8844/"',channel)
+                    self.assertNotIn(b"writ_session",channel)
+                    self.assertEqual(submit("/view/approvals",{"port":"8888"})[0],403)
+                    service_path.write_text(json.dumps(service|{"approval":{"port":8888}}))
+                    self.assertEqual(submit("/view/approvals",{})[0],400)
+                    service_path.write_text(json.dumps(service))
+                    observer.execute("DELETE FROM admitted_approval_channels")
+                    observer.commit()
+                    self.assertEqual(submit("/view/approvals",{})[0],400)
                     health=body|{"operation":"control.health"}
                     def components():
                         code,_,payload=request("POST","/manage/v1/operations",json.dumps(health),**headers)

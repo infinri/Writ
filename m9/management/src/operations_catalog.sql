@@ -18,3 +18,9 @@ CREATE TABLE component_health(
  CHECK(interval_seconds BETWEEN 1 AND 86400),source_digest TEXT NOT NULL,
  PRIMARY KEY(tenant,project,component)
 ) STRICT,WITHOUT ROWID;
+-- The installation observer admits a continuously held approval socket over an exact source configuration.
+CREATE TABLE admitted_approval_channels(
+ tenant TEXT NOT NULL, project TEXT NOT NULL, config_digest TEXT NOT NULL,
+ admission_digest TEXT NOT NULL, observed_at INTEGER NOT NULL CHECK(observed_at>=0),
+ valid_until INTEGER NOT NULL CHECK(valid_until>observed_at), PRIMARY KEY(tenant,project)
+) STRICT,WITHOUT ROWID;
