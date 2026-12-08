@@ -411,6 +411,8 @@ jobs:
             cargo test --locked --manifest-path m9/management/Cargo.toml --test memory_lifecycle --test audit_read --test grant_history
           WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed encrypted recovery" \
             python3 -B -m unittest discover -s m12/migration-fixtures -p test_recover_local_stores.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed hold-aware compaction" \
+            python3 -B -m unittest discover -s m12/migration-fixtures -p test_compact_local_ceremonies.py -v
           "$install/bin/writ-manage-local" help > "$RUNNER_TEMP/management-help.html"
           cmp "$RUNNER_TEMP/management-help.html" "$install/m9/ui_assets/management-help.html"
           status=0
