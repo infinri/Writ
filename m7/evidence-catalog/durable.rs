@@ -107,6 +107,12 @@ impl<'a> ScopedReader<'a> {
         self.index
             .retrieve(query, self.limits.max_matches, self.limits.context_bytes)
     }
+
+    /// Explain the result using only this reader's scope, generation and budgets.
+    pub fn inspect(&self, query: &str) -> Result<super::RetrievalInspection<'a>, CatalogError> {
+        self.index
+            .inspect(query, self.limits.max_matches, self.limits.context_bytes)
+    }
 }
 
 pub struct DurableCatalog {

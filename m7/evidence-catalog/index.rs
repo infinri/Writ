@@ -14,6 +14,16 @@ pub struct ActiveLexicalIndex<'a> {
     postings: BTreeMap<String, Vec<u32>>,
 }
 
+/// Ranked hits and the selection decisions made by the scoped lexical index.
+#[derive(Debug)]
+pub struct RetrievalInspection<'a> {
+    pub matches: Vec<AdvisoryMatch<'a>>,
+    /// Candidates with a matching term whose individual payload fits the context cap.
+    /// No candidates are evaluated when either output budget is zero.
+    pub eligible_candidates: Option<usize>,
+    pub abstention: Option<&'static str>,
+}
+
 impl Catalog {
     /// Verify and index the exact active generation. The posting limit counts
     /// distinct term-document pairs across the index.
@@ -63,11 +73,29 @@ impl<'a> ActiveLexicalIndex<'a> {
         max_matches: usize,
         context_bytes: usize,
     ) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
+        Ok(self.inspect(query, max_matches, context_bytes)?.matches)
+    }
+
+    /// Inspect the same scoring and selection used by advisory retrieval.
+    pub fn inspect(
+        &self,
+        query: &str,
+        max_matches: usize,
+        context_bytes: usize,
+    ) -> Result<RetrievalInspection<'a>, CatalogError> {
         if query.len() > MAX_QUERY_BYTES {
             return Err(CatalogError::InvalidQuery);
         }
         if max_matches == 0 || context_bytes == 0 {
-            return Ok(Vec::new());
+            return Ok(RetrievalInspection {
+                matches: Vec::new(),
+                eligible_candidates: None,
+                abstention: Some(if max_matches == 0 {
+                    "match_limit_zero"
+                } else {
+                    "context_budget_zero"
+                }),
+            });
         }
 
         let query_terms = terms(query);
@@ -102,6 +130,14 @@ impl<'a> ActiveLexicalIndex<'a> {
             }
             scores.into_iter().filter_map(collect).collect()
         };
+        let eligible_candidates = matches.len();
+        let abstention = if visits == 0 {
+            Some("no_matching_terms")
+        } else if matches.is_empty() {
+            Some("no_payload_fits")
+        } else {
+            None
+        };
         let mut ranked = BinaryHeap::from(matches);
         let mut remaining = context_bytes;
         let mut results = Vec::with_capacity(max_matches.min(ranked.len()));
@@ -118,6 +154,10 @@ impl<'a> ActiveLexicalIndex<'a> {
                 });
             }
         }
-        Ok(results)
+        Ok(RetrievalInspection {
+            matches: results,
+            eligible_candidates: Some(eligible_candidates),
+            abstention,
+        })
     }
 }

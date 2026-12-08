@@ -121,3 +121,9 @@ query gets one flushed canonical JSON response and the same per-query byte
 and match limits. An unterminated final line is also a query. The process
 builds the index once for the session. Close it and reopen with a fresh pin
 when the launcher requires a newer generation or its authority changes.
+
+### Inspect a scoped query
+
+Add `--inspect` to the installed `writ-evidence-read` invocation above to see how the active lexical generation answered the query (CC-K02/07). The same checkpoint digest, scope, generation and posting, match and context limits apply. The trusted caller fixes these inputs after authorizing the read. The command performs no authentication itself.
+
+The inspection returns the ordered result digests and each result's count of distinct matching terms. It reports the number of matching candidates that individually fit the context budget, the applied scope and generation, and the match and byte ceilings. A null candidate count means a zero budget stopped the query before candidate evaluation. An empty result distinguishes no term match, no fitting payload and a disabled match or byte budget. `--lines` can inspect several queries from one pinned generation. Inspection omits document text. The ranker currently applies lexical matching and budgets; authority, staleness and full knowledge administration remain open.

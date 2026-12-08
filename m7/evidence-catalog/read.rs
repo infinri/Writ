@@ -12,34 +12,77 @@ use writ_kernel::json::{self, Value};
 fn write_matches(
     reader: &ScopedReader<'_>,
     raw: &[u8],
+    inspection: Option<(ReadPin<'_, &str>, ReadLimits)>,
     output: &mut impl Write,
 ) -> Result<(), &'static str> {
     let query = std::str::from_utf8(raw).map_err(|_| "query must be UTF-8")?;
-    let found = reader.retrieve(query).map_err(|_| "query refused")?;
-    let mut records = Vec::with_capacity(found.len());
-    for hit in found {
-        let payload = std::str::from_utf8(hit.evidence.payload()).map_err(|_| "non-text result")?;
+    let result = reader.inspect(query).map_err(|_| "query refused")?;
+    let mut records = Vec::with_capacity(result.matches.len());
+    for hit in result.matches {
+        let detail = if inspection.is_some() {
+            ("matched_terms".into(), Value::Int(hit.matched_terms as i64))
+        } else {
+            let payload =
+                std::str::from_utf8(hit.evidence.payload()).map_err(|_| "non-text result")?;
+            ("text".into(), Value::Str(payload.to_owned()))
+        };
         records.push(Value::Obj(
             [
                 (
                     "digest".into(),
                     Value::Str(hit.evidence.digest().as_str().to_owned()),
                 ),
-                ("text".into(), Value::Str(payload.to_owned())),
+                detail,
             ]
             .into(),
         ));
     }
-    let document = Value::Obj(
-        [
-            (
-                "contract".into(),
-                Value::Str("writ-advisory-retrieval/1".into()),
-            ),
-            ("matches".into(), Value::Arr(records)),
-        ]
-        .into(),
-    );
+    let document = if let Some((pin, limits)) = inspection {
+        Value::Obj(
+            [
+                (
+                    "contract".into(),
+                    json::s("writ-advisory-retrieval-inspection/1"),
+                ),
+                ("tenant".into(), json::s(pin.scope.tenant)),
+                ("project".into(), json::s(pin.scope.project)),
+                ("checkpoint_digest".into(), json::s(pin.checkpoint_digest)),
+                (
+                    "checkpoint_revision".into(),
+                    json::s(&pin.checkpoint_revision.to_string()),
+                ),
+                ("generation".into(), json::s(&pin.generation.to_string())),
+                (
+                    "match_limit".into(),
+                    json::s(&limits.max_matches.to_string()),
+                ),
+                (
+                    "context_byte_limit".into(),
+                    json::s(&limits.context_bytes.to_string()),
+                ),
+                (
+                    "eligible_candidates".into(),
+                    result
+                        .eligible_candidates
+                        .map_or(Value::Null, |n| Value::Int(n as i64)),
+                ),
+                (
+                    "abstention".into(),
+                    result.abstention.map_or(Value::Null, json::s),
+                ),
+                ("matches".into(), Value::Arr(records)),
+            ]
+            .into(),
+        )
+    } else {
+        Value::Obj(
+            [
+                ("contract".into(), json::s("writ-advisory-retrieval/1")),
+                ("matches".into(), Value::Arr(records)),
+            ]
+            .into(),
+        )
+    };
     let rendered = json::canonical(&document).map_err(|_| "result serialization failed")?;
     writeln!(output, "{rendered}").map_err(|_| "result write failed")
 }
@@ -50,13 +93,21 @@ fn run(
     mut input: impl BufRead,
     mut output: impl Write,
 ) -> Result<(), &'static str> {
-    let (fields, lines) = match arguments.split_last() {
-        Some((option, fields)) if option == "--lines" => (fields, true),
-        _ => (arguments, false),
+    let usage = "usage: writ-evidence-read DIRECTORY TENANT PROJECT CHECKPOINT_REVISION CHECKPOINT_DIGEST GENERATION MAX_POSTINGS MAX_MATCHES CONTEXT_BYTES [--inspect] [--lines]";
+    let [tenant, project, revision, digest, generation, postings, matches, bytes, options @ ..] =
+        arguments
+    else {
+        return Err(usage);
     };
-    let [tenant, project, revision, digest, generation, postings, matches, bytes] = fields else {
-        return Err("usage: writ-evidence-read DIRECTORY TENANT PROJECT CHECKPOINT_REVISION CHECKPOINT_DIGEST GENERATION MAX_POSTINGS MAX_MATCHES CONTEXT_BYTES [--lines]");
-    };
+    let mut inspect = false;
+    let mut lines = false;
+    for option in options {
+        match option.as_str() {
+            "--inspect" if !inspect => inspect = true,
+            "--lines" if !lines => lines = true,
+            _ => return Err(usage),
+        }
+    }
     let pin = ReadPin {
         scope: Scope { tenant, project },
         checkpoint_revision: revision
@@ -86,7 +137,7 @@ fn run(
                 if raw.last() == Some(&b'\n') {
                     raw.pop();
                 }
-                write_matches(&reader, &raw, &mut output)?;
+                write_matches(&reader, &raw, inspect.then_some((pin, limits)), &mut output)?;
                 output.flush().map_err(|_| "result write failed")?;
             }
         }
@@ -94,7 +145,7 @@ fn run(
             .take(ScopedReader::MAX_QUERY_BYTES as u64 + 1)
             .read_to_end(&mut raw)
             .map_err(|_| "query read failed")?;
-        write_matches(&reader, &raw, &mut output)
+        write_matches(&reader, &raw, inspect.then_some((pin, limits)), &mut output)
     })
     .map_err(|_| "catalog checkpoint or scoped index unavailable")?
 }
