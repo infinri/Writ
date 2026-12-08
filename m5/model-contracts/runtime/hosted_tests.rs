@@ -2,7 +2,7 @@ use super::*;
 use std::{
     fs,
     net::{Ipv4Addr, TcpListener},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     os::unix::net::UnixListener,
     path::PathBuf,
     process::ChildStdout,
@@ -50,7 +50,7 @@ impl FixtureDir {
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&path).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         Self(path)
     }
 
