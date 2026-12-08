@@ -197,6 +197,71 @@ def stage(source, destination, expected_rows, tenant, project, request_id, chall
         return result
 
 
+@contextmanager
+def candidate_owner(destination):
+    """Serialize publication with the normal SQLite owner's .owner lock."""
+    directory = os.open(destination.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        parent = os.fstat(directory)
+        if parent.st_uid != os.geteuid() or parent.st_mode & 0o077 or destination.name.startswith(".writ-copy-"):
+            raise ValueError("private candidate destination required")
+        name = destination.name + ".owner"
+        fd = os.open(name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+        try:
+            lock = os.fstat(fd)
+            if not stat.S_ISREG(lock.st_mode) or lock.st_uid != os.geteuid() or lock.st_nlink != 1:
+                raise ValueError("ambiguous candidate owner")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def verify():
+                if (not os.path.samestat(lock, os.stat(name, dir_fd=directory, follow_symlinks=False))
+                        or not os.path.samestat(parent, destination.parent.lstat())):
+                    raise ValueError("candidate owner identity changed")
+                for suffix in ("-wal", "-shm", "-journal"):
+                    try:
+                        os.stat(destination.name + suffix, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    raise ValueError("candidate has SQLite journal state")
+            verify()
+            yield directory
+            verify()
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def finish_candidate_link(destination, directory):
+    """Recover a killed link publication without admitting an ambiguous ledger."""
+    fd = os.open(destination.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        current = os.fstat(fd)
+        if current.st_nlink == 2:
+            # A crash after the create-only link and before staging_file's
+            # unlink can leave the tool's private staging name on this inode.
+            # The caller already rebuilt and matched every candidate byte.
+            aliases = []
+            for name in os.listdir(directory):
+                if not re.fullmatch(r"\.writ-copy-[0-9a-f]{32}", name):
+                    continue
+                try:
+                    metadata = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(current, metadata):
+                    aliases.append(name)
+            if len(aliases) == 1:
+                os.unlink(aliases[0], dir_fd=directory)
+        if (os.fstat(fd).st_nlink != 1
+                or not os.path.samestat(current, os.stat(destination.name, dir_fd=directory, follow_symlinks=False))):
+            raise ValueError("ambiguous candidate identity")
+        os.fsync(fd)
+        os.fsync(directory)
+    finally:
+        os.close(fd)
+
+
 def prepare_review(archive, destination, expected_rows, tenant, project, request_id, challenge_id, fresh):
     """Prepare a candidate ledger that ordinary serving readers reject."""
     if not re.fullmatch("sha256:[a-f0-9]{64}", fresh):
@@ -258,7 +323,10 @@ def prepare_review(archive, destination, expected_rows, tenant, project, request
             with native.open("rb") as source:
                 shutil.copyfileobj(source, output)
 
-    return publish_private_archive(destination, write_candidate)
+    with candidate_owner(destination) as directory:
+        digest = publish_private_archive(destination, write_candidate)
+        finish_candidate_link(destination, directory)
+        return digest
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

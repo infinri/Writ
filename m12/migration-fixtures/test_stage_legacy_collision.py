@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from stage_legacy_collision import collision, inspect_source, json_bytes, recover, stage
+from stage_legacy_collision import collision, inspect_source, json_bytes, prepare_review, recover, stage
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES
 
 
@@ -193,6 +193,59 @@ with patch('sqlite_copy_archive.os.link', side_effect=interrupt):
         expected = hashlib.sha256(self.destination.read_bytes()).hexdigest()
         self.assertEqual(subprocess.check_output(command, text=True).strip(), expected)
         self.assertEqual(self.publish(), expected)
+
+    def test_candidate_publication_recovers_after_process_death_before_and_after_link(self):
+        self.publish()
+        candidate = self.directory / "candidate.sqlite"
+        fresh = "sha256:" + "7" * 64
+        child = """
+import os, sys
+from pathlib import Path
+from unittest.mock import patch
+from stage_legacy_collision import prepare_review
+link = os.link
+def interrupt(*args, **kwargs):
+    if sys.argv[1] == 'after':
+        link(*args, **kwargs)
+    os._exit(93)
+with patch('sqlite_copy_archive.os.link', side_effect=interrupt):
+    prepare_review(Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
+"""
+        for point in ("before", "after"):
+            result = subprocess.run([sys.executable, "-B", "-c", child, point, str(self.destination),
+                                     str(candidate), self.pin, *self.scope, fresh], cwd=Path(__file__).parent)
+            self.assertEqual(result.returncode, 93)
+            self.assertEqual(candidate.exists(), point == "after")
+        self.assertEqual(candidate.stat().st_nlink, 2)
+        def prepare(fingerprint=fresh):
+            return prepare_review(self.destination, candidate, self.pin, *self.scope, fingerprint)
+        with self.assertRaises(ValueError):
+            prepare("sha256:" + "8" * 64)
+        self.assertEqual(candidate.stat().st_nlink, 2)
+        expected = hashlib.sha256(candidate.read_bytes()).hexdigest()
+        self.assertEqual(prepare(), expected)
+        self.assertEqual(candidate.stat().st_nlink, 1)
+        self.assertEqual(prepare(), expected)
+        alias = self.directory / "foreign-alias"
+        os.link(candidate, alias)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            prepare()
+        self.assertTrue(alias.samefile(candidate))
+        alias.unlink()
+        with Path(str(candidate) + ".owner").open("rb") as owner:
+            fcntl.flock(owner, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                prepare()
+        with closing(sqlite3.connect(candidate)) as db:
+            db.execute("PRAGMA wal_autocheckpoint=0")
+            db.execute("INSERT INTO audit_refusals(code) VALUES ('AFTER_REVIEW')")
+            db.commit()
+            with self.assertRaisesRegex(ValueError, "journal state"):
+                prepare()
+        with self.assertRaises(ValueError):
+            prepare()
+        with closing(sqlite3.connect(candidate)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_refusals WHERE code='AFTER_REVIEW'").fetchone(), (1,))
 
     def test_installed_operator_package_stages_recovers_and_prepares_v6(self):
         from assemble_distribution import assemble

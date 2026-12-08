@@ -174,6 +174,13 @@ separately from the review candidate.
 The optional `prepare-review` command consumes the verified stopped archive
 and the independently selected D-012 fingerprint of a different submission.
 It rechecks all carried tables before publishing a separate SQLite database.
+Repeat the same command after a lost response. It takes the normal candidate
+owner lock, rebuilds the image from the archived source and compares every
+byte. If process death left the private publication name and destination on
+the same inode, exact recovery retires that alias before returning. A
+different fingerprint, foreign hard link, active writer, journal sidecar or
+changed candidate stops readback. The operator retains the existing database
+and any decisions or effects made after preparation.
 The candidate uses the `writ-ledger-7-collision-review/1` revision. Normal
 service entry points reject it. Its explicit reader is available only in
 tests and under the SQLite crate's `legacy-collision-review` feature.
