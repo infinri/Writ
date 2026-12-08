@@ -265,3 +265,30 @@ complete contiguous sequence range, original shared denial code and a
 commitment over the ordered observations. Expiry preserves the broker's
 lifetime refusal count and SQLite's sequence allocator. Subsequent refusals
 cannot reuse expired sequence numbers.
+
+### Enterprise security-event owners
+
+Apply `security_owner_audit.sql` after the scoped segment and retention
+migrations. The existing scoped segment custodian closes, exports and
+revalidates the same bounded hash chain. Ordinary application logins receive
+no permission on the source view, trigger helpers or anchor table.
+
+Enrollment, withdrawal, registrar links, challenge issue and authenticated
+challenge verification are separate facts. A review exports the verdict
+selected for the challenge as `review_intent`. A final human decision or
+executable grant requires its own decision owner. Key admissions record the
+admitting tenant, project, epoch and login inside the fenced transaction;
+key revocations retain their original scope and time. Admissions predating
+this migration have no recorded admitting scope and cannot be included in
+a tenant's export. Existing attributable source rows enter as historical
+observations, with unknown original audit recording time and ordering.
+
+The per-fact record exports bounded identifiers, authorization references
+and digests for sensitive fields. It excludes nonce, token, credential,
+raw identity links and free-text revocation reasons. Its anchor commits
+the canonical fields and scope. Readback joins to the underlying owner
+and refuses a missing row or changed source commitment. Preexisting audit
+segment bytes remain stable. All these new facts are retained. The
+PostgreSQL 17.12 disposable run read all eight fact kinds from actual
+registrar, verifier and key transactions, reproduced exact export bytes,
+and refused an unbound reader, incorrect segment pin and altered source.

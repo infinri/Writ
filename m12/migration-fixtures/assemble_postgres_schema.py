@@ -22,7 +22,7 @@ COORDINATOR = (
     "scanned_reconciliation", "observed_permit", "approval_requests", "ordinary_approval_context",
     "approval_expiry", "approval_window", "enterprise_identity", "enterprise_review", "sink_takeover", "sink_dispatch",
     "key_registry", "sealed_receipt", "acceptance_policy", "allow_reservation", "allow_dispatch", "audit_segments",
-    "audit_retention",
+    "audit_retention", "security_owner_audit",
 )
 STAGING = ("stage_approval_requests", "stage_revocations", "stage_execution_receipts", "stage_receipt_accounting")
 

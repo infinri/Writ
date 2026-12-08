@@ -94,6 +94,22 @@ test "$(owner_sql -Atc "
         'writ_ledger.record_approval_request(text,text,text,text,bigint,text,text,text,text,text,text,text)', 'EXECUTE')
        AND NOT has_table_privilege('fixture_previous_worker','writ_ledger.approval_request','INSERT')")" = t
 owner_sql -f "$schema/audit_segments.sql" -f "$project/test_audit_segments.sql" -f "$schema/audit_retention.sql"
+owner_sql <<'SQL'
+INSERT INTO writ_ledger.key_registry VALUES('ingress/pre-audit','ingress','sha256:'||repeat('0',64));
+INSERT INTO writ_ledger.scope_role VALUES ('pre-upgrade','project','fixture_previous_worker'),
+    ('pre-upgrade','project','fixture_previous_observer');
+INSERT INTO writ_ledger.enterprise_identity_profile VALUES ('pre-upgrade','project','https://historical.invalid',
+    'audience','fixture_previous_observer','fixture_previous_worker','step-up',ARRAY['mfa'],60);
+INSERT INTO writ_ledger.enterprise_enrollment(enrollment,tenant,project,issuer,subject_id,credential,
+    permission,enrolled_by,enrolled_epoch) VALUES ('74e8955e-17a9-45a9-bf4e-2513161e7f40',
+    'pre-upgrade','project','https://historical.invalid','historical-subject','historical-credential',
+    'approver','fixture_previous_worker',1);
+SQL
+owner_sql -f "$schema/security_owner_audit.sql"
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.enterprise_audit_anchor a JOIN writ_ledger.audit_event e
+    ON a.audit_seq=e.sequence WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'
+    AND a.historical AND e.recorded_at_us IS NULL AND writ_ledger.read_enterprise_fact(e.sequence) IS NOT NULL")" = 1
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.enterprise_audit_facts WHERE source_id='ingress/pre-audit'")" = 0
 (
     export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
     python3 -B "$project/test_audit_retention.py"
@@ -481,4 +497,5 @@ test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_target.changed t JOIN 
 test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_sink.permit p WHERE p.idempotency_key='declined-target'
  AND p.outcome='failed' AND NOT EXISTS (SELECT FROM writ_effect_target.changed t WHERE t.permit=p.permit)")" = 1
 
+PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGDATABASE=postgres python3 -B "$project/test_security_owner_audit.py"
 PGPASSWORD="$worker_password" python3 -B "$project/tests/physical_failover.py" "$fixture" "$pgbin" "$port"
