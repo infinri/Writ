@@ -1,0 +1,180 @@
+#![allow(clippy::unwrap_used)]
+
+use rusqlite::Connection;
+use serde_json::{json, Value};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use writ_kernel::json::Digest;
+use writ_neo4j::{Limits, Neo4jGraphPort, QueryApi, Scope, SqliteAuthority, SqliteAuthorityWriter};
+use writ_policy_management_lab::{identity::CATALOG_SCHEMA, Store};
+
+#[test]
+#[ignore = "requires a disposable authenticated loopback Neo4j with both HTTP and trusted TLS"]
+fn scoped_management_walk_uses_current_authority_and_bounded_topology() {
+    let port: u16 = std::env::var("WRIT_M8_NEO4J_PORT")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let address: std::net::SocketAddr = std::env::var("WRIT_RECALL_NEO4J_AUTHORITY")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(address.ip().is_loopback());
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let project = format!("p{nonce}");
+    let scope = Scope {
+        tenant: "tenant".into(),
+        project: project.clone(),
+    };
+    let root = std::env::temp_dir().join(format!("writ-test-graph-{nonce}"));
+    std::fs::create_dir(&root).unwrap();
+    let modules = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../m8")
+        .canonicalize()
+        .unwrap();
+    let database = root.join("recall");
+    let python = Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .output()
+        .unwrap();
+    let python = PathBuf::from(String::from_utf8(python.stdout).unwrap().trim());
+    assert!(Command::new(&python).args(["-I","-B","-c",r#"
+import sys
+sys.path.insert(0,sys.argv[1])
+from hashlib import sha256
+from durable_recall import SQLiteRecall
+from recall_fixture import Consent, Edge, Memory, Provenance, Scope
+scope = Scope('tenant', sys.argv[3])
+source = Provenance('source', 'sha256:' + 'a' * 64, 1)
+rows = []
+for i in range(205):
+    text = f'private fixture content {i}'
+    consent = Consent(scope, f'consent-{i}', 'subject', f'm{i}', 1, source, sha256(text.encode()).hexdigest(), 1, 4102444800)
+    rows.append(Memory(consent, text, 4102444800))
+links = [(0,1),(1,2),(2,3)] + [(4,i) for i in range(5,205)]
+edges = [Edge(scope, f'm{origin}', 1, f'm{target}', 1, 'supports', source) for origin,target in links]
+SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, rows, edges)
+"#]).arg(&modules).arg(&database).arg(&project).status().unwrap().success());
+    let identity = root.join("identity");
+    let db = Connection::open(&identity).unwrap();
+    db.execute_batch(CATALOG_SCHEMA).unwrap();
+    db.execute("INSERT INTO principals VALUES('alice','management',1)", [])
+        .unwrap();
+    let token = b"12345678901234567890123456789012";
+    db.execute(
+        "INSERT INTO credentials VALUES(?,'alice',0,4102444800,0)",
+        [Digest::of_bytes(token).as_str()],
+    )
+    .unwrap();
+    let credential = root.join("credential");
+    std::fs::write(&credential, token).unwrap();
+    let management = root.join("management");
+    Store::create(&management).unwrap();
+
+    let password =
+        std::fs::read_to_string(std::env::var_os("WRIT_M8_NEO4J_PASSWORD_FILE").unwrap()).unwrap();
+    let query = QueryApi::loopback(
+        ([127, 0, 0, 1], port).into(),
+        "neo4j",
+        password.trim_end(),
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    let graph = Neo4jGraphPort::new(
+        query,
+        Limits {
+            nodes: 205,
+            edges: 203,
+        },
+    )
+    .unwrap();
+    let authority =
+        SqliteAuthority::new(&database, scope.clone(), "generation".into(), 1048576).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        graph.initialize_schema().await.unwrap();
+        let binding = authority.restore_checkpoint().unwrap().binding;
+        graph
+            .publish_authority_revision(&authority, &binding, 1, None)
+            .await
+            .unwrap();
+    });
+
+    let call = |scope_project: &str, origin: &str, extra: Value| {
+        let mut request = json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":scope_project},
+                      "operation":"memory.graph","memory_id":origin});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut child = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"))
+            .arg("memory")
+            .arg(&management)
+            .arg(&credential)
+            .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
+            .env_remove("WRIT_RECALL_PYTHON")
+            .env_remove("WRIT_RECALL_MODULES")
+            .env("WRIT_RECALL_DB", &database)
+            .env("WRIT_RECALL_TENANT", "tenant")
+            .env("WRIT_RECALL_PROJECT", &project)
+            .env("WRIT_RECALL_GENERATION", "generation")
+            .env("WRIT_RECALL_MAX_STATE_BYTES", "1048576")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private fixture content"));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(Some(output.status.success()), report["ok"].as_bool());
+        report
+    };
+
+    assert_eq!(call(&project, "m0", json!({}))["ok"], false);
+    db.execute(
+        "INSERT INTO scoped_grants VALUES('alice','tenant',?,'viewer')",
+        [&project],
+    )
+    .unwrap();
+    let report = call(&project, "m0", json!({}));
+    assert_eq!(report["ok"], true, "{report}");
+    let result = &report["result"];
+    let ids: Vec<_> = result["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["memory_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["m0", "m1", "m2"]);
+    assert_eq!(result["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(result["edges"][0]["source_id"], "source");
+    assert_eq!(result["depth"], 2);
+    assert_eq!(call("other", "m0", json!({}))["ok"], false);
+    assert_eq!(call(&project, "m0", json!({"limit":201}))["ok"], false);
+    let wide = call(&project, "m4", json!({}));
+    assert_eq!(wide["result"]["nodes"].as_array().unwrap().len(), 200);
+    assert_eq!(wide["result"]["truncated"], true);
+    SqliteAuthorityWriter::new(&database, scope, "generation".into(), 1048576)
+        .unwrap()
+        .revoke_consent(1, "consent-1", 2, "revoke")
+        .unwrap();
+    assert_eq!(call(&project, "m0", json!({}))["ok"], false);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}

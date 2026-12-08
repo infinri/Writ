@@ -28,6 +28,7 @@ pub(crate) enum Operation {
         inspect: bool,
     },
     Memory(crate::memory::MemoryRead),
+    MemoryGraph(crate::memory::Neighborhood),
     MemoryVisibility(crate::memory::Visibility),
     MemoryRemoval(crate::memory::Removal),
     MemoryCorrection(crate::memory::Correction),
@@ -152,6 +153,10 @@ impl RequestV1 {
         matches!(self.operation, Operation::Knowledge { .. })
     }
 
+    pub fn reads_memory_graph(&self) -> bool {
+        matches!(self.operation, Operation::MemoryGraph(_))
+    }
+
     pub fn corrects_memory(&self) -> bool {
         matches!(self.operation, Operation::MemoryCorrection(_))
     }
@@ -160,6 +165,7 @@ impl RequestV1 {
         matches!(
             self.operation,
             Operation::Memory(_)
+                | Operation::MemoryGraph(_)
                 | Operation::MemoryVisibility(_)
                 | Operation::MemoryRemoval(_)
                 | Operation::MemoryCorrection(_)
@@ -386,6 +392,24 @@ impl RequestV1 {
                         commit,
                     })
                 }
+            }
+            "memory.graph" => {
+                let origin = memory_identifier(&mut fields, "memory_id", "/memory_id")?;
+                let depth = if fields.contains_key("depth") {
+                    integer(&mut fields, "depth", "/depth", 0, 200)?
+                } else {
+                    2
+                };
+                let nodes = if fields.contains_key("limit") {
+                    integer(&mut fields, "limit", "/limit", 1, 200)?
+                } else {
+                    200
+                };
+                Operation::MemoryGraph(crate::memory::Neighborhood {
+                    origin,
+                    depth: depth as usize,
+                    nodes: nodes as usize,
+                })
             }
             "memory.inspect" => Operation::Memory(crate::memory::MemoryRead::Inspect(
                 memory_identifier(&mut fields, "memory_id", "/memory_id")?,

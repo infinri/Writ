@@ -560,8 +560,7 @@ The first visibility transition changes the inner Recall image to use
 `managed_records` with ordered visibility history. Legacy readers require
 `memories` and refuse such an image. Updated Python and Rust writers preserve
 the image and its receipt commitments. The removal and correction operations
-below use the same management boundary. Governed deployment and the graph
-management route remain open.
+below use the same management boundary.
 
 For removal, the steward previews and commits `memory.delete` to exclude a
 memory from retrieval and all projected relationships immediately. The
@@ -609,3 +608,30 @@ tombstones the new consent ID. After use the successor is revoked and the
 superseded content stays excluded. The inner image uses `correction_records`
 once a correction commits so incompatible readers refuse. The deployed
 consent importer still needs its independently admitted issuer.
+
+The local management operation `memory.graph` accepts a scoped Viewer request
+with `memory_id`, optional `depth` (default 2, range 0 to 200) and optional
+`limit` (default and maximum 200 nodes). It returns the visible identifiers and
+revision intervals, authenticated relationship provenance, the projection
+digest, and a truncation flag. It caps verified edge traversal at 400. Follow
+an identifier with `memory.inspect` for its current source, confidence,
+consent, retention and correction lineage. Graph results exclude text.
+
+The service reads the configured `WRIT_RECALL_NEO4J_AUTHORITY` (host and
+port), `WRIT_RECALL_NEO4J_USER`, a trusted certificate in DER format from
+`WRIT_RECALL_NEO4J_ROOT_DER`, and the exact credential bytes from
+`WRIT_RECALL_NEO4J_PASSWORD_FILE` (no trailing newline). Deployment supplies
+the graph read account and service-owned files. Requests cannot select these
+values. The authenticated Query API has a two-second network deadline. The
+graph port reads projected topology and then checks the authoritative scope,
+store generation, revision, each visible head and its edges in SQLite. The
+service pins the Viewer grant, rechecks credential validity, and refuses when
+a returned visibility interval expires before it finishes.
+
+For conventional verification, run the opt-in `memory_graph` integration
+test in `m9/management` against an isolated loopback test database with HTTP
+and HTTPS enabled. Set the four TLS settings above for its Reader and the
+existing `WRIT_M8_NEO4J_PORT` and `WRIT_M8_NEO4J_PASSWORD_FILE` for schema
+setup and publication. The test invokes the normal managed command. The
+deployed account, certificate management, graph recovery, and independent
+observations retain their existing acceptance requirements.

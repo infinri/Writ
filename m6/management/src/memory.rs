@@ -186,3 +186,21 @@ pub trait MemoryLifecycle {
         request: Visibility,
     ) -> Result<Value>;
 }
+
+/// Requested bounds on an advisory walk from one memory.
+pub struct Neighborhood {
+    pub origin: String,
+    pub depth: usize,
+    pub nodes: usize,
+}
+
+/// Service-configured topology and Recall authority. The management service
+/// keeps the authenticated scoped Viewer pinned through the entire read.
+pub trait MemoryGraph {
+    fn neighborhood(
+        &self,
+        scope: &Scope,
+        guard: &dyn crate::PinnedPrincipal,
+        request: Neighborhood,
+    ) -> Result<Value>;
+}

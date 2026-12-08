@@ -38,7 +38,7 @@ impl RecallLifecycle {
     }
 }
 
-fn now(guard: &dyn PinnedPrincipal) -> std::result::Result<i64, GraphError> {
+pub(crate) fn now(guard: &dyn PinnedPrincipal) -> std::result::Result<i64, GraphError> {
     if !guard.still_valid() {
         return Err(GraphError::Unauthorized);
     }
@@ -49,7 +49,7 @@ fn now(guard: &dyn PinnedPrincipal) -> std::result::Result<i64, GraphError> {
         .ok_or(GraphError::Unavailable)
 }
 
-fn map(error: GraphError) -> Error {
+pub(crate) fn map(error: GraphError) -> Error {
     match error {
         GraphError::Unauthorized => Error::Unauthorized,
         GraphError::RevisionConflict => Error::RevisionConflict,

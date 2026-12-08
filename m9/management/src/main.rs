@@ -6,7 +6,9 @@ use std::{
     process::ExitCode,
 };
 use writ_kernel::json::{self, Value};
-use writ_local_management::{knowledge::KnowledgeReader, recall::RecallLifecycle};
+use writ_local_management::{
+    graph::GraphReader, knowledge::KnowledgeReader, recall::RecallLifecycle,
+};
 use writ_policy_management_lab::{
     error_response, identity::CatalogAuthority, memory::MemoryReader, preflight_v1, Error, Result,
     Scope, Service, Store, MAX_CREDENTIAL, MAX_REQUEST,
@@ -68,41 +70,65 @@ fn run() -> Result<Vec<u8>> {
         service.with_knowledge(&reader).execute(&token, request)?
     } else {
         let setting = |name| env::var(name).map_err(|_| Error::Unavailable);
-        let reader = MemoryReader {
-            python: configured_path("WRIT_RECALL_PYTHON")?,
-            modules: configured_path("WRIT_RECALL_MODULES")?,
-            database: configured_path("WRIT_RECALL_DB")?,
-            scope: Scope {
-                tenant: setting("WRIT_RECALL_TENANT")?,
-                project: setting("WRIT_RECALL_PROJECT")?,
-            },
-            generation: setting("WRIT_RECALL_GENERATION")?,
-            max_state_bytes: setting("WRIT_RECALL_MAX_STATE_BYTES")?
-                .parse()
-                .map_err(|_| Error::Unavailable)?,
+        let database = configured_path("WRIT_RECALL_DB")?;
+        let scope = Scope {
+            tenant: setting("WRIT_RECALL_TENANT")?,
+            project: setting("WRIT_RECALL_PROJECT")?,
         };
-        let evidence = if request.corrects_memory() {
-            Some(
-                evidence_catalog::PromotionCatalog::open(
-                    &configured_path("WRIT_RECALL_EVIDENCE_CATALOG")?,
-                    &configured_path("WRIT_RECALL_EVIDENCE_ADMISSION")?,
-                )
-                .map_err(|_| Error::Unavailable)?,
-            )
+        let generation = setting("WRIT_RECALL_GENERATION")?;
+        let max_state_bytes = setting("WRIT_RECALL_MAX_STATE_BYTES")?
+            .parse()
+            .map_err(|_| Error::Unavailable)?;
+        if request.reads_memory_graph() {
+            let file = |setting, bytes| {
+                let path = configured_path(setting)?;
+                if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                    return Err(Error::Unavailable);
+                }
+                input(fs::File::open(path).map_err(|_| Error::Unavailable)?, bytes)
+            };
+            let password = String::from_utf8(file("WRIT_RECALL_NEO4J_PASSWORD_FILE", 4096)?)
+                .map_err(|_| Error::Unavailable)?;
+            let query = GraphReader::tls(
+                &setting("WRIT_RECALL_NEO4J_AUTHORITY")?,
+                file("WRIT_RECALL_NEO4J_ROOT_DER", 65536)?,
+                &setting("WRIT_RECALL_NEO4J_USER")?,
+                &password,
+            )?;
+            let graph = GraphReader::new(query, &database, &scope, generation, max_state_bytes)?;
+            service.with_memory_graph(&graph).execute(&token, request)?
         } else {
-            None
-        };
-        let writer = RecallLifecycle {
-            evidence,
-            database: reader.database.clone(),
-            scope: reader.scope.clone(),
-            generation: reader.generation.clone(),
-            max_state_bytes: reader.max_state_bytes,
-        };
-        service
-            .with_memory(&reader)
-            .with_memory_lifecycle(&writer)
-            .execute(&token, request)?
+            let reader = MemoryReader {
+                python: configured_path("WRIT_RECALL_PYTHON")?,
+                modules: configured_path("WRIT_RECALL_MODULES")?,
+                database,
+                scope,
+                generation,
+                max_state_bytes,
+            };
+            let evidence = if request.corrects_memory() {
+                Some(
+                    evidence_catalog::PromotionCatalog::open(
+                        &configured_path("WRIT_RECALL_EVIDENCE_CATALOG")?,
+                        &configured_path("WRIT_RECALL_EVIDENCE_ADMISSION")?,
+                    )
+                    .map_err(|_| Error::Unavailable)?,
+                )
+            } else {
+                None
+            };
+            let writer = RecallLifecycle {
+                evidence,
+                database: reader.database.clone(),
+                scope: reader.scope.clone(),
+                generation: reader.generation.clone(),
+                max_state_bytes: reader.max_state_bytes,
+            };
+            service
+                .with_memory(&reader)
+                .with_memory_lifecycle(&writer)
+                .execute(&token, request)?
+        }
     };
     Ok(response.encode())
 }

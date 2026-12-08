@@ -15,7 +15,8 @@ pub const CATALOG_SCHEMA: &str = concat!(
 pub struct CatalogAuthority(pub PathBuf);
 
 struct Session {
-    _transaction: Connection,
+    transaction: Connection,
+    credential_id: String,
     principal: Principal,
     issued: i64,
     expires: i64,
@@ -24,6 +25,16 @@ struct Session {
 impl PinnedPrincipal for Session {
     fn principal(&self) -> &Principal {
         &self.principal
+    }
+
+    fn session_binding(&self) -> Option<(String, i64)> {
+        let sequence: i64 = self
+            .transaction
+            .query_row("SELECT MAX(seq) FROM credential_audit", [], |row| {
+                row.get(0)
+            })
+            .ok()?;
+        Some((self.credential_id.clone(), sequence))
     }
 
     fn still_valid(&self) -> bool {
@@ -118,7 +129,8 @@ impl CatalogAuthority {
             }
         }
         let session = Session {
-            _transaction: db,
+            transaction: db,
+            credential_id: format!("session-{}", fingerprint.hex()),
             principal: Principal {
                 subject,
                 realm,

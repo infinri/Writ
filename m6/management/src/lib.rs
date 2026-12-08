@@ -111,6 +111,11 @@ pub trait Authenticator {
 pub trait PinnedPrincipal {
     fn principal(&self) -> &Principal;
 
+    /// Session identifier and authorization revision from the pinned credential catalog.
+    fn session_binding(&self) -> Option<(String, i64)> {
+        None
+    }
+
     /// Recheck time-dependent credential validity without releasing the pinned state.
     fn still_valid(&self) -> bool {
         true
@@ -216,6 +221,7 @@ pub struct Service<'a> {
     knowledge: Option<&'a dyn knowledge::KnowledgeBoundary>,
     memory: Option<&'a memory::MemoryReader>,
     memory_lifecycle: Option<&'a dyn memory::MemoryLifecycle>,
+    memory_graph: Option<&'a dyn memory::MemoryGraph>,
     evaluator: Option<&'a dyn EvaluatorBoundary>,
     contracts: Option<&'a dyn ContractBoundary>,
     packs: Option<&'a dyn PackBoundary>,
@@ -234,6 +240,7 @@ impl<'a> Service<'a> {
             knowledge: None,
             memory: None,
             memory_lifecycle: None,
+            memory_graph: None,
             evaluator: None,
             contracts: None,
             packs: None,
@@ -258,6 +265,11 @@ impl<'a> Service<'a> {
 
     pub fn with_knowledge(mut self, knowledge: &'a dyn knowledge::KnowledgeBoundary) -> Self {
         self.knowledge = Some(knowledge);
+        self
+    }
+
+    pub fn with_memory_graph(mut self, graph: &'a dyn memory::MemoryGraph) -> Self {
+        self.memory_graph = Some(graph);
         self
     }
 
@@ -583,6 +595,14 @@ impl<'a> Service<'a> {
                         .read(&scope, &query, inspect)?,
                 )
             }
+            Operation::MemoryGraph(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.memory_graph
+                        .ok_or(Error::Unavailable)?
+                        .neighborhood(&scope, guard, request)?,
+                )
+            }
             Operation::Memory(query) => {
                 if !self.authority.is_some_and(|owner| owner.pin_requests()) {
                     return Err(Error::Unauthorized);
@@ -751,7 +771,7 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::Knowledge { .. } | Operation::Memory(_) => {
+        Operation::Knowledge { .. } | Operation::Memory(_) | Operation::MemoryGraph(_) => {
             if principal.realm == Realm::Management
                 && principal
                     .grants
