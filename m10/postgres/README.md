@@ -838,6 +838,34 @@ can be discovered from a new connection. Repeating dispatch cannot
 allocate or present another permit. An approval-required action refuses at
 this entry. A numeric receipt alone cannot authorize an external effect.
 
+The ordinary broker `execute` entry now uses the same grantless dispatch
+transaction. Its sealed intent carries the guarded effect context into
+PostgreSQL. `PostgresEffectAdapter` runs the broker's J-3 verification
+inside the sink transaction and checks the exact tenant, project and permit.
+Its notification sends only the key and fingerprint to the independently
+authenticated `DispatchBridge`. That bridge reads the permit from the
+committed source dispatch and registers it only at the matching sink.
+The adapter claims the registration before invoking the separately installed
+`writ_effect_target.apply(bigint,jsonb)` function with the permit number
+and the verified request. This profile supports target writes in the local
+PostgreSQL transaction. A true result commits the write with its consumed
+permit and outcome. A false result rolls the target savepoint back and
+records a consumed failure. A database error rolls back the outer transaction.
+An unavailable commit acknowledgement leaves the coordinator dispatch
+charged until an authorized observer reconciles the adapter's durable outcome.
+
+The disposable fixture races two Rust brokers on one sealed request. They
+use separate coordinator and sink connections. Their single J-3 permit
+produces one committed target write. A second request exercises a target
+that partially writes and then returns false. Its partial write disappears
+while its failed outcome survives. The worker lacks observation rights.
+An independently logged-in observer reads the exact applied and failed
+evidence through the broker and recovers both receipts. Deployment still
+has to designate the effect owner, independently authenticated bridge and
+observer, actual transactional target and successor identities. The
+fixture calls the bridge in-process with separate logins for this exercise.
+
+
 The PostgreSQL 17.12 disposable case used a J-3 sealed request, a kernel
 ALLOW decision and the normal broker reservation. A fresh TLS connection
 read the dispatched fingerprint and original permit. Replay, a withdrawn

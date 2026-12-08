@@ -854,6 +854,20 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         Material::new(KeyPurpose::Ingress, vec![0x12; 32]).map_err(|_| fixture())?,
         validity
     ));
+    let permit_key = KeyId::parse("permit/effects").ok_or_else(fixture)?;
+    assert!(source.insert(
+        permit_key.clone(),
+        Material::new(KeyPurpose::Permit, vec![0x53; 32]).map_err(|_| fixture())?,
+        validity
+    ));
+    assert_eq!(
+        writer.admit(
+            &permit_key,
+            KeyPurpose::Permit,
+            &MaterialDigest::of(&[0x53; 32])
+        ),
+        Ok(KeyAdmission::Admitted)
+    );
     let adapter = "writ-host-adapter:fixture";
     let mut bindings = IngressBindings::new();
     assert!(bindings.bind(adapter, key.clone()));
@@ -1186,6 +1200,131 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     assert_eq!(
         dispatch(&publish)?.map_err(io_error)?,
         Err(Refusal::ApprovalRequired)
+    );
+    use writ_broker::effects::EffectAdapter;
+    use writ_broker::execute::{Broker, PermitKeys};
+    let mut target_login = config.clone();
+    target_login.dbname("fixture_effect");
+    let forward = std::sync::Mutex::new(forward);
+    let notify = |key: &str, fp: &str| {
+        let mut bridge = forward.lock().map_err(|_| StoreError::Unavailable {
+            category: "fixture".into(),
+            code: "NOTIFICATION_FAILED".into(),
+        })?;
+        if bridge
+            .register_dispatch(1, key, fp)
+            .map_err(|error| error.error)?
+        {
+            Ok(())
+        } else {
+            Err(StoreError::Unavailable {
+                category: "fixture".into(),
+                code: "DISPATCH_ABSENT".into(),
+            })
+        }
+    };
+    let target_connection = || {
+        writ_ledger_postgres::PostgresEffectAdapter::connect_tls(
+            &target_login,
+            &ca,
+            binding.clone(),
+            1,
+            "independent-test-sink".into(),
+            notify,
+        )
+        .map_err(io_error)
+    };
+    let target = target_connection()?;
+    let second_target = target_connection()?;
+    let keyed = PermitKeys::Keyed {
+        source: &source,
+        revocations: &writer,
+    };
+    let executor = Broker::with_permit_keys(&active, &clock, &ledger, &target, keyed);
+    let effect_request = with_key("quota-three");
+    let seal = Seal::create_keyed(&effect_request, adapter, &key, &material).ok_or_else(fixture)?;
+    let verified_effect = verify_ingress_keyed(
+        &effect_request,
+        Some(&seal.to_value()),
+        &source,
+        &bindings,
+        at,
+    )
+    .map_err(io_error)?;
+    let other_executor =
+        Broker::with_permit_keys(&active, &clock, &runtime2, &second_target, keyed);
+    let start = Barrier::new(2);
+    let (first, second) = thread::scope(|threads| {
+        let one = threads.spawn(|| {
+            start.wait();
+            executor.execute(&verified_effect, revision, None)
+        });
+        start.wait();
+        let two = other_executor.execute(&verified_effect, revision, None);
+        one.join().map(|one| (one, two))
+    })
+    .map_err(|_| fixture())?;
+    assert_ne!(first.permit.is_some(), second.permit.is_some());
+    let execution = if first.permit.is_some() {
+        first
+    } else {
+        second
+    };
+    let issued = execution.permit.ok_or_else(fixture)?;
+    // The fixture worker has no observer login. It retains charged dispatch after the actual target commits.
+    assert!(
+        matches!(execution.result, Err(Refusal::LedgerUnavailable(_))),
+        "{:?}",
+        execution.result
+    );
+    assert_eq!(
+        executor.present_permit(&issued, &effect_request),
+        Refusal::PermitReplayed
+    );
+    let evidence = target
+        .evidence(issued.permit_id())
+        .map_err(io_error)?
+        .ok_or_else(fixture)?;
+    assert!(evidence.binds(
+        "fixture-tenant",
+        "quota-three",
+        verified_effect.fingerprint().as_str()
+    ));
+    assert_eq!(evidence.result, writ_broker::effects::EffectResult::Applied);
+    let observer = PostgresLedger::connect_tls(&coordinator_login, &ca, binding.clone(), 1)
+        .map_err(io_error)?;
+    let reconciling = Broker::with_permit_keys(&active, &clock, &observer, &target, keyed);
+    reconciling.reconcile().map_err(io_error)?;
+    let recovered = ledger
+        .discover_execution("quota-three", verified_effect.fingerprint().as_str())
+        .map_err(io_error)?
+        .ok_or_else(fixture)?;
+    assert_eq!(
+        recovered.status,
+        writ_broker::grants::ReceiptStatus::ObservedSuccess
+    );
+    assert_eq!(
+        reserve(&effect_request)?,
+        Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
+    );
+    let declined = with_key("declined-target");
+    let seal = Seal::create_keyed(&declined, adapter, &key, &material).ok_or_else(fixture)?;
+    let sealed = verify_ingress_keyed(&declined, Some(&seal.to_value()), &source, &bindings, at)
+        .map_err(io_error)?;
+    let failure = executor.execute(&sealed, revision, None);
+    let failed = failure.permit.ok_or_else(fixture)?;
+    assert_eq!(
+        target
+            .evidence(failed.permit_id())
+            .map_err(io_error)?
+            .ok_or_else(fixture)?
+            .result,
+        writ_broker::effects::EffectResult::Failed
+    );
+    reconciling.reconcile().map_err(io_error)?;
+    assert_eq!(
+        reserve(&declined)?,
+        Ok(ReserveOutcome::Replayed(Replay::EffectFailed))
     );
     let offline = ActivePolicy::new(PolicyState::Absent);
     assert_eq!(

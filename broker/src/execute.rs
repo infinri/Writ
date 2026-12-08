@@ -349,12 +349,18 @@ impl ReceiptRef<'_> {
 /// revalidate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispatchIntent<'a> {
+    effect: &'a crate::grants::EffectContext<'a>,
     receipt: ReceiptRef<'a>,
     grant: Option<&'a GrantUse>,
     seal_key: Option<(&'a KeyId, &'a MaterialDigest)>,
 }
 
 impl<'a> DispatchIntent<'a> {
+    /// The original guard-bound project, action kind, active authorization bundle and effect prerequisites.
+    pub fn effect(&self) -> &crate::grants::EffectContext<'a> {
+        self.effect
+    }
+
     /// Presenting ingress realm and project for use-time separation at dispatch.
     pub fn grant_realm_scope(&self) -> Option<(&str, &str)> {
         self.grant.map(GrantUse::realm_scope)
@@ -362,6 +368,7 @@ impl<'a> DispatchIntent<'a> {
 
     pub(crate) fn new(request: &'a ReserveRequest<'_>) -> DispatchIntent<'a> {
         DispatchIntent {
+            effect: request.effect(),
             receipt: ReceiptRef {
                 tenant_id: request.tenant_id(),
                 idempotency_key: request.idempotency_key(),

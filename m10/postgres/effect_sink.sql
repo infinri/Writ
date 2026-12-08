@@ -146,4 +146,24 @@ BEGIN
 END;
 $$;
 REVOKE ALL ON FUNCTION writ_effect_sink.register_bound_dispatch(text,text,text,text,bigint,bigint,text,text,text) FROM PUBLIC;
+-- The current adapter may read its scope's durable outcomes across predecessor epochs for reconciliation.
+-- One row with null fields means no recorded terminal outcome. No rows means unavailable scope.
+CREATE FUNCTION writ_effect_sink.read_outcome(t text,p text,s text,g text,e bigint,sink text,num bigint)
+RETURNS TABLE(idempotency_key text,fingerprint text,outcome text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT a.idempotency_key,a.fingerprint,a.outcome FROM writ_effect_sink.scope v
+    LEFT JOIN writ_effect_sink.permit a ON (a.tenant,a.project,a.permit)=(v.tenant,v.project,num) AND a.outcome IS NOT NULL
+    WHERE (v.tenant,v.project,v.source_digest,v.staged_digest,v.epoch,v.sink_id,v.adapter)
+        =(t,p,s,g,e,sink,session_user::regrole)
+$$;
+REVOKE ALL ON FUNCTION writ_effect_sink.read_outcome(text,text,text,text,bigint,text,bigint) FROM PUBLIC;
+CREATE FUNCTION writ_effect_sink.claim_bound(t text,p text,s text,g text,e bigint,num bigint,k text,fp text,sink text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    PERFORM FROM writ_effect_sink.scope v WHERE (v.tenant,v.project,v.sink_id,v.adapter)=(t,p,sink,session_user::regrole) FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    RETURN writ_effect_sink.claim(t,p,s,g,e,num,k,fp);
+END;
+$$;
+REVOKE ALL ON FUNCTION writ_effect_sink.claim_bound(text,text,text,text,bigint,bigint,text,text,text) FROM PUBLIC;
 COMMIT;

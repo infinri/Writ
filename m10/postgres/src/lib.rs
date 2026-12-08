@@ -4,8 +4,10 @@ mod accounting;
 mod ledger;
 mod migration;
 mod sink;
+mod sink_adapter;
 
 pub use sink::DispatchBridge;
+pub use sink_adapter::PostgresEffectAdapter;
 
 pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
 pub use ledger::enterprise;

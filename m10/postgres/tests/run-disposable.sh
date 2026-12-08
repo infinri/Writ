@@ -36,8 +36,8 @@ openssl x509 -req -in "$fixture/server.csr" -CA "$fixture/ca.pem" -CAkey "$fixtu
     -days 2 -CAcreateserial -extfile "$fixture/server.ext" -out "$fixture/server.pem" >> "$fixture/cert.log" 2>&1
 
 cat > "$fixture/data/pg_hba.conf" <<'HBA'
-hostssl fixture_effect fixture_observer 127.0.0.1/32 scram-sha-256
-hostssl fixture_effect fixture_observer ::1/128 scram-sha-256
+hostssl fixture_effect fixture_observer,fixture_worker 127.0.0.1/32 scram-sha-256
+hostssl fixture_effect fixture_observer,fixture_worker ::1/128 scram-sha-256
 local all fixture_owner,retention_custodian,retention_verifier,retention_holder peer map=writfixture
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
 hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
@@ -159,7 +159,8 @@ FROM (VALUES ('enterprise', 'active', 1), ('enterprise', 'other', 1), ('enterpri
              ('miscount', 'active', 1), ('invalid-permit', 'active', 1)) AS seeds(tenant, project, admitted_epoch);
 INSERT INTO writ_ledger.tenant_quota (tenant, quota_limit, outstanding)
 VALUES ('enterprise', 8, 0), ('miscount', 8, 1), ('invalid-permit', 8, 0);
-UPDATE writ_ledger.permit_allocator SET next_permit = 15001;
+-- Three real grantless dispatches below advance the allocator to the persisted takeover fixture (15002).
+UPDATE writ_ledger.permit_allocator SET next_permit = 14999;
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
 VALUES ('enterprise', 'active', 'reserved', 'sha256:' || repeat('a', 64), 'reserved', NULL),
        ('enterprise', 'active', 'dispatched', 'sha256:' || repeat('b', 64), 'dispatched', 10),
@@ -306,8 +307,23 @@ effect_sql() {
 effect_sql -f "$schema/effect_sink.sql"
 effect_sql <<'SQL'
 REVOKE CONNECT ON DATABASE fixture_effect FROM PUBLIC;
-GRANT CONNECT ON DATABASE fixture_effect TO fixture_observer;
-GRANT USAGE ON SCHEMA writ_effect_sink TO fixture_observer;
+GRANT CONNECT ON DATABASE fixture_effect TO fixture_observer,fixture_worker;
+GRANT USAGE ON SCHEMA writ_effect_sink TO fixture_observer,fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_effect_sink.read_outcome(text,text,text,text,bigint,text,bigint),
+    writ_effect_sink.claim_bound(text,text,text,text,bigint,bigint,text,text,text),
+    writ_effect_sink.settle(text,text,text,text,bigint,bigint,text,text,text) TO fixture_worker;
+CREATE SCHEMA writ_effect_target;
+CREATE TABLE writ_effect_target.changed(permit bigint PRIMARY KEY, request jsonb NOT NULL);
+CREATE FUNCTION writ_effect_target.apply(num bigint, value jsonb) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    INSERT INTO writ_effect_target.changed VALUES (num,value);
+    RETURN value->>'idempotency_key'='quota-three';
+END;
+$$;
+REVOKE ALL ON FUNCTION writ_effect_target.apply(bigint,jsonb) FROM PUBLIC;
+GRANT USAGE ON SCHEMA writ_effect_target TO fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_effect_target.apply(bigint,jsonb) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_effect_sink.register_bound_dispatch(text,text,text,text,bigint,bigint,text,text,text)
  TO fixture_observer;
 INSERT INTO writ_effect_sink.epoch_adapter VALUES ('fixture-tenant','fixture-project',1,'fixture_worker');
@@ -448,7 +464,7 @@ test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.key_revocation")" = 4
 
 # Inspect the exact fresh reservation after restart, including the separately
 # authorized replay. No attempted insert survived a suppressed creation event.
-test "$(owner_sql -Atc "SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant='fixture-tenant'")" = 4
+test "$(owner_sql -Atc "SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant='fixture-tenant'")" = 3
 test "$(owner_sql -Atc "SELECT authorization_revision,acceptance_revision,epoch,recorded_by
   FROM writ_ledger.allow_reservation_event WHERE tenant='fixture-tenant' AND idempotency_key='new-receipt'
   ORDER BY authorization_revision")" = '1|2|1|fixture_worker
@@ -456,5 +472,10 @@ test "$(owner_sql -Atc "SELECT authorization_revision,acceptance_revision,epoch,
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.execution_receipt WHERE tenant='fixture-tenant'
   AND idempotency_key IN ('failed-event','quota-full','requires-stored-revision','requires-a-grant')")" = 0
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.allow_reservation_event WHERE idempotency_key='historic-no-event'")" = 0
-test "$(effect_sql -Atc "SELECT count(*)=1 AND min(idempotency_key)='quota-two' FROM writ_effect_sink.dispatch_binding
+test "$(effect_sql -Atc "SELECT array_agg(idempotency_key ORDER BY idempotency_key)=ARRAY['declined-target','quota-three','quota-two'] FROM writ_effect_sink.dispatch_binding
  WHERE tenant='fixture-tenant' AND project='fixture-project' AND epoch=1")" = t
+test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_target.changed t JOIN writ_effect_sink.permit p USING(permit)
+  WHERE p.tenant='fixture-tenant' AND p.idempotency_key='quota-three' AND t.request->>'idempotency_key'=p.idempotency_key
+   AND p.outcome='applied'")" = 1
+test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_sink.permit p WHERE p.idempotency_key='declined-target'
+ AND p.outcome='failed' AND NOT EXISTS (SELECT FROM writ_effect_target.changed t WHERE t.permit=p.permit)")" = 1
