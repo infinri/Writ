@@ -149,20 +149,20 @@ def _publish_noreplace(source, destination):
         raise OSError(code, os.strerror(code), source, None, destination)
 
 
-def _stage_member(path, source, length):
+def _stage_member(path, source, length, mode=0o644):
     with path.open("xb") as stream:
         tarfile.copyfileobj(source, stream, length)
         stream.flush()
-        os.fchmod(stream.fileno(), 0o644)
+        os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
 
 
-def _stage_release(root, digest, populate, *, entries=None):
+def _stage_release(root, digest, populate, *, verify):
     root = Path(root).resolve(strict=True)
     _private_directory(root.lstat())
     destination = root / digest
     try:
-        _verify_staged(destination, digest, entries)
+        verify(destination)
     except FileNotFoundError:
         with TemporaryDirectory(prefix=".writ-release-", dir=root) as temporary:
             stage = Path(temporary) / "release"
@@ -174,7 +174,7 @@ def _stage_release(root, digest, populate, *, entries=None):
             except OSError as error:
                 if error.errno not in (errno.EEXIST, errno.ENOTEMPTY):
                     raise
-            _verify_staged(destination, digest, entries)
+            verify(destination)
     _directory_sync(root)
     return destination
 
@@ -193,7 +193,10 @@ def stage_release(root, raw, *, expected_package_sha256, bindings, artifacts, lo
         for name, data in entries:
             _stage_member(stage / name, BytesIO(data), len(data))
 
-    return _stage_release(root, expected_package_sha256, populate, entries=entries)
+    def verify(path):
+        _verify_staged(path, expected_package_sha256, entries)
+
+    return _stage_release(root, expected_package_sha256, populate, verify=verify)
 
 
 def _stage_archive_members(stage, archive, archive_size):
@@ -236,7 +239,7 @@ def stage_reviewed_archive(root, package, *, expected_package_sha256):
                 raise ValueError("package changed while staging")
             _verify_staged(stage, digest)
 
-        return _stage_release(root, digest, populate)
+        return _stage_release(root, digest, populate, verify=lambda path: _verify_staged(path, digest))
 
 
 def main():

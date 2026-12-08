@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from assemble_distribution import write_payload
 from installed_release import _ArchiveHash
+from native_distribution_stage import _stage_native
 from release_evidence import Candidate, sha256
 from runtime_bom import BOM_LIMIT, _pin, _read_regular
 from service_distribution_bom import binary_digest
@@ -20,14 +21,18 @@ BUILD_TYPE = "https://github.com/infinri/Writ#distribution-assembly/v1"
 
 def statement(root, files, archive, *, source_commit, profile, builder, expected_sha256):
     """Reproduce the payload from reviewed inputs and compare the delivered file."""
+    payload = _statement(files, archive, source_commit, profile, builder, expected_sha256)
+    reconstructed = _ArchiveHash()
+    write_payload(root, files, reconstructed)
+    if reconstructed.digest.hexdigest() != expected_sha256 or binary_digest(archive) != expected_sha256:
+        raise ValueError("delivered archive differs from the reviewed assembly")
+    return payload
+
+
+def _statement(files, archive, source_commit, profile, builder, expected_sha256):
     candidate = Candidate(source_commit, expected_sha256, profile)
     if not builder.strip() or not builder.isprintable() or len(builder) > 512:
         raise ValueError("expected a release builder identifier")
-    reconstructed = _ArchiveHash()
-    write_payload(root, files, reconstructed)
-    if (reconstructed.digest.hexdigest() != candidate.build_sha256
-            or binary_digest(archive) != candidate.build_sha256):
-        raise ValueError("delivered archive differs from the reviewed assembly")
     provenance = {
         "_type": "https://in-toto.io/Statement/v1",
         "subject": [{"name": archive.name, "digest": {"sha256": candidate.build_sha256}}],
@@ -79,7 +84,7 @@ def verify_signature(payload, signature, keyring, *, expected_keyring_sha256, si
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", required=True, type=Path)
+    parser.add_argument("--root", type=Path, help="assembly inputs for prepare and verify")
     parser.add_argument("--files", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--sha256", required=True)
@@ -88,20 +93,33 @@ def main():
     parser.add_argument("--builder", required=True, help="independently expected assembly builder ID")
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("prepare")
-    verifier = modes.add_parser("verify")
-    verifier.add_argument("--signature", required=True, type=Path)
-    verifier.add_argument("--keyring", required=True, type=Path, help="current admitted OpenPGP public keyring")
-    verifier.add_argument("--keyring-sha256", required=True)
-    verifier.add_argument("--signer", required=True)
+    for mode in ("verify", "stage", "verify-stage"):
+        verifier = modes.add_parser(mode)
+        verifier.add_argument("--signature", required=True, type=Path)
+        verifier.add_argument("--keyring", required=True, type=Path, help="current admitted OpenPGP public keyring")
+        verifier.add_argument("--keyring-sha256", required=True)
+        verifier.add_argument("--signer", required=True)
+        if mode != "verify":
+            verifier.add_argument("--stage-root", required=True, type=Path)
     args = parser.parse_args()
     try:
-        expected = statement(args.root, _read_regular(args.files, BOM_LIMIT), args.archive,
-                             source_commit=args.source_commit, profile=args.profile, builder=args.builder,
-                             expected_sha256=args.sha256)
-        if args.mode == "verify":
+        files = _read_regular(args.files, BOM_LIMIT)
+        if args.mode in ("prepare", "verify"):
+            if args.root is None:
+                parser.error("prepare and verify require --root")
+            expected = statement(args.root, files, args.archive, source_commit=args.source_commit,
+                                 profile=args.profile, builder=args.builder, expected_sha256=args.sha256)
+        else:
+            if args.root is not None:
+                parser.error("stage and verify-stage use --stage-root")
+            expected = _statement(files, args.archive, args.source_commit, args.profile, args.builder, args.sha256)
+        if args.mode != "prepare":
             verify_signature(expected, _read_regular(args.signature, 65536), _read_regular(args.keyring, BOM_LIMIT),
                              expected_keyring_sha256=args.keyring_sha256, signer=args.signer)
-        sys.stdout.buffer.write(expected)
+        if args.mode in ("stage", "verify-stage"):
+            print(_stage_native(args.stage_root, files, args.archive, args.sha256, verify_only=args.mode == "verify-stage"))
+        else:
+            sys.stdout.buffer.write(expected)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{error}\n")
 

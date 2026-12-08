@@ -515,6 +515,33 @@ This predicate covers assembly. Component build provenance, licence
 obligations, complete profile selection, release eligibility and the
 protected patch and rollback drill have their own evidence.
 
+### Stage a signed native distribution for the operator
+
+Create a private directory owned by the installation operator. Supply the
+release authority's independently expected source revision, profile, builder
+ID, archive digest, keyring digest and primary signer fingerprint. The signed
+statement binds the exact delivery list. A recipient only needs that list,
+the archive, public keyring and detached signature.
+
+```sh
+python3 -B m12/migration-fixtures/distribution_provenance.py \
+  --files "$DELIVERY_LIST" --archive "$DELIVERED_ARCHIVE" \
+  --sha256 "$PAYLOAD_SHA256" --source-commit "$SOURCE_COMMIT" \
+  --profile "$PROFILE" --builder "$BUILDER_ID" stage --stage-root "$PRIVATE_ROOT" \
+  --keyring "$PUBLIC_KEYRING" --keyring-sha256 "$KEYRING_SHA256" \
+  --signer "$PRIMARY_FINGERPRINT" --signature "$DETACHED_SIGNATURE"
+```
+
+The command verifies the detached signature and complete canonical archive,
+reads back the installed bytes and modes, then atomically publishes the private
+tree at `$PRIVATE_ROOT/$PAYLOAD_SHA256`. An exact retry returns the same
+directory. `verify-stage` takes the same inputs to verify an existing tree.
+It rejects missing or unexpected entries, changed bytes or modes, symbolic
+links, hard-linked files and special files. The native CI runs the installer
+and command smoke checks from this tree using a disposable conventional
+test signature. Release signing, credential admission, service activation,
+patch cutover and rollback retain their separate release gates.
+
 ### Distribute Cargo sources and third-party notices
 
 Both native Linux build jobs run `service_cargo_notices.py` after linking

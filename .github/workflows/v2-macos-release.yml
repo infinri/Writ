@@ -363,6 +363,14 @@ jobs:
             --archive "$archive" --sha256 "$digest" --source-commit "$GITHUB_SHA" --profile local \
             --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
             prepare > "$delivery/assembly.intoto.json"
+          # Conventional signature/readback only. The temporary test key and
+          # signature are destroyed locally and are never release evidence.
+          signed_stage="$RUNNER_TEMP/conventional-native-stage"
+          mkdir -m 700 "$signed_stage"
+          install="$(python3 -B m12/migration-fixtures/test_distribution_provenance.py \
+            --files "$delivery/files.json" --archive "$archive" --statement "$delivery/assembly.intoto.json" \
+            --stage-root "$signed_stage" --sha256 "$digest" --source-commit "$GITHUB_SHA" \
+            --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT")"
           prefix="$RUNNER_TEMP/delivery-compiler-prefix"
           mkdir -m 700 "$prefix"
           /usr/bin/python3 -E -s -S -B "$install/m12/migration-fixtures/install_policy_compiler.py" \
