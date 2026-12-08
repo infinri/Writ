@@ -19,9 +19,17 @@
     "mode": "0644",
     "sha256": "a9ff80b1fea91e296563c5276738f3678aeab35c8cfbf1f3bdb01eed81d3cfc1"
   },
+  "m12/migration-fixtures/recover_local_stores.py": {
+    "mode": "0644",
+    "sha256": "41b5e734965b3cb71d6326f903d755d562b30d355351a79a7bb1e850ddef40fa"
+  },
   "m12/migration-fixtures/stage_legacy_collision.py": {
     "mode": "0644",
     "sha256": "bdc864117f2a22aa325b9addf5b48338d77530ce8d83340a651fee9b63737129"
+  },
+  "persistence/sqlite/src/effects.sql": {
+    "mode": "0644",
+    "sha256": "9b95a3b51920b43755377a0745b16348b7da17a3b3f20d473a172eff48509a59"
   },
   "persistence/sqlite/src/schema.sql": {
     "mode": "0644",
@@ -46,5 +54,9 @@
   "persistence/sqlite/src/schema_v6.sql": {
     "mode": "0644",
     "sha256": "892dd036a56d507a396fe8e8865032f969c7f4818410e7ac0887e65c0adda897"
+  },
+  "persistence/sqlite/src/snapshots.sql": {
+    "mode": "0644",
+    "sha256": "775a9ae33a224c5d6ca66264e2ed9d46a340461825ed45b7ccafaddb12a0bcac"
   }
 }

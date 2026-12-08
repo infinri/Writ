@@ -352,3 +352,40 @@ recipient admission and revocation policy, separately held recovery keys,
 a common recovery point for the effect, graph and other supported stores,
 and an independently anchored audit head. The broker's ingress, permit,
 acceptance-record and runner keys have other assigned purposes.
+
+The native operator archive also ships
+`m12/migration-fixtures/recover_local_stores.py` for a stopped local
+installation using the controlled SQLite effect adapter. Its independently
+pinned JSON profile has the fields `contract` (`writ-controlled-local-recovery/1`),
+`ledger_id`, positive integer `generation`, positive integer `max_bytes`
+and `recipient_sha256` (SHA-256 of the exact PEM recipient certificate).
+This profile covers the whole installation. The owner controls its ledger,
+effect and snapshot databases and their existing `.owner` locks. Use
+private encrypted scratch and a separate private destination directory.
+
+    python3 -E -B recover_local_stores.py capture --profile PROFILE --profile-sha256 PIN \
+      --recipient CERT --scratch PRIVATE --ledger LEDGER --effects EFFECTS --snapshots SNAPSHOTS \
+      --destination GENERATION.cms
+
+Retain the returned SHA-256 separately. The program takes the three real
+owner locks together, snapshots committed SQLite state including WAL, and
+checks exact schema, ledger identities, scoped workflow snapshot references,
+and the two-way mapping between controlled outcomes and terminal receipts.
+It preserves uncertain dispatches and consumes no permits. Only CMS
+ciphertext is published. Capture refuses to overwrite a generation.
+Rotate the recovery recipient using a new pinned profile and generation
+and retain the previous generation's opening credential with the
+independent recovery owner for its authorized lifetime.
+
+    python3 -E -B recover_local_stores.py restore --profile PROFILE --profile-sha256 PIN \
+      --recipient CERT --scratch PRIVATE --archive GENERATION.cms --archive-sha256 CAPTURE_PIN \
+      --key RECOVERY_KEY --destination PRIVATE_STAGE
+
+The restore checks ciphertext and profile commitments, authenticates CMS,
+rechecks each recovered database and publishes three private SQLite files
+atomically. An exact repeated restore verifies the prior publication.
+The default OpenSSL CMS backend uses the explicit default provider,
+AES-256-GCM and RSA-OAEP-SHA256. The recovery-key file belongs to the
+separately authorized offline recovery operator. Scrub disposable scratch
+after process interruption. Destination activation, external KMS admission,
+other adapter cohorts and cross-server recovery use the deployment owners.

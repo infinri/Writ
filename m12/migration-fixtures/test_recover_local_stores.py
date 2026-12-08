@@ -1,0 +1,124 @@
+"""Exercise the installed stopped-owner encrypted capture and stage operator."""
+
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tarfile
+from tempfile import TemporaryDirectory
+import unittest
+
+from assemble_distribution import assemble
+from recover_local_stores import canonical_digest
+from stage_legacy_collision import stopped_writer
+from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES
+
+
+class ControlledRecovery(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.ledger_id = "a" * 32
+        self.files = {}
+        fp = "sha256:" + "a" * 64
+        b = b"example"
+        blob = "sha256:" + hashlib.sha256(b).hexdigest()
+        manifest = canonical_digest({"contract":"writ-snapshot-manifest/1", "files":[{"digest": blob, "path":"a"}]})
+        snap = "snap-" + canonical_digest({"contract":"writ-snapshot-id/1", "manifest_digest":manifest,
+                                           "project_id":"p","tenant_id":"t"})[7:]
+        for name, schemas in (("ledger", SCHEMA_FILES), ("effects", ["effects.sql"]),
+                              ("snapshots", ["snapshots.sql"])):
+            path = self.root / (name + ".db")
+            self.files[name] = path
+            Path(str(path) + ".owner").touch(mode=0o600)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                for schema in schemas:
+                    db.executescript((SCHEMA_DIR / schema).read_text())
+                db.execute("INSERT INTO meta VALUES ('ledger_id',?)", (self.ledger_id,))
+                if name == "ledger":
+                    db.execute("INSERT INTO receipts VALUES ('t','req',?,NULL,'observed_success')", (fp,))
+                    db.execute("INSERT INTO receipt_permits VALUES ('t','req',1)")
+                    db.execute("INSERT INTO workflows VALUES('t','p','w','t','planning',1,?,?,NULL,NULL,NULL,NULL,NULL,NULL)", (snap, manifest))
+                if name == "effects":
+                    db.execute("INSERT INTO consumed_permits VALUES ('permit-1','t','req',?,'applied')", (fp,))
+                    db.execute("INSERT INTO effects VALUES (1,'permit-1','t','req',?)", (fp,))
+                if name == "snapshots":
+                    db.execute("INSERT INTO snapshots VALUES ('t','p',?,?,1,?)", (snap, manifest, len(b)))
+                    db.execute("INSERT INTO blobs VALUES(?,?,?)", (blob, len(b), b))
+                    db.execute("INSERT INTO snapshot_files VALUES ('t','p',?,'a',?,?)", (snap, blob, len(b)))
+                db.commit()
+        root = Path(__file__).resolve().parents[2]
+        bundle = self.root / "operators.tar"
+        assemble(root, Path(__file__).with_name("legacy-approval-operator-files.json").read_bytes(), bundle)
+        installed = self.root / "installed"
+        installed.mkdir()
+        with tarfile.open(bundle) as tar:
+            tar.extractall(installed, filter="data")
+        self.program = installed / "m12/migration-fixtures/recover_local_stores.py"
+
+    def profile(self, generation):
+        cert = self.root / f"recipient-{generation}.pem"
+        key = self.root / f"key-{generation}"
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:3072", "-noenc", "-days", "1",
+                        "-subj", "/CN=disposable-recovery", "-keyout", key, "-out", cert],
+                       capture_output=True, check=True)
+        profile = self.root / f"profile-{generation}"
+        profile.write_text(json.dumps({"contract": "writ-controlled-local-recovery/1",
+                                      "ledger_id": self.ledger_id, "generation": generation,
+                                      "max_bytes": 4*1024*1024,
+                                      "recipient_sha256": hashlib.sha256(cert.read_bytes()).hexdigest()}))
+        profile.chmod(0o600)
+        return key, ["--profile", profile, "--profile-sha256", hashlib.sha256(profile.read_bytes()).hexdigest(),
+                     "--scratch", self.root, "--recipient", cert]
+
+    def command(self, *args, ok=True):
+        result = subprocess.run([sys.executable, "-E", "-B", self.program, *args], capture_output=True)
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
+
+    def test_pinned_encryption_rotation_replay_and_inconsistent_cut(self):
+        key1, profile1 = self.profile(1)
+        key2, profile2 = self.profile(2)
+        stores = [item for name, path in self.files.items() for item in ("--"+name, path)]
+        archive = self.root/"gen1.cms"
+        capture = ["capture", *stores, "--destination", archive]
+        with stopped_writer(self.files["effects"]):
+            self.command(*capture, *profile1, ok=False)
+        first = self.command(*capture, *profile1)
+        self.assertNotIn(b"SQLite format 3", archive.read_bytes())
+        second_archive = self.root/"gen2.cms"
+        second = self.command("capture", *stores, "--destination", second_archive, *profile2)
+        self.assertNotEqual(first["archive_sha256"], second["archive_sha256"])
+        stage = self.root/"stage"
+        restore = ["restore", "--archive", archive, "--archive-sha256", first["archive_sha256"],
+                   "--destination", stage]
+        self.command(*restore, *profile2, "--key", key2, ok=False)
+        self.command(*restore, *profile1, "--key", key2, ok=False)
+        self.assertFalse(stage.exists())
+        restored = self.command(*restore, *profile1, "--key", key1)
+        self.assertEqual(self.command(*restore, *profile1, "--key", key1), restored)
+        self.assertEqual(sorted(x.name for x in stage.iterdir()), ["effects","ledger","snapshots"])
+        with closing(sqlite3.connect(stage/"effects")) as db:
+            self.assertEqual(db.execute("SELECT result FROM consumed_permits").fetchone(), ("applied",))
+        (stage/"effects").write_bytes(b"changed")
+        self.command(*restore, *profile1, "--key", key1, ok=False)
+        self.assertEqual((stage/"effects").read_bytes(), b"changed")
+        archive.write_bytes(archive.read_bytes()[:-1])
+        self.command(*restore, *profile1, "--key", key1, ok=False)
+        with closing(sqlite3.connect(self.files["effects"])) as db:
+            db.execute("DELETE FROM effects")
+            db.execute("DELETE FROM consumed_permits")
+            db.commit()
+        divergent = self.root/"missing-effect.cms"
+        self.command("capture", *stores, "--destination", divergent, *profile1, ok=False)
+        self.assertFalse(divergent.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
