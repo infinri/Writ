@@ -4,7 +4,56 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
-### Requirement closure from 31473ea (December 8)
+### Ordinary engineering after 82b7f18 · December 8
+
+The starting source was `82b7f189342a6578fefaba666b085f38b988bb0c`.
+Its six required jobs and three native jobs passed. The named task register
+contains **174** unique IDs. **110 sufficient, 13 ordinary, 17 protected
+integration, 15 qualification, 10 independent, five decisions, zero contract
+review and four conditional**. CO-M4X-04 moves from ordinary to integration.
+No whole named row gains acceptance from that move.
+
+**CO-M4X-04.** The stopped-writer operator can stage, verify, retry and
+prepare a successor for an authentic historical refusal from either SQLite
+v6 or v7. The review candidate retains the original request, refusal, grant,
+uses and receipt bindings. The positive path uses fresh broker evaluation,
+the authenticated approval page and a new ceremony. It checks exact retry,
+concurrent finishes after an uncertain commit, grant revocation between
+reservation and dispatch, and refusal of the historical grant. The installed
+lookup now preserves the writer epoch, original database bytes, and committed
+WAL contents. It refuses a held owner or wrong scope. This repaired a real
+defect that had made a repeated preparation differ after a read. Sources
+`c9c22cd`, `c5b3be9`, `043fa26` and `9b81520` carry that evidence.
+The normal installed service rejects the review schema. The production
+successor changes the approval identity binding, and a separate candidate
+with the same ledger identity has an independent owner lock. D-063 requires
+owner disposition and coordinated withdrawal of the old authority with its
+effect, receipt and snapshot stores before installed migration. [Operator recovery](../../m12/migration-fixtures/LEGACY-APPROVAL-RECOVERY.md)
+
+| Ordinary row | Engineering demonstrated | Remaining stopping condition |
+| --- | --- | --- |
+| M5b-06, CO-M4X-01 | The owner-fenced scoped journal authenticates the issuer, exact generation and ancestor chain. The peer-bound service prepares the signed envelope. Human approval verifies its frozen context at issue and finish. Reservation and dispatch independently recheck the grant, signer and current chain. A parent grant presented by a child refused with zero uses. Closing the parent after reservation preserved the reserved receipt and consumed use and refused dispatch. Exact retry preserved a single effect. Promotion checks the requester realms of the stored signoff and the current promoter. | Complete the authenticated signoff request, human signing and protected promotion paths for all contributing requests. Bind the admitted issuer, installed host and listener under M5a-05, M5b-03 and J-2/J-8. |
+| ENT-02 | The authenticated local management entry point checks an owner-private regular credential at the opened descriptor. Tests cover private reads, unsafe file permissions, link refusal, grant removal and foreign scopes. | Supported enterprise issuer, SSO, privileged MFA, revocation and tenant isolation under ENT-01. |
+| ENT-03 | The scoped auditor can export the complete management grant-change stream through a fixed high-water mark. Each page reauthorizes. The independent verifier detected altered, omitted and reordered data relative to a separately retained archive digest. | Protected security audit segment production, independent integrity anchors, authorized retention and legal holds, encryption/key lifecycle and rotation/restore evidence. |
+| ENT-04 | The retained Linux service build was matched to reviewed Cargo, Rust sysroot, SQLite and installed ELF licence evidence. The stopped migration operator has an explicit file inventory. | Entire selected distribution, reviewed licence coverage, signed provenance and protected patch/rollback. |
+| ENT-05 | The installed grant-history reader and complete range export support an accountable access review. Replay of a pinned range remains stable after later access changes. | Accountable review and change/incident/restore/upgrade exercises with recorded RPO, RTO, SLO and retention. |
+| ENT-06 | Real PostgreSQL 17 exercised fenced policy publication, current ingress-key and policy checks, grantless reservation and durable replay after restart. | Current M4 approval, challenge, grant and revocation authority, protected promotion, cross-worker dispatch and recovery with an independently durable effect. |
+| CC-M7 | The admitted scoped lexical reader enforces current publication, exact source and observation windows. Authenticated reads show real scores, limits and abstentions. | Complete source and curator administration, import, revision, lifecycle and reconciliation under CC-K01–K07. Independent original V1 inputs and judgments remain separate. |
+| CC-M8 | Real scoped SQLite and authenticated Neo4j exercised bounded list/detail/graph, evidence-linked correction, archive/restore, two-phase removal/undo, consent expiry and retention. The hybrid displays scoped reads and steward previews. Other-tenant and other-project targets matched nonexistent-target refusals. | Human-session submission and receipts, decision/experience producers and the actual referring security decision for CC-SEC-09. |
+| CC-M9 | Scoped local knowledge, Recall and access-review commands, server-rendered read views and steward previews share the selected hybrid presentation. | Remaining tier-B workflows, authenticated human browser transport, installed restore, applicable security and independent human UX gates. |
+| CO-M4X-03 | Schema and role review located the append-only refusal and ordering history, the scoped read models and the four admitted broker signing purposes. | A closed-segment producer, scoped hold authority and separately authorized tombstone issuer, then eligible retention and bounded local load verification. [Audit retention boundary](../control-center/audit-and-observability.md#retention-implementation-boundary-for-co-m4x-03-and-ent-03) |
+| CO-PROP-01 | The existing M5a-10 single-worker result stands. PostgreSQL reservation and restart add scope and ordering evidence. | Exercise the real multi-worker broker and independent effect store through per-operation failure, takeover, serialization and distinguishing mutants. |
+| CO-DEP-01 | Development OSV/lock gate passed on all 274 locked packages. Release returned exactly one finding for locked Chrono 0.4.45, RUSTSEC-2026-0543. | A compatible authenticated upstream selection or separately reviewed authentication change, mandatory review and a passing release gate. D-049 and D-064 retain their existing scope. |
+
+M5a-12 remains at **42 implementation-complete, six partial and zero
+live-qualified**. All six have authenticated evidence intake and verdict
+processing. The 44-case readiness and 48-row publication criteria stand.
+The specialist-dependent producers, independent observers and protected live
+measurements are recorded in the [M5a qualification handoff](M5A-SME-QUALIFICATION.md).
+No SME engagement or governed cutover took place. M6 and M11 retain their
+previous stopping conditions.
+
+### Prior requirement closure from 31473ea (December 8)
 
 The starting branch and remote matched `31473ea717b513efc6afb19f4c2518849d304a9a`.
 Its six required hosted jobs and three native jobs passed. The protected Pages deployment failed separately.
