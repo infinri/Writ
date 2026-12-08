@@ -4,7 +4,39 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
-### Continuation from the verified `36eaca1` checkpoint
+### Closure sprint from 7a249310
+
+The initial clean checkout and the live permanent branch matched
+`7a2493102cbdcd6a89a7b0525d9f658fc9931e2c`. Its [required CI](https://github.com/infinri/Writ/actions/runs/47943710376)
+passed. Use the current remote SHA and its own workflow results on recovery.
+D-047, D-049, D-050, D-051, D-063 and the M11 deferral remain in force.
+
+Three simultaneous agents covered M5, M8/M10 and M7/M9/M12. Later cycles
+included independent dependency and writer review. The lead ran candidate
+compatibility and security review, M6 registry tests, artifact integration,
+PostgreSQL conversion, scoped Evidence 2.0 serialization and hosted CI.
+
+| Milestone | Independent engineering and conventional tests | Environmental, protected, independent and owner gates |
+| --- | --- | --- |
+| Dependencies | All four shim graphs and the lock reproduced for each profile. Each trial passed the four-package compatibility suite, documentation retry and strict Clippy. Both directions of WebAuthn credential and in-flight ceremony exchange passed. | Owner is reviewing the eight exact licence dispositions and authentication dependency changes. The combined trial remains release-blocked on locked Chrono. The branch retains its original approvals and D-049 expiry at 2026-12-18 00:00 UTC. See the [security review](M5-DEPENDENCY-REVIEW.md). |
+| M5a | First failure reason survives watchdog retries. The inventory is 48 total, 42 implementation-complete, four partial, two diagnostic-only, zero missing. All 48 await live qualification. | Six unfinished rows require authorized specialist implementation or measurement. Keep the 44-case readiness and 48-row publication gates, designated guest, separately observed destruction and protected publisher. The [SME handoff](M5A-SME-QUALIFICATION.md) owns the methods. |
+| M5b | Restart discovers pending requests by namespace. A checked lifecycle mutation and workflow fact can commit or roll back together. The installed Linux curl launcher verified the pinned interpreter and libraries; two trust-bundle generations exercised rotation and rollback. | The actual tokenizer, authoritative framing and vectors, authenticated per-attempt final usage and lost-response reconciliation require a supported provider contract. The reviewed writer and delegation proof still need authenticated service binding. J-2/J-8, SR-06, the M5a foundation, physical authenticator and independent data-egress review remain open. See the [completion inventory](M5B-COMPLETION-INVENTORY.md). |
+| M6 | Current independent engineering and preparation exhausted. 18 fresh registry tests passed. The existing 288 rule identities and 30 worksheets retain their historical reproduction record. | Independent semantic and enforcement adequacy, governed publisher trust and ingress, live enforcement, causally ordered audit, quorum and waiver verification, and authorized legacy import remain open. [Checklist](M6-CLOSURE-CHECKLIST.md) |
+| M7 | Streaming index construction enforces the posting cap; 288 frozen-case comparisons retained the prior result identities. Scoped export verifies original evidence bytes and recorded observation before emitting an unverified Evidence 2.0 context record. | Ambiguous, symptom, document and negative-query quality and independently judged representative cases remain open. Exact V1 replay needs the original model/tokenizer and runtime, or an authenticated byte-identical source. A baseline substitution requires formal owner disposition. [Recovery evidence](../../m7/retrieval-harness/README.md) |
+| M8 | The Rust writer handles import/reconciliation, revocation, retention/deletion, durable receipts and fenced projection delivery. Fresh tests compared state and ordered receipt digests with the Python writer and exercised the real Neo4j service. | The v1 store still hashes the complete image. Enterprise scaling and representative multi-worker recovery remain engineering work. Authenticated time, session, delivery and restore bindings are protected. Restored-state and physical erasure are independent qualifications. [Storage contract](../../m8/STORAGE-CONTRACT.md) |
+| M9 | Installed operations overview, backup and staging checks share CLI/API projections. Automated tests found and corrected dark-theme contrast. The installed Chromium/axe report covers 28 light/dark scans on seven screens, zero violations and zero incomplete rules. | Authenticated management, coordinated operational recovery and restore activation need the respective authorities. Supported screen-reader and human workflow qualification remain open. [Installed report](../../m9/INSTALLED-AXE-4.11.0.json) |
+| M10 | Verified all 42 table streams in real PostgreSQL 17.12. Frozen SQLite snapshots produce recoverable, private COPY archives. Staging converts execution receipts and grant-use history against exact project and permit assignments; incorrect assignments roll back. | Authoritative grant issuance requires the consumed ceremony, active credential/role and revocation checks. Reservation and dispatch require the fenced workflow, seal key and promotion facts. Full target mapping, protected cutover and multi-worker qualification remain open. [Adapter](../../m10/postgres/README.md) |
+| M12 | A real native x86-64 release-profile service produced a schema-validated 220-component build/link inventory plus installed ELF readback. Its statically linked SQLite object matches the pinned archive. Native Intel advisory compiler install/upgrade/rollback and ARM64 service jobs [passed at 7700e2a](https://github.com/infinri/Writ/actions/runs/47959997998). | D-045 limits governed execution to the approved Linux profile. Remaining work includes complete shipped runtime inputs, release-wide reproduction, signed provenance, protected migration/rollback, independent qualification and final owner approval. [Packaging](../../m12/migration-fixtures/README.md) |
+
+The sandbox's overlay filesystem lacks the qualified local disk topology.
+The full workspace invocation encountered 30 filesystem-effect test failures
+on missing disk UUIDs; the separately run remainder passed 1,018 and failed
+one host rename probe on overlay. Preserve the checks. The root lock passed
+the development gate with zero problems and failed release with three,
+including the existing development-only exceptions. Protected production,
+milestone acceptance and release remain open.
+
+### Historical continuation from the verified `36eaca1` checkpoint
 
 The exact source `36eaca1bfa843eff3dee5b27f00fc19405b091ca` passed
 [all six required jobs](https://github.com/infinri/Writ/actions/runs/47930899876)
