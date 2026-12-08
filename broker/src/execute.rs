@@ -1442,7 +1442,11 @@ where
                 Err(_) => unreadable = true,
             }
         }
-        if found.len() > 1 {
+        if found.len() > 1
+            || found
+                .first()
+                .is_some_and(|record| record.permit_id != permit_id)
+        {
             return Err(TxFailure::new(
                 TxStage::Body,
                 StoreError::Unavailable {

@@ -1406,11 +1406,14 @@ fn every_refusal_is_audited_after_the_locks_are_released() {
 
 /// An adapter whose non-transactional effect fails after its durable intent (M5a-09):
 /// [`TxStage::Effect`] with an unknown outcome.
-struct EffectLost<'a>(&'a SqliteEffectStore);
+struct EffectLost<'a> {
+    store: &'a SqliteEffectStore,
+    lookup_permit: Option<&'a str>,
+}
 
 impl EffectAdapter for EffectLost<'_> {
     fn apply(&self, verify: &mut Verify<'_>) -> Result<Result<EffectResult, Refusal>, TxFailure> {
-        let _ = self.0.apply(verify)?;
+        let _ = self.store.apply(verify)?;
         Err(TxFailure::effect_unknown(StoreError::Unavailable {
             category: "effect fs.write".into(),
             code: "ENOSPC".into(),
@@ -1421,12 +1424,45 @@ impl EffectAdapter for EffectLost<'_> {
         &self,
         verify: &mut Verify<'_>,
     ) -> Result<Result<Option<EffectEvidence>, Refusal>, TxFailure> {
-        self.0.inspect(verify)
+        self.store.inspect(verify)
     }
 
     fn evidence(&self, permit_id: &str) -> Result<Option<EffectEvidence>, TxFailure> {
-        self.0.evidence(permit_id)
+        self.store.evidence(self.lookup_permit.unwrap_or(permit_id))
     }
+}
+
+#[test]
+fn recovery_refuses_a_real_record_from_a_different_permit() {
+    let w = World::new("recover-wrong-permit");
+    let adapter = EffectLost {
+        store: &w.effects,
+        lookup_permit: Some("permit-1"),
+    };
+    let broker = w.hooked_any(&adapter);
+    let executed = exec(&broker, &file_write("first"), None);
+    assert!(executed.result.is_err());
+    assert_eq!(effects_for(&w.effects, "first"), 1);
+    // An erroneous mapping returns the *original* independent effect for a
+    // different current dispatch number. Scope, request, and outcome all match.
+    let replace = |from, to| {
+        assert_eq!(w.ledger.db().conn.execute(
+            "UPDATE receipt_permits SET permit_number=?2 WHERE idempotency_key='first' AND permit_number=?1",
+            [from, to]).unwrap(), 1);
+    };
+    replace(1, 2);
+    assert_eq!(
+        broker.reconcile(),
+        Err(Refusal::LedgerUnavailable(StoreError::Unavailable {
+            category: "reconcile evidence".into(),
+            code: "integrity".into(),
+        }))
+    );
+    assert_eq!(status(&w.ledger, "first").as_deref(), Some("dispatched"));
+    assert_eq!(causes(&w.ledger, "first"), ["reserve", "dispatch"]);
+    replace(2, 1);
+    assert_eq!(broker.reconcile().unwrap().observed_success, 1);
+    assert_eq!(effects_for(&w.effects, "first"), 1);
 }
 
 #[test]
@@ -1434,7 +1470,10 @@ fn an_effect_stage_failure_is_stored_with_stage_effect() {
     // Lead schema change after M5a-09: `failure_records.stage` accepts `effect`, and an
     // effect-stage failure is stored with it (no longer as `body`).
     let w = World::new("effect-stage");
-    let lost = EffectLost(&w.effects);
+    let lost = EffectLost {
+        store: &w.effects,
+        lookup_permit: None,
+    };
     let b = w.hooked_any(&lost);
     let e = exec(&b, &file_write("k1"), None);
     assert!(matches!(e.result, Err(Refusal::LedgerUnavailable(_))));
