@@ -170,6 +170,25 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
             json::parse(&verified.stdout).unwrap().get("events"),
             Some(&Value::Int(102))
         );
+        let assignments = || {
+            review("assignments")
+                .args(["--sha256", digest])
+                .output()
+                .unwrap()
+        };
+        let report = assignments();
+        assert!(report.status.success());
+        let rows: Vec<_> = std::str::from_utf8(&report.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| json::parse(line.as_bytes()).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].get("through"), Some(&Value::Int(end)));
+        for (row, role) in rows[1..].iter().zip(["security-auditor", "viewer"]) {
+            assert_eq!(row.get("subject"), Some(&json::s("reviewer")));
+            assert_eq!(row.get("role"), Some(&json::s(role)));
+        }
         let bytes = fs::read_to_string(&archive).unwrap();
         let (first, last) = bytes.split_once('\n').unwrap();
         for altered in [
@@ -179,6 +198,9 @@ fn auditor_exports_one_immutable_scope_across_pages_and_reauthorization() {
         ] {
             fs::write(&archive, altered).unwrap();
             assert!(!check().status.success());
+            let refused = assignments();
+            assert!(!refused.status.success());
+            assert!(refused.stdout.is_empty());
             assert!(!write().status.success());
         }
     }

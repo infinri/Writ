@@ -1,10 +1,12 @@
 """Export and independently verify a complete scoped management grant-change history."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 
@@ -79,7 +81,7 @@ def export(args):
     return publish_private_archive(args.archive, write)
 
 
-def verify(args):
+def verify(args, visit=None):
     if not re.fullmatch(r"[0-9a-f]{64}", args.sha256):
         raise ValueError("invalid independently retained archive digest")
     digest = hashlib.sha256()
@@ -95,11 +97,40 @@ def verify(args):
                 raise ValueError("noncanonical access review")
             after, through = validate(result, args.tenant, args.project, after, through)
             digest.update(raw)
-            count += len(result["page"]["events"])
+            events = result["page"]["events"]
+            if visit is not None:
+                visit(events)
+            count += len(events)
         if source.read(1) or digest.hexdigest() != args.sha256:
             raise ValueError("archive differs from the independently retained commitment")
     return {"events": count, "through": through, "tenant": args.tenant, "project": args.project,
             "sha256": digest.hexdigest()}
+
+
+def assignments(args):
+    """Present assigned roles as of a verified export for the accountable reviewer."""
+    # A temporary, private SQLite database bounds memory with large review histories.
+    with closing(sqlite3.connect("")) as db:
+        db.execute("""CREATE TABLE assignment (
+            subject TEXT, role TEXT, sequence INTEGER, at INTEGER,
+            PRIMARY KEY (subject, role)) WITHOUT ROWID""")
+
+        def apply(events):
+            for event in events:
+                key = (event["subject"], event["role"])
+                if event["change"] == "grant.added":
+                    db.execute("INSERT OR REPLACE INTO assignment VALUES (?, ?, ?, ?)",
+                               (*key, event["sequence"], event["at"]))
+                else:
+                    db.execute("DELETE FROM assignment WHERE subject=? AND role=?", key)
+
+        summary = verify(args, apply)
+        # Emit only after verifying every page, scope and independently retained digest.
+        print(json.dumps({"contract": "writ-access-review-assignments/1", **summary}, sort_keys=True))
+        for subject, role, sequence_id, at in db.execute(
+                "SELECT subject, role, sequence, at FROM assignment ORDER BY subject, role"):
+            print(json.dumps({"subject": subject, "role": role, "granted_at": at,
+                              "grant_sequence": sequence_id}, sort_keys=True))
 
 
 if __name__ == "__main__":
@@ -113,8 +144,11 @@ if __name__ == "__main__":
     writer.add_argument("--through", type=int, help="repeat a previously retained scoped high-water mark")
     reader = commands.add_parser("verify")
     reader.set_defaults(run=verify)
-    reader.add_argument("--sha256", required=True)
-    for command in (writer, reader):
+    reviewer = commands.add_parser("assignments", help="list scoped assigned roles at the verified review point")
+    reviewer.set_defaults(run=assignments)
+    for command in (reader, reviewer):
+        command.add_argument("--sha256", required=True)
+    for command in (writer, reader, reviewer):
         command.add_argument("archive", type=Path)
         command.add_argument("--tenant", required=True)
         command.add_argument("--project", required=True)
@@ -123,6 +157,7 @@ if __name__ == "__main__":
         if not all(LABEL.fullmatch(v) for v in (args.tenant, args.project)):
             raise ValueError("invalid review scope")
         result = args.run(args)
-        print(result if isinstance(result, str) else json.dumps(result, sort_keys=True))
-    except (ValueError, OSError, subprocess.SubprocessError, RecursionError) as exc:
+        if result is not None:
+            print(result if isinstance(result, str) else json.dumps(result, sort_keys=True))
+    except (ValueError, OSError, subprocess.SubprocessError, RecursionError, sqlite3.Error) as exc:
         parser.exit(1, f"access review failed: {exc}\n")
