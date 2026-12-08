@@ -118,6 +118,14 @@ impl<'a> ActiveLexicalIndex<'a> {
         self.revision
     }
 
+    pub(super) fn selected_document(&self, digest: &str) -> Result<&'a Evidence, CatalogError> {
+        let index = self
+            .documents
+            .binary_search_by(|record| record.digest.as_str().cmp(digest))
+            .map_err(|_| CatalogError::Unavailable)?;
+        Ok(self.documents[index])
+    }
+
     /// Browse the exact selected generation and source windows in digest order.
     /// Continuations start after a document in this same selection.
     pub(super) fn page(

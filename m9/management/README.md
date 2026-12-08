@@ -58,6 +58,62 @@ its `selection_digest`. A change to scope, catalog, generation, policy or
 actual source windows invalidates the cursor. Search remains ranked by the
 same scoped retrieval engine; its advanced detail shows matched-term scores.
 
+### Import a document or repository
+
+The local knowledge owner accepts UTF-8 document and repository uploads from
+scoped human curators. The client reads the explicitly selected local input.
+The owner receives bytes and logical relative paths. It never opens a path
+from an upload or executes repository content. For existing v2 knowledge
+databases, the knowledge owner installs the [import tables](src/imports.sql)
+in one transaction. New databases created with `POLICY_SCHEMA` include them.
+
+Set `WRIT_KNOWLEDGE_STAGES` to an absolute, owner-private directory (0700)
+on a filesystem supporting the M7 checkpoint operations. The original
+`WRIT_KNOWLEDGE_CATALOG` supplies the active generation when the scope has
+a publication. The following command submits a document or a local repository,
+reports progress and prints the final audit receipt.
+
+```sh
+python3 m9/knowledge_import.py "$input" --source "$source" --version "$version" \
+  --tenant "$tenant" --project "$project" --management-db "$db" --credential "$credential"
+```
+
+The uploader accepts plain text, Markdown, reStructuredText, CSV, JSON,
+YAML, TOML, HTML, CSS and the source extensions listed by `knowledge_import.py`.
+It skips hidden entries, symlinks and unsupported repository files. A source
+version has at most 512 files, 16 MiB of original content and 4,096 chunks.
+File digests cover the original UTF-8 bytes including line endings. Each
+chunk records its file, byte offset, byte length and content digest. Repeating
+the command with the identical inputs recovers its committed revisions and
+receipt, including after an interrupted upload. To start the identical
+source version again after cancellation, supply a new `--attempt` number.
+The uploader also honors smaller payload ceilings on the selected M7 catalog.
+
+The `curate` JSON API accepts `knowledge.import.start`, `.upload`, `.finish`,
+`.cancel` and `.status` under the same authenticated scope. Start declares
+`source`, `source_version`, `kind`, `expected_files` and `expected_bytes`.
+Upload sends `job`, `path`, `offset`, `file_bytes`, `file_digest` and `text`
+(up to 16 KiB per call). Finish and cancel take `job`. Each mutation also
+requires `expected_revision`, `idempotency_key` and `preview`. Status takes
+only the job digest. The hybrid supports status and mutation previews with
+`--html`. Progress, cancellation, digests, scoped importer identity and
+receipts survive process restart in the knowledge owner database.
+
+The resulting private M7 generation contains this scope's earlier active
+evidence and the new source. Its receipt carries the slot, checkpoint
+revision and digest, generation, source reference and observation time.
+The active store and its history stay intact. The policy publisher separately
+chooses whether to select that catalog directory and admit its source window.
+Use the independently retained prior publication when reviewing the new
+selection. Existing holds and promotion admissions remain under their owners.
+
+Search and browse show the first verified import origin for each admitted
+chunk when available. `knowledge.provenance` accepts the content `digest`
+and `limit` (1–50), returning all visible file occurrences, source version,
+job, importer, file and chunk digests and offsets. For a continuation pass
+`next_offset` as `offset` with the returned `selection_digest`. Legacy
+evidence without retained import records has no reported import provenance.
+
 ### Edit source metadata
 
 Run `writ-manage-local curate MANAGEMENT_DB CREDENTIAL_FILE` as the local

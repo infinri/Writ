@@ -200,6 +200,24 @@ fn metadata(out: &mut String, fields: &Value) -> Result<()> {
     Ok(())
 }
 
+fn import_origin(out: &mut String, origin: &Value) -> Result<()> {
+    if *origin != Value::Null {
+        for (label, key) in [
+            ("Imported source", "source"),
+            ("Source version", "source_version"),
+            ("Import job", "job"),
+            ("Importer", "importer"),
+            ("File", "file"),
+            ("File digest", "file_digest"),
+            ("Byte offset", "offset"),
+            ("Chunk digest", "chunk_digest"),
+        ] {
+            item(out, label, &value(origin, key)?);
+        }
+    }
+    Ok(())
+}
+
 fn browse(out: &mut String, data: &Value) -> Result<()> {
     let documents = array(data, "documents")?;
     if documents.is_empty() {
@@ -220,6 +238,7 @@ fn browse(out: &mut String, data: &Value) -> Result<()> {
             &value(document, "observed_at")?,
         );
         item(out, "Payload bytes", &value(document, "payload_bytes")?);
+        import_origin(out, field(document, "import_origin")?)?;
         if let Some(info) = document
             .get("source_metadata")
             .filter(|v| **v != Value::Null)
@@ -252,6 +271,9 @@ fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
             }
             out.push_str("<details><summary>Ranking and evidence</summary><dl>");
             item(out, "Evidence digest", &value(hit, "digest")?);
+            if !inspect {
+                import_origin(out, field(hit, "import_origin")?)?;
+            }
             item(out, "Matched terms", &value(hit, "matched_terms")?);
             out.push_str("</dl></details></li>");
         }
@@ -438,6 +460,30 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             graph(&mut details, &data)?;
             "Memory neighborhood"
         }
+        "knowledge.import.status" | "knowledge.import.preview" => {
+            let job = field(&data, "job")?;
+            details.push_str(&format!("<h2>{}</h2><dl>", value(job, "source")?));
+            for (name, key) in [
+                ("Version", "source_version"),
+                ("Job", "job"),
+                ("State", "state"),
+                ("Revision", "revision"),
+                ("Files received", "uploaded_files"),
+                ("Expected files", "expected_files"),
+                ("Bytes received", "uploaded_bytes"),
+                ("Expected bytes", "expected_bytes"),
+                ("Chunks", "chunks"),
+            ] {
+                item(&mut details, name, &value(job, key)?);
+            }
+            details.push_str("</dl>");
+            if field(job, "result")? != &Value::Null {
+                details.push_str(
+                    "<p>The import is staged for independent retrieval policy admission.</p>",
+                );
+            }
+            "Source import"
+        }
         "knowledge.metadata.inspect" => {
             details.push_str(&format!("<h2>{}</h2><dl>", value(&data, "source")?));
             item(&mut details, "Revision", &value(&data, "revision")?);
@@ -466,6 +512,24 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
                 details.push_str("<p>Retrieval will exclude this source until the policy owner reviews the authority level and republishes its source window.</p>");
             }
             "Edit source metadata"
+        }
+        "knowledge.provenance" => {
+            let origins = array(&data, "provenance")?;
+            if origins.is_empty() {
+                details.push_str("<p>No recorded import provenance.</p>");
+            }
+            for origin in origins {
+                details.push_str("<article><dl>");
+                import_origin(&mut details, origin)?;
+                details.push_str("</dl></article>");
+            }
+            if let Some(offset) = field(&data, "next_offset")?.as_int() {
+                details.push_str(&format!(
+                    "<p>Next offset {offset} and selection <code>{}</code>.</p>",
+                    value(&data, "selection_digest")?
+                ));
+            }
+            "Chunk provenance"
         }
         "knowledge.browse" => {
             browse(&mut details, &data)?;

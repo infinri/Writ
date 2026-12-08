@@ -28,6 +28,21 @@ pub enum MetadataRequest {
     Edit(MetadataEdit),
 }
 
+pub struct ImportRequest {
+    pub operation: String,
+    pub fields: writ_kernel::json::Map,
+    pub preview: bool,
+}
+
+pub trait ImportBoundary {
+    fn execute(
+        &self,
+        scope: &Scope,
+        guard: &dyn crate::PinnedPrincipal,
+        request: ImportRequest,
+    ) -> Result<Value>;
+}
+
 pub trait MetadataBoundary {
     fn execute(
         &self,
@@ -37,7 +52,18 @@ pub trait MetadataBoundary {
     ) -> Result<Value>;
 }
 
+pub struct ProvenancePage {
+    pub digest: String,
+    pub limit: usize,
+    pub offset: usize,
+    pub selection: Option<String>,
+}
+
 pub trait KnowledgeBoundary {
+    fn provenance(&self, _scope: &Scope, _page: ProvenancePage) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     fn inspect_candidates(&self, scope: &Scope, query: &str, page: Browse) -> Result<Value> {
         if page.cursor.is_none() && page.limit == 50 {
             return self.read(scope, query, true);

@@ -23,6 +23,8 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    KnowledgeProvenance(crate::knowledge::ProvenancePage),
+    KnowledgeImport(crate::knowledge::ImportRequest),
     KnowledgeMetadata(crate::knowledge::MetadataRequest),
     KnowledgeBrowse(crate::knowledge::Browse),
     KnowledgeSearch(String),
@@ -109,6 +111,9 @@ impl RequestV1 {
 
     pub(crate) fn is_observation(&self) -> bool {
         match &self.operation {
+            Operation::KnowledgeImport(request) => {
+                request.preview || request.operation == "knowledge.import.status"
+            }
             Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Edit(request)) => {
                 request.preview
             }
@@ -163,6 +168,10 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::KnowledgeImport(op) if op.operation == "knowledge.import.status" => {
+                "knowledge.import.status"
+            }
+            Operation::KnowledgeImport(op) if op.preview => "knowledge.import.preview",
             Operation::KnowledgeMetadata(crate::knowledge::MetadataRequest::Inspect(_)) => {
                 "knowledge.metadata.inspect"
             }
@@ -171,6 +180,7 @@ impl RequestV1 {
             {
                 "knowledge.metadata.edit"
             }
+            Operation::KnowledgeProvenance(_) => "knowledge.provenance",
             Operation::KnowledgeBrowse(_) => "knowledge.browse",
             Operation::KnowledgeInspect(..) => "knowledge.inspect",
             Operation::KnowledgeSearch(_) => "knowledge.search",
@@ -195,6 +205,10 @@ impl RequestV1 {
         Some((&self.scope, operation))
     }
 
+    pub fn manages_import(&self) -> bool {
+        matches!(self.operation, Operation::KnowledgeImport(_))
+    }
+
     pub fn manages_source_metadata(&self) -> bool {
         matches!(self.operation, Operation::KnowledgeMetadata(_))
     }
@@ -202,7 +216,8 @@ impl RequestV1 {
     pub fn reads_knowledge(&self) -> bool {
         matches!(
             self.operation,
-            Operation::KnowledgeSearch(_)
+            Operation::KnowledgeProvenance(_)
+                | Operation::KnowledgeSearch(_)
                 | Operation::KnowledgeInspect(..)
                 | Operation::KnowledgeBrowse(_)
         )
@@ -487,6 +502,24 @@ impl RequestV1 {
                 };
                 Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
             }
+            "knowledge.import.start"
+            | "knowledge.import.upload"
+            | "knowledge.import.cancel"
+            | "knowledge.import.finish"
+            | "knowledge.import.status" => {
+                let preview = if operation == "knowledge.import.status" {
+                    false
+                } else {
+                    take(&mut fields, "preview", "/preview")?
+                        .as_bool()
+                        .ok_or_else(|| invalid("/preview"))?
+                };
+                Operation::KnowledgeImport(crate::knowledge::ImportRequest {
+                    operation,
+                    fields: std::mem::take(&mut fields),
+                    preview,
+                })
+            }
             "knowledge.metadata.inspect" => Operation::KnowledgeMetadata(
                 crate::knowledge::MetadataRequest::Inspect(knowledge_source(&mut fields)?),
             ),
@@ -544,6 +577,35 @@ impl RequestV1 {
                         preview,
                     },
                 ))
+            }
+            "knowledge.provenance" => {
+                let take_digest = |fields: &mut Map, name, pointer| {
+                    take(fields, name, pointer)?
+                        .as_str()
+                        .filter(|s| is_digest(s))
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid(pointer))
+                };
+                let digest = take_digest(&mut fields, "digest", "/digest")?;
+                let limit = integer(&mut fields, "limit", "/limit", 1, 50)? as usize;
+                let (offset, selection) = if fields.contains_key("offset") {
+                    (
+                        integer(&mut fields, "offset", "/offset", 1, 524288)? as usize,
+                        Some(take_digest(
+                            &mut fields,
+                            "selection_digest",
+                            "/selection_digest",
+                        )?),
+                    )
+                } else {
+                    (0, None)
+                };
+                Operation::KnowledgeProvenance(crate::knowledge::ProvenancePage {
+                    digest,
+                    limit,
+                    offset,
+                    selection,
+                })
             }
             "knowledge.browse" => Operation::KnowledgeBrowse(knowledge_page(&mut fields, false)?),
             "knowledge.search" | "knowledge.inspect" => {

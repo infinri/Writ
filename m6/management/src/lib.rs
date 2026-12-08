@@ -226,6 +226,7 @@ pub struct Service<'a> {
     audit: Option<&'a audit::AuditReader>,
     knowledge: Option<&'a dyn knowledge::KnowledgeBoundary>,
     source_metadata: Option<&'a dyn knowledge::MetadataBoundary>,
+    imports: Option<&'a dyn knowledge::ImportBoundary>,
     memory: Option<&'a memory::MemoryReader>,
     memory_lifecycle: Option<&'a dyn memory::MemoryLifecycle>,
     memory_graph: Option<&'a dyn memory::MemoryGraph>,
@@ -246,6 +247,7 @@ impl<'a> Service<'a> {
             audit: None,
             knowledge: None,
             source_metadata: None,
+            imports: None,
             memory: None,
             memory_lifecycle: None,
             memory_graph: None,
@@ -268,6 +270,11 @@ impl<'a> Service<'a> {
         records: &'a comparison::RecordedTransitions,
     ) -> Self {
         self.records = Some(records);
+        self
+    }
+
+    pub fn with_imports(mut self, imports: &'a dyn knowledge::ImportBoundary) -> Self {
+        self.imports = Some(imports);
         self
     }
 
@@ -632,6 +639,14 @@ impl<'a> Service<'a> {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
             }
+            Operation::KnowledgeImport(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.imports
+                        .ok_or(Error::Unavailable)?
+                        .execute(&scope, guard, request)?,
+                )
+            }
             Operation::KnowledgeMetadata(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -646,6 +661,14 @@ impl<'a> Service<'a> {
                     self.knowledge
                         .ok_or(Error::Unavailable)?
                         .browse(&scope, request)?,
+                )
+            }
+            Operation::KnowledgeProvenance(page) => {
+                _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.knowledge
+                        .ok_or(Error::Unavailable)?
+                        .provenance(&scope, page)?,
                 )
             }
             Operation::KnowledgeInspect(query, page) => {
@@ -828,7 +851,7 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::KnowledgeMetadata(_) => {
+        Operation::KnowledgeMetadata(_) | Operation::KnowledgeImport(_) => {
             if principal.realm == Realm::Management
                 && principal
                     .grants
@@ -854,7 +877,8 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::KnowledgeSearch(_)
+        Operation::KnowledgeProvenance(_)
+        | Operation::KnowledgeSearch(_)
         | Operation::KnowledgeInspect(..)
         | Operation::KnowledgeBrowse(_)
         | Operation::Memory(_)

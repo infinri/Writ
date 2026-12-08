@@ -7,14 +7,16 @@ use writ_kernel::{
     json::{self, Value},
 };
 use writ_policy_management_lab::{
-    knowledge::{Browse, KnowledgeBoundary},
+    knowledge::{Browse, KnowledgeBoundary, ProvenancePage},
     Error, Result, Scope,
 };
 
 pub const POLICY_SCHEMA: &str = concat!(
     include_str!("knowledge_policy.sql"),
     "\n",
-    include_str!("source_metadata.sql")
+    include_str!("source_metadata.sql"),
+    "\n",
+    include_str!("imports.sql")
 );
 
 pub struct KnowledgeReader {
@@ -28,6 +30,7 @@ enum Selection<'a> {
         page: Option<Browse>,
     },
     Browse(Browse),
+    Provenance(ProvenancePage),
 }
 
 impl KnowledgeBoundary for KnowledgeReader {
@@ -47,6 +50,10 @@ impl KnowledgeBoundary for KnowledgeReader {
                 page: Some(page),
             },
         )
+    }
+
+    fn provenance(&self, scope: &Scope, page: ProvenancePage) -> Result<Value> {
+        self.selected(scope, Selection::Provenance(page))
     }
 
     fn browse(&self, scope: &Scope, request: Browse) -> Result<Value> {
@@ -179,7 +186,7 @@ impl KnowledgeReader {
                     ("generation".into(), json::s(&generation.to_string())),
                     ("policy_digest".into(), json::s(&policy)),
                 ]);
-                let selection_stamp = |request: &Browse, contract: &str, query: Option<&str>| {
+                let selection_stamp = |prior: Option<&str>, contract: &str, query: Option<&str>| {
                     let mut selection = fields.clone();
                     selection.insert("contract".into(), json::s(contract));
                     selection.insert("source_windows".into(), Value::Arr(filter.clone()));
@@ -192,18 +199,40 @@ impl KnowledgeReader {
                     }
                     let stamp =
                         json::Digest::of_bytes(Value::Obj(selection).to_json_text().as_bytes());
-                    if request
-                        .cursor
-                        .as_ref()
-                        .is_some_and(|cursor| cursor.selection != stamp.as_str())
-                    {
+                    if prior.is_some_and(|cursor| cursor != stamp.as_str()) {
                         return Err(Error::RevisionConflict);
                     }
                     Ok(stamp)
                 };
                 match operation {
+                    Selection::Provenance(page) => {
+                        let stamp = selection_stamp(
+                            page.selection.as_deref(),
+                            "writ-knowledge-provenance/1",
+                            Some(&page.digest),
+                        )?;
+                        let (items, next) = crate::imports::provenance(
+                            &tx,
+                            scope,
+                            &reader,
+                            &page.digest,
+                            page.offset,
+                            page.limit,
+                        )?;
+                        fields.insert("digest".into(), json::s(&page.digest));
+                        fields.insert("provenance".into(), Value::Arr(items));
+                        fields.insert(
+                            "next_offset".into(),
+                            next.map_or(Value::Null, |n| Value::Int(n as i64)),
+                        );
+                        fields.insert("selection_digest".into(), json::s(stamp.as_str()));
+                    }
                     Selection::Browse(request) => {
-                        let stamp = selection_stamp(&request, "writ-knowledge-browse/1", None)?;
+                        let stamp = selection_stamp(
+                            request.cursor.as_ref().map(|c| c.selection.as_str()),
+                            "writ-knowledge-browse/1",
+                            None,
+                        )?;
                         let page = reader
                             .browse(
                                 request.cursor.as_ref().map(|cursor| cursor.after.as_str()),
@@ -214,7 +243,19 @@ impl KnowledgeReader {
                             .items
                             .into_iter()
                             .map(|item| {
-                                json::obj([
+                                let (origins, _) = crate::imports::provenance(
+                                    &tx,
+                                    scope,
+                                    &reader,
+                                    item.digest.as_str(),
+                                    0,
+                                    1,
+                                )?;
+                                Ok(json::obj([
+                                    (
+                                        "import_origin",
+                                        origins.into_iter().next().unwrap_or(Value::Null),
+                                    ),
                                     ("digest", json::s(item.digest.as_str())),
                                     ("source", json::s(&item.source.source_ref)),
                                     (
@@ -230,9 +271,9 @@ impl KnowledgeReader {
                                     ),
                                     ("payload_bytes", Value::Int(item.payload_bytes as i64)),
                                     ("excerpt", item.excerpt.map_or(Value::Null, json::s)),
-                                ])
+                                ]))
                             })
-                            .collect();
+                            .collect::<Result<Vec<_>>>()?;
                         fields.insert("documents".into(), Value::Arr(documents));
                         fields.insert(
                             "next_after".into(),
@@ -244,8 +285,11 @@ impl KnowledgeReader {
                     Selection::Search { query, page } => {
                         let inspect = page.is_some();
                         let found = if let Some(page) = &page {
-                            let stamp =
-                                selection_stamp(page, "writ-knowledge-inspection/1", Some(query))?;
+                            let stamp = selection_stamp(
+                                page.cursor.as_ref().map(|c| c.selection.as_str()),
+                                "writ-knowledge-inspection/1",
+                                Some(query),
+                            )?;
                             let after = page.cursor.as_ref().map(|c| c.after.as_str());
                             let found = reader
                                 .inspect_candidates(query, after, page.limit)
@@ -271,6 +315,18 @@ impl KnowledgeReader {
                                 let text = std::str::from_utf8(hit.evidence.payload())
                                     .map_err(|_| Error::Unavailable)?;
                                 fields.insert("text".into(), json::s(text));
+                                let (origins, _) = crate::imports::provenance(
+                                    &tx,
+                                    scope,
+                                    &reader,
+                                    hit.evidence.digest().as_str(),
+                                    0,
+                                    1,
+                                )?;
+                                fields.insert(
+                                    "import_origin".into(),
+                                    origins.into_iter().next().unwrap_or(Value::Null),
+                                );
                             }
                             matches.push(Value::Obj(fields));
                         }

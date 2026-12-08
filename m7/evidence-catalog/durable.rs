@@ -10,6 +10,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 mod codec;
+mod import;
 #[cfg(feature = "promotion")]
 mod promotion;
 #[cfg(feature = "promotion")]
@@ -163,6 +164,19 @@ impl<'a> ScopedReader<'a> {
             None
         };
         Ok(BrowsePage { items, next_after })
+    }
+
+    pub fn selected_observations(
+        &self,
+        digest: &str,
+    ) -> Result<impl Iterator<Item = &'a Observation> + 'a, CatalogError> {
+        let windows = self.windows;
+        Ok(self
+            .index
+            .selected_document(digest)?
+            .observations()
+            .iter()
+            .filter(move |obs| windows.is_none_or(|w| w.admits(obs))))
     }
 
     pub fn inspect_candidates(
