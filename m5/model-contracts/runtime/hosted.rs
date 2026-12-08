@@ -541,7 +541,15 @@ impl Transfer {
             let remaining = control.check().map_err(|_| control.failure())?;
             match self.0.try_wait().map_err(|_| Failure::Transport)? {
                 Some(status) if status.success() => return Ok(()),
-                Some(_) => return Err(Failure::Transport),
+                Some(status) => {
+                    // Keep production failures independent of curl versions. The
+                    // loopback fixture can identify a failed staged executable
+                    // by its numeric exit status without logging its request.
+                    #[cfg(test)]
+                    eprintln!("hosted fixture transfer exit code: {:?}", status.code());
+                    let _ = status;
+                    return Err(Failure::Transport);
+                }
                 None => thread::sleep(remaining),
             }
         }

@@ -16,6 +16,10 @@ def main(stage, status, log):
         r"^test ([a-zA-Z0-9_:]{1,180}) \.\.\. FAILED$",
         r"panicked at ((?:runtime/)?[a-z_]+\.rs:[0-9]+:[0-9]+)",
         r"^(error\[E[0-9]{4}\])",
+        r"(hosted fixture transfer exit code: (?:Some\([0-9]{1,3}\)|None))",
+        r"\b(Malformed|Correlation|Duplicate|Budget|Incomplete|AfterTerminal|Cancelled|ProviderError|Transport"
+        r"|StreamAlreadyStarted|InvalidAttempt|InsufficientAllowance|AccountingUnavailable|MeasurementMismatch"
+        r"|MeasurementExceedsReservation|ReportMismatch|NoEligibleProvider)\b",
         r"\b(clippy::[a-z_]{1,64})\b",
     )
     for pattern in patterns:
@@ -24,7 +28,7 @@ def main(stage, status, log):
         "curl runtime verification failed", "changed during verification", "mutable curl bundle path",
         "unrecognized dynamic input", "unrecognized dependency declaration", "mutable distribution runtime input",
         "unresolved or unrecognized dynamic input", "glibc trace differs", "outside the distribution library directory",
-        "loader AT_SYSINFO_EHDR", "loader mapping address",
+        "installed curl startup failed", "loader AT_SYSINFO_EHDR", "loader mapping address",
         "staged files did not match", "DeadlineExceeded", "MeasurementUnavailable", "MeterBinding",
         "InvalidRequest", "InputReferences", "ConnectionRefused", "TimedOut", "No space left on device",
         "Permission denied", "No such file or directory", "failed to download", "lock file needs to be updated",

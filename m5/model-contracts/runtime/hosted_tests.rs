@@ -507,6 +507,18 @@ fn tls_outage_falls_back_and_requires_the_independent_attempt_charge() {
     };
     #[cfg(not(all(target_arch = "x86_64", target_env = "gnu")))]
     let installed = (bundle.clone(), bundle.join("curl"));
+    // Exercise the installed launcher with the hosted runtime's clean
+    // environment before starting the one-shot TLS peers.
+    let installed_version = Command::new(&installed.1)
+        .env_clear()
+        .args(["--disable", "--version"])
+        .output()
+        .unwrap();
+    assert!(
+        installed_version.status.success(),
+        "installed curl startup failed: {}",
+        String::from_utf8_lossy(&installed_version.stderr)
+    );
     let (outage_port, mut outage, _) = dir.provider("unavailable");
     let (healthy_port, mut healthy, _) = dir.provider("healthy");
     let expensive_port = expensive.local_addr().unwrap().port();
