@@ -72,7 +72,9 @@ impl ReservationStore {
                 reservation TEXT NOT NULL,
                 charge TEXT,
                 PRIMARY KEY (request_id, attempt)
-             ) STRICT, WITHOUT ROWID;",
+             ) STRICT, WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS writ_request_pending_v1
+             ON writ_request_reservation_v1(request_id) WHERE charge IS NULL;",
         )?;
         Ok(Self { connection })
     }
@@ -222,6 +224,33 @@ impl ReservationStore {
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Discover requests with unsettled attempts after a requester restart.
+    /// Page using the last returned ID. Start another pass from the beginning
+    /// to include requests that became pending behind the cursor.
+    #[cfg(target_os = "linux")]
+    pub fn pending_requests(
+        &self,
+        meter: &Config,
+        after_request: Option<&str>,
+        limit: u8,
+    ) -> Result<Vec<String>, StoreError> {
+        if !(1..=128).contains(&limit) {
+            return Err(StoreError::InvalidRecoveryLimit);
+        }
+        let namespace = meter.meter_namespace().ok_or(StoreError::MeterBinding)?;
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT r.request_id FROM writ_request_reservation_v1 AS r
+             JOIN writ_request_meter_binding_v1 AS b USING (request_id)
+             WHERE r.charge IS NULL AND r.request_id > ?1 AND b.namespace = ?2
+             ORDER BY r.request_id LIMIT ?3",
+        )?;
+        let rows = query.query_map(
+            params![after_request.unwrap_or(""), namespace, limit],
+            |row| row.get(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// Recover up to 128 pending reservations in attempt order. Use the same

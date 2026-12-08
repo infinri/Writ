@@ -180,7 +180,11 @@ commits before the budget releases unused capacity or returns validated
 output. A failed reservation prevents dispatch. A failed charge write prevents
 reuse of the request budget.
 
-After restart, call `ReservationStore::recover_pending` with the original
+After restart, `ReservationStore::pending_requests` discovers unsettled request IDs
+for the configured meter directly from SQLite. Begin with an empty cursor,
+request up to 128 IDs and continue after the last returned ID until the page
+is empty. Repeat from the beginning on later passes for unresolved charges
+and requests inserted behind the cursor. Call `ReservationStore::recover_pending` with the original
 request ID, same meter configuration and a bounded page size and timeout.
 Begin after sequence zero and continue after the last examined sequence
 while the returned page indicates more attempts. The recovery call opens

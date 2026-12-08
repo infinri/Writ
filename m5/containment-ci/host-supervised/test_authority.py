@@ -319,6 +319,10 @@ class AdmissionTest(unittest.TestCase):
         for canary in canaries:
             canary.touch()
 
+        with self.assertRaisesRegex(ValueError, "incomplete or unsuccessful matrix"):
+            self.submit(a.encode(dict(self.result(), results={})))
+        # Both the outer controller failure handler and watchdog retry may run.
+        a.fail(self.db, self.run_id, "execution-or-cleanup-failed")
         with self.assertRaises(FileNotFoundError):
             reconcile(self.db, adapters, self.root / "observer.allowed", receipts, now=3100)
         self.assertTrue(all(canary.exists() for canary in canaries))
@@ -347,8 +351,9 @@ class AdmissionTest(unittest.TestCase):
 
         with patch("watchdog.subprocess.run", side_effect=run_adapter):
             reconcile(self.db, adapters, self.root / "observer.allowed", receipts, now=3101)
-        state, = self.db.execute("SELECT state FROM attempts WHERE id=?", (self.run_id,)).fetchone()
-        self.assertEqual(state, "failed")
+        self.assertEqual(self.db.execute("SELECT state, reason FROM attempts WHERE id=?",
+                                         (self.run_id,)).fetchone(),
+                         ("failed", "invalid-evidence"))
 
     def test_watchdog_retries_unconfirmed_destruction(self):
         from watchdog import reconcile

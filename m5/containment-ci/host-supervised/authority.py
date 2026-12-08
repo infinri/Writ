@@ -111,7 +111,7 @@ def evidence(db, run_id, raw, manifest, signature, controller_signers, *, now=No
 
 
 def fail(db, run_id, reason):
-    db.execute("""UPDATE attempts SET state='recovering', reason=? WHERE id=?
+    db.execute("""UPDATE attempts SET state='recovering', reason=COALESCE(reason, ?) WHERE id=?
                   AND state IN ('admitted','running','evidenced','eligible','recovering')""",(reason,run_id))
 
 

@@ -551,6 +551,22 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
     let mut requester = ReservationStore::attach(Connection::open(path).unwrap()).unwrap();
 
     requester.begin("legacy-request", CHARGE).unwrap();
+    assert_eq!(
+        requester.pending_requests(&config, None, 1).unwrap(),
+        [ATTEMPT.request_id]
+    );
+    assert!(requester
+        .pending_requests(&alternate, None, 1)
+        .unwrap()
+        .is_empty());
+    assert!(requester
+        .pending_requests(&config, Some(ATTEMPT.request_id), 1)
+        .unwrap()
+        .is_empty());
+    assert!(matches!(
+        requester.pending_requests(&config, None, 0),
+        Err(StoreError::InvalidRecoveryLimit)
+    ));
     let timeout = Duration::from_secs(2);
     assert!(matches!(
         requester.recover_pending(&alternate, ATTEMPT.request_id, 0, 1, timeout),
@@ -650,6 +666,10 @@ fn restart_reconciles_bounded_pending_attempts_and_preserves_missing_readings() 
         RecoveryStatus::Recorded(Usage::default())
     );
     assert!(!retry.more);
+    assert!(requester
+        .pending_requests(&config, None, 1)
+        .unwrap()
+        .is_empty());
     server.join().unwrap();
     let recovered = requester.reservations(ATTEMPT.request_id).unwrap();
     assert_eq!(recovered[0].measured, Some(Usage::default()));
