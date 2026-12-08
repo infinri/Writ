@@ -197,14 +197,9 @@ synchronous request accepts up to 32 catalog slots and 64 MiB of encoded
 checkpoints combined. Exceeding either limit refuses the entire preview.
 
 This inventory covers the selected and registered completed checkpoints.
-Pending jobs and uploads, unregistered historical directories, backup copies
-and separate embedding stores require independent accounting. Hard deletion
-remains open under CC-K05. Its owner must obtain fresh human step-up bound to
-the source and destructive intent, authoritative legal-hold and open
-task/approval references, and a complete inventory of stores. The owner must
-enforce the seven-day grace period and undo, reconcile actual erasure of
-content and derivatives and the treatment of dependent memories, and
-preserve referring decision audit records before issuing a purge receipt.
+Pending jobs and uploads must resolve before the owner starts a purge.
+The purge coordinator below requires a separate custodian for historical
+directories, backups and other copies outside the registered catalogs.
 
 ### Inspect knowledge health
 
@@ -611,6 +606,29 @@ verified selection and a current full media disposition release the scoped
 purge receipt to Recall. After the Recall and graph owners consume the
 receipt, an auditor can run the readback above. A later retry with a renewed
 session or changed eligibility head requires a new preview and fresh proof.
+
+The separately administered decision archive also uses
+`source_deletion_authority.sql`, with role `archive` and the pinned
+`WRIT_SOURCE_ARCHIVE_DB`, `WRIT_SOURCE_ARCHIVE_OWNER` and
+`WRIT_SOURCE_ARCHIVE_GENERATION`. The custodian supplies the complete
+scoped original decision-evidence journal, its current sequence and chain
+head, and the digest of its retained coverage evidence. Each original v2
+`decision.evidence` event binds the project and decision ID to its
+`source_evidence` entries, each containing the original source reference
+and evidence digest. The canonical genesis commits to the scope, owner,
+generation and `writ-source-decision-archive/1` contract. Each subsequent
+event commits to its predecessor and its own canonical contents.
+
+Preparation verifies every original event and records the chain head, the
+number of referring decisions, and a commitment to their exact retained
+bytes. Retry and auditor readback verify that prefix and the current journal.
+Removal, substitution or a gap refuses verification. The archive owner's
+read transaction fences the journal through the irreversible operation.
+An historical receipt without this baseline returns a null
+`decision_archive` on readback. Resuming an interrupted older job that lacks
+a verified pre-erasure baseline requires independently retained original
+evidence. The operator must obtain coverage for the actual production
+decision journal and all storage outside the registered owners.
 
 The installed `contracts` family serves the source-owned release schema
 catalogue, version/field inspection, bounded custom-schema validation and

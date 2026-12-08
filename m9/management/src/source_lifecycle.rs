@@ -19,6 +19,8 @@ use writ_policy_management_lab::{
     Error, PinnedPrincipal, Realm, Result, Role, Scope,
 };
 
+#[path = "source_decision_archive.rs"]
+mod source_decision_archive;
 #[path = "source_deletion.rs"]
 mod source_deletion;
 #[path = "source_purge.rs"]

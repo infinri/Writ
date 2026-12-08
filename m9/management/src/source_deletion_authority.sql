@@ -3,7 +3,7 @@
 PRAGMA application_id=1465009201;
 PRAGMA user_version=1;
 CREATE TABLE source_authority (
-  single INTEGER PRIMARY KEY CHECK(single=1), kind TEXT NOT NULL CHECK(kind IN ('hold','task','approval','stepup','media')),
+  single INTEGER PRIMARY KEY CHECK(single=1), kind TEXT NOT NULL CHECK(kind IN ('hold','task','approval','stepup','media','archive')),
   identity TEXT NOT NULL, generation TEXT NOT NULL, head INTEGER NOT NULL CHECK(head>0)
 ) STRICT;
 CREATE TABLE source_eligibility (
@@ -28,3 +28,15 @@ CREATE TABLE source_media_approval (
     valid_from INTEGER NOT NULL,valid_until INTEGER NOT NULL CHECK(valid_until>valid_from),
     PRIMARY KEY(plan,head)
 ) STRICT;
+
+-- A designated independent custodian anchors the complete original scoped
+-- decision-evidence journal. Management never writes these records or pins.
+CREATE TABLE source_decision_head (
+    tenant TEXT NOT NULL,project TEXT NOT NULL,head INTEGER NOT NULL,through_sequence INTEGER NOT NULL CHECK(through_sequence>=0),
+    archive_digest TEXT NOT NULL,coverage_evidence TEXT NOT NULL,complete INTEGER NOT NULL CHECK(complete IN (0,1)),
+    PRIMARY KEY(tenant,project)
+) STRICT,WITHOUT ROWID;
+CREATE TABLE source_decision_records (
+    tenant TEXT NOT NULL,project TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),
+    document BLOB NOT NULL CHECK(length(document) BETWEEN 1 AND 65536),PRIMARY KEY(tenant,project,sequence)
+) STRICT,WITHOUT ROWID;

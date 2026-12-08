@@ -338,7 +338,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         if html {
             command.arg("--html");
         }
-        for role in ["hold", "task", "approval", "stepup", "media"] {
+        for role in ["hold", "task", "approval", "stepup", "media", "archive"] {
             let prefix = format!("WRIT_SOURCE_{}", role.to_ascii_uppercase());
             command
                 .env(format!("{prefix}_DB"), root.join(role))
@@ -453,7 +453,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         "operation":"knowledge.source.schedule_delete","source_ref":"source","expected_deletion_revision":0,"preview":true,"idempotency_key":"delete-source"});
     assert!(!lifecycle(schedule.clone(), false).status.success());
     let mut owners = Vec::new();
-    for role in ["hold", "task", "approval", "stepup", "media"] {
+    for role in ["hold", "task", "approval", "stepup", "media", "archive"] {
         let owner = Connection::open(root.join(role)).unwrap();
         owner
             .execute_batch(include_str!("../src/source_deletion_authority.sql"))
@@ -640,7 +640,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             Ok(1)
         },
     };
-    for role in ["hold", "task", "approval", "stepup", "media"] {
+    for role in ["hold", "task", "approval", "stepup", "media", "archive"] {
         let prefix = format!("WRIT_SOURCE_{}", role.to_ascii_uppercase());
         std::env::set_var(format!("{prefix}_DB"), root.join(role));
         std::env::set_var(format!("{prefix}_OWNER"), role);
@@ -697,6 +697,40 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             .execute(token, RequestV1::parse(req.to_string().as_bytes()).unwrap())
             .map(|r| serde_json::from_slice::<Value>(&r.encode()).unwrap())
     };
+    // This independently owned original AuditEvent explicitly carried both the
+    // source ID and digest. An empty or incomplete archive has no authority.
+    assert!(run_purge(&purge).is_err());
+    let canonical_hash = |v: &Value| {
+        let doc = writ_kernel::json::parse(&serde_json::to_vec(v).unwrap()).unwrap();
+        writ_kernel::json::digest(&doc).unwrap().to_string()
+    };
+    let genesis = canonical_hash(
+        &json!({"contract":"writ-source-decision-archive/1","scope":{"tenant":"tenant","project":project},
+        "owner":"archive","generation":"generation"}),
+    );
+    let mut archived = json!({"contract_version":"2.0","tenant_id":"tenant","subject_id":"original-issuer","sequence":1,"event_id":"original-event",
+        "occurred_at":"1970-01-01T00:00:00Z","previous_hash":genesis,"event_type":"decision.evidence",
+        "payload":{"contract":"writ-decision-source-evidence/1","project":project,"decision_id":"existing-decision",
+        "source_evidence":[{"source_ref":"source","digest":evidence}]}});
+    let first_hash = canonical_hash(&archived);
+    archived["event_hash"] = json!(first_hash);
+    let retained = serde_json::to_vec(&archived).unwrap();
+    owners[5]
+        .execute(
+            "INSERT INTO source_decision_records VALUES('tenant',?,1,?)",
+            rusqlite::params![project, retained],
+        )
+        .unwrap();
+    owners[5]
+        .execute(
+            "INSERT INTO source_decision_head VALUES('tenant',?,1,1,?,?,1)",
+            rusqlite::params![
+                project,
+                first_hash,
+                Digest::of_bytes(b"independent archive coverage").as_str()
+            ],
+        )
+        .unwrap();
     let proposed_purge = run_purge(&purge).unwrap();
     purge["statement"] = proposed_purge["result"]["statement"].clone();
     purge["confirmation"] = proposed_purge["result"]["confirmation"].clone();
@@ -883,6 +917,41 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         .unwrap();
     let confirmed: Value = serde_json::from_slice(&readback.encode()).unwrap();
     assert_eq!(confirmed["result"]["catalogs"], 2);
+    assert_eq!(
+        confirmed["result"]["decision_archive"]["referring_records"],
+        1
+    );
+    owners[5]
+        .execute("DELETE FROM source_decision_records WHERE sequence=1", [])
+        .unwrap();
+    assert!(service
+        .execute(
+            token,
+            RequestV1::parse(verify.to_string().as_bytes()).unwrap()
+        )
+        .is_err());
+    // Restoring only an ID while substituting an independently sourced digest
+    // fails the retained chain and the pre-erasure referring-record commitment.
+    archived["payload"]["source_evidence"][0]["digest"] = json!(shared.as_str());
+    owners[5]
+        .execute(
+            "INSERT INTO source_decision_records VALUES('tenant',?,1,?)",
+            rusqlite::params![project, serde_json::to_vec(&archived).unwrap()],
+        )
+        .unwrap();
+    assert!(service
+        .execute(
+            token,
+            RequestV1::parse(verify.to_string().as_bytes()).unwrap()
+        )
+        .is_err());
+    owners[5]
+        .execute(
+            "UPDATE source_decision_records SET document=? WHERE sequence=1",
+            [retained],
+        )
+        .unwrap();
+
     assert_eq!(confirmed["result"]["recall"]["reviewed_revisions"], 205);
     historical_db
         .execute("DELETE FROM knowledge_purge_members WHERE exclusive=0", [])

@@ -141,6 +141,44 @@ impl LifecycleOwner {
         }
         let now = (self.source_time)(guard)?;
         let pin = publication(&tx, scope)?;
+        let version: i64 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(database)?;
+        let plan: Option<Value> = if version >= 5 {
+            let row:Option<(String,String,String,Option<String>)>=tx.query_row("SELECT decision,plan_digest,plan,completed_evidence FROM knowledge_erasure_jobs WHERE tenant=? AND project=? AND purge_id=?",params![scope.tenant,scope.project,purge],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(database)?;
+            if let Some((decision, digest, raw, completed)) = row {
+                if completed.is_none()
+                    || Some(decision.as_str())
+                        != witness.get("receipt_digest").and_then(Value::as_str)
+                    || Digest::of_bytes(raw.as_bytes()).as_str() != digest
+                {
+                    return Err(Error::RevisionConflict);
+                }
+                Some(json::parse(raw.as_bytes()).map_err(|_| Error::Unavailable)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let slots = if let Some(p) = &plan {
+            let committed = p
+                .get("slots")
+                .and_then(Value::as_obj)
+                .ok_or(Error::Unavailable)?;
+            if committed.len() != slots.len()
+                || slots.iter().any(|(name, original)| {
+                    !committed
+                        .get(name)
+                        .is_some_and(|slot| source_purge::compatible_slot(name, original, slot))
+                })
+            {
+                return Err(Error::RevisionConflict);
+            }
+            committed
+        } else {
+            slots
+        };
         let selected = slots.get("selected").ok_or(Error::Unavailable)?;
         let committed=tx.query_row("SELECT committed_at FROM knowledge_purge_receipts WHERE tenant=? AND project=? AND purge_id=?
             AND source_kind=? AND source=? AND prior_digest=? AND checkpoint_revision=? AND checkpoint_digest=? AND generation=?
@@ -237,6 +275,14 @@ impl LifecycleOwner {
         if registered.len() != slots.len() || slots.len() > MAX_SLOTS {
             return Err(Error::RevisionConflict);
         }
+        let archive = if let Some(pin) = plan.as_ref().and_then(|p| p.get("decision_archive")) {
+            let owner = source_deletion::Authority::open("archive")?;
+            let proof =
+                source_decision_archive::verify(&owner, scope, &origins, guard, Some(pin), now)?;
+            Some((owner, proof))
+        } else {
+            None
+        };
         let mut locks = Vec::new();
         let mut remaining = MAX_CHECKPOINT_BYTES;
         for (path, label) in registered {
@@ -302,6 +348,13 @@ impl LifecycleOwner {
             ("purge_id", json::s(&purge)),
             ("catalogs", Value::Int(locks.len() as i64)),
             ("committed_at", Value::Int(committed)),
+            (
+                "decision_archive",
+                archive
+                    .as_ref()
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or(Value::Null),
+            ),
             (
                 "original_decision",
                 witness
@@ -474,6 +527,10 @@ impl LifecycleOwner {
                         Value::Int(pin.revision.try_into().map_err(|_| Error::Unavailable)?),
                     ),
                     ("expected", json::s(&after)),
+                    (
+                        "has_source",
+                        Value::Bool(records.values().any(|r| !r.origins.is_empty())),
+                    ),
                 ]),
             );
             for (digest, record) in records {

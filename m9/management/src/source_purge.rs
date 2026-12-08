@@ -21,6 +21,15 @@ fn stamp(v: &Value) -> String {
     Digest::of_bytes(v.to_json_text().as_bytes()).to_string()
 }
 
+pub(super) fn compatible_slot(label: &str, original: &Value, current: &Value) -> bool {
+    original.get("original") == current.get("original")
+        && original.get("revision") == current.get("revision")
+        && (original.get("expected") == current.get("expected")
+            || label == "selected"
+                && original.get("expected") == original.get("original")
+                && current.get("has_source").and_then(Value::as_bool) == Some(false))
+}
+
 impl LifecycleOwner {
     pub(super) fn purge(
         &self,
@@ -72,6 +81,7 @@ impl LifecycleOwner {
         let prior:Option<(String,String,String,String,Option<String>)>=tx.query_row("SELECT subject,decision,plan,plan_digest,completed_evidence FROM knowledge_erasure_jobs WHERE tenant=? AND project=? AND purge_id=?",args,
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(database)?;
         let media = Authority::open("media")?;
+        let archive = Authority::open("archive")?;
         let mut prepared = None;
         let plan = if let Some((subject, event, raw, digest, completed)) = prior {
             if subject != *actor
@@ -124,17 +134,24 @@ impl LifecycleOwner {
             }
             for (label, v) in slots {
                 let original = old.get(label).ok_or(Error::RevisionConflict)?;
-                for key in ["original", "expected", "revision"] {
-                    if original.get(key) != v.get(key) {
-                        return Err(Error::RevisionConflict);
-                    }
+                if !compatible_slot(label, original, v) {
+                    return Err(Error::RevisionConflict);
                 }
             }
+            let archive_pin = source_decision_archive::verify(
+                &archive,
+                scope,
+                &inventory.origins,
+                guard,
+                None,
+                now,
+            )?;
             let plan = json::obj([
                 ("scope", scope_value(scope)),
                 ("subject", json::s(actor)),
                 ("purge_id", json::s(&purge)),
                 ("decision", json::s(&decision)),
+                ("decision_archive", archive_pin),
                 ("deadline", Value::Int(deadline)),
                 (
                     "media_owner",
@@ -167,6 +184,15 @@ impl LifecycleOwner {
             prepared = Some(inventory);
             plan
         };
+        let origins = plan
+            .get("origins")
+            .and_then(Value::as_arr)
+            .ok_or(Error::Unavailable)?
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned).ok_or(Error::Unavailable))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let archive_pin = plan.get("decision_archive").ok_or(Error::Unavailable)?;
+        source_decision_archive::verify(&archive, scope, &origins, guard, Some(archive_pin), now)?;
         let media_binding = media.binding("media");
         if plan.get("media_owner") != media_binding.get("owner")
             || plan.get("media_generation") != media_binding.get("generation")
@@ -328,13 +354,6 @@ impl LifecycleOwner {
             tenant: &scope.tenant,
             project: &scope.project,
         };
-        let origins = plan
-            .get("origins")
-            .and_then(Value::as_arr)
-            .ok_or(Error::Unavailable)?
-            .iter()
-            .map(|v| v.as_str().map(str::to_owned).ok_or(Error::Unavailable))
-            .collect::<Result<BTreeSet<_>>>()?;
         let mut locks = Vec::new();
         let mut budget = source_impact::MAX_CHECKPOINT_BYTES;
         for (label, v) in slots {
@@ -441,5 +460,37 @@ impl LifecycleOwner {
             ("media_evidence", json::s(&evidence)),
             ("plan_digest", json::s(&plan_digest)),
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_selected_pin_can_advance_without_changing_its_membership() {
+        let original = json::obj([
+            ("original", json::s("before")),
+            ("expected", json::s("before")),
+            ("revision", Value::Int(4)),
+        ]);
+        let mut current = original.as_obj().expect("object").clone();
+        current.insert("expected".into(), json::s("resealed"));
+        current.insert("has_source".into(), Value::Bool(false));
+        assert!(compatible_slot(
+            "selected",
+            &original,
+            &Value::Obj(current.clone())
+        ));
+        assert!(!compatible_slot(
+            "other",
+            &original,
+            &Value::Obj(current.clone())
+        ));
+        current.insert("has_source".into(), Value::Bool(true));
+        assert!(!compatible_slot(
+            "selected",
+            &original,
+            &Value::Obj(current)
+        ));
     }
 }
