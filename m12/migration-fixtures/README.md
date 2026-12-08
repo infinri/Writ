@@ -488,6 +488,38 @@ to emit a CycloneDX 1.6 file inventory. The command reads the reviewed
 inputs again and checks the digest of the complete reconstructed archive,
 including member paths and modes, before emitting the inventory.
 
+### Assemble the selected deployment profile
+
+Place the independently reviewed inventory at `share/writ/profile.json` in the
+input tree. `assemble_profile.py --root INPUTS --source-commit COMMIT --profile
+PROFILE --target TARGET --inventory-sha256 PIN --output PACKAGE.tar` writes
+the exact delivery list on stdout for the existing provenance verifier.
+The `writ-distribution-profile/1` object binds `source_commit`, `profile`,
+`target` and a `components` object keyed by product or provider name. Each
+component has a `version`, `delivery` (`shipped` or `deployment-provided`),
+`members` (the reviewed path/digest/mode mapping), a `sbom` path,
+`licence_materials` paths and the reviewed `licence_disposition`.
+A deployment-provided component has an empty member mapping. Its evidence
+files must still have a unique owner in the delivery. Reviewers determine
+whether the bill covers the actual installation and the terms apply to the
+selected versions. The assembler verifies the pinned selection, the presence
+of the reviewed CycloneDX inventories and licence material, and the bytes
+of every member. Native service and operator packages can serve as components
+with their own file SBOM and notice archives. Keep deployment credentials
+outside the package.
+
+For a private offline installation image, stage a signed profile package as
+described below. Use `select-image` with the same verifier arguments,
+`--target TARGET --expected-generation N --expected-current DIGEST` to
+select the complete staged software tree. Start with generation 0 and
+`empty`. Each patch or rollback rechecks the target signature and the complete
+staged tree. The selection file advances atomically. An interrupted identical
+request can be retried. A stale request after rollback refuses even if its
+expected binary digest has become current again. The command returns the
+selected directory. Installed commands and their colocated resources can
+then be exercised there. Deployment approval, compatible live schema and
+service cutover are separate operations controlled by the release owner.
+
 ### Verify assembly provenance
 
 The assembler's offline verifier reconstructs the reviewed USTAR payload,

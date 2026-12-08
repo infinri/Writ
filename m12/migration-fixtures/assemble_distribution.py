@@ -33,24 +33,29 @@ def read_members(raw):
     return members
 
 
-def add_member(archive, root, path, entry):
+def open_member(opened, root, path):
     flags = os.O_RDONLY | os.O_NOFOLLOW
     parts = path.split("/")
+    directory = root
+    for component in parts[:-1]:
+        directory = os.open(component, flags | os.O_DIRECTORY, dir_fd=directory)
+        opened.callback(os.close, directory)
+    fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=directory)
+    source = opened.enter_context(os.fdopen(fd, "rb"))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise ValueError(f"expected a regular delivery file: {path}")
+    return source
+
+
+def add_member(archive, root, path, entry):
     with ExitStack() as opened:
-        directory = root
-        for component in parts[:-1]:
-            directory = os.open(component, flags | os.O_DIRECTORY, dir_fd=directory)
-            opened.callback(os.close, directory)
-        fd = os.open(parts[-1], flags | os.O_NONBLOCK, dir_fd=directory)
-        source = opened.enter_context(os.fdopen(fd, "rb"))
+        source = open_member(opened, root, path)
         before = os.fstat(source.fileno())
-        if not stat.S_ISREG(before.st_mode):
-            raise ValueError(f"expected a regular delivery file: {path}")
         member = _archive_entry(path, before.st_size)
         member.mode = int(entry["mode"], 8)
         stream = _FileHash(source)
         archive.addfile(member, stream)
-        if stream.digest.hexdigest() != entry["sha256"] or not _unchanged(before, os.fstat(fd)):
+        if stream.digest.hexdigest() != entry["sha256"] or not _unchanged(before, os.fstat(source.fileno())):
             raise ValueError(f"delivery file changed or differs from its reviewed digest: {path}")
 
         return entry["sha256"], before.st_size

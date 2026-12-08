@@ -93,7 +93,7 @@ def main():
     parser.add_argument("--builder", required=True, help="independently expected assembly builder ID")
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("prepare")
-    for mode in ("verify", "stage", "verify-stage"):
+    for mode in ("verify", "stage", "verify-stage", "select-image"):
         verifier = modes.add_parser(mode)
         verifier.add_argument("--signature", required=True, type=Path)
         verifier.add_argument("--keyring", required=True, type=Path, help="current admitted OpenPGP public keyring")
@@ -101,6 +101,10 @@ def main():
         verifier.add_argument("--signer", required=True)
         if mode != "verify":
             verifier.add_argument("--stage-root", required=True, type=Path)
+        if mode == "select-image":
+            verifier.add_argument("--target", required=True)
+            verifier.add_argument("--expected-current", required=True)
+            verifier.add_argument("--expected-generation", required=True, type=int)
     args = parser.parse_args()
     try:
         files = _read_regular(args.files, BOM_LIMIT)
@@ -111,13 +115,18 @@ def main():
                                  profile=args.profile, builder=args.builder, expected_sha256=args.sha256)
         else:
             if args.root is not None:
-                parser.error("stage and verify-stage use --stage-root")
+                parser.error("image operations use --stage-root")
             expected = _statement(files, args.archive, args.source_commit, args.profile, args.builder, args.sha256)
         if args.mode != "prepare":
             verify_signature(expected, _read_regular(args.signature, 65536), _read_regular(args.keyring, BOM_LIMIT),
                              expected_keyring_sha256=args.keyring_sha256, signer=args.signer)
         if args.mode in ("stage", "verify-stage"):
             print(_stage_native(args.stage_root, files, args.archive, args.sha256, verify_only=args.mode == "verify-stage"))
+        elif args.mode == "select-image":
+            from native_image import select_image
+            print(select_image(args.stage_root, files, args.archive, args.sha256, commit=args.source_commit,
+                               profile=args.profile, target=args.target, previous=args.expected_current,
+                               generation=args.expected_generation))
         else:
             sys.stdout.buffer.write(expected)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:

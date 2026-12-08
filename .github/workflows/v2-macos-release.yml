@@ -164,6 +164,9 @@ jobs:
           printf '%s %s\n' 'prior' "$prior_digest" 'candidate' "$candidate_digest" > "$evidence/binary-sha256.txt"
           git rev-parse HEAD > "$evidence/candidate-source.txt"
           git -C "$prior_source" rev-parse HEAD > "$evidence/prior-source.txt"
+          python -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior_source" --prior-binary "$prior" \
+            --candidate-repo "$GITHUB_WORKSPACE" --candidate-binary "$candidate" --target x86_64-apple-darwin \
+            --evidence "$evidence/image-drill"
       - uses: actions/upload-artifact@v4
         with:
           name: m12-macos-intel-compiler-installation
@@ -412,6 +415,22 @@ jobs:
           test "$status" = 1
           cmp "$install/bin/writ-serviced" "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
           mv "$delivery" "$evidence/native-delivery"
+      - uses: actions/checkout@v4
+        with:
+          ref: 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          path: prior-compiler-source
+          persist-credentials: false
+      - name: Exercise installed software image patch and rollback with two native compiler builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$GITHUB_WORKSPACE/prior-compiler-source"
+          test "$(git -C "$prior" rev-parse HEAD)" = 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          RUSTUP_TOOLCHAIN=1.99.1 python3 -B m12/migration-fixtures/build_policy_compiler.py --repo "$prior" \
+            --source-commit 39fbd3fdc33d0b99c49802f016dd6295b937300d --output "$RUNNER_TEMP/prior-compiler"
+          python3 -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior" --prior-binary "$RUNNER_TEMP/prior-compiler" \
+            --candidate-repo "$GITHUB_WORKSPACE" --candidate-binary "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-policy-compile" \
+            --target "$NATIVE_TARGET" --evidence "$RUNNER_TEMP/writ-cargo-evidence/image-drill"
       - name: Retain the unsigned build inventory and link evidence
         if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
         uses: actions/upload-artifact@v4
