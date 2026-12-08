@@ -616,6 +616,59 @@ fn a_protected_promotion_commits_state_and_consumes_its_evidence_atomically() {
 }
 
 #[test]
+fn promotion_requires_all_authenticated_evidence_in_the_current_scoped_catalog() {
+    use writ_broker::workflow::{EvidenceCatalog, EvidenceFence};
+
+    struct Catalog;
+    struct Guard;
+    impl EvidenceFence for Guard {}
+    impl EvidenceCatalog for Catalog {
+        fn resolve<'a>(
+            &'a self,
+            tenant: &str,
+            project: &str,
+            digests: &[&str],
+        ) -> Result<Box<dyn EvidenceFence + 'a>, SourceUnavailable> {
+            assert_eq!((tenant, project), (T, P));
+            assert_eq!(digests, &[sha('4'), sha('5')]);
+            Ok(Box::new(Guard))
+        }
+    }
+
+    let w = W::ready("catalog-gate");
+    let mut doc = record("acc-1", 1, &sha('b'), "att-1");
+    let mut evaluations = doc.get("evaluations").unwrap().as_arr().unwrap().to_vec();
+    evaluations[1] = set(
+        &evaluations[1],
+        &["evidence_digests"],
+        Value::Arr(vec![json::s(&sha('4'))]),
+    );
+    doc = set(&doc, &["evaluations"], Value::Arr(evaluations));
+    w.docs.put("acc-1", sign(&doc, &RECORD_KEY));
+    let att = set(
+        &attestation("att-1", "acc-1", 1),
+        &["evidence_digests"],
+        Value::Arr(vec![json::s(&sha('5'))]),
+    );
+    w.docs.put("att-1", sign(&att, &RUNNER_KEY));
+    let request = accept("with-evidence", 1);
+    assert_eq!(
+        w.promote(&request),
+        Err(Refusal::Acceptance(AcceptanceCode::EvidenceUnavailable))
+    );
+    assert_eq!(w.state(), ("verifying".into(), 1));
+    assert_eq!(
+        w.broker()
+            .with_evidence_catalog(&Catalog)
+            .promote(&w.trust(), &verify(&request), None)
+            .result,
+        Ok(committed(2))
+    );
+    // Existing durable receipt replay does not perform another promotion.
+    assert!(w.promote(&request).is_ok());
+}
+
+#[test]
 fn records_come_only_from_the_trusted_source_and_must_authenticate() {
     let w = W::ready("record-source");
     // An id the source does not know (an agent cannot supply the record inline).

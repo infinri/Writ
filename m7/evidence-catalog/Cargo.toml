@@ -17,5 +17,9 @@ path = "lib.rs"
 name = "writ-evidence-read"
 path = "read.rs"
 
+[features]
+promotion = ["dep:writ-broker"]
+
 [dependencies]
+writ-broker = { path = "../../broker", optional = true }
 writ-kernel = { path = "../../kernel" }

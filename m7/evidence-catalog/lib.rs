@@ -14,6 +14,8 @@ use writ_kernel::{
 mod durable;
 mod generations;
 mod index;
+#[cfg(all(unix, feature = "promotion"))]
+pub use durable::PromotionCatalog;
 #[cfg(unix)]
 pub use durable::{DurableCatalog, DurableError, ReadLimits, ReadPin, ScopedReader, Snapshot};
 pub use generations::GenerationError;

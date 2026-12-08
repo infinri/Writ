@@ -830,6 +830,7 @@ pub struct Broker<'a, L: ?Sized, A: ?Sized> {
     /// to commit (effect prerequisites, D-036). Taken after the gate and
     /// before the per-key lock.
     pub(crate) workflow_locks: KeyLocks,
+    pub(crate) evidence_catalog: Option<&'a dyn crate::workflow::EvidenceCatalog>,
     pub(crate) quorum_policy: Option<&'a dyn crate::quorum_policy::QuorumPolicyGuard>,
     waiver_authority: Option<(
         &'a dyn crate::waiver::WaiverPolicyGuard,
@@ -877,9 +878,19 @@ where
             fs_roots: Vec::new(),
             permit_keys,
             workflow_locks: KeyLocks::new(),
+            evidence_catalog: None,
             quorum_policy: None,
             waiver_authority: None,
         }
+    }
+
+    /// Resolve authenticated evaluation evidence under the catalog's commit fence.
+    pub fn with_evidence_catalog(
+        mut self,
+        catalog: &'a dyn crate::workflow::EvidenceCatalog,
+    ) -> Self {
+        self.evidence_catalog = Some(catalog);
+        self
     }
 
     /// Bind the current signed acceptance selection for a disposable quorum ledger.

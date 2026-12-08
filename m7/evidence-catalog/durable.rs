@@ -10,6 +10,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 mod codec;
+#[cfg(feature = "promotion")]
+mod promotion;
+#[cfg(feature = "promotion")]
+pub use promotion::PromotionCatalog;
 
 const CHECKPOINT: &str = "catalog.checkpoint";
 const STAGING: &str = "catalog.staging";

@@ -127,3 +127,40 @@ when the launcher requires a newer generation or its authority changes.
 Add `--inspect` to the installed `writ-evidence-read` invocation above to see how the active lexical generation answered the query (CC-K02/07). The same checkpoint digest, scope, generation and posting, match and context limits apply. The trusted caller fixes these inputs after authorizing the read. The command performs no authentication itself.
 
 The inspection returns the ordered result digests and each result's count of distinct matching terms. It reports the number of matching candidates that individually fit the context budget, the applied scope and generation, and the match and byte ceilings. A null candidate count means a zero budget stopped the query before candidate evaluation. An empty result distinguishes no term match, no fitting payload and a disabled match or byte budget. `--lines` can inspect several queries from one pinned generation. Inspection omits document text. The ranker currently applies lexical matching and budgets; authority, staleness and full knowledge administration remain open.
+
+### Retrieval runtime egress (V2-TEL)
+
+The local lexical reader declares no external destinations. Required Linux CI
+runs its process-level retrieval, batch, inspection and refusal tests in a
+fresh loopback-only network namespace. The reader runs unprivileged with an
+HTTP/HTTPS allowlist proxy configured. The proxy denies all destinations.
+Local IPv4 and IPv6 routes make direct traffic observable on the same
+interface. CI requires zero proxy requests and zero transmitted packets
+during the workload, then verifies both the proxy rejection and the two
+direct packet counters with control traffic inside the namespace. A change
+of retrieval runtime must exercise the replacement runtime in this gate.
+
+### Evidence at protected promotion (CO-M7-01)
+
+The Unix `promotion` feature supplies `PromotionCatalog` to
+`Broker::with_evidence_catalog`. The broker resolves every digest named by
+the authenticated record and its runner attestations in the sealed tenant
+and project. A fresh protected promotion with named evidence refuses if
+resolution is unavailable. Receipt replay retains its existing meaning.
+
+Trusted composition supplies an existing catalog and a separate service-owned
+admission directory for the scope. The operator retains this directory
+independently across content restores. After independently authorizing a
+checkpoint and active generation, `admit(previous, next)` verifies the
+content store and publishes the pin using an exact compare-and-swap, file
+sync, rename and directory sync. The first admission requires an empty
+slot. An exact retry confirms an uncertain publication. Use the same
+directory and lock identities for their entire lifetime. Restore content
+only with the writers stopped and consumers drained.
+
+Each resolution verifies the current checkpoint, active membership and
+payload digests. Shared locks on the admission directory and catalog hold
+that selection through the SQLite promotion transaction. A restored
+checkpoint must match the independently retained pin. Provisioning those
+storage authorities and activating a governed deployment retain the M5
+integration gates.

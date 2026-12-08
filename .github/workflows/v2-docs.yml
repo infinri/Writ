@@ -227,8 +227,8 @@ jobs:
               raise SystemExit(f"Unreviewed catalog dependency identities: {sorted(extra)}")
           PYTHON
           cargo fmt --manifest-path "$manifest" -- --check
-          cargo clippy --locked --manifest-path "$manifest" --target-dir "$check_dir/catalog-build" --all-targets -- -D warnings
-          cargo test --locked --manifest-path "$manifest" --target-dir "$check_dir/catalog-build"
+          cargo clippy --locked --features promotion --manifest-path "$manifest" --target-dir "$check_dir/catalog-build" --all-targets -- -D warnings
+          cargo test --locked --features promotion --manifest-path "$manifest" --target-dir "$check_dir/catalog-build"
           rustfmt --edition 2021 --check m7/retrieval-harness/weighted.rs
           rustfmt --edition 2021 --check m7/evidence-catalog/lib.rs
           rustc --edition 2021 -D warnings --test m7/evidence-catalog/lib.rs \
@@ -242,6 +242,20 @@ jobs:
             -L "dependency=$check_dir/debug/deps" \
             --extern "evidence_catalog=$check_dir/libevidence_catalog.rlib" -o "$check_dir/weighted-tests"
           "$check_dir/weighted-tests"
+      - name: V2-TEL local M7 runtime egress allowlist
+        run: |
+          build="$RUNNER_TEMP/writ-adapter-check/catalog-build"
+          cargo test --locked --manifest-path m7/evidence-catalog/Cargo.toml --target-dir "$build" \
+            --test reader --no-run --message-format=json > "$build/reader-artifacts.jsonl"
+          reader_test=$(python3 - "$build/reader-artifacts.jsonl" <<'PYTHON'
+          import json, pathlib, sys
+          artifacts = map(json.loads, pathlib.Path(sys.argv[1]).read_text().splitlines())
+          [test] = [a["executable"] for a in artifacts if a.get("reason") == "compiler-artifact"
+                    and a["target"]["name"] == "reader" and a["target"]["kind"] == ["test"]]
+          print(test)
+          PYTHON
+          )
+          sudo unshare --net python3 -I m7/evidence-catalog/check-egress.py "$reader_test"
       - name: M6 offline rule coverage and evaluator registry fixtures
         run: |
           check_dir="$RUNNER_TEMP/writ-registry-check"

@@ -264,6 +264,21 @@ pub trait SnapshotStore: Sync {
     ) -> Result<SnapshotCheck, SourceUnavailable>;
 }
 
+/// Keeps the authorized catalog selection and its verified bytes current until commit.
+pub trait EvidenceFence {}
+
+/// Resolver configured by the broker's trusted composition boundary.
+pub trait EvidenceCatalog: Sync {
+    /// Resolve all digests against the current independently pinned generation.
+    /// The guard orders promotion with catalog updates, restore and pin changes.
+    fn resolve<'a>(
+        &'a self,
+        tenant: &str,
+        project: &str,
+        digests: &[&str],
+    ) -> Result<Box<dyn EvidenceFence + 'a>, SourceUnavailable>;
+}
+
 /// The trusted inputs of a promotion.
 #[derive(Clone, Copy)]
 pub struct Trust<'a> {
@@ -1653,6 +1668,37 @@ where
             } else {
                 (None, None)
             };
+        // Both the record and every authenticated runner contribution may name evidence.
+        let mut digests: BTreeSet<&str> = record
+            .iter()
+            .flat_map(|r| r.evaluations())
+            .flat_map(|evaluation| evaluation.evidence_digests.iter().map(String::as_str))
+            .collect();
+        for attestation in &attestations {
+            let entries = attestation
+                .as_value()
+                .get("evidence_digests")
+                .and_then(Value::as_arr)
+                .ok_or(acceptance(AcceptanceCode::AttestationMalformed))?;
+            for entry in entries {
+                digests.insert(
+                    entry
+                        .as_str()
+                        .ok_or(acceptance(AcceptanceCode::AttestationMalformed))?,
+                );
+            }
+        }
+        let _evidence_fence = if digests.is_empty() {
+            None
+        } else {
+            let unavailable = || acceptance(AcceptanceCode::EvidenceUnavailable);
+            let catalog = self.evidence_catalog.ok_or_else(unavailable)?;
+            Some(
+                catalog
+                    .resolve(tenant, project, &digests.into_iter().collect::<Vec<_>>())
+                    .map_err(|_| unavailable())?,
+            )
+        };
         let intent = PromotionIntent {
             request: &reserve,
             key: key.clone(),

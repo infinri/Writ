@@ -77,7 +77,7 @@
 //! revision, evaluator and registered command, signed with the registry
 //! entry's key id, exit status 0, fresh at trusted time, never consumed
 //! before. Evidence-class criteria rely on the authenticated record and the
-//! registry; resolving their evidence digests against a catalog is M7.
+//! registry. Protected promotion resolves their evidence digests under the M7 catalog fence.
 //!
 //! **Signoffs** (M4-06; D-040 O-4, O-5, O-7; M4-INTERFACES I-5, X7): for a
 //! `/2` record, each required human criterion's evaluation names a signoff
@@ -231,6 +231,8 @@ pub enum AcceptanceCode {
     AttestationStale,
     /// The attestation was already consumed (ledger-wide).
     AttestationReplayed,
+    /// A named evidence digest could not be resolved under the admitted catalog fence.
+    EvidenceUnavailable,
     /// The immutable snapshot store could not confirm the artifact (INV-40).
     ArtifactIntegrityUnavailable,
     /// The immutable snapshot store holds other content for the snapshot id.
@@ -266,6 +268,7 @@ impl AcceptanceCode {
             AttestationFailed => "ATTESTATION_FAILED",
             AttestationStale => "ATTESTATION_STALE",
             AttestationReplayed => "ATTESTATION_REPLAYED",
+            EvidenceUnavailable => "ACCEPTANCE_EVIDENCE_UNAVAILABLE",
             ArtifactIntegrityUnavailable => "ARTIFACT_INTEGRITY_UNAVAILABLE",
             ArtifactIntegrityViolation => "ARTIFACT_INTEGRITY_VIOLATION",
             Signoff(c) => c.code(),
