@@ -41,6 +41,16 @@ windows, eligible candidate count, ordered scores and abstention reason.
 The server limits queries to 256 bytes, 128 source windows, 500,000
 postings, 50 matches and 64 KiB of aggregate matched text.
 
+For `knowledge.browse`, submit a scoped request with `limit` from 1 to 50.
+The same M7 reader enumerates the active generation after applying every
+source/time window. Each row carries its digest, byte length, an admitted
+source observation and a bounded UTF-8 excerpt (null for binary evidence).
+The entire page shares the configured retrieval text budget. The API orders
+browsing by digest. Continue with the response's `next_after` as `after` and
+its `selection_digest`. A change to scope, catalog, generation, policy or
+actual source windows invalidates the cursor. Search remains ranked by the
+same scoped retrieval engine; its advanced detail shows matched-term scores.
+
 ## Recall
 
 The launcher supplies absolute `WRIT_RECALL_DB`, `WRIT_RECALL_PYTHON`
@@ -86,7 +96,7 @@ Append `--html` to a local `writ-manage-local memory` or `knowledge`
 invocation to render its authorized response in the selected hybrid's shared
 page template. The same `/manage/v1` request on standard input and the same
 scoped Viewer credential apply. Accepted views are `memory.list`,
-`memory.inspect`, `memory.graph`, `knowledge.search` and `knowledge.inspect`.
+`memory.inspect`, `memory.graph`, `knowledge.browse`, `knowledge.search` and `knowledge.inspect`.
 The graph links each returned relationship to its visible target within the
 page. Native disclosures show source, revisions, consent, confidence and
 retention. A missing score displays as “Unreported”. Retrieval inspection

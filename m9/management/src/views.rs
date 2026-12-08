@@ -184,6 +184,38 @@ fn graph(out: &mut String, data: &Value) -> Result<()> {
     Ok(())
 }
 
+fn browse(out: &mut String, data: &Value) -> Result<()> {
+    let documents = array(data, "documents")?;
+    if documents.is_empty() {
+        out.push_str("<p>No visible knowledge.</p>");
+    }
+    for document in documents {
+        out.push_str(&format!("<article><h2>{}</h2>", value(document, "source")?));
+        if let Some(excerpt) = field(document, "excerpt")?.as_str() {
+            out.push_str(&format!("<p>{}</p>", escape(excerpt)));
+        } else {
+            out.push_str("<p>Binary evidence.</p>");
+        }
+        out.push_str("<details><summary>Source and evidence</summary><dl>");
+        item(out, "Content digest", &value(document, "digest")?);
+        item(
+            out,
+            "Observation time (Unix seconds)",
+            &value(document, "observed_at")?,
+        );
+        item(out, "Payload bytes", &value(document, "payload_bytes")?);
+        out.push_str("</dl></details></article>");
+    }
+    if let Some(after) = field(data, "next_after")?.as_str() {
+        out.push_str(&format!(
+            "<p>Next page cursor <code>{}</code>; selection <code>{}</code>.</p>",
+            escape(after),
+            value(data, "selection_digest")?
+        ));
+    }
+    Ok(())
+}
+
 fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
     let matches = array(data, "matches")?;
     if matches.is_empty() {
@@ -340,6 +372,10 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         "memory.graph" => {
             graph(&mut details, &data)?;
             "Memory neighborhood"
+        }
+        "knowledge.browse" => {
+            browse(&mut details, &data)?;
+            "Knowledge"
         }
         "knowledge.search" => {
             knowledge(&mut details, &data, false)?;

@@ -23,6 +23,7 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    KnowledgeBrowse(crate::knowledge::Browse),
     Knowledge {
         query: String,
         inspect: bool,
@@ -160,6 +161,7 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::KnowledgeBrowse(_) => "knowledge.browse",
             Operation::Knowledge { inspect: true, .. } => "knowledge.inspect",
             Operation::Knowledge { inspect: false, .. } => "knowledge.search",
             Operation::Memory(crate::memory::MemoryRead::Inspect(_)) => "memory.inspect",
@@ -184,7 +186,10 @@ impl RequestV1 {
     }
 
     pub fn reads_knowledge(&self) -> bool {
-        matches!(self.operation, Operation::Knowledge { .. })
+        matches!(
+            self.operation,
+            Operation::Knowledge { .. } | Operation::KnowledgeBrowse(_)
+        )
     }
 
     pub fn reads_memory_graph(&self) -> bool {
@@ -465,6 +470,26 @@ impl RequestV1 {
                     None
                 };
                 Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
+            }
+            "knowledge.browse" => {
+                let limit = integer(&mut fields, "limit", "/limit", 1, 50)? as usize;
+                let cursor = if fields.contains_key("after") {
+                    let digest = |fields: &mut Map, name, pointer| {
+                        let value = take(fields, name, pointer)?;
+                        value
+                            .as_str()
+                            .filter(|v| is_digest(v))
+                            .map(str::to_owned)
+                            .ok_or_else(|| invalid(pointer))
+                    };
+                    Some(crate::knowledge::BrowseCursor {
+                        after: digest(&mut fields, "after", "/after")?,
+                        selection: digest(&mut fields, "selection_digest", "/selection_digest")?,
+                    })
+                } else {
+                    None
+                };
+                Operation::KnowledgeBrowse(crate::knowledge::Browse { limit, cursor })
             }
             "knowledge.search" | "knowledge.inspect" => {
                 let Value::Str(query) = take(&mut fields, "query", "/query")? else {

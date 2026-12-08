@@ -29,12 +29,17 @@ impl SourceWindows {
             .map(|(source, &(first, last))| (source.as_str(), first, last))
     }
 
+    /// Whether the authenticated source/time selection admits this particular observation.
+    pub fn admits(&self, observation: &super::Observation) -> bool {
+        self.0
+            .get(&observation.source_ref)
+            .is_some_and(|&(first, last)| {
+                (first..=last).contains(&observation.observed_at_unix_secs)
+            })
+    }
+
     fn includes(&self, evidence: &Evidence) -> bool {
-        evidence.observations().iter().any(|obs| {
-            self.0
-                .get(&obs.source_ref)
-                .is_some_and(|&(first, last)| (first..=last).contains(&obs.observed_at_unix_secs))
-        })
+        evidence.observations().iter().any(|obs| self.admits(obs))
     }
 }
 
@@ -108,6 +113,29 @@ impl Catalog {
 impl<'a> ActiveLexicalIndex<'a> {
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Browse the exact selected generation and source windows in digest order.
+    /// Continuations start after a document in this same selection.
+    pub(super) fn page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<(&[&'a Evidence], bool), CatalogError> {
+        if limit == 0 {
+            return Err(CatalogError::InvalidQuery);
+        }
+        let start = match after {
+            None => 0,
+            Some(after) => {
+                self.documents
+                    .binary_search_by(|record| record.digest.as_str().cmp(after))
+                    .map_err(|_| CatalogError::InvalidQuery)?
+                    + 1
+            }
+        };
+        let end = start.saturating_add(limit).min(self.documents.len());
+        Ok((&self.documents[start..end], end < self.documents.len()))
     }
 
     /// Rank candidates in the pinned generation using the baseline lexical

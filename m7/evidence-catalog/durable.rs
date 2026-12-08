@@ -102,6 +102,19 @@ pub struct ReadLimits {
 pub struct ScopedReader<'a> {
     index: ActiveLexicalIndex<'a>,
     limits: ReadLimits,
+    windows: Option<&'a super::SourceWindows>,
+}
+
+/// Bounded browsing result from the same admitted lexical generation as search.
+pub struct BrowseItem<'a> {
+    pub digest: &'a Digest,
+    pub payload_bytes: usize,
+    pub excerpt: Option<&'a str>,
+    pub source: &'a super::Observation,
+}
+pub struct BrowsePage<'a> {
+    pub items: Vec<BrowseItem<'a>>,
+    pub next_after: Option<&'a Digest>,
 }
 
 impl<'a> ScopedReader<'a> {
@@ -110,6 +123,46 @@ impl<'a> ScopedReader<'a> {
     pub fn retrieve(&self, query: &str) -> Result<Vec<AdvisoryMatch<'a>>, CatalogError> {
         self.index
             .retrieve(query, self.limits.max_matches, self.limits.context_bytes)
+    }
+
+    /// Browse selected identities with bounded text excerpts and one admissible
+    /// source observation. The page count and total text use the query budgets.
+    pub fn browse(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<BrowsePage<'a>, CatalogError> {
+        if limit > self.limits.max_matches {
+            return Err(CatalogError::InvalidQuery);
+        }
+        let (records, more) = self.index.page(after, limit)?;
+        let mut remaining = self.limits.context_bytes;
+        let mut items = Vec::with_capacity(records.len());
+        for &record in records {
+            let source = record
+                .observations()
+                .iter()
+                .find(|obs| self.windows.is_none_or(|windows| windows.admits(obs)))
+                .ok_or(CatalogError::Integrity)?;
+            let payload = record.payload();
+            let excerpt = std::str::from_utf8(payload).ok().map(|text| {
+                let end = text.floor_char_boundary(text.len().min(512).min(remaining));
+                remaining -= end;
+                &text[..end]
+            });
+            items.push(BrowseItem {
+                digest: record.digest(),
+                payload_bytes: payload.len(),
+                excerpt,
+                source,
+            });
+        }
+        let next_after = if more {
+            items.last().map(|item| item.digest)
+        } else {
+            None
+        };
+        Ok(BrowsePage { items, next_after })
     }
 
     /// Explain the result using only this reader's scope, generation and budgets.
@@ -219,7 +272,11 @@ impl DurableCatalog {
             .catalog
             .index_selected(pin.scope, limits.max_postings, windows)
             .map_err(DurableError::Generation)?;
-        Ok(read(ScopedReader { index, limits }))
+        Ok(read(ScopedReader {
+            index,
+            limits,
+            windows,
+        }))
     }
 
     /// Confirm the exact checkpoint from a previously uncertain commit.

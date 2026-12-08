@@ -624,6 +624,14 @@ impl<'a> Service<'a> {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
             }
+            Operation::KnowledgeBrowse(request) => {
+                _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.knowledge
+                        .ok_or(Error::Unavailable)?
+                        .browse(&scope, request)?,
+                )
+            }
             Operation::Knowledge { query, inspect } => {
                 if !self.authority.is_some_and(|owner| owner.pin_requests()) {
                     return Err(Error::Unauthorized);
@@ -810,7 +818,10 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::Knowledge { .. } | Operation::Memory(_) | Operation::MemoryGraph(_) => {
+        Operation::Knowledge { .. }
+        | Operation::KnowledgeBrowse(_)
+        | Operation::Memory(_)
+        | Operation::MemoryGraph(_) => {
             if principal.realm == Realm::Management
                 && principal
                     .grants

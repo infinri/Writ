@@ -6,7 +6,10 @@ use writ_kernel::{
     ids,
     json::{self, Value},
 };
-use writ_policy_management_lab::{knowledge::KnowledgeBoundary, Error, Result, Scope};
+use writ_policy_management_lab::{
+    knowledge::{Browse, KnowledgeBoundary},
+    Error, Result, Scope,
+};
 
 pub const POLICY_SCHEMA: &str = include_str!("knowledge_policy.sql");
 
@@ -15,8 +18,23 @@ pub struct KnowledgeReader {
     pub policy: PathBuf,
 }
 
+enum Selection<'a> {
+    Search { query: &'a str, inspect: bool },
+    Browse(Browse),
+}
+
 impl KnowledgeBoundary for KnowledgeReader {
     fn read(&self, scope: &Scope, query: &str, inspect: bool) -> Result<Value> {
+        self.selected(scope, Selection::Search { query, inspect })
+    }
+
+    fn browse(&self, scope: &Scope, request: Browse) -> Result<Value> {
+        self.selected(scope, Selection::Browse(request))
+    }
+}
+
+impl KnowledgeReader {
+    fn selected(&self, scope: &Scope, operation: Selection<'_>) -> Result<Value> {
         if !self.directory.is_absolute() || !self.policy.is_absolute() {
             return Err(Error::Unavailable);
         }
@@ -101,20 +119,6 @@ impl KnowledgeBoundary for KnowledgeReader {
             limits,
             Some(&windows),
             |reader| {
-                let found = reader.inspect(query).map_err(|_| Error::InvalidRequest)?;
-                let mut matches = Vec::new();
-                for hit in found.matches {
-                    let mut fields = json::Map::from([
-                        ("digest".into(), json::s(hit.evidence.digest().as_str())),
-                        ("matched_terms".into(), Value::Int(hit.matched_terms as i64)),
-                    ]);
-                    if !inspect {
-                        let text = std::str::from_utf8(hit.evidence.payload())
-                            .map_err(|_| Error::Unavailable)?;
-                        fields.insert("text".into(), json::s(text));
-                    }
-                    matches.push(Value::Obj(fields));
-                }
                 let mut fields = json::Map::from([
                     ("advisory".into(), Value::Bool(true)),
                     (
@@ -127,20 +131,81 @@ impl KnowledgeBoundary for KnowledgeReader {
                     ("checkpoint_digest".into(), json::s(&digest)),
                     ("generation".into(), json::s(&generation.to_string())),
                     ("policy_digest".into(), json::s(&policy)),
-                    ("matches".into(), Value::Arr(matches)),
                 ]);
-                if inspect {
-                    fields.insert("source_windows".into(), Value::Arr(filter));
-                    fields.insert(
-                        "eligible_candidates".into(),
-                        found
-                            .eligible_candidates
-                            .map_or(Value::Null, |v| Value::Int(v as i64)),
-                    );
-                    fields.insert(
-                        "abstention".into(),
-                        found.abstention.map_or(Value::Null, json::s),
-                    );
+                match operation {
+                    Selection::Browse(request) => {
+                        let mut selection = fields.clone();
+                        selection.insert("contract".into(), json::s("writ-knowledge-browse/1"));
+                        selection.insert("source_windows".into(), Value::Arr(filter));
+                        let stamp =
+                            json::Digest::of_bytes(Value::Obj(selection).to_json_text().as_bytes());
+                        if request
+                            .cursor
+                            .as_ref()
+                            .is_some_and(|cursor| cursor.selection != stamp.as_str())
+                        {
+                            return Err(Error::RevisionConflict);
+                        }
+                        let page = reader
+                            .browse(
+                                request.cursor.as_ref().map(|cursor| cursor.after.as_str()),
+                                request.limit,
+                            )
+                            .map_err(|_| Error::InvalidRequest)?;
+                        let documents = page
+                            .items
+                            .into_iter()
+                            .map(|item| {
+                                json::obj([
+                                    ("digest", json::s(item.digest.as_str())),
+                                    ("source", json::s(&item.source.source_ref)),
+                                    (
+                                        "observed_at",
+                                        json::s(&item.source.observed_at_unix_secs.to_string()),
+                                    ),
+                                    ("payload_bytes", Value::Int(item.payload_bytes as i64)),
+                                    ("excerpt", item.excerpt.map_or(Value::Null, json::s)),
+                                ])
+                            })
+                            .collect();
+                        fields.insert("documents".into(), Value::Arr(documents));
+                        fields.insert(
+                            "next_after".into(),
+                            page.next_after
+                                .map_or(Value::Null, |id| json::s(id.as_str())),
+                        );
+                        fields.insert("selection_digest".into(), json::s(stamp.as_str()));
+                    }
+                    Selection::Search { query, inspect } => {
+                        let found = reader.inspect(query).map_err(|_| Error::InvalidRequest)?;
+                        let mut matches = Vec::new();
+                        for hit in found.matches {
+                            let mut fields = json::Map::from([
+                                ("digest".into(), json::s(hit.evidence.digest().as_str())),
+                                ("matched_terms".into(), Value::Int(hit.matched_terms as i64)),
+                            ]);
+                            if !inspect {
+                                let text = std::str::from_utf8(hit.evidence.payload())
+                                    .map_err(|_| Error::Unavailable)?;
+                                fields.insert("text".into(), json::s(text));
+                            }
+                            matches.push(Value::Obj(fields));
+                        }
+                        fields.insert("matches".into(), Value::Arr(matches));
+                        if inspect {
+                            fields.insert("source_windows".into(), Value::Arr(filter));
+                            fields.insert(
+                                "eligible_candidates".into(),
+                                found
+                                    .eligible_candidates
+                                    .map_or(Value::Null, |v| Value::Int(v as i64)),
+                            );
+                            fields.insert(
+                                "abstention".into(),
+                                found.abstention.map_or(Value::Null, json::s),
+                            );
+                        }
+                    }
                 }
                 Ok(Value::Obj(fields))
             },
