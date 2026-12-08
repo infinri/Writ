@@ -28,6 +28,31 @@ PostgreSQL conversion, scoped Evidence 2.0 serialization and hosted CI.
 | M10 | Verified all 42 table streams in real PostgreSQL 17.12. Frozen SQLite snapshots produce recoverable, private COPY archives. Staging converts execution receipts and grant-use history against exact project and permit assignments; incorrect assignments roll back. | Authoritative grant issuance requires the consumed ceremony, active credential/role and revocation checks. Reservation and dispatch require the fenced workflow, seal key and promotion facts. Full target mapping, protected cutover and multi-worker qualification remain open. [Adapter](../../m10/postgres/README.md) |
 | M12 | A real native x86-64 release-profile service produced a schema-validated 220-component build/link inventory plus installed ELF readback. Its statically linked SQLite object matches the pinned archive. Native Intel advisory compiler install/upgrade/rollback and ARM64 service jobs [passed at 7700e2a](https://github.com/infinri/Writ/actions/runs/47959997998). | D-045 limits governed execution to the approved Linux profile. Remaining work includes complete shipped runtime inputs, release-wide reproduction, signed provenance, protected migration/rollback, independent qualification and final owner approval. [Packaging](../../m12/migration-fixtures/README.md) |
 
+The later integration cycle installed a pinned local M7 reader. Its locked
+Cargo tests passed 21 catalog cases and the process-level reader case. The
+hosted gate also checks its ten registry identities against the reviewed
+root lock. The M10 loader locks and verifies all 42 PostgreSQL tables,
+retains their source-stage commitment, and recovers a concurrent or uncertain
+commit by full readback. Mapped reconciliation history retains both source
+sequence numbers and independent permit assignments. M8 warm UTF-8 reads
+now rehash the committed bytes in 64 KiB chunks within one transaction.
+Under four-worker load the two candidate runs peaked at 49,268 and 49,140 KiB,
+compared with 54,880 and 54,864 KiB on the baseline. The [M8 measurements](../../m8/README.md)
+record workload, timings and remaining linear verification cost.
+
+The policy compiler distribution recipe built identical executable bytes in two
+separate directories. Its normalized workspace is verified against the original
+normal/build feature tree. Native CI exercises that release recipe. For the
+Linux x86-64 service, the two independent installed runtime inventories and 220
+component records matched. Raw linker maps and Cargo message streams include
+build paths. The x86-64 distribution SBOM combines the exact binary's build
+and installed ELF records (223 components and four dependency rows). Official
+CycloneDX 1.6 validation passed. Two distinct builds produced the same
+compiler digest, `292307b1451847a97a5324bb88ede73ffdae77349c78acea807936472be0d5a0`.
+The raw inputs, binaries, inventories and comparison are retained in the
+sandbox owner handoff at `sprint-7700e2a-native-repro.C2NgWC`. Complete
+shipped-product reproduction and signed provenance are open.
+
 The sandbox's overlay filesystem lacks the qualified local disk topology.
 The full workspace invocation encountered 30 filesystem-effect test failures
 on missing disk UUIDs; the separately run remainder passed 1,018 and failed
