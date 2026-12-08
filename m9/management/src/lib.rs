@@ -1,4 +1,5 @@
 pub mod graph;
+pub mod health;
 pub mod imports;
 pub mod knowledge;
 pub mod recall;

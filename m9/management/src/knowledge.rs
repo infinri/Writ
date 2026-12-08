@@ -16,7 +16,9 @@ pub const POLICY_SCHEMA: &str = concat!(
     "\n",
     include_str!("source_metadata.sql"),
     "\n",
-    include_str!("imports.sql")
+    include_str!("imports.sql"),
+    "\n",
+    include_str!("source_health.sql")
 );
 
 pub struct KnowledgeReader {

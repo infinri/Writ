@@ -28,10 +28,21 @@ pub enum MetadataRequest {
     Edit(MetadataEdit),
 }
 
-pub struct ImportRequest {
+pub struct SourceRequest {
     pub operation: String,
     pub fields: writ_kernel::json::Map,
     pub preview: bool,
+}
+
+pub type ImportRequest = SourceRequest;
+
+pub trait HealthBoundary {
+    fn execute(
+        &self,
+        scope: &Scope,
+        guard: &dyn crate::PinnedPrincipal,
+        request: SourceRequest,
+    ) -> Result<Value>;
 }
 
 pub trait ImportBoundary {

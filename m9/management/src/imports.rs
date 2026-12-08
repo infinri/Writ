@@ -1,6 +1,6 @@
 //! The local source owner accepts bounded untrusted text and stages an M7
 //! generation. A separate policy owner selects evidence for retrieval.
-use evidence_catalog::{DurableCatalog, Observation, ReadPin, Scope as CatalogScope};
+use evidence_catalog::{DurableCatalog, DurableError, Observation, ReadPin, Scope as CatalogScope};
 use rusqlite::{
     params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
@@ -31,10 +31,10 @@ pub struct ImportOwner {
     pub stages: PathBuf,
 }
 
-fn database(_: rusqlite::Error) -> Error {
+pub(crate) fn database(_: rusqlite::Error) -> Error {
     Error::Unavailable
 }
-fn take_text(fields: &mut Map, name: &str, maximum: usize) -> Result<String> {
+pub(crate) fn take_text(fields: &mut Map, name: &str, maximum: usize) -> Result<String> {
     match fields.remove(name) {
         Some(Value::Str(s))
             if !s.trim().is_empty() && s.len() <= maximum && !s.chars().any(char::is_control) =>
@@ -44,14 +44,14 @@ fn take_text(fields: &mut Map, name: &str, maximum: usize) -> Result<String> {
         _ => Err(Error::InvalidRequest),
     }
 }
-fn integer(fields: &mut Map, name: &str, max: i64) -> Result<i64> {
+pub(crate) fn integer(fields: &mut Map, name: &str, max: i64) -> Result<i64> {
     fields
         .remove(name)
         .and_then(|v| v.as_int())
         .filter(|v| (0..=max).contains(v))
         .ok_or(Error::InvalidRequest)
 }
-fn digest(fields: &mut Map, name: &str) -> Result<String> {
+pub(crate) fn digest(fields: &mut Map, name: &str) -> Result<String> {
     take_text(fields, name, 71).and_then(|v| {
         if ids::is_digest(&v) {
             Ok(v)
@@ -60,7 +60,7 @@ fn digest(fields: &mut Map, name: &str) -> Result<String> {
         }
     })
 }
-fn empty(fields: &Map) -> Result<()> {
+pub(crate) fn empty(fields: &Map) -> Result<()> {
     if fields.is_empty() {
         Ok(())
     } else {
@@ -414,6 +414,31 @@ fn private_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
+struct IndexFailure(Error, &'static str);
+
+impl From<Error> for IndexFailure {
+    fn from(error: Error) -> Self {
+        Self(error, "STAGE_UNAVAILABLE")
+    }
+}
+
+impl From<DurableError> for IndexFailure {
+    fn from(error: DurableError) -> Self {
+        let code = match error {
+            DurableError::CheckpointMismatch { .. } | DurableError::StaleRevision { .. } => {
+                "BASE_CHECKPOINT_MISMATCH"
+            }
+            DurableError::CheckpointLimit => "CHECKPOINT_SIZE_LIMIT",
+            DurableError::Generation(_) => "GENERATION_INVALID",
+            DurableError::CommitUncertain { .. } => "CHECKPOINT_SYNC_UNCERTAIN",
+            DurableError::InvalidCheckpoint | DurableError::Catalog(_) => "EVIDENCE_INTEGRITY",
+            DurableError::Io(_) => "CHECKPOINT_IO",
+            _ => "CHECKPOINT_UNAVAILABLE",
+        };
+        Self(Error::Unavailable, code)
+    }
+}
+
 impl ImportOwner {
     fn directory(&self, job: &Job) -> Result<PathBuf> {
         private_directory(&self.stages)?;
@@ -429,8 +454,18 @@ impl ImportOwner {
         scope: &Scope,
         job: &Job,
         preview: bool,
-    ) -> Result<Value> {
-        let records = contents(tx, job)?;
+    ) -> std::result::Result<Value, IndexFailure> {
+        let records = contents(tx, job).map_err(|e| {
+            IndexFailure(
+                e,
+                match e {
+                    Error::InvalidRequest => "FILE_DIGEST_MISMATCH",
+                    Error::RevisionConflict => "UPLOAD_INCOMPLETE",
+                    Error::LimitExceeded => "UPLOAD_LIMIT",
+                    _ => "CHUNK_INTEGRITY_OR_STORE_UNAVAILABLE",
+                },
+            )
+        })?;
         let source_ref = format!("import/{}", job.id);
         if preview {
             return Ok(json::obj([
@@ -443,7 +478,7 @@ impl ImportOwner {
         match fs::DirBuilder::new().mode(0o700).create(&directory) {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(_) => return Err(Error::Unavailable),
+            Err(_) => return Err(Error::Unavailable.into()),
         }
         private_directory(&directory)?;
         let scope = CatalogScope {
@@ -468,11 +503,10 @@ impl ImportOwner {
                 },
             )),
             (None, None, None) => None,
-            _ => return Err(Error::Unavailable),
+            _ => return Err(Error::Unavailable.into()),
         };
         let (revision, digest, generation) =
-            DurableCatalog::prepare_import(&directory, scope, base, records, MAX_CHUNK)
-                .map_err(|_| Error::Unavailable)?;
+            DurableCatalog::prepare_import(&directory, scope, base, records, MAX_CHUNK)?;
         fs::File::open(&self.stages)
             .and_then(|f| f.sync_all())
             .map_err(|_| Error::Unavailable)?;
@@ -643,7 +677,23 @@ impl ImportBoundary for ImportOwner {
                 }
                 "knowledge.import.finish" => {
                     empty(&fields)?;
-                    let staged = self.finish(&tx, scope, &job, request.preview)?;
+                    let staged = match self.finish(&tx, scope, &job, request.preview) {
+                        Ok(staged) => staged,
+                        Err(IndexFailure(error, code)) => {
+                            if !request.preview && guard.still_valid() {
+                                let available: bool = tx.query_row(
+                                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_index_failures')",
+                                    [], |row| row.get(0)).map_err(database)?;
+                                if available {
+                                    tx.execute("INSERT INTO knowledge_index_failures(job,revision,at,error,request_digest)
+                                        VALUES(?,?,unixepoch(),?,?) ON CONFLICT(job,revision,request_digest,error) DO NOTHING",
+                                        params![id,job.revision,code,binding.as_str()]).map_err(database)?;
+                                    tx.commit().map_err(database)?;
+                                }
+                            }
+                            return Err(error);
+                        }
+                    };
                     tx.execute(
                         "UPDATE knowledge_import_jobs SET state='indexed', result=? WHERE job=?",
                         params![staged.to_json_text(), id],

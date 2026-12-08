@@ -23,6 +23,7 @@ pub struct RequestV1 {
 }
 
 pub(crate) enum Operation {
+    KnowledgeHealth(crate::knowledge::SourceRequest),
     KnowledgeProvenance(crate::knowledge::ProvenancePage),
     KnowledgeImport(crate::knowledge::ImportRequest),
     KnowledgeMetadata(crate::knowledge::MetadataRequest),
@@ -111,6 +112,9 @@ impl RequestV1 {
 
     pub(crate) fn is_observation(&self) -> bool {
         match &self.operation {
+            Operation::KnowledgeHealth(request) => {
+                request.preview || request.operation == "knowledge.health"
+            }
             Operation::KnowledgeImport(request) => {
                 request.preview || request.operation == "knowledge.import.status"
             }
@@ -168,6 +172,10 @@ impl RequestV1 {
     /// Select a read-only presentation only from a fully decoded operation.
     pub fn advisory_view(&self) -> Option<(&Scope, &'static str)> {
         let operation = match &self.operation {
+            Operation::KnowledgeHealth(op) if op.operation == "knowledge.health" => {
+                "knowledge.health"
+            }
+            Operation::KnowledgeHealth(op) if op.preview => "knowledge.conflict.preview",
             Operation::KnowledgeImport(op) if op.operation == "knowledge.import.status" => {
                 "knowledge.import.status"
             }
@@ -203,6 +211,10 @@ impl RequestV1 {
             _ => return None,
         };
         Some((&self.scope, operation))
+    }
+
+    pub fn manages_knowledge_health(&self) -> bool {
+        matches!(self.operation, Operation::KnowledgeHealth(_))
     }
 
     pub fn manages_import(&self) -> bool {
@@ -501,6 +513,20 @@ impl RequestV1 {
                     None
                 };
                 Operation::Memory(crate::memory::MemoryRead::List { limit, cursor })
+            }
+            "knowledge.health" | "knowledge.conflict.open" | "knowledge.conflict.resolve" => {
+                let preview = if operation == "knowledge.health" {
+                    false
+                } else {
+                    take(&mut fields, "preview", "/preview")?
+                        .as_bool()
+                        .ok_or_else(|| invalid("/preview"))?
+                };
+                Operation::KnowledgeHealth(crate::knowledge::SourceRequest {
+                    operation,
+                    fields: std::mem::take(&mut fields),
+                    preview,
+                })
             }
             "knowledge.import.start"
             | "knowledge.import.upload"

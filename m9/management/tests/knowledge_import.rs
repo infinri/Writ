@@ -124,11 +124,16 @@ impl Lab {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
         self.configure(&mut cmd, catalog);
         let mut child = cmd
-            .arg(if op.starts_with("knowledge.import.") {
-                "curate"
-            } else {
-                "knowledge"
-            })
+            .arg(
+                if op.starts_with("knowledge.import.")
+                    || op.starts_with("knowledge.conflict.")
+                    || op == "knowledge.health"
+                {
+                    "curate"
+                } else {
+                    "knowledge"
+                },
+            )
             .arg(self.root.join("management.db"))
             .arg(self.root.join("token"))
             .args(html.then_some("--html"))
@@ -241,6 +246,19 @@ fn uploads_are_resumable_untrusted_and_retrievable_only_after_scoped_policy_admi
         false
     );
     assert_eq!(lab.api(&lab.baseline,"knowledge.import.finish",json!({"job":cancel_job,"idempotency_key":"finish-bad","expected_revision":2,"preview":false}))["ok"],false);
+    let failed = lab.api(
+        &lab.baseline,
+        "knowledge.health",
+        json!({"class":"index_failures"}),
+    );
+    assert_eq!(
+        failed["result"]["sections"]["index_failures"]["items"][0]["source"], "cancelled",
+        "{failed}"
+    );
+    assert_eq!(
+        failed["result"]["sections"]["index_failures"]["items"][0]["error"],
+        "FILE_DIGEST_MISMATCH"
+    );
     assert_eq!(lab.api(&lab.baseline,"knowledge.import.cancel",json!({"job":cancel_job,"idempotency_key":"cancel","expected_revision":2,"preview":false}))["result"]["job"]["state"],"cancelled");
     let document = lab.root.join("doc.md");
     fs::write(&document, "document import").unwrap();
@@ -261,6 +279,24 @@ fn uploads_are_resumable_untrusted_and_retrievable_only_after_scoped_policy_admi
     lab.policy
         .execute_batch("DROP TRIGGER reject_finish")
         .unwrap();
+    let (pending, head): (String, i64) = lab
+        .policy
+        .query_row(
+            "SELECT job,revision FROM knowledge_import_jobs WHERE source='document'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let denied=lab.api(&lab.root.join("missing-base"),"knowledge.import.finish",json!({"job":pending,"idempotency_key":"mismatched","expected_revision":head,"preview":false}));
+    assert_eq!(denied["ok"], false);
+    let index_errors = lab.api(
+        &lab.baseline,
+        "knowledge.health",
+        json!({"class":"index_failures"}),
+    );
+    let failure = &index_errors["result"]["sections"]["index_failures"]["items"][0];
+    assert_eq!(failure["source"], "document");
+    assert_eq!(failure["error"], "CHECKPOINT_IO");
     let doc = lab.upload(&document, "document", "edition-1");
     assert!(
         doc.status.success(),
@@ -372,6 +408,73 @@ fn uploads_are_resumable_untrusted_and_retrievable_only_after_scoped_policy_admi
         )
         .status
         .success());
+    let duplicate = lab.api(
+        &stage,
+        "knowledge.health",
+        json!({"class":"duplicates","digest":sha,"limit":1}),
+    );
+    let group = &duplicate["result"]["sections"]["duplicates"];
+    assert_eq!(group["count"], 2, "{duplicate}");
+    let next = json!({"class":"duplicates","digest":sha,"offset":group["next_offset"],"limit":1,"selection_digest":duplicate["result"]["selection_digest"]});
+    assert_ne!(
+        lab.api(&stage, "knowledge.health", next.clone())["result"]["sections"]["duplicates"]
+            ["items"][0]["path"],
+        group["items"][0]["path"]
+    );
+    let previous = Digest::of_bytes(b"previous public document").to_string();
+    let mut conflict = json!({"left_digest":sha,"right_digest":previous,"reason":"These source claims give incompatible procedures <untrusted>.","expected_revision":0,"idempotency_key":"conflict","preview":true});
+    let preview = lab.request(
+        &stage,
+        "project",
+        "knowledge.conflict.open",
+        conflict.clone(),
+        true,
+    );
+    assert!(String::from_utf8(preview.stdout)
+        .unwrap()
+        .contains("&lt;untrusted&gt;"));
+    conflict["preview"] = false.into();
+    let opened = lab.api(&stage, "knowledge.conflict.open", conflict.clone());
+    assert_eq!(opened["ok"], true, "{opened}");
+    assert_eq!(
+        opened,
+        lab.api(&stage, "knowledge.conflict.open", conflict.clone())
+    );
+    assert_eq!(lab.api(&stage, "knowledge.health", next)["ok"], false);
+    let dashboard = lab.api(&stage, "knowledge.health", json!({}));
+    assert_eq!(dashboard["result"]["sections"]["conflicts"]["count"], 1);
+    assert_eq!(
+        dashboard["result"]["sections"]["index_failures"]["count"],
+        0
+    );
+    let dashboard = lab.request(&stage, "project", "knowledge.health", json!({}), true);
+    let rendered = String::from_utf8(dashboard.stdout).unwrap();
+    assert!(
+        rendered.contains("Index failures")
+            && rendered.contains("Duplicate chunks")
+            && rendered.contains("&lt;untrusted&gt;")
+    );
+    conflict["idempotency_key"] = "resolve".into();
+    conflict["expected_revision"] = 1.into();
+    assert_eq!(
+        lab.api(&stage, "knowledge.conflict.resolve", conflict.clone())["ok"],
+        true
+    );
+    conflict["idempotency_key"] = "foreign".into();
+    conflict["expected_revision"] = 0.into();
+    conflict["right_digest"] = Digest::of_bytes(b"foreign confidential material")
+        .to_string()
+        .into();
+    assert_eq!(
+        lab.api(&stage, "knowledge.conflict.open", conflict)["ok"],
+        false
+    );
+    lab.policy.execute("UPDATE knowledge_sources SET observed_from=observed_from+1,observed_through=observed_through+1 WHERE source_ref=?",[result["source_ref"].as_str()]).unwrap();
+    let stale = lab.api(&stage, "knowledge.health", json!({"class":"stale"}));
+    assert_eq!(
+        stale["result"]["sections"]["stale"]["items"][0]["source"],
+        "Operations"
+    );
     lab.policy
         .execute(
             "DELETE FROM knowledge_sources WHERE source_ref=?",

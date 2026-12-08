@@ -227,6 +227,7 @@ pub struct Service<'a> {
     knowledge: Option<&'a dyn knowledge::KnowledgeBoundary>,
     source_metadata: Option<&'a dyn knowledge::MetadataBoundary>,
     imports: Option<&'a dyn knowledge::ImportBoundary>,
+    knowledge_health: Option<&'a dyn knowledge::HealthBoundary>,
     memory: Option<&'a memory::MemoryReader>,
     memory_lifecycle: Option<&'a dyn memory::MemoryLifecycle>,
     memory_graph: Option<&'a dyn memory::MemoryGraph>,
@@ -248,6 +249,7 @@ impl<'a> Service<'a> {
             knowledge: None,
             source_metadata: None,
             imports: None,
+            knowledge_health: None,
             memory: None,
             memory_lifecycle: None,
             memory_graph: None,
@@ -270,6 +272,11 @@ impl<'a> Service<'a> {
         records: &'a comparison::RecordedTransitions,
     ) -> Self {
         self.records = Some(records);
+        self
+    }
+
+    pub fn with_knowledge_health(mut self, owner: &'a dyn knowledge::HealthBoundary) -> Self {
+        self.knowledge_health = Some(owner);
         self
     }
 
@@ -639,6 +646,14 @@ impl<'a> Service<'a> {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
             }
+            Operation::KnowledgeHealth(request) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(
+                    self.knowledge_health
+                        .ok_or(Error::Unavailable)?
+                        .execute(&scope, guard, request)?,
+                )
+            }
             Operation::KnowledgeImport(request) => {
                 let guard = _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -851,7 +866,9 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::KnowledgeMetadata(_) | Operation::KnowledgeImport(_) => {
+        Operation::KnowledgeMetadata(_)
+        | Operation::KnowledgeImport(_)
+        | Operation::KnowledgeHealth(_) => {
             if principal.realm == Realm::Management
                 && principal
                     .grants

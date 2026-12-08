@@ -81,7 +81,10 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Err(report) => return Ok((report, false)),
     };
     if !(command == "knowledge" && request.reads_knowledge()
-        || command == "curate" && (request.manages_source_metadata() || request.manages_import())
+        || command == "curate"
+            && (request.manages_source_metadata()
+                || request.manages_import()
+                || request.manages_knowledge_health())
         || command == "audit" && request.reads_grant_history()
         || command == "memory" && request.reads_memory())
     {
@@ -94,6 +97,12 @@ fn run() -> Result<(Vec<u8>, bool)> {
     let service = Service::new(&store, Some(&identity));
     let response = if command == "audit" {
         output(service, &token, request, html)?
+    } else if command == "curate" && request.manages_knowledge_health() {
+        let owner = writ_local_management::health::HealthOwner {
+            policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,
+            catalog: env::var_os("WRIT_KNOWLEDGE_CATALOG").map(PathBuf::from),
+        };
+        output(service.with_knowledge_health(&owner), &token, request, html)?
     } else if command == "curate" && request.manages_import() {
         let owner = writ_local_management::imports::ImportOwner {
             policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,

@@ -114,6 +114,35 @@ job, importer, file and chunk digests and offsets. For a continuation pass
 `next_offset` as `offset` with the returned `selection_digest`. Legacy
 evidence without retained import records has no reported import provenance.
 
+### Inspect knowledge health
+
+A scoped human curator can submit `knowledge.health` to the `curate` command,
+with `--html` for the hybrid dashboard. Install the
+[source health schema](src/source_health.sql) once on an existing v2 knowledge
+owner that has the import schema. The dashboard reports the following
+conditions from the same scoped transaction.
+
+| Class | Recorded condition |
+| --- | --- |
+| `conflicts` | An open human-curated contradiction links two distinct chunks verified against the same admitted checkpoint and policy. The record includes reason, author, version and time. |
+| `duplicates` | Multiple indexed file occurrences have the identical chunk digest. Pass the group digest as `digest` to inspect the exact jobs, files and byte positions. |
+| `stale` | The imported source observation predates the lower time bound independently published for that source. The row shows the actual observation and required lower bound. |
+| `index_failures` | An indexing or validation attempt failed at the current revision of an open import. The row identifies the source, version, job, time and sanitized error. The source's later success, cancellation or revised inputs clear the current failure. |
+
+Use `class` and `limit` (1–50) to drill into one class. Continue a class
+response with its `next_offset` as `offset` and the `selection_digest`.
+An intervening change to the scoped imports, failures, findings or source
+windows invalidates the continuation. The server bounds database work to
+five seconds. The dashboard includes administrator-visible references within
+the curator's scope and returns no chunk payloads.
+
+`knowledge.conflict.open` and `knowledge.conflict.resolve` accept
+`left_digest`, `right_digest`, `reason`, `expected_revision`, `idempotency_key`
+and `preview`. Opening requires two currently admitted evidence chunks. A
+resolution retains the original evidence binding, including when an earlier
+source has since been withdrawn. Both decisions preserve immutable history.
+The finding records the curator's interpretation. It creates no policy grant.
+
 ### Edit source metadata
 
 Run `writ-manage-local curate MANAGEMENT_DB CREDENTIAL_FILE` as the local

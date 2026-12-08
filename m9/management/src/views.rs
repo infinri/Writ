@@ -200,6 +200,59 @@ fn metadata(out: &mut String, fields: &Value) -> Result<()> {
     Ok(())
 }
 
+fn health(out: &mut String, data: &Value) -> Result<()> {
+    let sections = field(data, "sections")?;
+    for (key, label) in [
+        ("conflicts", "Conflicting claims"),
+        ("duplicates", "Duplicate chunks"),
+        ("stale", "Stale sources"),
+        ("index_failures", "Index failures"),
+    ] {
+        let Some(section) = sections.get(key) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "<details id=\"health-{key}\"><summary>{label} ({})</summary>",
+            value(section, "count")?
+        ));
+        for entry in array(section, "items")? {
+            out.push_str("<dl>");
+            for (name, attr) in [
+                ("Source", "source"),
+                ("Version", "source_version"),
+                ("Job", "job"),
+                ("File", "path"),
+                ("Offset", "offset"),
+                ("Bytes", "byte_count"),
+                ("Content digest", "digest"),
+                ("Occurrences", "occurrences"),
+                ("Conflict", "conflict"),
+                ("Revision", "revision"),
+                ("First claim digest", "left_digest"),
+                ("Second claim digest", "right_digest"),
+                ("Recorded by", "subject"),
+                ("Reason", "reason"),
+                ("Observed at", "started"),
+                ("Oldest allowed observation", "observed_from"),
+                ("Error", "error"),
+                ("Recorded at", "at"),
+            ] {
+                if entry.get(attr).is_some() {
+                    item(out, name, &value(entry, attr)?);
+                }
+            }
+            out.push_str("</dl>");
+        }
+        if let Some(offset) = field(section, "next_offset")?.as_int() {
+            out.push_str(&format!(
+                "<p>Next offset {offset}; use the selection for this class.</p>"
+            ));
+        }
+        out.push_str("</details>");
+    }
+    Ok(())
+}
+
 fn import_origin(out: &mut String, origin: &Value) -> Result<()> {
     if *origin != Value::Null {
         for (label, key) in [
@@ -459,6 +512,24 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
         "memory.graph" => {
             graph(&mut details, &data)?;
             "Memory neighborhood"
+        }
+        "knowledge.health" => {
+            health(&mut details, &data)?;
+            "Knowledge health"
+        }
+        "knowledge.conflict.preview" => {
+            details.push_str("<dl>");
+            for (label, key) in [
+                ("Action", "action"),
+                ("First claim digest", "left_digest"),
+                ("Second claim digest", "right_digest"),
+                ("Reason", "reason"),
+                ("Revision", "revision"),
+            ] {
+                item(&mut details, label, &value(&data, key)?);
+            }
+            details.push_str("</dl>");
+            "Review claim conflict"
         }
         "knowledge.import.status" | "knowledge.import.preview" => {
             let job = field(&data, "job")?;
