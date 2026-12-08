@@ -503,3 +503,15 @@ These development-profile runs include full Neo4j topology checks and
 shared-server variability. Each read still hashes all version-one state
 bytes. Sublinear verification would require a different versioned authority
 commitment and a compatibility path for existing stores.
+
+### Inspect a current memory
+
+For CC-M02, a local operator with read access to the selected SQLite authority can inspect one current memory's recorded source, evidence digest, consent and retention deadline.
+
+```sh
+python3 -B m8/inspect_memory.py /path/to/recall.sqlite TENANT PROJECT STORE_GENERATION MAX_STATE_BYTES MEMORY_ID
+```
+
+The command uses the local clock in Unix seconds and reads a single verified snapshot within the supplied byte budget. A missing, expired, revoked or otherwise invisible head returns the same empty result. Visible results carry the authority revision, observation time and advisory classification. The version-one store has no recorded confidence value, represented as JSON null. The command omits the memory text.
+
+For service integration, call `SQLiteRecall.inspect_memory` after authorizing the reader. The service fixes the database, scope, generation, byte budget and trusted effective time. Only the memory identifier comes from the request. Governed identity, catalog freshness and trusted clock binding remain integration gates.

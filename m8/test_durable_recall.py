@@ -2,10 +2,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import sqlite3
 import stat
+import subprocess
+import sys
+import time
 from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
@@ -46,6 +50,46 @@ class SQLiteRecallTests(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(candidate)) as dest:
             source.backup(dest)
         return SQLiteRecall(candidate, SCOPE, STORE)
+
+    def test_inspection_returns_only_current_visible_provenance_at_the_pinned_scope(self):
+        self.store.reconcile(0, [memory(), memory(revision=2)])
+        def inspect(name, at):
+            return self.reopen().inspect_memory(SCOPE, name, at, max_state_bytes=32768)
+        record = inspect("first", 5)
+        self.assertEqual(record["binding"]["revision"], 1)
+        self.assertEqual(record["memory"], {
+            "id": "first", "revision": 2, "provenance": {"source_id": "fixture",
+                "evidence_sha256": "sha256:" + "a" * 64, "observed_at": 1},
+            "confidence": None, "consent": {"id": "first-2", "status": "active",
+                                           "granted_at": 1, "expires_at": 40}, "retained_until": 20,
+        })
+        self.assertTrue(record["advisory"])
+        self.assertEqual(inspect("first", 20), inspect("missing", 20))
+        self.store.revoke(1, "first-2", 7)
+        self.assertEqual(inspect("first", 7), inspect("missing", 7))
+        with self.assertRaises(ValueError):
+            self.store.inspect_memory(Scope("other", "recall"), "first", 5, max_state_bytes=32768)
+        with self.assertRaises(GraphUnavailable):
+            self.store.inspect_memory(SCOPE, "first", 5, max_state_bytes=1)
+
+    def test_local_inspection_command_readback_and_scope_refusal(self):
+        now = int(time.time())
+        item = memory(until=now + 600)
+        item = replace(item, consent=replace(item.consent, expires_at=now + 600))
+        self.store.reconcile(0, [item])
+        command = [sys.executable, "-B", str(Path(__file__).with_name("inspect_memory.py")), str(self.path),
+                   SCOPE.tenant, SCOPE.project, STORE, "32768", "first"]
+        def run(args):
+            return subprocess.run(args, text=True, capture_output=True, check=False)
+        result = run(command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["memory"]["id"], "first")
+        self.assertNotIn(item.text, result.stdout)
+        self.store.revoke(1, "first-1", now)
+        self.assertIsNone(json.loads(run(command).stdout)["memory"])
+        command[5] = "unrelated"
+        result = run(command)
+        self.assertEqual((result.returncode, json.loads(result.stdout)), (1, {"error": "inspection_unavailable"}))
 
     def test_projection_snapshot_exports_only_exact_heads_and_eligible_edges(self):
         first, second, future = memory(), memory("second", until=12), memory("future")

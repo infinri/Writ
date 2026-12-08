@@ -202,8 +202,17 @@ class SQLiteRecall:
         state, _ = self._load_with_digest(sql)
         return state
 
-    def _load_with_digest(self, sql):
+    def _load_with_digest(self, sql, *, max_state_bytes=None):
         scope, store_id = self._binding.scope, self._binding.store_id
+        if max_state_bytes is not None:
+            # Check the byte length before decoding the state into Python, in the same snapshot.
+            size = sql.execute(
+                "SELECT length(CAST(state AS BLOB)) FROM recall_state "
+                "WHERE row_id = 1 AND schema_version = 1 AND tenant = ? AND project = ? AND store_id = ?",
+                (scope.tenant, scope.project, store_id),
+            ).fetchone()
+            if size is None or type(size[0]) is not int or size[0] > max_state_bytes:
+                raise GraphUnavailable("Recall authority unavailable within the admitted size limit")
         row = sql.execute(
             "SELECT revision, state, state_sha256 FROM recall_state "
             "WHERE row_id = 1 AND schema_version = 1 AND tenant = ? AND project = ? AND store_id = ?",
@@ -438,6 +447,34 @@ class SQLiteRecall:
             "payload": payload,
         }, sort_keys=True, separators=(",", ":"))
         return sha256(raw.encode()).hexdigest()
+
+    def inspect_memory(self, scope, memory_id, at, *, max_state_bytes):
+        """Return visible advisory metadata for one memory at an authorized scope and time."""
+        identifier(memory_id)
+        timestamp(at)
+        if scope != self._binding.scope or type(max_state_bytes) is not int or max_state_bytes <= 0:
+            raise ValueError("invalid Recall inspection scope or byte limit")
+        try:
+            with self._connection(write=False) as sql:
+                state, _ = self._load_with_digest(sql, max_state_bytes=max_state_bytes)
+                memory = state.get(memory_id, at)
+                result = {
+                    "contract": "writ-recall-memory-inspection/1", "advisory": True,
+                    "binding": asdict(ViewBinding(scope, self._binding.store_id, state.revision)),
+                    "observed_at": at, "memory": None,
+                }
+                if memory is not None:
+                    consent = memory.consent
+                    result["memory"] = {
+                        "id": consent.memory_id, "revision": consent.revision,
+                        "provenance": asdict(consent.evidence), "confidence": None,
+                        "consent": {"id": consent.consent_id, "status": "active",
+                                    "granted_at": consent.granted_at, "expires_at": consent.expires_at},
+                        "retained_until": memory.retained_until,
+                    }
+                return result
+        except sqlite3.Error as error:
+            raise GraphUnavailable("Recall inspection unavailable") from error
 
     def read_view(self, scope, at):
         if scope != self._binding.scope:
