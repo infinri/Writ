@@ -60,6 +60,7 @@ pub mod bootstrap;
 pub mod client;
 pub mod config;
 pub mod daemon;
+pub mod host_create;
 mod launcher_runner;
 mod runner_daemon;
 mod runner_inputs;

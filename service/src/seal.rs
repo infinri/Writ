@@ -442,6 +442,107 @@ mod tests {
     }
 
     #[test]
+    fn create_control_seals_the_configured_scope_and_verified_snapshot_content() {
+        use crate::host_create::{create_proposal, CreateRefusal, CreateTarget};
+        use writ_broker::effects::{EffectRoute, FsWriteMode, FsWriteRequest};
+        use writ_broker::runner::{snapshot_digest, SnapshotFile};
+        use writ_ledger_sqlite::VerifiedSnapshot;
+        use writ_rpc::effect::CreateWrite;
+
+        let connection = conn(1001);
+        let target = CreateTarget {
+            tenant_id: &connection.binding.tenant_id,
+            project_id: &connection.binding.project_id,
+            root_id: "review",
+            max_path_bytes: 1024,
+            max_depth: 32,
+            max_file_bytes: 16,
+        };
+        let files = vec![SnapshotFile {
+            path: "input".into(),
+            bytes: b"review".to_vec(),
+        }];
+        let content = Digest::of_bytes(&files[0].bytes);
+        let snapshot = VerifiedSnapshot {
+            manifest_digest: snapshot_digest(&files).unwrap(),
+            files,
+        };
+        let control = json::obj([
+            ("op", json::s("effect.request")),
+            ("action", json::s("fs.write")),
+            ("mode", json::s("create_only")),
+            ("relative_path", json::s("reports/résumé")),
+            ("source_path", json::s("input")),
+            ("snapshot_id", json::s(&format!("snap-{}", "e".repeat(64)))),
+            ("manifest_digest", json::s(&snapshot.manifest_digest)),
+            ("content_digest", json::s(content.as_str())),
+            ("idempotency_key", json::s("one")),
+        ]);
+        let create = CreateWrite::decode(&control).unwrap();
+        let proposal = create_proposal(&connection, create, &target, &snapshot).unwrap();
+        let sealed = seal(
+            &connection,
+            &proposal,
+            &keys(),
+            &MemoryKeyRegistry::new(),
+            now(),
+        )
+        .unwrap();
+        let request = sealed.verified.request();
+        let mut action = request.get("action").unwrap().as_obj().unwrap().clone();
+        let signed_digest = action.remove("action_digest").unwrap();
+        assert_eq!(
+            signed_digest,
+            json::s(json::digest(&Value::Obj(action)).unwrap().as_str())
+        );
+        let parsed = FsWriteRequest::parse(request).unwrap();
+        assert_eq!(
+            EffectRoute::of(request),
+            EffectRoute::FsRoot("review".into())
+        );
+        assert_eq!(
+            (parsed.tenant_id.as_str(), parsed.project_id.as_str()),
+            ("acme", "web")
+        );
+        assert_eq!(parsed.mode, FsWriteMode::CreateOnly);
+        assert_eq!(parsed.target, "reports/résumé");
+        assert_eq!(parsed.content_digest, content.as_str());
+        assert_eq!(sealed.verified.adapter_id(), "writ-host-adapter:cli");
+        for changed in [
+            CreateWrite {
+                manifest_digest: content.as_str(),
+                ..create
+            },
+            CreateWrite {
+                content_digest: &snapshot.manifest_digest,
+                ..create
+            },
+            CreateWrite {
+                source_path: "other",
+                ..create
+            },
+        ] {
+            assert_eq!(
+                create_proposal(&connection, changed, &target, &snapshot).err(),
+                Some(CreateRefusal::SnapshotUnavailable)
+            );
+        }
+        assert_eq!(
+            create_proposal(
+                &connection,
+                create,
+                &CreateTarget {
+                    max_file_bytes: 0,
+                    ..target
+                },
+                &snapshot
+            )
+            .err(),
+            Some(CreateRefusal::SnapshotUnavailable)
+        );
+    }
+
+    #[test]
     fn session_ids_are_per_connection_and_random() {
         let a = conn(1001);
         let b = conn(1001);

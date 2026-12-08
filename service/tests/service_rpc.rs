@@ -245,6 +245,86 @@ fn an_admitted_agent_ingests_a_snapshot_and_admin_sock_refuses_it_unread() {
 }
 
 #[test]
+fn create_only_requires_verified_foundations_and_never_dispatches_on_the_runner_socket() {
+    use writ_service::host_create::{CreateRefusal, CreateTarget};
+    use writ_service::seal::ConnectionIdentity;
+
+    let env = Env::new("create-foundation");
+    let config = env.config(me(), 0, 4);
+    let connection = ConnectionIdentity::new(me(), config.binding(me()).unwrap().clone()).unwrap();
+    let run = env.start(config);
+    let target = CreateTarget {
+        tenant_id: "acme",
+        project_id: "web",
+        root_id: "docs",
+        max_path_bytes: 64,
+        max_depth: 4,
+        max_file_bytes: 16,
+    };
+    let digest = "a".repeat(64);
+    let control = json::obj([
+        ("op", json::s("effect.request")),
+        ("action", json::s("fs.write")),
+        ("mode", json::s("create_only")),
+        ("relative_path", json::s("docs/report")),
+        ("source_path", json::s("report")),
+        ("snapshot_id", json::s(&format!("snap-{digest}"))),
+        ("manifest_digest", json::s(&format!("sha256:{digest}"))),
+        ("content_digest", json::s(&format!("sha256:{digest}"))),
+        ("idempotency_key", json::s("create-one")),
+    ]);
+    let prepare = |target: &CreateTarget<'_>, frame: &Value| {
+        run.service()
+            .seal_create_only(&connection, target, frame)
+            .err()
+    };
+    assert_eq!(
+        prepare(&target, &control),
+        Some(CreateRefusal::SnapshotUnavailable)
+    );
+    assert_eq!(
+        prepare(
+            &CreateTarget {
+                project_id: "other",
+                ..target
+            },
+            &control
+        ),
+        Some(CreateRefusal::ScopeMismatch)
+    );
+    assert_eq!(
+        prepare(
+            &CreateTarget {
+                max_depth: 1,
+                ..target
+            },
+            &control
+        ),
+        Some(CreateRefusal::InvalidControl)
+    );
+    let mut forged = control.as_obj().unwrap().clone();
+    forged.insert("principal".into(), json::s("admin"));
+    assert_eq!(
+        prepare(&target, &Value::Obj(forged)),
+        Some(CreateRefusal::InvalidControl)
+    );
+    let mut socket = connect(&env.host());
+    assert_eq!(error(&call(&mut socket, &control)), "REQUEST_REFUSED");
+    assert!(closed_unanswered(&mut socket));
+    assert_eq!(
+        writ_service::client::receipt_status(
+            connect(&env.host()),
+            me(),
+            "create-one",
+            Duration::from_secs(2)
+        )
+        .unwrap(),
+        writ_service::client::ReceiptStatus::Missing
+    );
+    run.shutdown().unwrap();
+}
+
+#[test]
 fn unlisted_uids_are_refused_on_host_sock_and_admin_answers_readiness_without_material() {
     let env = Env::new("admin");
     let run = env.start(env.config(OTHER_UID, me(), 4));
