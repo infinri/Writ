@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use rusqlite::blob::Blob;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -28,6 +29,15 @@ pub struct SqliteAuthority {
     store_id: String,
     max_state_bytes: i64,
     index: Mutex<Option<Arc<ValidatedIndex>>>,
+}
+
+const HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+struct StateRow {
+    rowid: i64,
+    binding: Binding,
+    digest: String,
+    bytes: usize,
 }
 
 impl SqliteAuthority {
@@ -70,7 +80,7 @@ impl Neo4jGraphPort {
         at: i64,
         previous: Option<&Checkpoint>,
     ) -> Result<Checkpoint, GraphError> {
-        let snapshot = authority.with_verified_state(&expected.scope, at, |_, index, _, _| {
+        let snapshot = authority.with_verified_content(&expected.scope, at, |_, index, _, _| {
             if &index.binding != expected {
                 return Err(GraphError::Unavailable);
             }
@@ -94,7 +104,7 @@ pub struct SqliteRestoreCheckpoint {
 impl SqliteAuthority {
     /// Compute both state and operation receipt commitments from a single transaction.
     pub fn restore_checkpoint(&self) -> Result<SqliteRestoreCheckpoint, GraphError> {
-        self.with_verified_state(&self.scope, 0, |db, index, _, state_sha256| {
+        self.with_verified_content(&self.scope, 0, |db, index, _, state_sha256| {
             restore_checkpoint(db, index.binding.clone(), state_sha256)
         })
     }
@@ -107,7 +117,7 @@ impl SqliteAuthority {
         at: i64,
         limits: Limits,
     ) -> Result<Snapshot, GraphError> {
-        self.with_verified_state(&expected.binding.scope, at, |db, index, _, state_sha256| {
+        self.with_verified_content(&expected.binding.scope, at, |db, index, _, state_sha256| {
             if restore_checkpoint(db, index.binding.clone(), state_sha256)? != *expected {
                 return Err(GraphError::Unavailable);
             }
@@ -120,6 +130,15 @@ impl SqliteAuthority {
         scope: &Scope,
         at: i64,
         finish: impl FnOnce(&Connection, Arc<ValidatedIndex>, &str, String) -> Result<T, GraphError>,
+    ) -> Result<T, GraphError> {
+        self.read_transaction(scope, at, |db| self.verified_row(db, finish))
+    }
+
+    fn read_transaction<T>(
+        &self,
+        scope: &Scope,
+        at: i64,
+        read: impl FnOnce(&Connection) -> Result<T, GraphError>,
     ) -> Result<T, GraphError> {
         if scope != &self.scope || at < 0 {
             return Err(GraphError::Contract);
@@ -135,7 +154,7 @@ impl SqliteAuthority {
         db.pragma_update(None, "trusted_schema", false)
             .map_err(unavailable)?;
         let tx = db.transaction().map_err(unavailable)?;
-        self.verified_row(&tx, finish)
+        read(&tx)
     }
 
     fn verified_row<T>(
@@ -143,47 +162,109 @@ impl SqliteAuthority {
         tx: &Connection,
         finish: impl FnOnce(&Connection, Arc<ValidatedIndex>, &str, String) -> Result<T, GraphError>,
     ) -> Result<T, GraphError> {
-        let scope = &self.scope;
-        let unavailable = |_| GraphError::Unavailable;
-        let mut statement = tx.prepare(
-            "SELECT revision, state, state_sha256 FROM main.recall_state
+        self.verified_image(tx, self.state_row(tx)?, finish)
+    }
+
+    fn state_row(&self, tx: &Connection) -> Result<StateRow, GraphError> {
+        let (rowid, revision, digest, bytes) = tx.query_one(
+            "SELECT _rowid_, revision, state_sha256, octet_length(state) FROM main.recall_state
              WHERE row_id=1 AND schema_version=1 AND tenant=?1 AND project=?2 AND store_id=?3
-               AND revision>=0 AND length(state_sha256)=64 AND octet_length(state) BETWEEN 1 AND ?4
+               AND revision>=0 AND typeof(state)='text' AND length(state_sha256)=64 AND octet_length(state) BETWEEN 1 AND ?4
                AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name='recall_state' AND type='table')",
-        ).map_err(unavailable)?;
-        let mut rows = statement
-            .query(params![
-                scope.tenant,
-                scope.project,
-                self.store_id,
-                self.max_state_bytes
-            ])
+            params![self.scope.tenant, self.scope.project, self.store_id, self.max_state_bytes],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,i64>(3)?))
+        ).map_err(|_|GraphError::Unavailable)?;
+        Ok(StateRow {
+            rowid,
+            binding: Binding {
+                scope: self.scope.clone(),
+                store_id: self.store_id.clone(),
+                revision,
+            },
+            digest,
+            bytes: bytes.try_into().map_err(|_| GraphError::Unavailable)?,
+        })
+    }
+
+    fn verified_image<T>(
+        &self,
+        tx: &Connection,
+        row: StateRow,
+        finish: impl FnOnce(&Connection, Arc<ValidatedIndex>, &str, String) -> Result<T, GraphError>,
+    ) -> Result<T, GraphError> {
+        let unavailable = |_| GraphError::Unavailable;
+        let mut statement = tx
+            .prepare("SELECT state FROM main.recall_state WHERE _rowid_=?1")
             .map_err(unavailable)?;
-        let row = rows
+        let mut rows = statement.query([row.rowid]).map_err(unavailable)?;
+        let raw = rows
             .next()
             .map_err(unavailable)?
-            .ok_or(GraphError::Unavailable)?;
-        let revision: i64 = row.get(0).map_err(unavailable)?;
-        let raw = row
-            .get_ref(1)
+            .ok_or(GraphError::Unavailable)?
+            .get_ref(0)
             .map_err(unavailable)?
             .as_str()
             .map_err(|_| GraphError::Unavailable)?;
-        let digest: String = row.get(2).map_err(unavailable)?;
-        let binding = Binding {
-            scope: scope.clone(),
-            store_id: self.store_id.clone(),
-            revision,
-        };
-        if !matches_digest(&state_digest(&binding, raw)?, &digest) {
+        if !matches_digest(&state_digest(&row.binding, raw)?, &row.digest) {
             return Err(GraphError::Unavailable);
         }
-        let index = self.validated_index(binding, &digest, raw)?;
-        let result = finish(tx, index, raw, digest)?;
-        if rows.next().map_err(unavailable)?.is_some() {
-            return Err(GraphError::Unavailable);
-        }
-        Ok(result)
+        let index = self.validated_index(row.binding, &row.digest, raw)?;
+        finish(tx, index, raw, row.digest)
+    }
+
+    fn with_verified_content<T>(
+        &self,
+        scope: &Scope,
+        at: i64,
+        finish: impl FnOnce(
+            &Connection,
+            Arc<ValidatedIndex>,
+            Content<'_>,
+            String,
+        ) -> Result<T, GraphError>,
+    ) -> Result<T, GraphError> {
+        self.read_transaction(scope, at, |db| {
+            let row = self.state_row(db)?;
+            if row.bytes > HASH_CHUNK_BYTES {
+                let prior = self
+                    .index
+                    .lock()
+                    .map_err(|_| GraphError::Unavailable)?
+                    .as_ref()
+                    .filter(|prior| prior.binding == row.binding && prior.digest == row.digest)
+                    .cloned();
+                if let Some(index) = prior {
+                    // SQLite exposes physical bytes through incremental I/O. Version one
+                    // hashes UTF-8, so other database encodings use SQLite's text conversion.
+                    let encoding: String = db
+                        .pragma_query_value(None, "encoding", |r| r.get(0))
+                        .map_err(|_| GraphError::Unavailable)?;
+                    if encoding == "UTF-8" {
+                        let blob = db
+                            .blob_open("main", "recall_state", "state", row.rowid, true)
+                            .map_err(|_| GraphError::Unavailable)?;
+                        if blob.len() != row.bytes {
+                            return Err(GraphError::Unavailable);
+                        }
+                        let mut hash = state_hasher(&row.binding)?;
+                        let mut chunk = vec![0u8; HASH_CHUNK_BYTES];
+                        for offset in (0..blob.len()).step_by(HASH_CHUNK_BYTES) {
+                            let size = HASH_CHUNK_BYTES.min(blob.len() - offset);
+                            blob.read_at_exact(&mut chunk[..size], offset)
+                                .map_err(|_| GraphError::Unavailable)?;
+                            hash.update(&chunk[..size]);
+                        }
+                        if !matches_digest(&hash.finalize(), &row.digest) {
+                            return Err(GraphError::Unavailable);
+                        }
+                        return finish(db, index, Content::Incremental(blob), row.digest);
+                    }
+                }
+            }
+            self.verified_image(db, row, |db, index, raw, digest| {
+                finish(db, index, Content::Image(raw), digest)
+            })
+        })
     }
 
     // The caller has hashed the complete row, including its scope, generation and
@@ -215,7 +296,7 @@ impl SqliteAuthority {
 }
 
 impl AuthorityReadPort for SqliteAuthority {
-    type View<'a> = SqliteAuthorityView<'static>;
+    type View<'a> = SqliteAuthorityView;
 
     fn read_view(&self, scope: &Scope, at: i64) -> Result<Self::View<'_>, GraphError> {
         self.with_verified_state(scope, at, |_, index, raw, _| {
@@ -231,12 +312,8 @@ impl AuthorityReadPort for SqliteAuthority {
             &dyn AuthorityView<Payload = <Self::View<'a> as AuthorityView>::Payload>,
         ) -> Result<T, GraphError>,
     ) -> Result<T, GraphError> {
-        self.with_verified_state(scope, at, |_, index, raw, _| {
-            read(&SqliteAuthorityView {
-                index,
-                at,
-                content: Content::Image(raw),
-            })
+        self.with_verified_content(scope, at, |_, index, content, _| {
+            read(&IndexedView { index, at, content })
         })
     }
 }
@@ -349,21 +426,59 @@ impl ValidatedIndex {
 }
 
 /// Content and evidence materialized from one verified SQLite read.
-pub struct SqliteAuthorityView<'a> {
+pub type SqliteAuthorityView = IndexedView<VisibleContent>;
+
+/// Indexed view of one authority snapshot.
+pub struct IndexedView<C> {
     index: Arc<ValidatedIndex>,
     at: i64,
-    content: Content<'a>,
+    content: C,
+}
+
+/// Visible payload ranges retained in a detached authority view.
+pub struct VisibleContent {
+    text: String,
+    offsets: Vec<Range<usize>>,
 }
 
 enum Content<'a> {
     Image(&'a str),
-    Visible {
-        text: String,
-        offsets: Vec<Range<usize>>,
-    },
+    Incremental(Blob<'a>),
 }
 
-impl SqliteAuthorityView<'_> {
+trait PayloadText {
+    fn read_text(&self, memory: &IndexedMemory) -> Result<String, GraphError>;
+}
+
+impl PayloadText for VisibleContent {
+    fn read_text(&self, memory: &IndexedMemory) -> Result<String, GraphError> {
+        let raw = self
+            .text
+            .get(self.offsets[memory.slot].clone())
+            .ok_or(GraphError::Unavailable)?;
+        serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)
+    }
+}
+
+impl PayloadText for Content<'_> {
+    fn read_text(&self, memory: &IndexedMemory) -> Result<String, GraphError> {
+        match self {
+            Content::Image(raw) => serde_json::from_str(
+                raw.get(memory.text.clone())
+                    .ok_or(GraphError::Unavailable)?,
+            ),
+            Content::Incremental(blob) => {
+                let mut bytes = vec![0; memory.text.len()];
+                blob.read_at_exact(&mut bytes, memory.text.start)
+                    .map_err(|_| GraphError::Unavailable)?;
+                serde_json::from_slice(&bytes)
+            }
+        }
+        .map_err(|_| GraphError::Unavailable)
+    }
+}
+
+impl SqliteAuthorityView {
     fn new(index: Arc<ValidatedIndex>, at: i64, raw: &str) -> Result<Self, GraphError> {
         let visible = || {
             index
@@ -385,7 +500,7 @@ impl SqliteAuthorityView<'_> {
         Ok(Self {
             index,
             at,
-            content: Content::Visible {
+            content: VisibleContent {
                 text: visible_text,
                 offsets: text_offsets,
             },
@@ -397,7 +512,9 @@ impl SqliteAuthorityView<'_> {
     pub fn projection_snapshot(&self, limits: Limits) -> Result<Snapshot, GraphError> {
         self.index.projection_snapshot(self.at, limits)
     }
+}
 
+impl<C> IndexedView<C> {
     fn visible_head(&self, id: &str) -> Option<&IndexedMemory> {
         self.index
             .memories
@@ -406,7 +523,7 @@ impl SqliteAuthorityView<'_> {
     }
 }
 
-impl AuthorityView for SqliteAuthorityView<'_> {
+impl<C: PayloadText> AuthorityView for IndexedView<C> {
     type Payload = String;
 
     fn binding(&self) -> &Binding {
@@ -420,15 +537,10 @@ impl AuthorityView for SqliteAuthorityView<'_> {
         let Some(memory) = self.visible_head(id) else {
             return Ok(None);
         };
-        let raw = match &self.content {
-            Content::Image(raw) => raw.get(memory.text.clone()),
-            Content::Visible { text, offsets } => text.get(offsets[memory.slot].clone()),
-        }
-        .ok_or(GraphError::Unavailable)?;
         Ok(Some(Memory {
             scope: self.binding().scope.clone(),
             head: memory.head.clone(),
-            value: serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?,
+            value: self.content.read_text(memory)?,
         }))
     }
 
@@ -748,6 +860,12 @@ impl State<'_> {
 }
 
 fn state_digest(binding: &Binding, raw: &str) -> Result<Output<Sha256>, GraphError> {
+    Ok(state_hasher(binding)?
+        .chain_update(raw.as_bytes())
+        .finalize())
+}
+
+fn state_hasher(binding: &Binding) -> Result<Sha256, GraphError> {
     let header = serde_json::to_vec(&(
         1,
         &binding.scope.tenant,
@@ -756,11 +874,7 @@ fn state_digest(binding: &Binding, raw: &str) -> Result<Output<Sha256>, GraphErr
         binding.revision,
     ))
     .map_err(|_| GraphError::Contract)?;
-    Ok(Sha256::new()
-        .chain_update(header)
-        .chain_update([0])
-        .chain_update(raw.as_bytes())
-        .finalize())
+    Ok(Sha256::new().chain_update(header).chain_update([0]))
 }
 
 fn hex_digest(bytes: &Output<Sha256>) -> Result<String, GraphError> {

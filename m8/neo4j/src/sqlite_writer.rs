@@ -36,7 +36,7 @@ impl SqliteAuthority {
         if !identifier(operation_id) {
             return Err(GraphError::Contract);
         }
-        self.with_verified_state(&self.scope, 0, |db, index, _, _| {
+        self.with_verified_content(&self.scope, 0, |db, index, _, _| {
             if super::journal_present(db)? {
                 load_receipt(db, &index.binding, operation_id)
             } else {

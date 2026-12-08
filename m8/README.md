@@ -466,3 +466,40 @@ concurrent cold readers of the same handle wait for index construction.
 Hashing remains linear in scoped state bytes. Each live view keeps the
 eligible text and observation from its pinned read; live views of different
 revisions can therefore retain different metadata indexes until dropped.
+
+### Bounded verification for warm SQLite authority reads
+
+On a warm UTF-8 scope larger than 64 KiB, the Rust graph reader opens
+a read-only incremental handle on the current authority row. It recomputes
+the complete scope, generation, revision and state commitment in 64 KiB
+chunks before reading any requested payload from that same SQLite
+transaction. The read borrows the verified metadata index for visibility,
+consent and provenance. Restore checkpoint checks, revision delivery and
+operation receipt discovery use the same path. Cold images still receive
+full structural and content validation. UTF-16 stores use SQLite's text
+conversion to reproduce the version-one UTF-8 digest.
+
+The optional `sqlite-authority` build now enables `blob` on the existing
+rusqlite 0.41.1 pin. The feature adds no registry packages; the isolated
+lock still contains 77 registry identities. A regression altered an
+unvisited payload beyond the first chunk and retained its old revision
+and digest. The warm reader refused both the walk and restore checkpoint.
+A separate UTF-16LE store reproduced the original UTF-8 commitment.
+
+Two alternating passes used the existing durable-authority measurement with
+4,096 nodes, a 3,457,024-byte SQLite database and authenticated Neo4j 5.26.32.
+Each of four workers warmed three reads and measured five four-hop reads.
+The baseline used the materialized authority row from checkpoint `6b76273`.
+Client RSS is the OS child-process high-water mark for the test invocation.
+
+| Pass | Reads/s | p95 ms | Peak RSS KiB |
+| --- | ---: | ---: | ---: |
+| Materialized 1 | 7.261 | 671.168 | 54,880 |
+| Incremental 1 | 7.683 | 583.928 | 49,268 |
+| Materialized 2 | 6.616 | 699.544 | 54,864 |
+| Incremental 2 | 8.932 | 539.326 | 49,140 |
+
+These development-profile runs include full Neo4j topology checks and
+shared-server variability. Each read still hashes all version-one state
+bytes. Sublinear verification would require a different versioned authority
+commitment and a compatibility path for existing stores.

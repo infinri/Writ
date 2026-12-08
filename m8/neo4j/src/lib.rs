@@ -7,14 +7,14 @@ mod transport;
 
 pub use graph::*;
 pub use rustls::RootCertStore;
+/// Detached authoritative view with payloads owned by the pinned read.
+#[cfg(feature = "sqlite-authority")]
+pub use sqlite_authority::SqliteAuthorityView;
 #[cfg(feature = "sqlite-authority")]
 pub use sqlite_authority::{
     SqliteAuthority, SqliteAuthorityWriter, SqliteCleanupPlan, SqliteOperationReceipt,
     SqliteRestoreCheckpoint,
 };
-/// Detached authoritative view with payloads owned by the pinned read.
-#[cfg(feature = "sqlite-authority")]
-pub type SqliteAuthorityView = sqlite_authority::SqliteAuthorityView<'static>;
 pub use transport::QueryApi;
 
 /// Failure to validate or complete a graph operation.

@@ -471,6 +471,99 @@ fn consistent_outer_digest_cannot_substitute_for_valid_authority_facts() {
 }
 
 #[test]
+fn large_warm_read_checks_unvisited_bytes_and_does_not_release_stale_text() {
+    fn detached_is_send_and_sync<T: Send + Sync>() {}
+    detached_is_send_and_sync::<writ_neo4j::SqliteAuthorityView>();
+    let store = Store::with_nodes(256);
+    let reader = store.reader();
+    let read_first = || {
+        reader.with_read_view(&store.scope, 3, |view| {
+            Ok(view
+                .visible_memory("memory-0")?
+                .expect("first memory")
+                .value)
+        })
+    };
+    assert_eq!(
+        read_first().expect("cold read"),
+        "Synthetic Recall observation for memory-0"
+    );
+    assert_eq!(
+        read_first().expect("warm read"),
+        "Synthetic Recall observation for memory-0"
+    );
+    let db = rusqlite::Connection::open(&store.path).expect("disposable authority");
+    let bytes: i64 = db
+        .query_one("SELECT octet_length(state) FROM recall_state", [], |r| {
+            r.get(0)
+        })
+        .expect("length");
+    assert!(bytes > 2 * 65536);
+    assert_eq!(db.execute("UPDATE recall_state SET state=replace(state,'observation for memory-255','observation for memory-256')
+                       WHERE instr(state,'observation for memory-255')>0", []).expect("alter unvisited content"),1);
+    assert_eq!(read_first(), Err(GraphError::Unavailable));
+    assert_eq!(reader.restore_checkpoint(), Err(GraphError::Unavailable));
+}
+
+#[test]
+fn warm_utf16_store_preserves_the_utf8_authority_commitment() {
+    let store = Store::with_nodes(256);
+    let original = rusqlite::Connection::open(&store.path).expect("disposable authority");
+    let schema: String = original
+        .query_one(
+            "SELECT sql FROM sqlite_schema WHERE name='recall_state'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("schema");
+    let (revision, raw, digest): (i64, String, String) = original
+        .query_one(
+            "SELECT revision,state,state_sha256 FROM recall_state",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("source row");
+    let path = store.path.with_extension("utf16");
+    let mirror = rusqlite::Connection::open(&path).expect("alternate encoding");
+    mirror
+        .pragma_update(None, "encoding", "UTF-16le")
+        .expect("UTF-16");
+    mirror.execute_batch(&schema).expect("v1 schema");
+    mirror
+        .execute(
+            "INSERT INTO recall_state VALUES (1,1,?1,?2,'restart-store',?3,?4,?5)",
+            rusqlite::params![
+                store.scope.tenant,
+                store.scope.project,
+                revision,
+                raw,
+                digest
+            ],
+        )
+        .expect("transcoded state");
+    let reader = SqliteAuthority::new(
+        &path,
+        store.scope.clone(),
+        "restart-store".into(),
+        1_048_576,
+    )
+    .expect("reader");
+    for _ in 0..2 {
+        reader
+            .with_read_view(&store.scope, 3, |view| {
+                assert_eq!(
+                    view.visible_memory("memory-255")?
+                        .expect("last visible head")
+                        .value,
+                    "Synthetic Recall observation for memory-255"
+                );
+                Ok(())
+            })
+            .expect("cold and warm UTF-8 commitment");
+    }
+}
+
+#[test]
 fn unchanged_revision_requires_current_bytes_and_current_visibility() {
     let store = Store::new();
     store.write("replace");
