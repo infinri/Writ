@@ -1,0 +1,33 @@
+# Enterprise OIDC verifier candidate
+
+This isolated candidate exercises the M10 PostgreSQL enterprise challenge
+interface with OpenID Connect Core authorization-code flow and S256 PKCE.
+Deployment must supply its exact HTTPS issuer, authorization and token
+endpoints, client ID, redirect URI, current public signing key and its key
+ID, privileged ACR, required AMR, maximum ceremony age and a signed,
+provider-specific credential identifier. There are no default providers,
+human identities, signing keys or MFA classifications. This candidate uses a
+public PKCE client, one pinned RS256 key, a single audience and authenticated
+code-exchange claims. Other client profiles require separate review.
+
+The containing service must bind the pending callback state to its separately
+authenticated browser session. The adapter compares that session and state,
+exchanges the code only at the pinned endpoint with TLS verification and
+without redirects, and uses Authlib's CodeIDToken signature and claims
+validators. The SQL enrollment and verifier logins are separate. A valid ID
+token yields evidence only for the original challenge, scoped enrollment
+and displayed pending request. A human decision and its grant continue to
+require the broker's use-time separation and authorization transaction.
+
+The disposable December 8 TLS endpoint enforced an exact callback, S256
+verifier and one-use code. The run covered forged signatures, issuer,
+audience, authorized party, nonce, MFA method and freshness, authenticated
+browser binding, expiry, future issuance and absent credential identity.
+The runtime used Debian trixie's Authlib 1.6.0-1+deb13u1, cryptography
+43.0.0-3+deb13u1 and CPython 3.13.5-2+deb13u5, extracted against the local
+authenticated package index. The distribution advisory check reported
+unresolved findings for this input. This directory is excluded from installed
+profiles. A maintained advisory-clearing input, dependency review and
+verification of the admitted provider and service binding are required
+before shipping. The official Cargo and Python package indexes returned
+local network policy denials. No exception or suppression was added.
