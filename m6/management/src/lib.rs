@@ -111,6 +111,11 @@ pub trait Authenticator {
 pub trait PinnedPrincipal {
     fn principal(&self) -> &Principal;
 
+    /// Read an immutable page of scoped role changes from this credential snapshot.
+    fn grant_history(&self, _scope: &Scope, _after: i64, _through: Option<i64>) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     /// Session identifier and authorization revision from the pinned credential catalog.
     fn session_binding(&self) -> Option<(String, i64)> {
         None
@@ -585,6 +590,10 @@ impl<'a> Service<'a> {
                         .visibility(&scope, guard, request)?,
                 )
             }
+            Operation::GrantHistory { after, through } => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                ResponseV1::Metadata(guard.grant_history(&scope, after, through)?)
+            }
             Operation::Knowledge { query, inspect } => {
                 if !self.authority.is_some_and(|owner| owner.pin_requests()) {
                     return Err(Error::Unauthorized);
@@ -777,6 +786,18 @@ fn authorize_resource(
                     .grants
                     .iter()
                     .any(|grant| grant.scope == *scope && grant.role == Role::Viewer)
+            {
+                Ok(())
+            } else {
+                Err(Error::NotFound)
+            }
+        }
+        Operation::GrantHistory { .. } => {
+            if principal.realm == Realm::Management
+                && principal
+                    .grants
+                    .iter()
+                    .any(|grant| grant.scope == *scope && grant.role == Role::SecurityAuditor)
             {
                 Ok(())
             } else {

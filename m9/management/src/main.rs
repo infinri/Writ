@@ -39,7 +39,7 @@ fn run() -> Result<Vec<u8>> {
     let [command, store, credential] = arguments.as_slice() else {
         return Err(Error::InvalidRequest);
     };
-    if command != "memory" && command != "knowledge" {
+    if command != "memory" && command != "knowledge" && command != "audit" {
         return Err(Error::InvalidRequest);
     }
     if !fs::symlink_metadata(credential).is_ok_and(|m| m.is_file()) {
@@ -56,13 +56,16 @@ fn run() -> Result<Vec<u8>> {
         Err(report) => return Ok(report),
     };
     if !(command == "knowledge" && request.reads_knowledge()
+        || command == "audit" && request.reads_grant_history()
         || command == "memory" && request.reads_memory())
     {
         return Err(Error::InvalidRequest);
     }
     let store = Store::open_without_recovery(Path::new(store))?;
     let service = Service::new(&store, Some(&identity));
-    let response = if command == "knowledge" {
+    let response = if command == "audit" {
+        service.execute(&token, request)?
+    } else if command == "knowledge" {
         let reader = KnowledgeReader {
             directory: configured_path("WRIT_KNOWLEDGE_CATALOG")?,
             policy: configured_path("WRIT_KNOWLEDGE_POLICY")?,

@@ -36,6 +36,10 @@ pub(crate) enum Operation {
     Evaluator(EvaluatorOperation, Map),
     Contract(ContractOperation, Map),
     CredentialMetadata,
+    GrantHistory {
+        after: i64,
+        through: Option<i64>,
+    },
     Audit(crate::audit::AuditOperation, Map),
     Pack(PackOperation, Map),
     Waiver(WaiverOperation, Map),
@@ -147,6 +151,10 @@ impl RequestV1 {
             self.operation,
             Operation::CompareActive(..) | Operation::CompareRecorded(..)
         )
+    }
+
+    pub fn reads_grant_history(&self) -> bool {
+        matches!(self.operation, Operation::GrantHistory { .. })
     }
 
     pub fn reads_knowledge(&self) -> bool {
@@ -443,6 +451,28 @@ impl RequestV1 {
                     query,
                     inspect: operation == "knowledge.inspect",
                 }
+            }
+            "identity.grant-history" => {
+                let after = if fields.contains_key("after") {
+                    integer(&mut fields, "after", "/after", 0, json::MAX_SAFE_INTEGER)?
+                } else {
+                    0
+                };
+                let through = if fields.contains_key("through") {
+                    Some(integer(
+                        &mut fields,
+                        "through",
+                        "/through",
+                        after,
+                        json::MAX_SAFE_INTEGER,
+                    )?)
+                } else {
+                    None
+                };
+                if after != 0 && through.is_none() {
+                    return Err(invalid("/through"));
+                }
+                Operation::GrantHistory { after, through }
             }
             "identity.credential" => Operation::CredentialMetadata,
             "audit.search" => Operation::Audit(

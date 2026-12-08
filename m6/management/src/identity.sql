@@ -21,6 +21,8 @@ CREATE TABLE credential_audit (
  seq INTEGER PRIMARY KEY, happened INTEGER NOT NULL, change TEXT NOT NULL,
  subject TEXT NOT NULL, fingerprint TEXT, tenant TEXT, project TEXT, role TEXT, realm TEXT, active INTEGER
 ) STRICT;
+CREATE INDEX scoped_grant_changes ON credential_audit(tenant, project, seq)
+ WHERE change IN ('grant.added','grant.removed');
 CREATE TRIGGER principal_added AFTER INSERT ON principals BEGIN
  INSERT INTO credential_audit(happened,change,subject,realm,active) VALUES(unixepoch(),'principal.created',NEW.subject,NEW.realm,NEW.active);
 END;

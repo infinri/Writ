@@ -1,8 +1,8 @@
 //! Read-only adapter for a host-owned management credential and grant catalog.
 use crate::{valid_label, Authenticator, Grant, PinnedPrincipal, Principal, Realm, Role, Scope};
 use rusqlite::{Connection, OpenFlags};
-use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::{cell::RefCell, path::PathBuf};
 use writ_kernel::json::Digest;
 
 pub const MEMORY_STEWARD_SCHEMA: &str = include_str!("memory_stewards.sql");
@@ -15,7 +15,7 @@ pub const CATALOG_SCHEMA: &str = concat!(
 pub struct CatalogAuthority(pub PathBuf);
 
 struct Session {
-    transaction: Connection,
+    transaction: RefCell<Connection>,
     credential_id: String,
     principal: Principal,
     issued: i64,
@@ -27,9 +27,105 @@ impl PinnedPrincipal for Session {
         &self.principal
     }
 
+    fn grant_history(
+        &self,
+        scope: &Scope,
+        after: i64,
+        through: Option<i64>,
+    ) -> crate::Result<writ_kernel::json::Value> {
+        use crate::Error;
+        use writ_kernel::json::{self, Value};
+        if self.principal.realm != Realm::Management
+            || !self.still_valid()
+            || !self
+                .principal
+                .grants
+                .iter()
+                .any(|grant| grant.scope == *scope && grant.role == Role::SecurityAuditor)
+        {
+            return Err(Error::Unauthorized);
+        }
+        // Bound the read transaction even on a pre-index catalog.
+        let start = std::time::Instant::now();
+        let mut transaction = self
+            .transaction
+            .try_borrow_mut()
+            .map_err(|_| Error::Unavailable)?;
+        transaction
+            .progress_handler(
+                500,
+                Some(move || start.elapsed() >= std::time::Duration::from_secs(5)),
+            )
+            .map_err(|_| Error::Unavailable)?;
+        let head: i64 = transaction.query_row(
+            "SELECT coalesce(max(seq),0) FROM credential_audit WHERE tenant=? AND project=? AND change IN ('grant.added','grant.removed')",
+            (&scope.tenant, &scope.project), |r| r.get(0)).map_err(|_| Error::Unavailable)?;
+        let end = through.unwrap_or(head);
+        if !(0..=json::MAX_SAFE_INTEGER).contains(&head) || end > head || after < 0 || after > end {
+            return Err(Error::RevisionConflict);
+        }
+        let mut query = transaction.prepare(
+            "SELECT seq,happened,change,subject,role FROM credential_audit WHERE tenant=? AND project=? AND seq>? AND seq<=?
+             AND change IN ('grant.added','grant.removed') ORDER BY seq LIMIT 101").map_err(|_| Error::Unavailable)?;
+        let rows = query
+            .query_map(
+                rusqlite::params![scope.tenant, scope.project, after, end],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .map_err(|_| Error::Unavailable)?;
+        let mut events = Vec::new();
+        let mut last = after;
+        let mut next = Value::Null;
+        for row in rows {
+            let (seq, at, change, subject, role) = row.map_err(|_| Error::Unavailable)?;
+            if !(0..=json::MAX_SAFE_INTEGER).contains(&at)
+                || !valid_label(&subject)
+                || !valid_label(&role)
+            {
+                return Err(Error::Unavailable);
+            }
+            if events.len() == 100 {
+                next = Value::Int(last);
+                break;
+            }
+            events.push(json::obj([
+                ("sequence", Value::Int(seq)),
+                ("at", Value::Int(at)),
+                ("change", json::s(&change)),
+                ("subject", json::s(&subject)),
+                ("role", json::s(&role)),
+            ]));
+            last = seq;
+        }
+        let page = json::obj([
+            ("contract", json::s("writ-scoped-grant-history/1")),
+            ("tenant", json::s(&scope.tenant)),
+            ("project", json::s(&scope.project)),
+            ("after", Value::Int(after)),
+            ("through", Value::Int(end)),
+            ("next_after", next),
+            ("events", Value::Arr(events)),
+        ]);
+        let digest = Digest::of_bytes(page.to_json_text().as_bytes());
+        Ok(json::obj([
+            ("page", page),
+            ("page_digest", json::s(digest.as_str())),
+        ]))
+    }
+
     fn session_binding(&self) -> Option<(String, i64)> {
         let sequence: i64 = self
             .transaction
+            .try_borrow()
+            .ok()?
             .query_row("SELECT MAX(seq) FROM credential_audit", [], |row| {
                 row.get(0)
             })
@@ -129,7 +225,7 @@ impl CatalogAuthority {
             }
         }
         let session = Session {
-            transaction: db,
+            transaction: RefCell::new(db),
             credential_id: format!("session-{}", fingerprint.hex()),
             principal: Principal {
                 subject,

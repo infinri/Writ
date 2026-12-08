@@ -48,3 +48,16 @@ and `WRIT_RECALL_MAX_STATE_BYTES`. Management reads go through the
 installed Recall metadata reader. Visibility changes use the Recall
 writer in the management process while the scoped steward grant is pinned.
 See the [Recall lifecycle and authority](../../m8/README.md).
+
+## Access review evidence
+
+A human with the scoped Security auditor role can use
+`writ-manage-local audit MANAGEMENT_DB CREDENTIAL_FILE` with operation
+`identity.grant-history` and the usual tenant and project envelope.
+The command reads the original grant addition and removal events inside
+the same identity transaction that authorizes the export. Its page contains
+up to 100 changes, with subject, role, sequence and Unix time. Subsequent
+requests pass `next_after` as `after` and repeat the original `through`
+sequence. A null `next_after` marks the end. Retaining these pages and their
+SHA-256 commitments independently permits later comparison with the owner
+catalog. The accountable reviewer records the review decision separately.
