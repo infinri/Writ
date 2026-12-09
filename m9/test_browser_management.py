@@ -235,11 +235,22 @@ class BrowserTest(unittest.TestCase):
                 with closing(sqlite3.connect(root/attestor)) as authority, authority:
                     authority.executescript((DELIVERY/"m9/administration_authority.sql").read_text())
                     authority.execute("INSERT INTO administration_authority VALUES(1,?,?,?,1)",(attestor,attestor,"local"))
+            migration = root / "migration-preview.json"
+            selector = root / "image-selection.json"
+            selected_image = {"contract":"writ-offline-image/1","profile":"enterprise","target":"postgresql-17",
+                              "generation":2,"previous":"1"*64,"package":"2"*64}
+            plan = {"contract":"writ-migration-preview/1","scope":{"tenant":"tenant","project":"project"},
+                    "selection":selected_image, "candidate":"3"*64,"rollback_image":selected_image["package"],
+                    "statement_changes":[{"kind":"schema","action":"add","statement":"m10/postgres/security_owner_audit.sql"}],
+                    "data_preview":None,"status":"Prepared for installer review"}
+            migration.write_text(json.dumps(plan))
+            selector.write_text(json.dumps(selected_image))
             channel = root / "admin.sock"
             process = subprocess.Popen([
                 sys.executable, "-I", DELIVERY/"m9/installation_admin.py",
                 "--identity-db", root/"identity", "--socket", channel,
                 "--installation", "site", "--generation", "selected", "--client-uid", str(os.geteuid()),
+                "--migration-review","tenant","project",migration,browser.digest(migration.read_bytes())[7:],selector,
                 "--stepup",root/"stepup","stepup","local","--archive",root/"archive","archive","local",
             ])
             self.addCleanup(process.wait, 5)
@@ -667,9 +678,23 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         confirmation="delete memory",**{k:deletion[k] for k in ("expected_revision","head_revision","evidence_sha256")})
                     change = {"installation": "site", "display_name": "Reviewed project",
                               "expected_revision": "0", "idempotency_key": "browser-rename"}
+                    self.assertEqual(submit("/view/migration-preview",{"installation":"site"})[0],400)
                     self.assertEqual(submit("/view/project-rename", change)[0], 400)
                     db.execute("INSERT INTO installation_admins VALUES('site','tenant','project','reader')")
                     db.commit()
+                    response = compare("administration","admin.migration.inspect",installation="site")
+                    self.assertEqual(response["records"],plan)
+                    code, _, rendered = submit("/view/migration-preview",{"installation":"site"})
+                    self.assertEqual(code,200,rendered)
+                    self.assertIn(b"Verified rollback image",rendered)
+                    self.assertIn(b"security_owner_audit.sql",rendered)
+                    selector.write_text(json.dumps(selected_image | {"generation":3}))
+                    self.assertEqual(submit("/view/migration-preview",{"installation":"site"})[0],400)
+                    selector.write_text(json.dumps(selected_image))
+                    original = migration.read_bytes()
+                    migration.write_bytes(original+b" ")
+                    self.assertEqual(submit("/view/migration-preview",{"installation":"site"})[0],400)
+                    migration.write_bytes(original)
                     code, _, preview = submit("/view/project-rename", change)
                     self.assertEqual(code, 200, preview)
                     confirmation = {"review": retained("review"), "signature": retained("signature")}
@@ -705,6 +730,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     db.commit()
                     body["scope"]["project"]="new-project"
                     try:
+                        self.assertEqual(submit("/view/migration-preview",{"installation":"site"})[0],400)
                         change_admin("project.create",0,display_name="New project")
                         change_admin("project.archive",1)
                     finally:

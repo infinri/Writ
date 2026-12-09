@@ -1312,11 +1312,64 @@ fn page(scope: &str, title: &str, status: &str, details: &str) -> String {
 }
 
 /// Render data already scoped and authorized inside the independent credential owner's transaction.
-pub fn local_administration(scope: &Scope, operation: &str, data: &Value) -> String {
-    document(
+pub fn local_administration(scope: &Scope, operation: &str, data: &Value) -> Result<String> {
+    if operation == "admin.migration.inspect" {
+        let plan = field(data, "records")?;
+        let selection = field(plan, "selection")?;
+        let mut details = String::from("<dl>");
+        item(
+            &mut details,
+            "Rollback generation",
+            &value(selection, "generation")?,
+        );
+        item(
+            &mut details,
+            "Verified rollback image",
+            &value(plan, "rollback_image")?,
+        );
+        item(&mut details, "Proposed image", &value(plan, "candidate")?);
+        let changes = array(plan, "statement_changes")?;
+        item(
+            &mut details,
+            "Changed SQL statements",
+            &changes.len().to_string(),
+        );
+        for change in changes {
+            let description = format!(
+                "{} {} {}",
+                value(change, "action")?,
+                value(change, "kind")?,
+                value(change, "statement")?
+            );
+            item(&mut details, "Migration statement", &description);
+        }
+        if let Some(preview) = plan
+            .get("data_preview")
+            .filter(|value| **value != Value::Null)
+        {
+            item(
+                &mut details,
+                "Reviewed source records",
+                &value(preview, "records")?,
+            );
+            item(
+                &mut details,
+                "Reviewed source relationships",
+                &value(preview, "relationships")?,
+            );
+        }
+        details.push_str(&format!("</dl><pre>{}</pre>", escape(&plan.to_json_text())));
+        return Ok(document(
+            scope,
+            "Migration preview",
+            "Prepared for installer review",
+            &details,
+        ));
+    }
+    Ok(document(
         scope,
         "Local administration",
         operation,
         &format!("<pre>{}</pre>", escape(&data.to_json_text())),
-    )
+    ))
 }

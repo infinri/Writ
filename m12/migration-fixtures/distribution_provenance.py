@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--builder", required=True, help="independently expected assembly builder ID")
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("prepare")
-    for mode in ("verify", "stage", "verify-stage", "select-image"):
+    for mode in ("verify", "stage", "verify-stage", "select-image", "migration-preview"):
         verifier = modes.add_parser(mode)
         verifier.add_argument("--signature", required=True, type=Path)
         verifier.add_argument("--keyring", required=True, type=Path, help="current admitted OpenPGP public keyring")
@@ -102,7 +102,13 @@ def main():
         verifier.add_argument("--signer", required=True)
         if mode != "verify":
             verifier.add_argument("--stage-root", required=True, type=Path)
-        if mode == "select-image":
+        if mode == "migration-preview":
+            verifier.add_argument("--current-files", required=True, type=Path)
+            verifier.add_argument("--current-archive", required=True, type=Path)
+            verifier.add_argument("--tenant", required=True)
+            verifier.add_argument("--project", required=True)
+            verifier.add_argument("--data-export", nargs=3, metavar=("EXPORT", "COMMIT", "SHA256"))
+        if mode in ("select-image", "migration-preview"):
             verifier.add_argument("--target", required=True)
             verifier.add_argument("--expected-current", required=True)
             verifier.add_argument("--expected-generation", required=True, type=int)
@@ -123,6 +129,9 @@ def main():
                              expected_keyring_sha256=args.keyring_sha256, signer=args.signer)
         if args.mode in ("stage", "verify-stage"):
             print(_stage_native(args.stage_root, files, args.archive, args.sha256, verify_only=args.mode == "verify-stage"))
+        elif args.mode == "migration-preview":
+            from native_image import migration_preview
+            print(json.dumps(migration_preview(args, files), sort_keys=True))
         elif args.mode == "select-image":
             from native_image import select_image
             print(select_image(args.stage_root, files, args.archive, args.sha256, commit=args.source_commit,

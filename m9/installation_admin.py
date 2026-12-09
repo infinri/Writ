@@ -15,7 +15,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from integration_configuration import transact as configure
+from integration_configuration import read_payload, transact as configure
 from project_disposition import assess as assess_disposition
 
 LABEL = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
@@ -24,7 +24,7 @@ ROLES = {"viewer": "scoped_grants", "policy-author": "scoped_grants",
          "publisher": "scoped_grants", "security-auditor": "scoped_grants", "waiver-operator": "scoped_grants",
          "operator": "knowledge_operators", "memory-steward": "memory_stewards",
          "knowledge-curator": "knowledge_curators", "integration-admin": "integration_admins"}
-READ = {"admin.project.deletion_impact", "admin.project.inspect", "admin.account.inspect", "admin.change.history"}
+READ = {"admin.migration.inspect", "admin.project.deletion_impact", "admin.project.inspect", "admin.account.inspect", "admin.change.history"}
 PROJECT = {"admin.project.delete", "admin.project.create", "admin.project.rename", "admin.project.archive"}
 ACCOUNT = {"admin.account.create", "admin.account.add", "admin.account.disable", "admin.account.enable"}
 ASSIGN = {"admin.role.grant", "admin.role.revoke"}
@@ -264,7 +264,19 @@ def execute(db, req, credential, installation, generation, stack, authorities):
     actor, expires = authorize(db, tenant, project, installation, generation, credential)
     revision = db.execute("SELECT coalesce(max(revision),0) FROM local_admin_changes WHERE tenant=? AND project=?", (tenant, project)).fetchone()[0]
     if op in READ:
-        if op == "admin.project.deletion_impact":
+        if op == "admin.migration.inspect":
+            exact(req, [])
+            binding = authorities.get(("migration", tenant, project))
+            check(binding, "NOT_FOUND")
+            review, expected, selector = binding
+            raw = read_payload(review, LIMIT)
+            check(hashlib.sha256(raw).hexdigest() == expected, "UNAVAILABLE")
+            result = parse(raw)
+            # Both inputs come from the installer, never from a management request.
+            check(result["contract"] == "writ-migration-preview/1" and result["scope"] == req["scope"]
+                  and result["selection"] == parse(read_payload(selector, 2048))
+                  and result["rollback_image"] == result["selection"]["package"], "UNAVAILABLE")
+        elif op == "admin.project.deletion_impact":
             exact(req, [])
             state = project_state(db, tenant, project)
             check(state, "NOT_FOUND")
@@ -448,12 +460,19 @@ if __name__ == "__main__":
     parser.add_argument("--disposition", nargs=3, action="append", default=[], metavar=("OWNER_DB", "IDENTITY", "GENERATION"))
     parser.add_argument("--integration-catalog", type=Path,
                         help="serve only the separate installation configuration owner with read-only identity access")
+    parser.add_argument("--migration-review", action="append", default=[], nargs=5,
+                        metavar=("TENANT", "PROJECT", "PREVIEW", "SHA256", "IMAGE_SELECTION"))
     options = parser.parse_args()
     authorities = {kind: getattr(options, kind) for kind in ("stepup", "archive", "retention") if getattr(options, kind)}
     for config in options.disposition:
         key = ("disposition", label(config[1]))
         check(key not in authorities)
         authorities[key] = config
+    for tenant, project, report, expected, selector in options.migration_review:
+        key = ("migration", label(tenant), label(project))
+        check(key not in authorities and re.fullmatch(r"[0-9a-f]{64}", expected)
+              and Path(report).is_absolute() and Path(selector).is_absolute())
+        authorities[key] = (report, expected, selector)
     if options.integration_catalog:
         check(not authorities)
         def handler(path, installation, generation, request, token):

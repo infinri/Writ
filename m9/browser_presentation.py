@@ -11,6 +11,7 @@ LABELS = {
     "coverage", "authority level", "record type", "review status", "confidence", "consent",
     "health", "total", "version", "revision", "bytes received", "expected bytes", "expected files",
     "eligible", "legal hold", "held", "open references", "impact", "outcome", "reason",
+    "rollback generation", "changed sql statements", "migration statement", "reviewed source records", "reviewed source relationships",
     "decision", "result", "message", "recovery", "operation", "active", "retention", "warnings",
 }
 

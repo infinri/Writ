@@ -141,6 +141,6 @@ pub fn invoke(
         return Err(Error::Unauthorized);
     }
     let data = result.get("result").ok_or(Error::Unavailable)?;
-    let rendered = crate::views::local_administration(&scope, op, data);
+    let rendered = crate::views::local_administration(&scope, op, data)?;
     Ok((rendered.into_bytes(), true))
 }

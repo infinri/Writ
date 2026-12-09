@@ -1024,3 +1024,28 @@ authenticated Neo4j `memory_graph`, J-3 `test_key_custody.py`, then
 `test_browser_management.py` exercises. The first three compare successful
 owner calls and their authenticated HTTPS replays. The final report consumes
 their results only when the public CLI binary digest matches.
+
+### Pending schema and data migration preview
+
+The offline release receiver prepares the report with
+`distribution_provenance.py migration-preview` using the proposed archive's
+normal signed staging inputs, target, expected current package and generation.
+Supply `--current-files FILES --current-archive ARCHIVE --tenant TENANT --project PROJECT`.
+Both archives and staged trees must match their inventories. The receiver holds
+the image-selection lock during verification and identifies added, changed and
+withdrawn SQL files. A reviewed legacy export can be included with
+`--data-export EXPORT COMMIT SHA256`. The original scoped migration planner
+computes record dispositions and relationship counts without exporting payloads.
+
+Save the receiver's output. Configure the installation admin owner with
+`--migration-review TENANT PROJECT REPORT SHA256 IMAGE_SELECTION`, where
+`IMAGE_SELECTION` resolves to the receiver's current image-selection.json and
+the digest is the independently admitted report digest. Expose this metadata
+read-only to the credential owner. A copied selection file cannot track cutover.
+The scoped installation administrator can open **Inspect pending migrations and
+rollback image** or request `admin.migration.inspect` with `installation`
+through the administration CLI or API. A changed selection invalidates the
+preview. The rollback digest identifies the exact verified software archive.
+Data restoration, execution of schema statements and production cutover each
+retain their existing owner. The preview describes a proposed change to this
+installation and records no live database application result.

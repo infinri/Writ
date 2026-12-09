@@ -21,7 +21,8 @@ import browser_presentation as presentation
 import browser_upload
 COOKIE = "__Host-writ-session"
 FAMILIES = {"packs", "keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
-ADMIN_READS = {"project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),
+ADMIN_READS = {"migration-preview":("admin.migration.inspect",(),"Inspect pending migrations and rollback image"),
+               "project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),
                "project-inspect":("admin.project.inspect",(),"Inspect project"),
                "account-inspect":("admin.account.inspect",("subject",),"Inspect local account"),
                "admin-history":("admin.change.history",("after",),"Administration change history")}
