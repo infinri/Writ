@@ -9,14 +9,18 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import sqlite3
 import ssl
 import subprocess
 import time
 from urllib.parse import parse_qs, urlencode
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import browser_presentation as presentation
+import browser_upload
 COOKIE = "__Host-writ-session"
-FAMILIES = {"keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+FAMILIES = {"packs", "keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
 ADMIN_READS = {"project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),
                "project-inspect":("admin.project.inspect",(),"Inspect project"),
                "account-inspect":("admin.account.inspect",("subject",),"Inspect local account"),
@@ -35,6 +39,8 @@ ADMIN_CHANGES = {
 }
 MAX_REQUEST = 40 * 1024
 FORMS = {
+    "pack-inspect": ("packs", "packs.inspect", ("pack_id", "pack_version"), "Inspect an installed pack"),
+    "pack-history": ("packs", "packs.history", ("pack_id",), "Pack installation history"),
     "support-bundle": ("operations", "control.diagnostics", (), "Redacted component diagnostics"),
     "adapter-coverage": ("operations", "integration.coverage", ("adapter","after","snapshot"), "Show adapter coverage"),
     "audit-export": ("audit", "audit.export", ("after", "through", "action_kind"), "Export scoped audit range"),
@@ -83,6 +89,8 @@ FORMS = {
     "reindex-run": ("curate","knowledge.reindex.run",("job","expected_revision","idempotency_key"),"Run reindex job"),
     "reindex-cancel": ("curate","knowledge.reindex.cancel",("job","expected_revision","idempotency_key"),"Cancel reindex job"),
     "memory-graph": ("memory","memory.graph",("memory_id","depth","limit"),"Explore a memory neighborhood"),
+    "import-job": ("curate","knowledge.import.status",("job",),"Inspect import progress"),
+    "refresh-job": ("curate","knowledge.refresh.status",("job",),"Inspect refresh progress"),
     "impact": ("curate","knowledge.source.delete_impact",("source_ref",),"Inspect deletion impact"),
     "delete": ("curate","knowledge.source.schedule_delete",("source_ref","expected_deletion_revision","idempotency_key"),"Schedule source deletion"),
     "undo": ("curate","knowledge.source.undo_delete",("source_ref","expected_deletion_revision","idempotency_key"),"Undo scheduled deletion"),
@@ -168,7 +176,7 @@ def session(config, cookie, now, identity_owner=False, admin_home=False):
         if identity_owner:
             identity.close()
         csrf = hmac.new(bytes.fromhex(cookie), b"writ-browser-csrf/1", hashlib.sha256).hexdigest()
-        yield ({"tenant":tenant, "project":project}, fingerprint, csrf, credential[0])
+        yield ({"tenant":tenant, "project":project}, fingerprint, csrf, credential[0], subject)
 
 def unique(pairs):
     result = {}
@@ -223,7 +231,7 @@ def control(field, name=None):
 def hidden(name,value):
     return f'<input type="hidden" name="{name}" value="{html.escape(value, quote=True)}">'
 
-def overview(scope,csrf,admin_only=False):
+def overview(scope,csrf,admin_only=False,advanced=False):
     groups={}
     for name,(family,_,fields,title) in FORMS.items():
         if admin_only and family != "administration":
@@ -231,9 +239,12 @@ def overview(scope,csrf,admin_only=False):
         action="Review" if name in CHANGES else "Open"
         groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
             +hidden("csrf",csrf)+"".join(control(field, name) for field in fields)+f'<button>{action}</button></form></details>')
+    if not admin_only:
+        for kind in ("document","repository"):
+            groups["curate"].append(f"<details><summary>Import or refresh {kind}</summary>"+browser_upload.form(kind,csrf)+"</details>")
     titles={"keys":"Keys","integrations":"Integrations","administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
-            "contracts":"Contracts","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
-    return document(scope,"Control Center","".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
+            "contracts":"Contracts","packs":"Capability Packs","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
+    return document(scope,"Control Center",presentation.chooser(csrf, advanced)+"".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
                                                     for group,forms in groups.items()))
 
 def form_body(name,scope,form):
@@ -266,7 +277,7 @@ def form_body(name,scope,form):
 def review_signature(cookie,name,review):
     return hmac.new(bytes.fromhex(cookie),("writ-browser-review/1\0"+name+"\0"+review).encode(),hashlib.sha256).hexdigest()
 
-def review_page(name,body,form,result,scope,csrf,cookie,expires):
+def review_page(name,body,form,result,scope,csrf,cookie,expires,advanced=False):
     reviewed=body|{"preview":False}
     if name in ADMIN_CHANGES or name in {"integration-select","keys-rotate","keys-revoke"}:
         reviewed["confirmation"]=result["preview_digest"]
@@ -280,7 +291,7 @@ def review_page(name,body,form,result,scope,csrf,cookie,expires):
     expiry=min(int(time.time())+300,expires)
     review=json.dumps({"body":reviewed,"expiry":expiry},separators=(",",":"))
     title=FORMS[name][3]
-    summary='<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre>'
+    summary=presentation.json_result(result, advanced)
     inputs=hidden("csrf",csrf)+hidden("review",review)+hidden("signature",review_signature(cookie,name,review))
     if name == "project-delete":
         target = html.escape("delete " + scope["tenant"] + "/" + scope["project"])
@@ -303,18 +314,77 @@ class Management(BaseHTTPRequestHandler):
         require(len(values) == 1)
         return values[0]
 
-    def respond(self, status, data, kind, cookie=None):
+    def respond(self, status, data, kind, cookie=None, streaming=False):
+        if kind.startswith("text/html") and self.path != "/management-help.html":
+            name = self.path.partition("?")[0].rsplit("/", 1)[-1]
+            family = FORMS[name][0] if name in FORMS else "curate" if self.path.startswith("/upload/") else name
+            topic = presentation.help_topic(family).encode()
+            data = data.replace(b"</main>", topic + b"</main>", 1) if not streaming else data + topic
         self.send_response(status)
         self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(data)))
+        if streaming:
+            self.send_header("Connection","close")
+            self.close_connection=True
+        else:
+            self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+        if getattr(self, "preference", None):
+            self.send_header("Set-Cookie", self.preference + "; Path=/; Secure; HttpOnly; SameSite=Strict")
         if cookie:
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict")
         self.end_headers()
         self.wfile.write(data)
+
+    def upload(self, config, cookie):
+        match=re.fullmatch(r"/upload/(confirm-)?(document|repository)",self.path)
+        require(self.command=="POST" and match)
+        with session(config,cookie,int(time.time())) as (scope,fingerprint,csrf,expiry,_):
+            pass
+        content_type=self.one("Content-Type")
+        length=self.one("Content-Length")
+        require(re.fullmatch(r"[1-9][0-9]{0,7}",length) and int(length)<=browser_upload.MAX_POST)
+        self.connection.settimeout(max(0.01,min(30,expiry-time.time())))
+        raw=self.rfile.read(int(length))
+        require(len(raw)==int(length) and time.time()<expiry)
+        def send(operation,fields):
+            # Each chunk is separately authorized. No issuer lock spans the entire transfer.
+            with session(config,cookie,int(time.time())) as (current,fp,_,until,_):
+                require(current==scope and fp==fingerprint)
+                body=json.dumps({"version":"/manage/v1","scope":scope,"operation":operation,**fields},
+                                ensure_ascii=False,separators=(",",":")).encode()
+                require(len(body)<=MAX_REQUEST)
+                env=os.environ|{"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db),"WRIT_BROWSER_CREDENTIAL_DIGEST":fp}
+                cmd=subprocess.run([config.management,"curate",config.management_db,config.credentials/fp[7:]],
+                                   input=body,capture_output=True,env=env,timeout=max(0.01,min(30,until-time.time())))
+                require(time.time()<until)
+                result=json.loads(cmd.stdout,object_pairs_hook=unique)
+                if cmd.returncode or result.get("ok") is not True:
+                    raise ValueError("knowledge owner refused")
+                return result["result"]
+        streaming=False
+        def progress(message):
+            nonlocal streaming
+            if not streaming:
+                prefix=document(scope,"Knowledge import","").split(b"</main>",1)[0]
+                self.respond(200,prefix,"text/html; charset=utf-8",streaming=True)
+                streaming=True
+            self.wfile.write(("<p>"+html.escape(message)+"</p>").encode())
+            self.wfile.flush()
+        try:
+            page=browser_upload.handle(match[2],bool(match[1]),content_type,raw,scope,csrf,cookie,expiry,send,progress)
+            with session(config,cookie,int(time.time())) as (current,fp,_,_,_):
+                require(current==scope and fp==fingerprint)
+        except (ValueError,Denied,subprocess.SubprocessError):
+            page="<p>The reviewed upload or source owner refused this request. Check the selected files, scope and current job.</p>"
+            if not streaming:
+                return self.respond(400,document(scope,"Knowledge import",page),"text/html; charset=utf-8")
+        if streaming:
+            self.wfile.write((page+"</main></html>").encode())
+            return
+        return self.respond(200,document(scope,"Knowledge import",page),"text/html; charset=utf-8")
 
     def dispatch(self):
         config = self.server.config
@@ -332,6 +402,8 @@ class Management(BaseHTTPRequestHandler):
         matches = [v for part in self.one("Cookie").split(";") for k,sep,v in [part.strip().partition("=")] if sep and k==COOKIE]
         require(len(matches)==1)
         cookie = matches[0]
+        if self.path.startswith("/upload/"):
+            return self.upload(config,cookie)
         if self.command == "POST":
             length = self.one("Content-Length")
             require(re.fullmatch(r"[0-9]{1,7}",length) and 0 < int(length) <= MAX_REQUEST)
@@ -342,11 +414,21 @@ class Management(BaseHTTPRequestHandler):
         identity_owner = (admin_home or route == "/manage/v1/administration"
                           or route.removeprefix("/apply/") in ADMIN_CHANGES
                           or route.removeprefix("/view/") in ADMIN_CHANGES.keys() | ADMIN_READS.keys())
-        with session(config, cookie, int(time.time()), identity_owner, admin_home) as (scope, fingerprint, csrf, expires):
+        with session(config, cookie, int(time.time()), identity_owner, admin_home) as (scope, fingerprint, csrf, expires, subject):
+            principal = json.dumps([config.issuer,scope["tenant"],subject],separators=(",",":")).encode()
+            pref = "__Host-writ-view-" + hashlib.sha256(principal).hexdigest()
+            modes = [v for part in self.one("Cookie").split(";") for k,sep,v in [part.strip().partition("=")] if sep and k==pref]
+            advanced = modes == ["advanced"]
+            if self.command == "POST" and self.path == "/appearance":
+                require(self.one("Content-Type") == "application/x-www-form-urlencoded")
+                form = decoded_form(data.decode())
+                require(form.keys() == {"csrf","mode"} and hmac.compare_digest(form["csrf"],csrf) and form["mode"] in {"basic","advanced"})
+                self.preference = pref + "=" + form["mode"]
+                return self.respond(200, overview(scope,csrf,advanced=form["mode"]=="advanced"), "text/html; charset=utf-8")
             if admin_home:
-                return self.respond(200, overview(scope, csrf, admin_only=True), "text/html; charset=utf-8", cookie)
+                return self.respond(200, overview(scope, csrf, admin_only=True, advanced=advanced), "text/html; charset=utf-8", cookie)
             if self.command == "GET" and self.path=="/":
-                return self.respond(200,overview(scope,csrf),"text/html; charset=utf-8",cookie)
+                return self.respond(200,overview(scope,csrf,advanced=advanced),"text/html; charset=utf-8",cookie)
             name=None
             apply=False
             if self.path.startswith(("/view/","/apply/")):
@@ -400,12 +482,14 @@ class Management(BaseHTTPRequestHandler):
             if name in CHANGES:
                 report=json.loads(cmd.stdout,object_pairs_hook=unique)
                 if cmd.returncode==0 and report.get("ok") and not apply:
-                    page=review_page(name,body,form,report["result"],scope,csrf,cookie,expires)
+                    page=review_page(name,body,form,report["result"],scope,csrf,cookie,expires,advanced)
                 else:
                     result=report.get("result",report.get("error",report))
-                    page=document(scope,FORMS[name][3],'<pre>'+html.escape(json.dumps(result,indent=2,ensure_ascii=False))+'</pre><a href="/">Control Center</a>')
+                    page=document(scope,FORMS[name][3],presentation.json_result(result,advanced)+'<a href="/">Control Center</a>')
                 return self.respond(200 if cmd.returncode==0 else 400,page,"text/html; charset=utf-8")
             content=cmd.stdout
+            if as_html and cmd.returncode==0 and name != "approvals":
+                content=presentation.read_result(content,advanced)
             if cmd.returncode==0 and name in LINKS:
                 content=navigation(content,name,scope,form)
             self.respond(200 if cmd.returncode==0 else 400,content,

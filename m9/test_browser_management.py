@@ -4,6 +4,7 @@ import http.client
 import importlib.util
 import json
 import os
+from contextlib import closing
 from pathlib import Path
 import re
 import secrets
@@ -25,7 +26,42 @@ spec=importlib.util.spec_from_file_location("writ_browser",DELIVERY/"m9/browser_
 browser=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(browser)
 
-def check_cli_api_parity(case, request, headers, config, credential, scope):
+# The ten groups follow docs/control-center/management-api.md#essential-operations.
+# A group is complete only when actual successful public CLI and TLS API calls matched.
+ESSENTIAL = {
+    "health": ["control.health"],
+    "audit": ["audit.search","audit.timeline","audit.explain","audit.export","verify-audit"],
+    "approvals": ["approval.channel","approval.list","approval.show","approval.approve","approval.deny","approval.revoke"],
+    "policy": ["validate","simulate","publish","activate","deactivate","rollback","retire"],
+    "contracts": ["contracts.browse","contracts.inspect","contracts.validate-example","contracts.create","contracts.publish","contracts.deprecate","contracts.retire"],
+    "packs": ["packs.install","packs.verify","packs.inspect","packs.enable","packs.disable","packs.upgrade","packs.history","integration.coverage"],
+    "knowledge": ["knowledge.import.start","knowledge.import.upload","knowledge.import.finish","knowledge.source.reindex","knowledge.reindex.run","knowledge.source.archive","knowledge.source.schedule_delete","knowledge.source.purge","knowledge.source.erasure_readback"],
+    "memory": ["memory.inspect","memory.correct","memory.archive","memory.delete","memory.finalize_delete"],
+    "administration": ["admin.project.create","admin.project.archive","admin.account.create","admin.account.disable","admin.role.grant","admin.role.revoke","keys.rotate","keys.revoke"],
+    "recovery": ["backup","restore","migrate","control.diagnostics"],
+}
+
+def essential_report(observed):
+    # Owner names describe missing positive evidence. Refusals never count as parity.
+    owners = {
+        "independent M4 ceremony": ESSENTIAL["approvals"][1:],
+        "D-051 publication owner": ESSENTIAL["policy"][2:],
+        "D-058 publication proof": ESSENTIAL["contracts"][-3:],
+        "D-059 publisher and evaluator": ["packs.verify","packs.install","packs.enable","packs.disable","packs.upgrade"],
+        "stopped installer and custodians": ["backup","restore","migrate"],
+    }
+    results = {}
+    for group, operations in ESSENTIAL.items():
+        results[group] = {op: "matched" if op in observed else next(
+            (reason for reason, names in owners.items() if op in names), "unexercised in paired run"
+        ) for op in operations}
+    print(json.dumps({"essential_cli_api": results}, sort_keys=True))
+    if os.environ.get("WRIT_REQUIRE_ESSENTIAL_PARITY") == "1":
+        missing = {op for operations in ESSENTIAL.values() for op in operations if op not in observed}
+        if missing:
+            raise AssertionError("Missing positive paired operation evidence: " + ", ".join(sorted(missing)))
+
+def check_cli_api_parity(case, request, headers, config, credential, scope, observed):
     """Compare actual CLI and HTTPS responses against the same current owners."""
     cli = DELIVERY / "bin/writ" if "WRIT_TEST_NATIVE_DELIVERY" in os.environ else config.management
     env = {**os.environ, "WRIT_MANAGEMENT_IDENTITY_DB": str(config.identity_db)}
@@ -33,6 +69,8 @@ def check_cli_api_parity(case, request, headers, config, credential, scope):
         ("operations", "control.health", {}),
         ("audit", "audit.search", {"action_kind": "draft.create"}),
         ("approvals", "approval.channel", {}),
+        ("packs", "packs.history", {"pack_id":"sample"}),
+        ("packs", "packs.inspect", {"pack_id":"sample","pack_version":"1.0.0"}),
         ("policy", "get", {"draft": {"id": "trial", "revision": 1}}),
         ("policy", "validate", {"draft": {"id": "trial", "revision": 1}}),
         ("contracts", "contracts.browse", {}),
@@ -62,6 +100,43 @@ def check_cli_api_parity(case, request, headers, config, credential, scope):
                     case.assertLessEqual(start, sampled)
                     case.assertLessEqual(sampled, int(time.time()))
             case.assertEqual(direct, remote)
+            observed.add(operation)
+
+
+def check_browser_upload(case,request,headers,csrf,policy):
+    boundary="WritBrowserMultipartBoundary"
+    def multipart(route,params,files):
+        chunks=[]
+        for k,v in params.items():
+            chunks.append((f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode())
+        for path,data in files:
+            chunks.append((f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="{path}"\r\n'
+                           'Content-Type: application/octet-stream\r\n\r\n').encode()+data+b"\r\n")
+        chunks.append(f"--{boundary}--\r\n".encode())
+        return request("POST",route,b"".join(chunks),**(headers|{"Content-Type":"multipart/form-data; boundary="+boundary}))
+    def hidden(page,k):
+        return html.unescape(re.search(rb'name="'+k.encode()+rb'" value="([^"]+)"',page).group(1).decode())
+    form={"source":"uploaded-repository","version":"v1","refresh":"","attempt":"1","csrf":csrf}
+    files=[("repo/docs/a.md",b"Browser-selected text\n"*900),("repo/b.txt","Scoped résumé".encode()),("repo/.git/config",b"skip")]
+    code,_,review=multipart("/upload/repository",form,files)
+    case.assertEqual(code,200,review)
+    case.assertIn(b"2 supported files",review)
+    case.assertIn(b"1 skipped",review)
+    with sqlite3.connect(policy) as db:
+        case.assertEqual(db.execute("SELECT count(*) FROM knowledge_import_jobs WHERE source='uploaded-repository'").fetchone(),(0,))
+    approved={"csrf":csrf,"review":hidden(review,"review"),"signature":hidden(review,"signature")}
+    case.assertEqual(multipart("/upload/confirm-repository",approved,[*files[:-2],("repo/b.txt",b"changed")])[0],400)
+    code,_,receipt=multipart("/upload/confirm-repository",approved,files)
+    case.assertEqual(code,200,receipt)
+    case.assertIn(b"Staged import complete",receipt)
+    case.assertIn(b"repo/docs/a.md",receipt)
+    link=html.unescape(re.search(rb'href="(/view/import-job[^"]+)"',receipt).group(1).decode())
+    code,_,status=request("GET",link)
+    case.assertEqual(code,200,status)
+    case.assertIn(b"indexed",status)
+    case.assertEqual(multipart("/upload/confirm-repository",approved,files)[2],receipt)
+    case.assertEqual(multipart("/upload/document",form,[("../outside.md",b"no")])[0],400)
+    case.assertEqual(multipart("/upload/document",form,[("binary.exe",b"no")])[0],400)
 
 
 class BrowserTest(unittest.TestCase):
@@ -81,11 +156,16 @@ class BrowserTest(unittest.TestCase):
             db.commit()
             db.execute("INSERT INTO local_admin_installation VALUES(1,'site','selected','tenant')")
             db.commit()
+            for attestor in ("stepup","archive"):
+                with closing(sqlite3.connect(root/attestor)) as authority, authority:
+                    authority.executescript((DELIVERY/"m9/administration_authority.sql").read_text())
+                    authority.execute("INSERT INTO administration_authority VALUES(1,?,?,?,1)",(attestor,attestor,"local"))
             channel = root / "admin.sock"
             process = subprocess.Popen([
                 sys.executable, "-I", DELIVERY/"m9/installation_admin.py",
                 "--identity-db", root/"identity", "--socket", channel,
                 "--installation", "site", "--generation", "selected", "--client-uid", str(os.geteuid()),
+                "--stepup",root/"stepup","stepup","local","--archive",root/"archive","archive","local",
             ])
             self.addCleanup(process.wait, 5)
             self.addCleanup(process.terminate)
@@ -166,6 +246,39 @@ class BrowserTest(unittest.TestCase):
                       "WRIT_APPROVAL_SERVICE_CONFIG":str(service_path),"WRIT_APPROVAL_SERVICE_DIGEST":service_digest}
             settings.update(WRIT_INTEGRATION_OWNER_SOCKET=str(installer_socket), WRIT_INTEGRATION_OWNER_UID=str(os.geteuid()))
             settings.update(WRIT_ADMIN_OWNER_SOCKET=str(channel), WRIT_ADMIN_OWNER_UID=str(os.geteuid()))
+            stages = root / "knowledge-stages"
+            stages.mkdir(mode=0o700)
+            with closing(sqlite3.connect(root/"knowledge-policy")) as policy, policy:
+                for name in ("knowledge_policy", "source_metadata", "imports", "source_health", "source_lifecycle", "source_deletion", "source_purge"):
+                    policy.executescript((DELIVERY/"m9/management/src"/(name+".sql")).read_text())
+            db.execute("INSERT INTO knowledge_curators VALUES('reader','tenant','project')")
+            db.commit()
+            settings.update(WRIT_KNOWLEDGE_STAGES=str(stages), WRIT_KNOWLEDGE_POLICY=str(root/"knowledge-policy"))
+            # Only recorded state is seeded here. These bytes supply no publisher or evaluator authority.
+            registry_id = secrets.token_hex(16)
+            with closing(sqlite3.connect(root/"packs")) as packs, packs:
+                packs.executescript((sql/"contract_registry.sql").read_text())
+                packs.executescript((sql/"pack_registry.sql").read_text())
+                packs.executescript("PRAGMA application_id=0x57524331; PRAGMA user_version=2; "
+                                   "INSERT INTO contract_owner VALUES(1,'tenant','project',0);")
+                packs.execute("INSERT INTO pack_owner VALUES(1,?,?)",(registry_id,secrets.token_hex(16)))
+                manifest = json.loads((SOURCE/"docs/packs/examples/review-audit.json").read_text())
+                manifest.update(pack_id="sample", version="1.0.0", signature_ref="publisher", evaluators=[],
+                    supported_modes=["external_host"],tool_capabilities=["fs.read"], task_types=["review"],
+                    workflows=[{"workflow_id":"review","task_type":"review","steps":["review","record"],"human_gates":[]}],
+                    artifacts=[{"artifact_type":"report","schema_ref":"tenant:tenant:report@1.0.0"}],
+                    memory={"read_types":[],"write_types":[],"retention_class":"ephemeral"},
+                    limits={"max_tool_calls":1,"max_duration_seconds":60,"max_model_calls":0})
+                envelope = json.dumps({"signature":"0"*128, "payload":{"purpose":"writ-capability-pack-signature/1",
+                    "scope":{"tenant":"tenant","project":"project"},"compatibility":"2.0","key_id":"publisher",
+                    "manifest":manifest, "contracts":[{"id":"tenant:tenant:report","version":"1.0.0",
+                    "digest":browser.digest(b"sample schema")}],"rubrics":[]}}, separators=(",",":"),sort_keys=True)
+                envelope_digest = browser.digest(envelope.encode())
+                entry = json.dumps({"operation":"install","pack_id":"sample","envelope_digest":envelope_digest})
+                packs.execute("INSERT INTO pack_audit VALUES (1,'sample','1.0.0','install','reader',?,?,?,NULL,?,?,?)",
+                              ("key","request","intent","ceremony",entry,browser.digest(entry.encode())))
+                packs.execute("INSERT INTO pack_versions VALUES('sample','1.0.0',?,?,1)",(envelope,envelope_digest))
+            settings.update(WRIT_PACK_REGISTRY_DB=str(root/"packs"), WRIT_PACK_REGISTRY_ID=registry_id)
             if os.environ.get("WRIT_CONTRACT_PYTHON"):
                 custom = sqlite3.connect(root/"custom-contracts")
                 custom.executescript((sql/"contract_registry.sql").read_text())
@@ -207,6 +320,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertIn("Secure; HttpOnly; SameSite=Strict",flags)
                     csrf=re.search(rb'name="csrf" value="([a-f0-9]+)"',page).group(1).decode()
                     headers={"Origin":"https://"+server.authority,"Content-Type":"application/json","X-Writ-CSRF":csrf}
+                    check_browser_upload(self,request,headers,csrf,root/"knowledge-policy")
                     body={"version":"/manage/v1","scope":{"tenant":"tenant","project":"project"},"operation":"identity.credential"}
                     route="/manage/v1/identity"
                     code,_,response=request("POST",route,json.dumps(body),**headers)
@@ -216,6 +330,18 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     form_headers={"Origin":"https://"+server.authority,"Content-Type":"application/x-www-form-urlencoded"}
                     def submit(path,values):
                         return request("POST",path,urlencode({"csrf":csrf,**values}),**form_headers)
+                    self.assertIn(b"Help for this screen",page)
+                    self.assertIn(b"Use Advanced view",page)
+                    self.assertEqual(request("POST","/appearance",urlencode({"csrf":"invalid","mode":"advanced"}),**form_headers)[0],403)
+                    mode_status,mode_cookie,_=submit("/appearance",{"mode":"advanced"})
+                    self.assertEqual(mode_status,200)
+                    self.assertIn("HttpOnly",mode_cookie)
+                    display_cookie=mode_cookie.split(";",1)[0]
+                    scope_cookie=browser.COOKIE+"="+cookie+"; "+display_cookie
+                    self.assertIn(b"Use Basic view",request("GET","/",Cookie=scope_cookie)[2])
+                    form=urlencode({"csrf":csrf})
+                    self.assertIn(b"<details open><summary>Advanced record details",request("POST","/view/contracts",form,Cookie=scope_cookie,**form_headers)[2])
+                    self.assertEqual(request("GET","/",Cookie=display_cookie)[0],403)
                     code,_,release=submit("/view/contracts",{})
                     self.assertEqual(code,200,release)
                     self.assertIn(b"principal-proof",release)
@@ -268,7 +394,8 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertIn(b'href="http://localhost:8844/"',channel)
                     self.assertNotIn(b"writ_session",channel)
                     self.assertEqual(submit("/view/approvals",{"port":"8888"})[0],403)
-                    check_cli_api_parity(self, request, headers, config, credential, body["scope"])
+                    observed = set()
+                    check_cli_api_parity(self, request, headers, config, credential, body["scope"], observed)
                     code, _, coverage_page = submit("/view/adapter-coverage", {"adapter":"tested-adapter"})
                     self.assertEqual(code,200,coverage_page)
                     self.assertIn(b"UNMEDIATED", coverage_page)
@@ -280,13 +407,63 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     cmd = DELIVERY/"bin/writ" if "WRIT_TEST_NATIVE_DELIVERY" in os.environ else config.management
                     def compare(family, operation, **fields):
                         envelope = json.dumps({"version":"/manage/v1","scope":body["scope"],"operation":operation, **fields})
+                        started = int(time.time())
                         direct = subprocess.run([cmd, family, config.management_db, credential], input=envelope, text=True,
                             capture_output=True, env=os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db)}, timeout=6)
                         code, _, payload = request("POST", "/manage/v1/"+family, envelope, **headers)
                         self.assertEqual(code,200,payload)
                         self.assertEqual(direct.returncode,0,direct.stdout)
-                        self.assertEqual(json.loads(direct.stdout),json.loads(payload))
+                        local, remote = json.loads(direct.stdout), json.loads(payload)
+                        if operation == "memory.inspect":
+                            for report in (local,remote):
+                                timestamp=report["result"].pop("observed_at")
+                                self.assertLessEqual(started,timestamp)
+                                self.assertLessEqual(timestamp,int(time.time()))
+                        self.assertEqual(local,remote)
+                        if fields.get("preview") is not True:
+                            observed.add(operation)
                         return json.loads(payload)["result"]
+                    pack_state = compare("packs","packs.inspect",pack_id="sample",pack_version="1.0.0")
+                    self.assertEqual(pack_state["envelope"],json.loads(envelope))
+                    self.assertEqual(submit("/view/pack-history", {"pack_id":"sample"})[0], 200)
+                    with patch.dict(os.environ, {"WRIT_PACK_REGISTRY_ID":secrets.token_hex(16)}):
+                        self.assertEqual(submit("/view/pack-history", {"pack_id":"sample"})[0], 400)
+                    begin = compare("curate","knowledge.import.start",source="comparison",source_version="first",
+                        kind="document",expected_files=1,expected_bytes=2,expected_revision=0,
+                        idempotency_key="compare-start",preview=False)["job"]
+                    job = begin["job"]
+                    compare("curate","knowledge.import.upload",job=job,idempotency_key="compare-upload",
+                        expected_revision=1,preview=False,path="file.txt",file_bytes=2,offset=0,
+                        file_digest=browser.digest(b"ok"),text="ok")
+                    finish = compare("curate","knowledge.import.finish",job=job,idempotency_key="compare-finish",
+                        expected_revision=2,preview=False)
+                    compare("curate","knowledge.import.status",job=job)
+                    self.assertIn("job",finish)
+                    # Publish the actual staged checkpoint in the disposable policy owner.
+                    stage = finish["job"]["result"]
+                    policy_pin = browser.digest(b"selected comparison policy")
+                    source_ref = stage["source_ref"]
+                    with closing(sqlite3.connect(root/"knowledge-policy")) as policy, policy:
+                        policy.execute("INSERT INTO knowledge_publications VALUES('tenant','project',?,?,?,?)",
+                            (policy_pin,int(stage["checkpoint_revision"]),stage["checkpoint_digest"],int(stage["generation"])))
+                        policy.execute("INSERT INTO knowledge_sources VALUES('tenant','project',?,?,?)",
+                            (source_ref,stage["observed_at"],stage["observed_at"]))
+                    with patch.dict(os.environ,{"WRIT_KNOWLEDGE_CATALOG":str(stages/stage["slot"])}):
+                        target_source = {"source_ref":source_ref,"policy_digest":policy_pin,"preview":False}
+                        for revision, action in enumerate(("archive","restore")):
+                            op = "knowledge.source."+action
+                            fields = target_source | {"expected_revision":revision,"idempotency_key":"source-"+action}
+                            previewed = compare("curate",op,**(fields | {"preview":True}))
+                            compare("curate",op,**fields,confirmation=previewed["confirmation"])
+                        queued=compare("curate","knowledge.source.reindex",**target_source,expected_revision=2,
+                            idempotency_key="source-queue")
+                        compare("curate","knowledge.reindex.run",job=queued["job"],expected_revision=1,
+                            idempotency_key="source-run",preview=False)
+                        compare("curate","knowledge.reindex.status",job=queued["job"])
+                    # Release the test publication so the independent multipart exercise uses its own first stage.
+                    with closing(sqlite3.connect(root/"knowledge-policy")) as policy, policy:
+                        policy.execute("DELETE FROM knowledge_sources WHERE source_ref=?",(source_ref,))
+                        policy.execute("DELETE FROM knowledge_publications")
                     diagnostic = compare("operations","control.diagnostics")
                     self.assertTrue(all(set(row)=={"component","status"} for row in diagnostic["checks"]))
                     self.assertNotIn(attestation, json.dumps(diagnostic))
@@ -328,6 +505,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         return subprocess.run([cmd,"verify-audit",first["commitment"]], input=json.dumps(archive),
                                               text=True,capture_output=True,timeout=4)
                     self.assertEqual(json.loads(verify_offline(first["archive"]).stdout), valid)
+                    observed.add("verify-audit")
                     import copy
                     for change in ["modify", "remove", "order"]:
                         altered = copy.deepcopy(first["archive"])
@@ -344,6 +522,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertEqual(request("GET","/",Host="foreign.example")[0],403)
                     self.assertEqual(request("POST",route,json.dumps(body|{"scope":{"tenant":"tenant","project":"other"}}),**headers)[0],403)
                     if os.environ.get("WRIT_CONTRACT_PYTHON"):
+                        compare("contracts","contracts.validate-example",contract_id="action-request",contract_version="1.0.0",example={})
                         contract_target="tenant:tenant:custom"
                         contract={"contract_id":contract_target,"contract_version":"1.0.0","expected_revision":"0",
                                   "idempotency_key":"first-custom","schema":json.dumps({"$schema":"https://json-schema.org/draft/2020-12/schema",
@@ -357,11 +536,25 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         code,_,receipt=submit("/apply/contract-draft",save)
                         self.assertEqual(code,200,receipt)
                         self.assertEqual(submit("/apply/contract-draft",save)[2],receipt)
+                        recovered=json.loads(save["review"])["body"]
+                        compare("contracts","contracts.create",**{k:v for k,v in recovered.items() if k not in ("scope","version","operation")})
                         code,_,details=submit("/view/schema",{"contract_id":contract_target})
                         self.assertEqual(code,200,details)
                         self.assertIn(b"Current dependency owner unavailable",details)
                         self.assertIn(b"Version history",details)
                         self.assertEqual(submit("/view/contract-draft",contract|{"contract_id":"action-request"})[0],400)
+                    # A replica timeline carries decision/effect correlation absent from draft-only events.
+                    replica = root/"decision-replica"
+                    with closing(sqlite3.connect(replica)) as audit, audit:
+                        audit.executescript((sql/"audit_replica.sql").read_text())
+                        for sequence, kind, outcome in [(1,"decision","allow"),(2,"effect.receipt","observed_success")]:
+                            audit.execute("INSERT INTO audit_events VALUES('tenant','project',?,?,?,'2026-01-01T12:00:00Z','trace','request','reader','run',?,NULL,?)",
+                                         (sequence,"event-"+str(sequence),kind,outcome,json.dumps({"reason_code":"WORKSPACE_FILE_PERMITTED"} if kind=="decision" else {})))
+                    with patch.dict(os.environ,{"WRIT_MANAGEMENT_AUDIT_DB":str(replica)}):
+                        del os.environ["WRIT_MANAGEMENT_AUDIT_SOURCE"]
+                        timeline = compare("audit","audit.timeline",trace_id="trace")
+                        self.assertEqual(len(timeline["events"]),2)
+                        compare("audit","audit.explain",event_id="event-1")
                     code,_,filtered=submit("/view/audit",{"principal_id":"reader","action_kind":"draft.create","status":"","limit":"3"})
                     self.assertEqual(code,200,filtered)
                     self.assertIn(b"principal_id",filtered)
@@ -377,12 +570,25 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     code,_,saved=submit("/apply/memory-archive",response)
                     self.assertEqual(code,200,saved)
                     self.assertEqual(submit("/apply/memory-archive",response)[2],saved)
+                    def compare_review(family, review, **extra):
+                        selected = json.loads(review)["body"]
+                        for name in ("scope", "version"):
+                            selected.pop(name)
+                        return compare(family, **(selected | extra))
+                    compare_review("memory",response["review"],confirmation="archive memory")
+                    compare("memory","memory.inspect",memory_id="memory")
                     code,_,preview=submit("/view/memory-restore",memory_form|{"idempotency_key":"restore-once"})
                     self.assertEqual(code,200,preview)
                     restore={"review":retained("review"),"signature":retained("signature"),"confirmation":"restore memory"}
                     db.execute("DELETE FROM memory_stewards WHERE subject='reader'")
                     db.commit()
                     self.assertEqual(submit("/apply/memory-restore",restore)[0],400)
+                    db.execute("INSERT INTO memory_stewards VALUES('reader','tenant','project')")
+                    db.commit()
+                    compare_review("memory",restore["review"],confirmation="restore memory")
+                    deletion=compare("memory","memory.delete",preview=True,memory_id="memory")
+                    compare("memory","memory.delete",preview=False,memory_id="memory",idempotency_key="delete-once",
+                        confirmation="delete memory",**{k:deletion[k] for k in ("expected_revision","head_revision","evidence_sha256")})
                     change = {"installation": "site", "display_name": "Reviewed project",
                               "expected_revision": "0", "idempotency_key": "browser-rename"}
                     self.assertEqual(submit("/view/project-rename", change)[0], 400)
@@ -400,6 +606,35 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertEqual(code, 200, applied)
                     self.assertIn(b"Reviewed project", applied)
                     self.assertEqual(submit("/apply/project-rename", confirmation)[2], applied)
+                    compare_review("administration",confirmation["review"])
+                    compare("administration","admin.project.inspect",installation="site")
+                    def change_admin(action, revision, **fields):
+                        op="admin."+action
+                        options={"installation":"site","expected_revision":revision,"idempotency_key":"parity-"+body["scope"]["project"]+"-"+str(revision),**fields}
+                        plan=compare("administration",op,preview=True,**options)
+                        for attestor in plan["required_evidence"]:
+                            now=int(time.time())
+                            with closing(sqlite3.connect(root/attestor)) as authority, authority:
+                                authority.execute("INSERT INTO administration_evidence VALUES(?,1,?,?,?,0)",
+                                    (plan["preview_digest"],secrets.token_hex(8),now-1,now+250))
+                        return compare("administration",op,preview=False,confirmation=plan["preview_digest"],**options)
+                    change_admin("account.create",1,subject="second-reader")
+                    change_admin("role.grant",2,subject="second-reader",role="viewer")
+                    change_admin("role.revoke",3,subject="second-reader",role="viewer")
+                    change_admin("account.disable",4,subject="second-reader")
+                    # A separate, scope-selected browser lease can create a new preassigned administrative scope.
+                    issuer.execute("UPDATE browser_sessions SET project='new-project'")
+                    issuer.commit()
+                    db.execute("INSERT INTO installation_admins VALUES('site','tenant','new-project','reader')")
+                    db.commit()
+                    body["scope"]["project"]="new-project"
+                    try:
+                        change_admin("project.create",0,display_name="New project")
+                        change_admin("project.archive",1)
+                    finally:
+                        body["scope"]["project"]="project"
+                        issuer.execute("UPDATE browser_sessions SET project='project'")
+                        issuer.commit()
                     self.assertEqual(request("GET", "/administration")[0], 200)
                     self.assertEqual(submit("/view/project-deletion-impact", {"installation":"site"})[0], 200)
                     setup = {"installation":"site", "name":"claude", "digest":selected, "expected_revision":"0",
@@ -432,6 +667,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertEqual(request("GET","/")[0], 403)
                     db.execute("DELETE FROM local_project_accounts WHERE subject='reader'")
                     db.commit()
+                    essential_report(observed)
                     issuer.execute("UPDATE browser_sessions SET revoked=1")
                     issuer.commit()
                     self.assertEqual(request("GET","/")[0],403)
