@@ -13,7 +13,7 @@ from zipfile import ZipFile
 
 import test_recover_local_stores as local
 from management_recovery import checkpoint_db
-from owner_recovery import SCHEMAS
+from owner_recovery import SCHEMAS, verify
 
 ROOT=Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY",Path(__file__).resolve().parents[2])).resolve()
 OP=[sys.executable,"-E","-s","-S","-B",ROOT/"m12/migration-fixtures/owner_recovery.py"]
@@ -29,6 +29,21 @@ def private_json(p,obj):
 
 
 class SeparateOwners(unittest.TestCase):
+    def test_staged_catalogs_require_the_selected_owner_and_state(self):
+        for kind, (application, schema) in SCHEMAS.items():
+            with self.subTest(kind=kind), closing(sqlite3.connect(":memory:")) as db:
+                db.executescript((ROOT / schema).read_text())
+                db.execute(f"PRAGMA application_id={application}")
+                db.execute("PRAGMA user_version=1")
+                profile = {"kind": kind, "logical_sha256": checkpoint_db(db)}
+                verify(db, profile)
+                with self.assertRaisesRegex(ValueError, "catalog state differs"):
+                    verify(db, profile | {"logical_sha256":"0" * 64})
+                db.execute("PRAGMA application_id=0")
+                with self.assertRaisesRegex(ValueError, "catalog owner differs"):
+                    verify(db, profile)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "installed Linux SO_PEERCRED and OpenSSL CMS recovery")
     def test_common_capture_and_independent_stages(self):
         case=local.ControlledRecovery()
         case.setUp()
