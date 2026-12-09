@@ -804,9 +804,14 @@ impl FileKeySource {
         revocations: &dyn KeyRevocations,
     ) -> Result<usize, KeysUnavailable> {
         // Commit the cache update only after the ledger answers every lookup.
+        // Slots are immutable after publication. Snapshot membership before querying
+        // the ledger so independent refreshes can both make progress.
+        let entries: Vec<_> = {
+            let _ordering = self.admission.lock().map_err(|_| KeysUnavailable)?;
+            self.entries().collect()
+        };
         let mut pending = Vec::new();
-        let _ordering = self.admission.lock().map_err(|_| KeysUnavailable)?;
-        for (id, material, _) in self.entries() {
+        for (id, material, _) in entries {
             let marked = self.revoked_keys().contains(id);
             if !marked && revocations.is_revoked(id, material.digest())? {
                 pending.push(id);
