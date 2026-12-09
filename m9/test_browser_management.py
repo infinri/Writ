@@ -158,6 +158,62 @@ def check_browser_upload(case,request,headers,csrf,policy):
     case.assertEqual(multipart("/upload/document",form,[("binary.exe",b"no")])[0],400)
 
 
+def check_golden_explanation_pages(test, identity, issuer, replica, root, expires, request):
+    original=json.loads((SOURCE/"docs/contracts/fixtures/decisions/m0-golden.json").read_bytes())
+    cases=original["cases"]
+    test.assertEqual(len({c["case_id"] for c in cases}),26)
+    # These words distinguish the recorded missing conditions. The original
+    # projection supplies every status, reason and rule; no rationale is fed to the UI.
+    conditions={
+        "DEFAULT_DENY":("no policy rule",), "UNKNOWN_CAPABILITY":("unknown capability",),
+        "PRINCIPAL_UNVERIFIED":("principal proof","unverified"), "STATE_REVISION_CONFLICT":("state revisions","differ"),
+        "POLICY_VERSION_MISMATCH":("policy digest","differs"), "POLICY_UNAVAILABLE":("policy bundle","unavailable"),
+        "REQUEST_SCHEMA_INVALID":("schema validation",), "RESOURCE_NOT_CANONICAL":("canonical resource",),
+        "RESOURCE_SCOPE_MISMATCH":("outside","scope"), "CAPABILITY_NOT_PERMITTED":("capability","permitting rule"),
+        "DEADLINE_EXCEEDED":("deadline","passed"),
+    }
+    scopes={}
+    with closing(sqlite3.connect(replica)) as audit, audit:
+        for seq,c in enumerate(cases,1):
+            base=original["base_request"] | c["patch"]
+            scope=(base["tenant_id"],base["project_id"])
+            if scope not in scopes:
+                secret=secrets.token_bytes(48)
+                fingerprint=browser.digest(secret)
+                credential=root/fingerprint[7:]
+                credential.write_bytes(secret)
+                credential.chmod(0o600)
+                cookie=secrets.token_hex(32)
+                identity.execute("INSERT INTO credentials VALUES(?,'reader',0,?,0)",(fingerprint,expires))
+                identity.execute("INSERT INTO scoped_grants VALUES('reader',?,?,'viewer')",scope)
+                issuer.execute("INSERT INTO browser_sessions VALUES(?,'reader',?,?,?,0,?,0)",
+                               (browser.digest(cookie.encode()),*scope,fingerprint,expires))
+                scopes[scope]=cookie
+            expected=c["expected"]
+            audit.execute("""INSERT INTO audit_events(tenant,project,sequence,event_id,event_type,occurred_at,status,payload)
+                          VALUES(?,?,?,?,'decision',?,?,?)""",
+                          (*scope,seq,c["case_id"],original["now"],expected["status"],json.dumps(expected)))
+    identity.commit()
+    issuer.commit()
+    for c in cases:
+        with test.subTest(golden=c["case_id"]):
+            base=original["base_request"] | c["patch"]
+            scope=(base["tenant_id"],base["project_id"])
+            path="/view/explain?"+urlencode({"tenant":scope[0],"project":scope[1],"event_id":c["case_id"]})
+            code,_,page=request("GET",path,Cookie=browser.COOKIE+"="+scopes[scope])
+            test.assertEqual(code,200,page)
+            rendered=page.decode()
+            test.assertIn("<h2>"+c["case_id"]+"</h2>",rendered)
+            fields=dict((k,html.unescape(v)) for k,v in re.findall(r"<dt>([^<]+)</dt><dd>([^<]*)</dd>",rendered))
+            expected=c["expected"]
+            test.assertEqual(fields["Recorded status"],expected["status"])
+            test.assertEqual(fields["reason code"],expected["reason_code"])
+            test.assertEqual(json.loads(fields["matched rule ids"]),expected["matched_rule_ids"])
+            if not expected["matched_rule_ids"] or expected["reason_code"]=="CAPABILITY_NOT_PERMITTED":
+                for term in conditions[expected["reason_code"]]:
+                    test.assertIn(term,fields["condition"].lower())
+
+
 class BrowserTest(unittest.TestCase):
     @unittest.skipUnless("WRIT_TEST_MANAGEMENT" in os.environ, "requires built or staged writ-manage-local")
     def test_issuer_identity_and_origin_order_browser_access(self):
@@ -574,6 +630,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         timeline = compare("audit","audit.timeline",trace_id="trace")
                         self.assertEqual(len(timeline["events"]),2)
                         compare("audit","audit.explain",event_id="event-1")
+                        check_golden_explanation_pages(self,db,issuer,replica,root,expires,request)
                     code,_,filtered=submit("/view/audit",{"principal_id":"reader","action_kind":"draft.create","status":"","limit":"3"})
                     self.assertEqual(code,200,filtered)
                     self.assertIn(b"principal_id",filtered)
