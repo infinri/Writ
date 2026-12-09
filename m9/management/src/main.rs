@@ -158,6 +158,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         && command != "administration"
         && command != "approvals"
         && command != "identity"
+        && command != "packs"
         && command != "contracts"
         && command != "operations"
         && command != "search"
@@ -196,6 +197,10 @@ fn run() -> Result<(Vec<u8>, bool)> {
             .advisory_view()
             .is_some_and(|(_, op)| op == "approval.channel")
         || command == "identity" && request.reads_credential_metadata()
+        || command == "packs"
+            && request
+                .advisory_view()
+                .is_some_and(|(_, op)| matches!(op, "packs.inspect" | "packs.history"))
         || command == "contracts" && request.manages_contracts()
         || command == "operations"
             && request.advisory_view().is_some_and(|(_, op)| {
@@ -277,6 +282,14 @@ fn run() -> Result<(Vec<u8>, bool)> {
             service = service.with_knowledge(knowledge);
         }
         output(service, &token, request, html)?
+    } else if command == "packs" {
+        let path = configured_path("WRIT_PACK_REGISTRY_DB")?;
+        let identity = env::var("WRIT_PACK_REGISTRY_ID").map_err(|_| Error::Unavailable)?;
+        let owner = writ_policy_management_lab::pack_registry::PackRegistryReader {
+            path: &path,
+            identity: &identity,
+        };
+        output(service.with_packs(&owner), &token, request, html)?
     } else if command == "contracts" {
         let owner = writ_local_management::local_contracts::LocalContracts;
         output(service.with_contracts(&owner), &token, request, html)?

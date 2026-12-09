@@ -986,3 +986,17 @@ and revoking the first grant does not reopen bootstrap.
 The human signs in to Overview using the installation's admitted management
 session issuer. The stopped `writ-serviced --bootstrap-admin` command
 continues to enroll the separate M4 operator and revoker.
+
+The `packs` CLI family and `POST /manage/v1/packs` expose `packs.inspect`
+and `packs.history` for an existing D-059 registry selected by the trusted
+launcher. Set `WRIT_PACK_REGISTRY_DB` to its absolute database path and
+`WRIT_PACK_REGISTRY_ID` to its independently retained registry identity.
+Both operations accept `pack_id`; inspection also requires `pack_version`.
+Responses show recorded installation state. Current publisher verification
+requires the original D-059 publisher guard and the pinned evaluator ledger.
+
+The installed browser exercise emits a ten-group JSON report to stdout.
+Only successful native CLI and authenticated TLS results compared in that
+run count as matched. `WRIT_REQUIRE_ESSENTIAL_PARITY=1` additionally fails
+on outstanding operations. The report names the publication, approval and
+recovery owners needed for positive evidence.

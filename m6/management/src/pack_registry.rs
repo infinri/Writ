@@ -78,27 +78,9 @@ impl<'a> PackRegistry<'a> {
         (caller.reauthorize)()?;
         match operation {
             PackOperation::Inspect | PackOperation::History => {
-                let id = take_string(&mut fields, "pack_id")?;
-                if !pack_id(&id) {
-                    return Err(Error::InvalidRequest);
-                }
                 let mut db = self.contracts.pack_connection(false)?;
                 let tx = db.transaction().map_err(unavailable)?;
-                let result = if operation == PackOperation::Inspect {
-                    let version = take_string(&mut fields, "pack_version")?;
-                    finish(&fields)?;
-                    if crate::packs::version(&version).is_none() {
-                        return Err(Error::InvalidRequest);
-                    }
-                    json::obj([
-                        ("revision", Value::Int(revision(&tx)?)),
-                        ("active_version", nullable(active(&tx, &id)?)),
-                        ("envelope", stored(&tx, &id, &version)?),
-                    ])
-                } else {
-                    finish(&fields)?;
-                    history(&tx, &id)?
-                };
+                let result = read_registry(&tx, caller.scope, operation, fields)?;
                 (caller.reauthorize)()?;
                 Ok(result)
             }
@@ -520,6 +502,67 @@ impl<'a> PackRegistry<'a> {
         }
         envelope.verify_rubrics(snapshot, scope, &self.evaluator_dependencies)?;
         Ok(publisher)
+    }
+}
+
+/// Read the recorded state of the configured D-059 registry. The owner identity
+/// pin comes from the installation. Reading records does not attest current trust.
+pub struct PackRegistryReader<'a> {
+    pub path: &'a Path,
+    pub identity: &'a str,
+}
+
+impl PackBoundary for PackRegistryReader<'_> {
+    fn execute(
+        &self,
+        call: &LifecycleCall<'_>,
+        operation: PackOperation,
+        fields: Map,
+    ) -> Result<Value> {
+        (call.reauthorize)()?;
+        let mut db =
+            crate::contract_registry::scoped_pack_connection(self.path, call.scope, false)?;
+        let tx = db.transaction().map_err(unavailable)?;
+        if registry_identity(&tx)? != self.identity {
+            return Err(Error::Unavailable);
+        }
+        let result = read_registry(&tx, call.scope, operation, fields)?;
+        (call.reauthorize)()?;
+        Ok(result)
+    }
+}
+
+fn read_registry(
+    db: &Connection,
+    scope: &Scope,
+    operation: PackOperation,
+    mut fields: Map,
+) -> Result<Value> {
+    let id = take_string(&mut fields, "pack_id")?;
+    if !pack_id(&id) {
+        return Err(Error::InvalidRequest);
+    }
+    match operation {
+        PackOperation::Inspect => {
+            let version = take_string(&mut fields, "pack_version")?;
+            finish(&fields)?;
+            if crate::packs::version(&version).is_none() {
+                return Err(Error::InvalidRequest);
+            }
+            Ok(json::obj([
+                ("revision", Value::Int(revision(db)?)),
+                ("active_version", nullable(active(db, &id)?)),
+                (
+                    "envelope",
+                    Envelope::parse(stored(db, &id, &version)?, scope, &id, &version)?.value,
+                ),
+            ]))
+        }
+        PackOperation::History => {
+            finish(&fields)?;
+            history(db, &id)
+        }
+        _ => Err(Error::Unavailable),
     }
 }
 

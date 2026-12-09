@@ -765,6 +765,14 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
     if operation.starts_with("draft.") {
         return draft_view(scope, operation, response);
     }
+    if let ResponseV1::Pack(data) = response {
+        return Ok(document(
+            scope,
+            operation,
+            "Recorded pack registry",
+            &format!("<pre>{}</pre>", escape(&data.to_json_text())),
+        ));
+    }
     if let ResponseV1::Audit(data) = response {
         let (title, details) = audit_view(operation, &data)?;
         return Ok(document(scope, title, "Recorded events", &details));

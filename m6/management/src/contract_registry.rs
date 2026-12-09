@@ -226,10 +226,7 @@ impl<'a> ContractRegistry<'a> {
     }
 
     pub(crate) fn pack_connection(&self, write: bool) -> Result<Connection> {
-        if profile(&self.path)? != PACK_SCHEMA_VERSION {
-            return Err(Error::Unavailable);
-        }
-        self.connection(write)
+        scoped_pack_connection(&self.path, &self.scope, write)
     }
 
     pub(crate) fn pack_manifest(&self, manifest: &Value) -> Result<()> {
@@ -1387,6 +1384,21 @@ fn profile(path: &Path) -> Result<u32> {
         }
     }
     Err(Error::Unavailable)
+}
+
+pub(crate) fn scoped_pack_connection(
+    path: &Path,
+    scope: &Scope,
+    write: bool,
+) -> Result<Connection> {
+    let db = scoped_connection(path, scope, write)?;
+    let version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(unavailable)?;
+    if version != PACK_SCHEMA_VERSION {
+        return Err(Error::Unavailable);
+    }
+    Ok(db)
 }
 
 fn scoped_connection(path: &Path, scope: &Scope, write: bool) -> Result<Connection> {

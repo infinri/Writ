@@ -242,6 +242,8 @@ impl RequestV1 {
             Operation::Contract(ContractOperation::ValidateExample, _) => {
                 "contracts.validate-example"
             }
+            Operation::Pack(PackOperation::Inspect, _) => "packs.inspect",
+            Operation::Pack(PackOperation::History, _) => "packs.history",
             Operation::ComponentHealth => "control.health",
             Operation::Diagnostics => "control.diagnostics",
             Operation::AdapterCoverage(..) => "integration.coverage",
