@@ -152,6 +152,13 @@ class KeyCustody(unittest.TestCase):
                 receipt=apply()
                 self.assertTrue(receipt["ok"],receipt)
                 self.assertEqual(apply(),receipt)
+                req={"version":"/manage/v1","scope":{"tenant":"tenant","project":"project"},"installation":"site",
+                     "operation":op,"preview":False,"confirmation":pin,**args}
+                paired=subprocess.run([sys.executable,"-I","-B",Path(__file__).parent/"management/tests/paired_cli.py",
+                                       CLI,"keys",work/"management",credential],input=json.dumps(req),text=True,
+                                       capture_output=True,env=env,timeout=35)
+                self.assertEqual(paired.returncode,0,paired.stderr)
+                self.assertEqual(json.loads(paired.stdout),receipt)
                 return receipt
             self.assertFalse(call("keys.rotate",preview=True,key_id="permit/first",successor_key_id="permit/foreign",idempotency_key="wrong")["ok"])
             change("keys.rotate","roll",key_id="permit/first",successor_key_id="permit/second")

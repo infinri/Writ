@@ -1017,3 +1017,10 @@ for every chunk. The job link shows durable progress and staging results.
 After interruption, resubmitting the reviewed files under current authority
 recovers the job through the original idempotency keys. Index publication and
 any use by retrieval still require the independent publication owner.
+
+For one joined conventional run, create a fresh private scratch directory
+and set `WRIT_TEST_PARITY_RESULTS` to it for the native `memory_lifecycle`,
+authenticated Neo4j `memory_graph`, J-3 `test_key_custody.py`, then
+`test_browser_management.py` exercises. The first three compare successful
+owner calls and their authenticated HTTPS replays. The final report consumes
+their results only when the public CLI binary digest matches.

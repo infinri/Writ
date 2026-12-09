@@ -1,4 +1,5 @@
 """Exercise the shipped TLS management process with disposable session and scope owners."""
+import hashlib
 import html
 import http.client
 import importlib.util
@@ -41,7 +42,25 @@ ESSENTIAL = {
     "recovery": ["backup","restore","migrate","control.diagnostics"],
 }
 
-def essential_report(observed):
+def essential_report(observed, cli):
+    # Merge only the matching binary's successful scoped owner exercises from the
+    # fresh scratch directory selected by the test runner.
+    if directory := os.environ.get("WRIT_TEST_PARITY_RESULTS"):
+        with open(cli,"rb") as binary:
+            digest=hashlib.file_digest(binary,"sha256").hexdigest()
+        for family, operations in {
+            "keys": ("keys.rotate","keys.revoke"),
+            "memory": ("memory.correct","memory.finalize_delete"),
+            "curate": ("knowledge.source.schedule_delete","knowledge.source.purge","knowledge.source.erasure_readback"),
+        }.items():
+            for operation in operations:
+                receipt=Path(directory)/operation
+                if receipt.exists():
+                    result=json.loads(receipt.read_text())
+                    if result != {"operation":operation,"family":family,"matched":True,"cli_sha256":digest}:
+                        raise AssertionError("Invalid paired owner result for "+operation)
+                    observed.add(operation)
+
     # Owner names describe missing positive evidence. Refusals never count as parity.
     owners = {
         "independent M4 ceremony": ESSENTIAL["approvals"][1:],
@@ -667,7 +686,7 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertEqual(request("GET","/")[0], 403)
                     db.execute("DELETE FROM local_project_accounts WHERE subject='reader'")
                     db.commit()
-                    essential_report(observed)
+                    essential_report(observed, cmd)
                     issuer.execute("UPDATE browser_sessions SET revoked=1")
                     issuer.commit()
                     self.assertEqual(request("GET","/")[0],403)

@@ -332,8 +332,17 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             [&project],
         )
         .unwrap();
-    let lifecycle = |req: Value, html: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
+    let lifecycle_at = |req: Value, html: bool, selected: &Path, paired: bool| {
+        let program = env!("CARGO_BIN_EXE_writ-manage-local");
+        let mut command = if paired {
+            let mut c = Command::new(&python);
+            c.args(["-I", "-B"])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"))
+                .arg(program);
+            c
+        } else {
+            Command::new(program)
+        };
         command.arg("curate").arg(&management).arg(&credential);
         if html {
             command.arg("--html");
@@ -347,7 +356,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         }
         command
             .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity)
-            .env("WRIT_KNOWLEDGE_POLICY", &source_db)
+            .env("WRIT_KNOWLEDGE_POLICY", selected)
             .env("WRIT_KNOWLEDGE_CATALOG", &knowledge)
             .env("WRIT_KNOWLEDGE_STAGES", &stages)
             .env("WRIT_RECALL_NEO4J_PASSWORD_FILE", &graph_password)
@@ -367,6 +376,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             .unwrap();
         child.wait_with_output().unwrap()
     };
+    let lifecycle = |req: Value, html: bool| lifecycle_at(req, html, &source_db, false);
     let impact = |html| {
         lifecycle(
             json!({"version":"/manage/v1","scope":{"tenant":"tenant","project":project},
@@ -540,7 +550,7 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         [&project],|r|r.get::<_,i64>(0)).unwrap()
     };
     assert_eq!(visible(), 1);
-    let done = lifecycle(commit.clone(), false);
+    let done = lifecycle_at(commit.clone(), false, &source_db, true);
     assert!(done.status.success(), "{:?}", done.stdout);
     assert_eq!(done.stdout, lifecycle(commit, false).stdout);
     assert_eq!(visible(), 0);
@@ -809,10 +819,38 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
             [],
         )
         .unwrap();
-    let finished = run_purge(&purge).unwrap();
+    // The independently timed original schedule has passed its seven-day grace.
+    // Update only the disposable custodians' actual current presentations for the shipped clock.
+    let current_time = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    owners[3]
+        .execute(
+            "UPDATE source_stepup SET authenticated_at=?, expires=? WHERE proof_id=?",
+            rusqlite::params![current_time, current_time + 280, proof.as_str()],
+        )
+        .unwrap();
+    owners[4]
+        .execute(
+            "UPDATE source_media_approval SET valid_from=?, valid_until=?",
+            rusqlite::params![current_time, current_time + 280],
+        )
+        .unwrap();
+    let direct = lifecycle_at(purge.clone(), false, &historic, true);
+    assert!(
+        direct.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&direct.stdout)
+    );
+    let finished: Value = serde_json::from_slice(&direct.stdout).unwrap();
     assert_eq!(finished["result"]["state"], "committed");
-    assert_eq!(finished, run_purge(&purge).unwrap());
+
     // Subsequent worker executions point at the independently selected successor.
+    let committed_at: i64 = historical_db.query_row("SELECT committed_at FROM knowledge_purge_receipts WHERE tenant='tenant' AND project=? AND purge_id='issued'", [&project], |row| row.get(0)).unwrap();
     let source_db = historic.clone();
     let result = Command::new(&python)
         .arg("-B")
@@ -879,20 +917,20 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         assert!(!publish("issued", &"f".repeat(64), 10).status.success());
         assert!(!publish("issued", &prior.digest, 9).status.success());
         assert_eq!(graph.retained_checkpoint(&scope, 10).await.unwrap(), prior);
-        let published = publish("issued", &prior.digest, deadline);
+        let published = publish("issued", &prior.digest, committed_at);
         assert!(published.status.success(), "{:?}", published.stdout);
         let updated: Value = serde_json::from_slice(&published.stdout).unwrap();
         assert_eq!(
             updated["graph_digest"],
             graph
-                .retained_checkpoint(&scope, deadline)
+                .retained_checkpoint(&scope, committed_at)
                 .await
                 .unwrap()
                 .digest
         );
         assert_eq!(
             published.stdout,
-            publish("issued", &prior.digest, deadline).stdout
+            publish("issued", &prior.digest, committed_at).stdout
         );
         assert_eq!(
             graph
@@ -916,6 +954,16 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         )
         .unwrap();
     let confirmed: Value = serde_json::from_slice(&readback.encode()).unwrap();
+    let paired = lifecycle_at(verify.clone(), false, &historic, true);
+    assert!(
+        paired.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&paired.stdout)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&paired.stdout).unwrap(),
+        confirmed
+    );
     assert_eq!(confirmed["result"]["catalogs"], 2);
     assert_eq!(
         confirmed["result"]["decision_archive"]["referring_records"],

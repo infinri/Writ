@@ -79,7 +79,20 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         let request = format!(
             r#"{{"version":"/manage/v1","scope":{{"tenant":"{tenant}","project":"{project}"}},{fields}}}"#
         );
-        let mut child = Command::new(&program)
+        let paired = !html
+            && fields.contains(r#""preview":false"#)
+            && (fields.contains(r#""operation":"memory.correct""#)
+                || fields.contains(r#""operation":"memory.finalize_delete""#));
+        let mut command = if paired {
+            let mut c = Command::new(python);
+            c.args(["-I", "-B"])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"))
+                .arg(&program);
+            c
+        } else {
+            Command::new(&program)
+        };
+        let mut child = command
             .arg("memory")
             .arg(&store)
             .arg(credential)
