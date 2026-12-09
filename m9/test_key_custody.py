@@ -38,7 +38,7 @@ class KeyCustody(unittest.TestCase):
     def test_actual_scoped_rotation_and_revocation(self):
         with ExitStack() as stack:
             # The actual J-3 store requires a service-owned private parent chain.
-            work=Path(stack.enter_context(TemporaryDirectory(prefix="writ-keys-",dir=Path.home())))
+            work=Path(stack.enter_context(TemporaryDirectory(prefix="writ-keys-",dir=os.environ.get("WRIT_TEST_CUSTODY_PARENT",Path.home()))))
             uid, gid=os.getuid(),os.getgid()
             self.assertTrue(uid and gid)
             keys=work/"keys"

@@ -431,7 +431,12 @@ jobs:
             run_checked "Installed operations collection and reporting" python3 -B -m unittest discover -s m9 -p test_collect_operations.py -v
           WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed scoped project and account administration" \
             python3 -B -m unittest discover -s m9 -p test_installation_admin.py -v
-          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed scoped key rotation and revocation" \
+          # The service verifies every key-directory ancestor. Build-runner home
+          # permissions are separate from the disposable installation under test.
+          custody_parent="$(sudo mktemp -d /var/lib/writ-custody.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$custody_parent"
+          trap 'sudo rmdir -- "$custody_parent"' EXIT
+          WRIT_TEST_CUSTODY_PARENT="$custody_parent" WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed scoped key rotation and revocation" \
             python3 -B -m unittest discover -s m9 -p test_key_custody.py -v
           WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed backup verification and restore staging" \
             python3 -B -m unittest discover -s m9 -p test_check_backup.py -v
