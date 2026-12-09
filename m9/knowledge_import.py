@@ -93,9 +93,6 @@ def run(args):
     if args.attempt < 1:
         raise ValueError("attempt must be positive")
     kind, files, skipped = read_source(args.path)
-    manifest = [[path, digest(data)] for path, data in files]
-    binding = digest(json.dumps([args.source, args.version, args.attempt, args.refresh, kind, manifest], ensure_ascii=True,
-                                separators=(",", ":")).encode()).split(":")[1]
     command = [args.management, "curate", args.management_db, args.credential]
 
     def send(action, **fields):
@@ -108,15 +105,30 @@ def run(args):
             raise ValueError(f"{action} refused: {response.get('error', 'unavailable')}")
         return response["result"]
 
+    return transfer(args.source,args.version,args.attempt,args.refresh,kind,files,send,
+                    skipped=skipped,progress=lambda message: print(message,file=sys.stderr))
+
+
+def manifest_binding(source,version,attempt,refresh,kind,files):
+    manifest = [[path, digest(data)] for path, data in files]
+    return digest(json.dumps([source, version, attempt, refresh, kind, manifest], ensure_ascii=True,
+                                separators=(",", ":")).encode()).split(":")[1]
+
+
+def transfer(source,version,attempt,refresh,kind,files,send,*,preview=False,skipped=0,progress=None):
+    binding=manifest_binding(source,version,attempt,refresh,kind,files)
     def key(index):
         return hashlib.sha256(f"{binding}/{index}".encode()).hexdigest()
 
-    origin = {"predecessor_ref": args.refresh} if args.refresh else {}
-    start = send("start", **origin, source=args.source, source_version=args.version, kind=kind,
+    origin = {"predecessor_ref": refresh} if refresh else {}
+    start = send("start", **origin, source=source, source_version=version, kind=kind,
                  expected_files=len(files), expected_bytes=sum(len(data) for _, data in files),
-                 expected_revision=0, idempotency_key=key(0), preview=False)
+                 expected_revision=0, idempotency_key=key(0), preview=preview)
+    if preview:
+        return start
     job = start["job"]["job"]
-    print(f"Import {job}, {len(files)} supported files, {skipped} skipped entries", file=sys.stderr)
+    if progress:
+        progress(f"Import {job}, {len(files)} supported files, {skipped} skipped entries")
     revision = start["job"]["revision"]
     for name, data in files:
         sha = digest(data)
@@ -125,7 +137,8 @@ def run(args):
                            file_digest=sha, text=text, expected_revision=revision,
                            idempotency_key=key(revision), preview=False)
             revision = receipt["job"]["revision"]
-        print(f"{name} ({len(data)} bytes)", file=sys.stderr)
+        if progress:
+            progress(f"{name} ({len(data)} bytes)")
     return send("finish", job=job, expected_revision=revision, idempotency_key=key(revision), preview=False)
 
 

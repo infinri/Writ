@@ -1000,3 +1000,20 @@ Only successful native CLI and authenticated TLS results compared in that
 run count as matched. `WRIT_REQUIRE_ESSENTIAL_PARITY=1` additionally fails
 on outstanding operations. The report names the publication, approval and
 recovery owners needed for positive evidence.
+
+### Import a source in the browser
+
+Use **Import or refresh document** or **Import or refresh repository** in
+Knowledge administration. Select the local document or directory and enter
+the source name and version. For a refresh, include the admitted predecessor
+reference. The browser submits the selected bytes. The server never opens
+a source path supplied by the browser.
+
+Review shows the supported file count, byte count, skipped entries and job
+link. Select the same files to confirm. The session-bound review pins their
+relative paths and full digests. Progress streams as the original import owner
+accepts files. The same scoped session and credential must still be current
+for every chunk. The job link shows durable progress and staging results.
+After interruption, resubmitting the reviewed files under current authority
+recovers the job through the original idempotency keys. Index publication and
+any use by retrieval still require the independent publication owner.
