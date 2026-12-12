@@ -22,6 +22,33 @@ ENT-02 retain their authenticated-input blockers. D-065 cleared the earlier
 p521 finding. D-048 still refuses locked Chrono. D-049 expires at
 2026-12-18 00:00 UTC. The exact job outcomes at 73c2842 belong to that checkpoint.
 
+**D-066 conventional verification.** At `5724dee1ccf5eb4d18765ed026648fe0bf52c2d5`
+the exact-commit coordinator package was assembled, verified against its test
+provenance statement, scanned and installed in disposable PostgreSQL 17.12.
+All 22 live Rust cases in the non-benchmark profile passed, alongside the SQL
+and Python transaction checks. A sealed ordinary request crossed M4 challenge,
+approval, single-use reserve/resume, permit dispatch, independent effect and
+reconciliation. Role withdrawal between reserve and dispatch refused further
+use; global subject withdrawal removed authority from a second enrolled scope.
+The suite exercised grant, credential, subject and role withdrawal, scope and
+privilege refusals, rollback, exact retry, restart and promotion of a physical
+standby with the original primary offline. The verified backup retained both
+M4 use links and two committed external effects; a damaged copy refused.
+The joined storage fixture used a disposable verifier. The production WebAuthn
+verifier separately passed five signed-assertion cases including counter
+persistence, exact response recovery, stale counter, RP/origin and UV refusal.
+Production channel wiring, actual isolated credentials, scope and human
+admission, cutover, and independent multi-worker and hardware qualification
+remain outstanding. Delegated, recovery and workflow-dependent authority
+retain their existing prerequisites.
+
+The four production schema files matched the reviewed bytes; D-066 records
+their SHA-256 values. The docs check covered 119 Markdown files, 15 HTML files
+and 21 schemas. The M6 mediation source binding was regenerated with its
+prescribed disposable enforcement and lifecycle replay. Local PostgreSQL
+log SHA-256: `c71140af151a661c9df46e80c57bd0ccc8d1acabad4959089abc7fc6f4709b55`.
+The workspace evidence directory is `owner-handoff/d066-owner-engineering/`.
+
 ### Earlier December 12 pre-SME engineering review
 
 The exact final job states and named 174-row dispositions are tracked in the sandbox workspace inventory `Writ-V2-completion-inventory.md` and in the architecture branch commit checks. Neither a previous CI success nor a hosted job skipped after an earlier failure establishes the missing criterion.
