@@ -808,3 +808,27 @@ original graph constraints and expires at 2026-12-18 00:00 UTC.
 This owner decision grants development integration only. Production release,
 protected activation and changes to authentication policy require their
 existing approvals.
+
+## D-065 — Development integration of the p521 and ecdsa security fixes
+
+On December 12, 2026 UTC the project owner authorized the exact reviewed
+replacement of p521 0.14.0 and ecdsa 0.17.0 in the existing writ-approval
+dependency closure to remediate RUSTSEC-2026-0662. The complete authenticated
+candidate lock was verified before integration. Its SHA-256 is
+`95efa55cb8c40927e0cc64d42b51ef0644b212dd039686a13af719d147ece0be`.
+This supplements D-064 for the development lock. All four feature-graph
+fingerprints match the D-064 record.
+
+| Approved archive | SHA-256 | Registry publication (UTC) |
+| --- | --- | --- |
+| p521 0.14.1 | `8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08` | 2026-12-10 00:52:03 |
+| ecdsa 0.17.1 | `b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53` | 2026-12-09 20:37:03 |
+
+D-032's documented under-14-day security-fix disposition applies to these
+two archives. Both retain the Apache-2.0 OR MIT licence. Existing notice
+and corresponding-source obligations apply. The other 272 registry records,
+authentication policy and approved trust boundaries retain their existing
+dispositions. D-048 continues to refuse release for locked, unbuilt Chrono
+0.4.45 under RUSTSEC-2026-0543. D-049's original built-shim exception
+expires at 2026-12-18 00:00 UTC. The owner authorized development integration
+and exact-source verification only.
