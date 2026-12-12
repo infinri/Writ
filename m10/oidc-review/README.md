@@ -61,3 +61,16 @@ minimum. Claim validation failures from the acquired joserfc backend are
 handled as refusals. Installed integration still requires a cleared and
 authenticated interpreter and native-library closure for both target
 architectures, followed by target packaging and regressions.
+
+The Astral 20261211 CPython 3.13.18 release attestations verified for both
+GNU/Linux architectures. Both install trees include a Tk extension built with
+FreeType 2.14.1. Its upstream source falls within CVE-2026-23865. Both targets
+also require the GNU dynamic loader and libc. The Ubuntu 24.04 glibc advisory
+UBUNTU-CVE-2026-146837 has an open affected range. The full distribution
+therefore remains outside the shipped profile. Native x86-64 conventional
+verification exercised CPython's OpenSSL 3.5.10 and the cryptography wheel's
+OpenSSL 4.1.1. The callback now corroborates the recorded verdict, request,
+display digest, principal, credential and nonce before its PostgreSQL
+transaction commits. The returned digest identifies evidence for that review.
+[FreeType advisory](https://www.cve.org/CVERecord?id=CVE-2026-23865) ·
+[Ubuntu glibc advisory](https://api.osv.dev/v1/vulns/UBUNTU-CVE-2026-146837)

@@ -195,6 +195,15 @@ class ApprovalBinding:
                 (*self.scope(),self.operation,login.nonce,claims["issuer"],claims["audience"],claims["subject"],
                  claims["credential"],claims["acr"],claims["amr"],claims["authenticated"],claims["expires"],
                  claims["token_digest"])).fetchone()[0]
-        if accepted is not True:
-            raise ValueError("enterprise approval evidence refused")
+            if accepted is not True:
+                raise ValueError("enterprise approval evidence refused")
+            review = verifier_connection.execute(
+                "SELECT verdict, request_id, display_digest, issuer, subject_id, credential, nonce::text "
+                "FROM writ_ledger.read_enterprise_review(%s,%s,%s,%s,%s,%s,%s)",
+                (*self.scope(), self.operation, claims["token_digest"])
+            ).fetchone()
+            expected = (self.verdict, self.request_id, self.display_digest, claims["issuer"],
+                        claims["subject"], claims["credential"], login.nonce)
+            if review != expected:
+                raise ValueError("enterprise review binding refused")
         return claims["token_digest"]
