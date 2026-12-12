@@ -97,9 +97,9 @@ fn valid_authorization(data: &Value) -> bool {
                     c.as_obj().is_some_and(|o| o.len() == 9)
                         && ["criterion", "evaluation", "evaluator"]
                             .iter()
-                            .all(|k| c.get(*k).and_then(Value::as_str).is_some_and(token))
+                            .all(|k| c.get(k).and_then(Value::as_str).is_some_and(token))
                         && ["attestation", "signoff"].iter().all(|k| {
-                            c.get(*k)
+                            c.get(k)
                                 .is_some_and(|v| v == &Value::Null || v.as_str().is_some_and(token))
                         })
                         && c.get("reported_mandatory")
