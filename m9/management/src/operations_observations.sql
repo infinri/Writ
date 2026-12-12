@@ -51,3 +51,22 @@ CREATE TABLE IF NOT EXISTS adapter_coverage (
  PRIMARY KEY(tenant,project,adapter,host_version,source_digest,ordinal),
  CHECK(interceptor!='none' OR (can_observe=0 AND can_prevent=0)), CHECK(event!='after_tool' OR can_prevent=0)
 ) STRICT,WITHOUT ROWID;
+
+-- The observer reports the installation's selected profile and the public
+-- metadata observed from each owner. NULL means the source was unavailable.
+CREATE TABLE IF NOT EXISTS security_posture(
+ tenant TEXT NOT NULL, project TEXT NOT NULL, installation TEXT NOT NULL,
+ observed_at INTEGER NOT NULL, valid_until INTEGER NOT NULL CHECK(valid_until>observed_at),
+ source_digest TEXT NOT NULL,
+ selected_profile TEXT CHECK(selected_profile IN ('broker-enforced','hook-integrated/advisory')),
+ unverified_known INTEGER NOT NULL CHECK(unverified_known IN (0,1)),
+ keys_known INTEGER NOT NULL CHECK(keys_known IN (0,1)),
+ risks_known INTEGER NOT NULL CHECK(risks_known IN (0,1)),
+ PRIMARY KEY(tenant,project,installation)
+) STRICT,WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS security_posture_item(
+ tenant TEXT NOT NULL, project TEXT NOT NULL, installation TEXT NOT NULL,
+ source_digest TEXT NOT NULL, category TEXT NOT NULL CHECK(category IN ('key_expiry','open_risk_acceptances','unverified_items')),
+ reference TEXT NOT NULL, expires TEXT, CHECK((category='key_expiry')=(expires IS NOT NULL)),
+ PRIMARY KEY(tenant,project,installation,source_digest,category,reference)
+) STRICT,WITHOUT ROWID;

@@ -25,6 +25,7 @@ pub struct RequestV1 {
 
 pub(crate) enum Operation {
     ComponentHealth,
+    SecurityPosture(String, i64, Option<String>),
     Diagnostics,
     AdapterCoverage(String, i64, Option<String>),
     Metrics {
@@ -245,6 +246,7 @@ impl RequestV1 {
             Operation::Pack(PackOperation::Inspect, _) => "packs.inspect",
             Operation::Pack(PackOperation::History, _) => "packs.history",
             Operation::ComponentHealth => "control.health",
+            Operation::SecurityPosture(..) => "control.posture",
             Operation::Diagnostics => "control.diagnostics",
             Operation::AdapterCoverage(..) => "integration.coverage",
             Operation::Metrics { .. } => "control.metrics",
@@ -263,6 +265,8 @@ impl RequestV1 {
                 crate::audit::AuditOperation::Verify => "audit.verify",
                 crate::audit::AuditOperation::Timeline => "audit.timeline",
                 crate::audit::AuditOperation::Explain => "audit.explain",
+                crate::audit::AuditOperation::Transition => "audit.transition",
+                crate::audit::AuditOperation::TransitionAttempt => "audit.transition_attempt",
             },
             Operation::KnowledgeLifecycle(op)
                 if op.operation == "knowledge.source.erasure_readback" =>
@@ -478,6 +482,27 @@ impl RequestV1 {
         };
         let operation = match operation.as_str() {
             "control.health" => Operation::ComponentHealth,
+            "control.posture" => {
+                let installation = label(&mut fields, "installation", "/installation")?;
+                let offset = if fields.contains_key("offset") {
+                    integer(&mut fields, "offset", "/offset", 0, 1048576)?
+                } else {
+                    0
+                };
+                let snapshot = fields
+                    .remove("snapshot")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| is_digest(s))
+                            .map(str::to_owned)
+                            .ok_or(invalid("/snapshot"))
+                    })
+                    .transpose()?;
+                if offset > 0 && snapshot.is_none() {
+                    return Err(invalid("/snapshot"));
+                }
+                Operation::SecurityPosture(installation, offset, snapshot)
+            }
             "control.diagnostics" => Operation::Diagnostics,
             "integration.coverage" => {
                 let adapter = label(&mut fields, "adapter", "/adapter")?;
@@ -1096,6 +1121,14 @@ impl RequestV1 {
                 crate::audit::AuditOperation::Timeline,
                 std::mem::take(&mut fields),
             ),
+            "audit.transition_attempt" => Operation::Audit(
+                crate::audit::AuditOperation::TransitionAttempt,
+                std::mem::take(&mut fields),
+            ),
+            "audit.transition" => Operation::Audit(
+                crate::audit::AuditOperation::Transition,
+                std::mem::take(&mut fields),
+            ),
             "audit.explain" => Operation::Audit(
                 crate::audit::AuditOperation::Explain,
                 std::mem::take(&mut fields),
@@ -1706,11 +1739,16 @@ pub fn preflight_v1(
 ) -> std::result::Result<RequestV1, Vec<u8>> {
     let principal = crate::authenticate(Some(authority), credential).map_err(error_response)?;
     let request = RequestV1::decode(request).map_err(encode_error)?;
-    if let Operation::InstallationLogging(settings) = &request.operation {
+    let installation = match &request.operation {
+        Operation::InstallationLogging(settings) => Some(&settings.installation),
+        Operation::SecurityPosture(installation, ..) => Some(installation),
+        _ => None,
+    };
+    if let Some(installation) = installation {
         let guard = authority
             .pin(credential)
             .ok_or_else(|| error_response(Error::Unauthorized))?;
-        if !guard.installation_admin(&request.scope, &settings.installation) {
+        if !guard.installation_admin(&request.scope, installation) {
             return Err(error_response(Error::NotFound));
         }
     }

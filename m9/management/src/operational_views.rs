@@ -118,3 +118,71 @@ pub(super) fn metrics(scope: &Scope, data: &Value) -> Result<String> {
         &detail,
     ))
 }
+
+pub(super) fn posture(scope: &Scope, data: &Value) -> Result<String> {
+    let mut detail = String::from("<dl>");
+    item(&mut detail, "Installation", &value(data, "installation")?);
+    item(
+        &mut detail,
+        "Selected enforcement profile",
+        field(data, "selected_profile")?
+            .as_str()
+            .unwrap_or("Current source unavailable"),
+    );
+    if let Some(at) = field(data, "observed_at")?.as_int() {
+        item(&mut detail, "Observed at (Unix seconds)", &at.to_string());
+    }
+    detail.push_str("</dl>");
+    for (key, label) in [
+        ("unverified_items", "Unverified items"),
+        ("key_expiry", "Key expiry"),
+        ("open_risk_acceptances", "Open risk acceptances"),
+    ] {
+        detail.push_str(&format!("<section><h2>{label}</h2>"));
+        match field(data, key)? {
+            Value::Null => detail.push_str("<p>Current source unavailable</p>"),
+            Value::Arr(items) if items.is_empty() => {
+                detail.push_str("<p>No entries on this page</p>")
+            }
+            Value::Arr(items) => {
+                detail.push_str("<ul>");
+                for row in items {
+                    if key == "key_expiry" {
+                        detail.push_str(&format!(
+                            "<li>{} expires {}</li>",
+                            value(row, "key_id")?,
+                            value(row, "expires")?
+                        ));
+                    } else {
+                        detail.push_str(&format!(
+                            "<li>{}</li>",
+                            escape(row.as_str().ok_or(Error::Unavailable)?)
+                        ));
+                    }
+                }
+                detail.push_str("</ul>");
+            }
+            _ => return Err(Error::Unavailable),
+        }
+        detail.push_str("</section>");
+    }
+    if let Some(offset) = field(data, "next_offset")?.as_int() {
+        let url = format!(
+            "/view/posture?tenant={}&project={}&installation={}&offset={offset}&snapshot={}",
+            scope.tenant,
+            scope.project,
+            string(data, "installation")?,
+            string(data, "source_digest")?
+        );
+        detail.push_str(&format!(
+            "<a href=\"{}\">Next posture records</a>",
+            escape(&url)
+        ));
+    }
+    Ok(document(
+        scope,
+        "Security posture",
+        "Installation observations",
+        &detail,
+    ))
+}

@@ -234,6 +234,14 @@ fn valid_label(label: &str) -> bool {
 }
 
 pub trait OperationsBoundary {
+    fn posture(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        installation: &str,
+        offset: i64,
+        snapshot: Option<&str>,
+    ) -> Result<Value>;
     fn integrations(
         &self,
         scope: &Scope,
@@ -674,10 +682,30 @@ impl<'a> Service<'a> {
                 if guard.principal().subject != principal.subject || !guard.still_valid() {
                     return Err(Error::Unauthorized);
                 }
-                let value = self
+                let mut value = self
                     .audit
                     .ok_or(Error::Unavailable)?
                     .query(&scope, kind, fields)?;
+                if matches!(
+                    kind,
+                    audit::AuditOperation::Transition | audit::AuditOperation::TransitionAttempt
+                ) {
+                    let claims = self
+                        .records
+                        .map(|records| {
+                            records.criterion_claims(
+                                &scope,
+                                &value,
+                                kind == audit::AuditOperation::TransitionAttempt,
+                            )
+                        })
+                        .transpose()?
+                        .unwrap_or(Value::Null);
+                    let Value::Obj(ref mut event) = value else {
+                        return Err(Error::Unavailable);
+                    };
+                    event.insert("acceptance_record_claims".into(), claims);
+                }
                 if !guard.still_valid() {
                     return Err(Error::Unauthorized);
                 }
@@ -762,6 +790,19 @@ impl<'a> Service<'a> {
                 after.as_deref(),
                 snapshot.as_deref(),
             )?),
+            Operation::SecurityPosture(installation, offset, snapshot) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                if !guard.installation_admin(&scope, &installation) {
+                    return Err(Error::NotFound);
+                }
+                ResponseV1::Metadata(self.operations.ok_or(Error::Unavailable)?.posture(
+                    &scope,
+                    guard,
+                    &installation,
+                    offset,
+                    snapshot.as_deref(),
+                )?)
+            }
             Operation::Diagnostics => {
                 let health = self
                     .operations
@@ -1182,7 +1223,7 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::InstallationLogging(_) => {
+        Operation::InstallationLogging(_) | Operation::SecurityPosture(..) => {
             if principal.realm == Realm::Management {
                 Ok(())
             } else {

@@ -24,7 +24,7 @@ ROLES = {"viewer": "scoped_grants", "policy-author": "scoped_grants",
          "publisher": "scoped_grants", "security-auditor": "scoped_grants", "waiver-operator": "scoped_grants",
          "operator": "knowledge_operators", "memory-steward": "memory_stewards",
          "knowledge-curator": "knowledge_curators", "integration-admin": "integration_admins"}
-READ = {"admin.migration.inspect", "admin.project.deletion_impact", "admin.project.inspect", "admin.account.inspect", "admin.change.history"}
+READ = {"admin.recovery.inspect", "admin.migration.inspect", "admin.project.deletion_impact", "admin.project.inspect", "admin.account.inspect", "admin.change.history"}
 PROJECT = {"admin.project.delete", "admin.project.create", "admin.project.rename", "admin.project.archive"}
 ACCOUNT = {"admin.account.create", "admin.account.add", "admin.account.disable", "admin.account.enable"}
 ASSIGN = {"admin.role.grant", "admin.role.revoke"}
@@ -264,7 +264,24 @@ def execute(db, req, credential, installation, generation, stack, authorities):
     actor, expires = authorize(db, tenant, project, installation, generation, credential)
     revision = db.execute("SELECT coalesce(max(revision),0) FROM local_admin_changes WHERE tenant=? AND project=?", (tenant, project)).fetchone()[0]
     if op in READ:
-        if op == "admin.migration.inspect":
+        if op == "admin.recovery.inspect":
+            exact(req, [])
+            binding = authorities.get(("recovery", tenant, project))
+            check(binding, "NOT_FOUND")
+            path, expected = binding
+            raw = read_payload(path, 4096)
+            check(hashlib.sha256(raw).hexdigest() == expected, "UNAVAILABLE")
+            result = parse(raw)
+            pins = {"sha256", "stage_sha256", "profile_sha256", "archive_sha256"}
+            counts = {"events", "through", "installation_identity_unrecorded", "generation"}
+            check(isinstance(result, dict) and set(result) == {"contract", "tenant", "project"} | pins | counts
+                  and result["contract"] == "writ-verified-local-recovery-drill/1"
+                  and (result["tenant"], result["project"]) == (tenant, project)
+                  and all(isinstance(result[k], str) and re.fullmatch(r"[a-f0-9]{64}", result[k]) for k in pins)
+                  and all(type(result[k]) is int and 0 <= result[k] <= 2**53-1 for k in counts)
+                  and result["generation"] > 0 and result["installation_identity_unrecorded"] <= result["events"],
+                  "UNAVAILABLE")
+        elif op == "admin.migration.inspect":
             exact(req, [])
             binding = authorities.get(("migration", tenant, project))
             check(binding, "NOT_FOUND")
@@ -462,12 +479,18 @@ if __name__ == "__main__":
                         help="serve only the separate installation configuration owner with read-only identity access")
     parser.add_argument("--migration-review", action="append", default=[], nargs=5,
                         metavar=("TENANT", "PROJECT", "PREVIEW", "SHA256", "IMAGE_SELECTION"))
+    parser.add_argument("--recovery-review", action="append", default=[], nargs=4,
+                        metavar=("TENANT", "PROJECT", "DRILL_RECEIPT", "SHA256"))
     options = parser.parse_args()
     authorities = {kind: getattr(options, kind) for kind in ("stepup", "archive", "retention") if getattr(options, kind)}
     for config in options.disposition:
         key = ("disposition", label(config[1]))
         check(key not in authorities)
         authorities[key] = config
+    for tenant, project, report, expected in options.recovery_review:
+        key = ("recovery", label(tenant), label(project))
+        check(key not in authorities and re.fullmatch(r"[0-9a-f]{64}", expected) and Path(report).is_absolute())
+        authorities[key] = (report, expected)
     for tenant, project, report, expected, selector in options.migration_review:
         key = ("migration", label(tenant), label(project))
         check(key not in authorities and re.fullmatch(r"[0-9a-f]{64}", expected)

@@ -1156,6 +1156,38 @@ impl SqliteLedger {
         })
     }
 
+    fn audit_transition(
+        &self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.transact("audit", |tx| {
+            tx.execute(
+                "INSERT INTO audit_refusals (code) VALUES (?1)",
+                [refusal.code()],
+            )?;
+            if let Some((id, digest)) = refusal.seal_key() {
+                if keys::revoked_text_in(tx, id, digest)? {
+                    // A revoked ingress key cannot attribute even a refusal to this scope.
+                    return Ok(End::Commit(()));
+                }
+            }
+            let record_current = match refusal.record_key() {
+                Some((id, digest)) => !keys::revoked_text_in(tx, id, digest)?,
+                None => false,
+            };
+            let metadata =
+                writ_broker::writ_kernel::json::canonical(&refusal.metadata(record_current))
+                    .map_err(|_| BodyError::Integrity)?;
+            let key = format!("workflow-transition-refusal-v1/{}", tx.last_insert_rowid());
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                (key, metadata),
+            )?;
+            Ok(End::Commit(()))
+        })
+        .map_err(StoreError::from)
+    }
+
     fn floor(&self) -> Result<Option<Timestamp>, StoreError> {
         let row = match self.lock("read")?.conn.query_row(
             "SELECT floor_s, floor_ns FROM time_floor WHERE id = 1",
@@ -1214,6 +1246,13 @@ impl LedgerStore for &SqliteLedger {
         self.audit(code)
     }
 
+    fn record_transition_refusal(
+        &mut self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.audit_transition(refusal)
+    }
+
     fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {
         self.floor()
     }
@@ -1234,6 +1273,13 @@ impl LedgerStore for SqliteLedger {
 
     fn record_refusal(&mut self, code: &str) -> Result<(), StoreError> {
         self.audit(code)
+    }
+
+    fn record_transition_refusal(
+        &mut self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.audit_transition(refusal)
     }
 
     fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {

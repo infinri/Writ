@@ -197,6 +197,14 @@ pub trait LedgerStore {
     /// Append one refusal audit record (the `audit` logical transaction, D-024 rule 2).
     fn record_refusal(&mut self, code: &str) -> Result<(), StoreError>;
 
+    /// Record a broker-bound transition and its refusal together when supported.
+    fn record_transition_refusal(
+        &mut self,
+        refusal: &crate::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.record_refusal(refusal.code())
+    }
+
     /// The persisted trusted-time high-water mark `H`; `None` before the first
     /// observation (M3-TRUSTED-TIME rule 4). A read: not fenced.
     fn time_floor(&self) -> Result<Option<Timestamp>, StoreError>;

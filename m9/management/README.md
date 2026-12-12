@@ -47,6 +47,68 @@ Control Center. The native distribution supplies its stylesheet at
 An interrupted dispatch shows `UNKNOWN_RECONCILE`. The
 separate `identity.grant-history` export still requires a Security auditor.
 
+### Inspect a committed workflow transition
+
+The scoped **Inspect a recorded workflow transition** screen and the `audit.transition`
+CLI/API operation accept the workflow archive's positive `sequence`. The selected
+audit replica supplies the recorded source and destination states, revision, promotion
+receipt, original request fingerprint and consumed acceptance-record ID. Missing
+historical fields remain unrecorded. Optionally select the bounded, owner-retained M6
+`writ-transition-capture/1` file with `WRIT_MANAGEMENT_TRANSITIONS`. The read joins
+its complete request fingerprint, scoped consumed record, workflow, states and revision
+to the committed event and checks the record's internal digest. The screen identifies
+criterion status, evaluator trust and mandatory classification as claims from that capture.
+A mismatched fingerprint or two captures of the same scoped record and fingerprint
+refuses that join. Other requests that presented the same record retain their own
+fingerprints.
+
+For original authorization and evaluator evidence, close, verify and project the
+separately pinned `--stream workflow-evidence` range. For a promotion with the
+broker's transaction-bound authorization companion, the readback includes the actual
+kernel decision and reason, policy binding, and digest of the consumed grant when
+one was required. Each retained criterion identifies its registered evaluator, trust
+class and evaluation, reported result and requirement, plus any resolved evidence
+digests, consumed runner attestation or linked human signoff. Model-assisted input
+is displayed as advice. These fields are independent of the separately identified
+claims in an M6 capture. Older receipts without that companion retain their
+original limits. The readback can still establish runner-attestation IDs and human
+signoffs actually consumed with the older receipt. Existing `workflow` archives
+keep their original bytes. A missing proof segment leaves consumption unknown.
+Any subsequent effect has its own decision, grant consumption and receipt.
+
+The existing stopped-ledger owner closes and verifies the `workflow` stream with
+`local_audit_segment.py`. The audit replica owner applies
+[audit_workflow.sql](../../m6/management/src/audit_workflow.sql) once and binds the
+actual source ledger ID in `audit_workflow_source(single,ledger_id)` with `single=1`.
+Transfer a verified segment into the recipient's private archive directory under its
+original name. Supply the independently retained SHA-256 from that exact ledger,
+scope and range. The recipient can project the same archive again after interruption.
+
+```sh
+python3 m12/migration-fixtures/local_audit_segment.py project-workflow \
+  --archive-dir "$archive_dir" --ledger-id "$ledger_id" --tenant "$tenant" \
+  --project "$project" --after "$after" --sha256 "$segment_pin" --replica "$audit_replica"
+```
+
+### Inspect a refused workflow attempt
+
+Use **Inspect a recorded transition attempt** or `audit.transition_attempt` with
+the original positive refusal-stream `sequence`. The same archive command closes,
+verifies and projects `--stream workflow-attempt`. Only a refusal with the
+broker's atomic scoped companion identifies a transition attempt. Older generic
+refusal codes remain in the original ledger. Their sequence numbers have no
+trusted scope. The attempt and committed-event sequence namespaces are separate.
+
+The reader shows the original request fingerprint, observed workflow revision,
+requested states, recorded authorization status and reason, broker refusal, whether
+a grant was presented, and whether the recorded outcome is refused or unknown.
+The archive omits request IDs outside the management audit token alphabet, retaining
+the exact fingerprint. Unrecorded decision, grant-consumption and evaluator evidence
+stays unrecorded.
+The optional M6 capture uses the same exact request fingerprint and scoped record
+binding. It reports the captured criteria as claims. A delegated envelope requires
+an exact envelope binding before its attached record can be attributed.
+
 ## Knowledge
 
 Set `WRIT_KNOWLEDGE_CATALOG` to the M7 catalog directory and
@@ -1049,3 +1111,139 @@ preview. The rollback digest identifies the exact verified software archive.
 Data restoration, execution of schema statements and production cutover each
 retain their existing owner. The preview describes a proposed change to this
 installation and records no live database application result.
+
+Knowledge administration also offers **Cancel a document or repository import**,
+**Cancel a source refresh**, and **Record conflicting chunks** or **Resolve a recorded
+conflict** against the same scoped owner used by the headless operations. Review a
+cancellation and enter the affected job ID before applying it. Audit search filters
+are available for bounded exports. Paste an archive and its independently retained
+commitment in **Verify a scoped audit export** to check it through the auditor's API.
+
+### Security posture (CC-AD09)
+
+For the same scoped installation administrator, `writ operations` and
+`POST /manage/v1/operations` accept `control.posture` with the required
+`installation` field. The Security posture screen in Operations displays
+the selected enforcement profile, references to unverified items, public key
+IDs and expiry times, and references to open risk acceptances. The selected
+profile describes configuration. Live enforcement qualification and decisions
+on risk remain with their respective owners.
+
+The pinned installation observer publishes an advisory snapshot with its
+existing installed `collect_operations.py` entry point. Apply the additive
+`operations_observations.sql` schema to that observer first. Older catalogs
+return unavailable fields. The observer operator obtains the scoped key
+metadata from the key custodian, current unverified references and profile
+from the installation, and current acceptance references from the risk
+owner. Pin the resulting observation through the existing local acquisition
+channel. The observer command binds the artifact to the installation, tenant
+and project. No management request can set these observations.
+
+```sh
+python3 collect_operations.py --observer "$observer_db" --owner "$observer_owner" \
+  --generation "$generation" --tenant "$tenant" --project "$project" \
+  posture --installation "$installation" --source "$absolute_observation_path" \
+  --source-digest "$observation_sha256"
+```
+
+The UTF-8 JSON object uses `contract=writ-security-posture-observation/1`
+and exact `tenant`, `project`, `installation`, `observed_at` and `valid_until`
+fields (Unix seconds). `selected_profile` accepts `broker-enforced` or
+`hook-integrated/advisory`. `unverified_items` and `open_risk_acceptances`
+contain scoped identifier or digest references. Each `key_expiry` entry
+contains only `key_id` and the UTC `expires` timestamp.
+Each of these four fields may be null when its source is unavailable.
+An empty list records a complete current observation with zero entries.
+Expired or missing observations produce nulls. Validated snapshots replace
+the prior complete snapshot atomically. Follow the returned `next_offset`
+with the same `source_digest` as `snapshot` to read additional entries.
+
+### Scheduled local capture and restore drill readback
+
+The native Linux recipient includes `m12/migration-fixtures/scheduled_backup.py`.
+The existing stopped-owner capture performs encryption, source locking and
+consistency checks for each scheduled run. The capture account needs the
+approved source access and public recipient certificate. A user timer can
+invoke the command through its own systemd manager. Run the following under
+that separately admitted OS account after its operator selects the schedule.
+
+In a private JSON configuration file (`0600`), set `contract` to
+`writ-local-backup-schedule/1` and `period` to `hourly` or `daily` (UTC).
+Provide absolute `directory` and `scratch` paths to existing private directories,
+the `profile` path and its independently retained `profile_sha256`, the public
+`recipient` certificate path and the `ledger`, `effects` and `snapshots` database
+paths. Add the `recall` path for the four-owner profile. The nine-member profile
+also needs `catalog`, `management`, `identity`, `knowledge_policy` and
+`publication_registry`. Select the same genuine profile and current commitments
+required by the on-demand capture. A stale profile or active source writer
+makes capture fail.
+
+Generate the two user unit files under the same basename, for example
+`writ-backup.service` and `writ-backup.timer`, from the installed program:
+
+```sh
+/usr/bin/python3 -E -s -S -B "$SCHEDULE_PROGRAM" service "$PRIVATE_CONFIG" > writ-backup.service
+/usr/bin/python3 -E -s -S -B "$SCHEDULE_PROGRAM" timer "$PRIVATE_CONFIG" > writ-backup.timer
+```
+
+The generated service invokes only the installed capture entry point. Timer
+installation and activation use the deployment’s service manager and backup
+account. The same `capture "$PRIVATE_CONFIG"` invocation works with an existing
+scheduler under that account. A persistent timer catches up once after
+downtime. It records one actual capture in the current UTC period. The receipt
+includes its start time. Periods with no capture retain gaps.
+
+Under the configured archive directory, each completed period contains
+`archive.cms` and `receipt.json`. A repeat verifies the recorded configuration,
+profile and ciphertext before returning the receipt. A competing invocation
+refuses. Failed captures publish no completed period. Retain the archive and
+profile commitments independently. The deployment owns retention and any
+maintenance window needed to stop writers.
+
+For a historical restore drill with the full local control profile, retain the
+successful `recover_local_stores.py restore` output and its SHA-256. The
+Security auditor passes `--stage-receipt STAGE_RESULT STAGE_RESULT_SHA256`
+to `access_review.py verify-restored` or `verify-restored-encrypted`, alongside
+the recovered identity database and the independently pinned grant history.
+The verifier checks the logical identity database commitment from the scoped
+stage while comparing the grant history inside the same read transaction.
+Retain its successful report and independently pin its bytes.
+
+Supply `--recovery-review TENANT PROJECT DRILL_RECEIPT SHA256` to the
+installation administration owner. A scoped Installation admin can now open
+**Inspect verified restore drill** or call `admin.recovery.inspect` with the
+installation binding through the public administration CLI or API. The result
+identifies the encrypted archive, stage receipt, history commitment and last
+verified grant sequence. It describes the recorded recovery point. Restore
+activation and verification of other audit sources retain their original
+authorities.
+
+### Installed screen acceptance
+
+The management gateway groups the scoped tasks under Overview, Activity & Audit,
+Rules & Policies, Knowledge & Memory, Integrations, and Administration. The ten
+guided workflows link to the corresponding native forms. The first-run,
+approval, publication and recovery steps name the owning operator where a
+separate ceremony is required. The Overview reads component status and last
+observation times through the same authorized operation as the CLI.
+
+Run the joined TLS browser and paired owner exercises against the selected
+management build. Set `WRIT_TEST_SCREEN_DIR` to a fresh private directory for
+the paired owner read, review and receipt pages. The key, project, source and
+memory exercises use disposable identities. Run the screen check before
+disposing of these temporary files.
+
+```sh
+python3 -B m9/check_management_screens.py "$AXE_ARCHIVE" \
+  --integrity "$AXE_INTEGRITY" --owner-screens "$WRIT_TEST_SCREEN_DIR"
+```
+
+Use the authenticated axe-core 4.11.0 archive and independently retained
+integrity value. Supply the same `WRIT_TEST_MANAGEMENT`, contract-validator
+environment and optional native delivery root as the joined browser test.
+The check renders actual HTTPS responses, opens disclosures, checks target
+widths, scans both themes and exercises keyboard navigation from the overview.
+Its exit status includes missing positive result pages for registered tasks.
+The JSON records incomplete accessibility rules for human examination.
+Independent keyboard and screen-reader walkthroughs and the moderated study
+remain separate acceptance requirements.

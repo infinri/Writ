@@ -1,6 +1,60 @@
 # Consolidated Rust registry acquisition
 
-## Permanent release remediation and outstanding authenticated inputs
+## December 12 bounded review at 946dc90
+
+The development and release gates ran against the D-064 lock
+`3acfcb83a49132b4a7bf4ef90e04e543abf6cfd7b6cb2cbb739d0d89591cddd7`
+with Cargo and Rust 1.99.1. OSV returned a new finding for the built WebAuthn
+dependency `crypto-glue 0.2.3 → p521 0.14.0`. Development refused
+RUSTSEC-2026-0662. Release refused that finding and RUSTSEC-2026-0543
+on locked, unbuilt Chrono 0.4.45. Neither RSA finding returned. The new
+advisory was published December 9 and identifies 0.14.1 as fixed. Its
+package-level OSV query returned zero findings. The upstream glue manifest
+requires p521 0.14 unconditionally. The verified registry index stops at
+0.14.0 and the canonical patch archive is absent. The Debian 0.13.3 source
+falls outside the declared range. [p521 advisory](https://api.osv.dev/v1/vulns/RUSTSEC-2026-0662)
+
+The live Chrono advisory covers all releases with no fixed event. Both
+retained candidate manifests verified against their checksum lists, and
+the authenticated combined lock matched the root lock. The ten existing
+compatible serde_with resolutions through 3.25.0 retain Chrono under
+WebAuthn 0.6.2. The optional lock edge persists with Chrono build features
+disabled. There is no new authenticated WebAuthn resolution. The local
+network rules denied the official Rust sparse index, canonical p521 archive,
+Python package index and GitHub releases API. D-048's locked-only refusal
+and D-049's original December 18 00:00 UTC deadline retain their scopes.
+[Chrono advisory](https://api.osv.dev/v1/vulns/RUSTSEC-2026-0543)
+
+### One authenticated acquisition handoff
+
+Use the existing authorized acquisition runner and independently retained
+manifest digest and runner identity. Return one bundle covering these inputs.
+
+- From the exact branch lock, use Cargo 1.99.1 and
+  `cargo update -p p521 --precise 0.14.1`. Include the resulting lock,
+  official sparse records, verified canonical archives for its delta, and
+  the four target/feature graph inputs used in D-064. This trial can proceed
+  independently of a Chrono solution.
+- Supply current official sparse records for the approved WebAuthn family
+  (webauthn-rs, webauthn-rs-core, webauthn-rs-proto, webauthn-attestation-ca),
+  serde_with and chrono. If a newer compatible selection actually removes
+  the finding, include its trial lock, changed canonical archives and
+  resolved graphs. An unchanged inventory needs only dated index evidence.
+- For the existing public PKCE adapter, obtain a maintained Authlib-compatible
+  runtime for the installed Linux targets, including the exact interpreter
+  and cryptography/native library closure. Return exact package identities,
+  official distribution metadata, canonical artifacts and hashes, licenses,
+  source/build provenance and current full-closure advisory results.
+  Record any remaining blockers if the runner cannot resolve a clear set.
+
+The development lock may change after the applicable source, graph,
+age, compatibility and security reviews and targeted WebAuthn regression
+checks. Release still requires the unchanged release gate. Runtime
+integration, package regressions and provider-neutral service binding remain
+ordinary ENT-02 work when its inputs arrive. Issuer admission and actual
+production configuration remain separate. [Identity runtime review](../../m10/oidc-review/README.md)
+
+## Historical permanent release remediation and outstanding authenticated inputs
 
 The live OSV recheck against the 270-package root lock at `77c2e9b`
 passed the development gate and failed the release gate on Chrono

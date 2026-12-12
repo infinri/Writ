@@ -49,3 +49,51 @@ integration requires governed publisher trust, authenticated ingress, live
 enforcement evidence, causal audit ordering, approved quorum assignments and
 waiver authority. Legacy import requires separate authorization. M6 remains
 open at those gates.
+
+### CC-SEC-01 conventional acceptance
+
+The required M2 kernel job runs the shipping gateway code on private loopback
+with a disposable TLS identity. It compares complete outputs from the frozen
+kernel parity sets and M3 closure cases, including receipts and companion
+cases, while the gateway is idle, stopped normally, terminated abruptly or
+serving three concurrent readers on its single request handler. The separate
+kernel example measures the pure production decision call against preloaded
+inputs for the 26 golden decisions. Each process warms up on 20 passes and
+reports nearest-rank p95 from the next 100. Five processes run per condition.
+The comparison checks each condition's median p95 against the largest
+observed idle p95. The artifact retains all samples and executable digests.
+[M9 acceptance driver](../../m9/check_control_independence.py)
+
+The local development run used freshly built optimized kernel executables
+and the retained December 8 debug broker adapter. All decision and broker
+outputs matched. The idle p95 ceiling was 2,945 ns. The stopped and crashed
+medians were 3,146 and 3,556 ns respectively, and the loaded median was
+2,936 ns. CC-SEC-01 latency remains open on this evidence. Exact-source CI
+builds all three examples and publishes the measured disposition in the
+`cc-sec-01-management-independence` artifact. A timing miss on a shared
+runner fails the hosted job, with its distinct latency verdict retained. No absolute
+kernel timing budget substitutes for the baseline comparison.
+
+A subsequent integrated run produced two different raw broker digests. The
+entire difference was SC-64, which races artifact invalidation against
+publication. Replacing only that case with the other frozen `one_of` result
+reproduced the opposite raw digest exactly. Invalidation first refused
+publication with `PROMOTION_STALE`; publication first completed effect
+`k1`. The frozen expectation for each order retains its own refusal count
+and effect state.
+
+The driver preserves the free-running race, every closure output, the kernel
+parity responses and both separately driven SC-64 serial orders in each
+gateway condition. It checks the complete result of each fixed order against
+the original oracle, then compares the fixed-order observations, all other
+broker outputs and every adaptation record across gateway conditions.
+The first matched-order local run observed both valid race outcomes and passed
+the functional comparison. The idle p95 ceiling was 2,935 ns. Median p95
+was 2,866 ns after orderly stop, 2,815 ns after abrupt termination and
+2,916 ns under gateway load. The per-process samples remain in the evidence.
+
+The integrated source with the scoped transition audit producer passed the
+same complete output comparisons. Its idle ceiling was 3,046 ns. Median p95
+was 2,905 ns stopped, 3,096 ns crashed and 2,905 ns loaded. The crash-phase
+measurement exceeded the idle ceiling by 50 ns. The driver returned 3 and
+the required hosted step propagates this failure. Keep both measurements.

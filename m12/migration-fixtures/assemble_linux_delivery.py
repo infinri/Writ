@@ -28,7 +28,7 @@ from service_distribution_bom import unpack
 # Keep the original relative paths used by the installed management procedures.
 # These are definitions for the trusted store owners, with no deployment grants.
 MANAGEMENT_SCHEMAS = tuple("m6/management/src/" + name for name in (
-    "store.sql", "audit_replica.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
+    "store.sql", "audit_replica.sql", "audit_workflow.sql", "identity.sql", "installation_admins.sql", "memory_stewards.sql",
     "project_dispositions.sql", "contract_registry.sql", "pack_registry.sql", "local_administration.sql", "knowledge_curators.sql", "identity_audit_order.sql", "knowledge_operators.sql",
 )) + tuple("m9/management/src/" + name for name in (
     "knowledge_policy.sql", "source_metadata.sql", "imports.sql", "source_health.sql",

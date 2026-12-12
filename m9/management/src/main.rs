@@ -208,6 +208,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
                     op,
                     "control.health"
                         | "control.metrics"
+                        | "control.posture"
                         | "control.warnings"
                         | "control.diagnostics"
                         | "integration.coverage"
@@ -305,7 +306,24 @@ fn run() -> Result<(Vec<u8>, bool)> {
         )?
     } else if command == "audit" && request.reads_audit_events() {
         let reader = audit_owner(&store)?;
-        output(service.with_audit(&reader), &token, request, html)?
+        let capture = if request
+            .advisory_view()
+            .is_some_and(|(_, op)| matches!(op, "audit.transition" | "audit.transition_attempt"))
+            && env::var_os("WRIT_MANAGEMENT_TRANSITIONS").is_some()
+        {
+            Some(
+                writ_policy_management_lab::comparison::RecordedTransitions::open(
+                    &configured_path("WRIT_MANAGEMENT_TRANSITIONS")?,
+                )?,
+            )
+        } else {
+            None
+        };
+        let mut service = service.with_audit(&reader);
+        if let Some(capture) = capture.as_ref() {
+            service = service.with_recorded_transitions(capture);
+        }
+        output(service, &token, request, html)?
     } else if command == "audit" {
         output(service, &token, request, html)?
     } else if command == "curate" && request.manages_knowledge_lifecycle() {

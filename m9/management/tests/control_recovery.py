@@ -73,12 +73,40 @@ try:
     restored = time.monotonic_ns()
     cmd = ["restore", "--archive", sealed, "--archive-sha256", archive["archive_sha256"], "--destination", stage,
            "--key", key, "--control-verifier", program, *flags]
-    case.command(*cmd)
-    with closing(sqlite3.connect(stage / "identity")) as db:
+    stage_result = case.command(*cmd)
+    assert stage_result["identity_sha256"] == signatures["identity"]
+    assert (stage_result["tenant"], stage_result["project"]) == case.test_scope
+    stage_report = work / "stage-report.json"
+    stage_report.write_bytes(json.dumps(stage_result).encode())
+    stage_pin = hashlib.sha256(stage_report.read_bytes()).hexdigest()
+    auditor_db = work / "auditor.db"
+    with closing(sqlite3.connect(stage / "identity")) as db, closing(sqlite3.connect(auditor_db)) as live:
+        db.backup(live)
+        through = db.execute("SELECT max(seq) FROM credential_audit WHERE tenant=? AND project=? "
+                             "AND change IN ('grant.added','grant.removed')", case.test_scope).fetchone()[0]
+        live.execute("INSERT INTO scoped_grants VALUES('user','tenant','project','security-auditor')")
+        live.commit()
         assert db.execute("SELECT subject,role FROM scoped_grants WHERE tenant='tenant' AND project='project'").fetchone() == ("user","viewer")
     assert (stage / "catalog.checkpoint").read_bytes() == (root / "catalog.checkpoint").read_bytes()
     elapsed = time.monotonic_ns()
     case.command(*cmd)
+    history = work / "grant-history.jsonl"
+    access = [sys.executable, "-I", installed / "m9/access_review.py"]
+    shared = [history, "--tenant", "tenant", "--project", "project", "--management-db", stores["management"],
+              "--manage", program, "--credential", root / "credential"]
+    environment = os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB": str(auditor_db)}
+    pin = subprocess.check_output([*access, "export", *shared, "--through", str(through)], env=environment).decode().strip()
+    check = [*access, "verify-restored", *shared, "--identity-db", stage/"identity", "--sha256", pin,
+             "--stage-receipt", stage_report, stage_pin]
+    drill_result = json.loads(subprocess.check_output(check, env=environment))
+    assert drill_result["contract"] == "writ-verified-local-recovery-drill/1"
+    assert drill_result["archive_sha256"] == archive["archive_sha256"] and drill_result["through"] == through
+    # The audit history can still agree when another table in the inert identity store differs.
+    with closing(sqlite3.connect(stage/"identity")) as different:
+        different.execute("INSERT INTO principals VALUES ('unrelated','management',1)")
+        different.commit()
+    mismatch = subprocess.run(check, env=environment, capture_output=True)
+    assert mismatch.returncode and not mismatch.stdout
     # Re-pin a malformed publication whose SQL constraints and recorded head still agree.
     # The registry's own recovery decoder must reject it before any archive is published.
     with closing(sqlite3.connect(registry)) as db:

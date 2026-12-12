@@ -1,9 +1,12 @@
 """Actual local J-3 service and separate credential, step-up and key custodian CLI exercise."""
 from contextlib import ExitStack, closing
 import hashlib
+import html
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -11,6 +14,8 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
 
 ROOT=Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY",Path(__file__).resolve().parents[1])).resolve()
 CLI=os.environ.get("WRIT_TEST_MANAGEMENT") or (ROOT/"bin/writ-manage-local" if "WRIT_TEST_NATIVE_DELIVERY" in os.environ else None)
@@ -129,11 +134,40 @@ class KeyCustody(unittest.TestCase):
             for secret in canaries:
                 self.assertNotIn(secret,page.stdout)
             self.assertFalse(call("keys.list",project="other")["ok"])
+            pair_path = Path(__file__).parent/"management/tests/paired_cli.py"
+            spec = importlib.util.spec_from_file_location("writ_key_browser_test", pair_path)
+            paired = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(paired)
+            stack.enter_context(patch.dict(os.environ, env))
+            exchange, origin, csrf = stack.enter_context(paired.open_session(
+                CLI, work/"management", credential, {"tenant":"tenant", "project":"project"}))
+
+            def form(path, fields, status=200):
+                code, content = exchange("POST", path, urlencode({"csrf":csrf, **fields}),
+                    {"Origin":origin, "Content-Type":"application/x-www-form-urlencoded"})
+                self.assertEqual(code, status, path)
+                for private in [*canaries, "permit/foreign"]:
+                    self.assertNotIn(private.encode(), content)
+                return content
+
+            key_list = form("/view/keys-list", {"installation":"site"})
+            self.assertIn(b"permit/first", key_list)
+            paired.capture_owner_screen("keys-list", "read", key_list)
             def change(op, idem, **fields):
                 args={"idempotency_key":idem,**fields}
                 shown=call(op,preview=True,**args)
                 self.assertTrue(shown["ok"],shown)
                 pin=shown["result"]["preview_digest"]
+                route = op.replace(".", "-")
+                preview = form("/view/"+route, {"installation":"site", **args})
+                def retained(name):
+                    return html.unescape(re.search(rb'name="'+name.encode()+rb'" value="([^"]+)"', preview)[1].decode())
+                approved = {"review":retained("review"), "signature":retained("signature")}
+                self.assertEqual(json.loads(approved["review"])["body"]["confirmation"],pin)
+                paired.capture_owner_screen(route, "review", preview)
+                if op == "keys.revoke":
+                    form("/apply/"+route, approved|{"typed_confirmation":"wrong"}, 403)
+                    approved["typed_confirmation"] = fields["key_id"]
                 def apply():
                     return call(op,preview=False,confirmation=pin,**args)
                 self.assertFalse(apply()["ok"])
@@ -149,16 +183,19 @@ class KeyCustody(unittest.TestCase):
                     self.assertFalse(apply()["ok"])
                     self.assertEqual(listed()["permit/second"],"active")
                     custody.execute("DROP TRIGGER lose_ack"); custody.commit()
+                applied_page = form("/apply/"+route, approved)
+                self.assertIn(pin.encode(), applied_page)
+                paired.capture_owner_screen(route, "receipt", applied_page)
                 receipt=apply()
                 self.assertTrue(receipt["ok"],receipt)
                 self.assertEqual(apply(),receipt)
                 req={"version":"/manage/v1","scope":{"tenant":"tenant","project":"project"},"installation":"site",
                      "operation":op,"preview":False,"confirmation":pin,**args}
-                paired=subprocess.run([sys.executable,"-I","-B",Path(__file__).parent/"management/tests/paired_cli.py",
+                parity=subprocess.run([sys.executable,"-I","-B",Path(__file__).parent/"management/tests/paired_cli.py",
                                        CLI,"keys",work/"management",credential],input=json.dumps(req),text=True,
                                        capture_output=True,env=env,timeout=35)
-                self.assertEqual(paired.returncode,0,paired.stderr)
-                self.assertEqual(json.loads(paired.stdout),receipt)
+                self.assertEqual(parity.returncode,0,parity.stderr)
+                self.assertEqual(json.loads(parity.stdout),receipt)
                 return receipt
             self.assertFalse(call("keys.rotate",preview=True,key_id="permit/first",successor_key_id="permit/foreign",idempotency_key="wrong")["ok"])
             change("keys.rotate","roll",key_id="permit/first",successor_key_id="permit/second")

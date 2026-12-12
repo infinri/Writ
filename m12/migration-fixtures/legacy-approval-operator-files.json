@@ -17,7 +17,7 @@
   },
   "m12/migration-fixtures/local_audit_segment.py": {
     "mode": "0644",
-    "sha256": "6ba7d703d4ff52912ebe8fc21230d81e9dcfd7b22f2d3e271f4b4a963312b379"
+    "sha256": "139c509420d2f262fc1cde1ce0f5edf37cf78ec8b8104786a5c7866f765ce4e0"
   },
   "m12/migration-fixtures/management_recovery.py": {
     "mode": "0644",
@@ -33,7 +33,11 @@
   },
   "m12/migration-fixtures/recover_local_stores.py": {
     "mode": "0644",
-    "sha256": "bbb8d5b642043fd34be9c09949e846c99fa34e09e8ada65cf3452ee00d096b24"
+    "sha256": "ba0834c4947ff938eb62b640fe0c240175e0a17e34e54a8ec8d1c211bd979198"
+  },
+  "m12/migration-fixtures/scheduled_backup.py": {
+    "mode": "0644",
+    "sha256": "10f011b6c2c442be389fedb8a0bb1250458cbe213318d29946b1de1fc4a5d026"
   },
   "m12/migration-fixtures/stage_legacy_collision.py": {
     "mode": "0644",

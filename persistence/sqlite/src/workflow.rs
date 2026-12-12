@@ -1277,6 +1277,11 @@ impl SqliteLedger {
                 Some(&write.receipt_id),
                 write.record_id.as_deref(),
             )?;
+            // Keyed by the unique receipt in the same fenced transaction. Replay
+            // returns the original receipt without appending a second fact.
+            let audit = json::canonical(&intent.promotion_audit()).map_err(|_| BodyError::Integrity)?;
+            tx.execute("INSERT INTO meta(key,value) VALUES(?1,?2)",
+                       (format!("workflow-promotion-audit-v1/{}", write.receipt_id),audit))?;
             // I-8: the promotion's place in the ledger-wide order.
             next_seq(tx, "promotion", &write.receipt_id)?;
             if quorum_lab && intent.record_id().is_some() {

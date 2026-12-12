@@ -15,6 +15,9 @@ use writ_kernel::{
 
 use crate::{Error, Result, Scope, Store};
 
+#[path = "audit_transition.rs"]
+mod transition;
+
 pub const REPLICA_SCHEMA: &str = include_str!("audit_replica.sql");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +26,8 @@ pub enum AuditOperation {
     Export,
     Verify,
     Timeline,
+    Transition,
+    TransitionAttempt,
     Explain,
 }
 
@@ -54,6 +59,20 @@ impl AuditReader {
         operation: AuditOperation,
         mut fields: Map,
     ) -> Result<Value> {
+        if matches!(
+            operation,
+            AuditOperation::Transition | AuditOperation::TransitionAttempt
+        ) {
+            let AuditSource::Replica(path) = &self.source else {
+                return Err(Error::Unavailable);
+            };
+            let db = open_replica(path)?;
+            return if operation == AuditOperation::TransitionAttempt {
+                transition::attempt(&db, scope, fields)
+            } else {
+                transition::read(&db, scope, fields)
+            };
+        }
         if operation == AuditOperation::Verify {
             let document = fields.remove("archive").ok_or(Error::InvalidRequest)?;
             let pin = fields.remove("commitment").ok_or(Error::InvalidRequest)?;
@@ -129,7 +148,9 @@ impl AuditReader {
                 }
                 &[("trace_id", "trace_id=?"), ("request_id", "request_id=?")]
             }
-            AuditOperation::Verify => return Err(Error::InvalidRequest),
+            AuditOperation::Verify
+            | AuditOperation::Transition
+            | AuditOperation::TransitionAttempt => return Err(Error::InvalidRequest),
             AuditOperation::Search | AuditOperation::Export => &[
                 ("event_type", "event_type=?"),
                 ("trace_id", "trace_id=?"),

@@ -21,7 +21,8 @@ import browser_presentation as presentation
 import browser_upload
 COOKIE = "__Host-writ-session"
 FAMILIES = {"packs", "keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
-ADMIN_READS = {"migration-preview":("admin.migration.inspect",(),"Inspect pending migrations and rollback image"),
+ADMIN_READS = {"restore-drill":("admin.recovery.inspect",(),"Inspect verified restore drill"),
+               "migration-preview":("admin.migration.inspect",(),"Inspect pending migrations and rollback image"),
                "project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),
                "project-inspect":("admin.project.inspect",(),"Inspect project"),
                "account-inspect":("admin.account.inspect",("subject",),"Inspect local account"),
@@ -44,13 +45,15 @@ FORMS = {
     "pack-history": ("packs", "packs.history", ("pack_id",), "Pack installation history"),
     "support-bundle": ("operations", "control.diagnostics", (), "Redacted component diagnostics"),
     "adapter-coverage": ("operations", "integration.coverage", ("adapter","after","snapshot"), "Show adapter coverage"),
-    "audit-export": ("audit", "audit.export", ("after", "through", "action_kind"), "Export scoped audit range"),
+    "audit-export": ("audit", "audit.export", ("after","through","query","event_type","action_kind","principal_id","status","policy_version","trace_id","request_id","since","until"), "Export scoped audit range"),
+    "audit-verify": ("audit","audit.verify",("commitment","archive"),"Verify a scoped audit export"),
     "keys-list": ("keys","keys.list",("installation","after"),"Browse key metadata"),
     "keys-rotate": ("keys","keys.rotate",("installation","key_id","successor_key_id","idempotency_key"),"Rotate a provisioned key"),
     "keys-revoke": ("keys","keys.revoke",("installation","key_id","idempotency_key"),"Revoke a key"),
     "integration-inspect": ("integrations", "integration.inspect", ("installation", "name"), "Inspect integration configuration"),
     "integration-select": ("integrations", "integration.select", ("installation", "name", "digest", "expected_revision", "idempotency_key"), "Install reviewed configuration"),
     "approvals": ("approvals","approval.channel",(),"Open approval channel"),
+    "posture": ("operations", "control.posture", ("installation","offset","snapshot"), "Security posture"),
     "metrics": ("operations", "control.metrics", ("window",), "Operational metrics"),
     "warnings": ("operations", "control.warnings", ("class","after","snapshot"), "Warnings and pending approvals"),
     "components": ("operations","control.health",(),"Component health"),
@@ -66,6 +69,8 @@ FORMS = {
     "draft-edit": ("policy","edit",("id","expected_revision","idempotency_key","candidate"),"Edit a policy draft"),
     "draft-clone": ("policy","clone",("id","expected_revision","idempotency_key","source_id","source_revision"),"Clone a policy draft"),
     "timeline": ("audit","audit.timeline",("trace_id","request_id","after","limit"),"Trace or request timeline"),
+    "transition-attempt": ("audit","audit.transition_attempt",("sequence",),"Inspect a recorded transition attempt"),
+    "transition": ("audit","audit.transition",("sequence",),"Inspect a recorded workflow transition"),
     "explain": ("audit","audit.explain",("event_id",),"Explain a recorded event"),
     "simulate": ("policy","simulate",("id","revision","corpus"),"Simulate a draft"),
     "compare": ("policy","compare",("id","revision","source_id","source_revision","corpus"),"Compare two draft versions"),
@@ -77,6 +82,10 @@ FORMS = {
     "example": ("contracts","contracts.validate-example",("contract_id","contract_version","example"),"Validate an example against the release schema"),
     "validate-schema": ("contracts","contracts.validate-schema",("schema",),"Validate a custom schema"),
     "source": ("curate","knowledge.source.inspect",("source_ref",),"Inspect source"),
+    "conflict-open": ("curate","knowledge.conflict.open",("left_digest","right_digest","reason","expected_revision","idempotency_key"),"Record conflicting chunks"),
+    "conflict-resolve": ("curate","knowledge.conflict.resolve",("left_digest","right_digest","reason","expected_revision","idempotency_key"),"Resolve a recorded conflict"),
+    "import-cancel": ("curate","knowledge.import.cancel",("job","expected_revision","idempotency_key"),"Cancel a document or repository import"),
+    "refresh-cancel": ("curate","knowledge.refresh.cancel",("job","expected_revision","idempotency_key"),"Cancel a source refresh"),
     "health": ("curate","knowledge.health",("class","digest","offset","selection_digest","limit"),"Knowledge health"),
     "browse": ("knowledge","knowledge.browse",("limit","after","selection_digest"),"Browse knowledge"),
     "provenance": ("knowledge","knowledge.provenance",("digest","limit","offset","selection_digest"),"Inspect chunk provenance"),
@@ -186,15 +195,15 @@ def unique(pairs):
         result[key] = value
     return result
 
-JSON_FIELDS = {"candidate","example","schema","successor","record","corpus","tags"}
-NUMBERS = {"through","depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
+JSON_FIELDS = {"archive","candidate","example","schema","successor","record","corpus","tags"}
+NUMBERS = {"sequence","through","depth","offset","after","limit","revision","expected_revision","source_revision","expected_deletion_revision","deletion_revision"}
 TEXT_CURSORS = {"keys-list","warnings","retrieval","browse","memory-list"}
-CHANGES = {"contract-draft"} | set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
+CHANGES = {"contract-draft","conflict-open","conflict-resolve","import-cancel","refresh-cancel"} | set(MEMORY_CHANGES) | {"metadata-edit","source-archive","source-restore","source-reindex","reindex-run","reindex-cancel"} | set(ADMIN_CHANGES) | {"draft-create","draft-edit","draft-clone","logging-change","delete","undo","purge"}
 CHANGES.update({"integration-select", "keys-rotate", "keys-revoke"})
 SOURCE_CHANGES = {"delete","undo","purge"}
 # Schema/example validator submissions may contain private documents. Entity
 # and filtered observation URLs contain only their exact scoped selectors.
-LINKS = FORMS.keys() - CHANGES - {"example", "validate-schema","simulate","compare"}
+LINKS = FORMS.keys() - CHANGES - {"example", "validate-schema","simulate","compare","audit-verify"}
 
 def decoded_form(text):
     values=parse_qs(text,keep_blank_values=True,max_num_fields=24,strict_parsing=True)
@@ -207,15 +216,19 @@ def permalink(name,scope,form):
 def navigation(page,name,scope,form):
     stable=permalink(name,scope,form)
     controls=(f'<nav aria-label="Breadcrumb"><a href="/">Control Center</a> / '
+              f'<a href="/#area-{FORMS[name][0]}">{html.escape(AREA_TITLES[FORMS[name][0]])}</a> / '
               f'<a aria-current="page" href="{html.escape(stable,quote=True)}">{html.escape(FORMS[name][3])}</a></nav>')
-    return page.replace(b"<main ",controls.encode()+b"<main ",1)
+    return re.sub(rb"<main(?=[ >])", lambda _: controls.encode()+b"<main", page, count=1)
 
 
 def document(scope,title,content):
+    scope_text = (f'<p>{html.escape(scope["tenant"])} / {html.escape(scope["project"])}</p>'
+                  if scope else "")
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
-            '<title>'+html.escape(title)+'</title><link rel="stylesheet" href="/common.css"><main>'
-            f'<h1>{html.escape(title)}</h1><p>{html.escape(scope["tenant"])} / {html.escape(scope["project"])}</p>'
-            +content+'</main></html>').encode()
+            '<title>'+html.escape(title)+'</title><link rel="stylesheet" href="/common.css"><body>'
+            '<a class="skip-link" href="#main-content">Skip to main content</a><main id="main-content" tabindex="-1">'
+            f'<h1>{html.escape(title)}</h1>{scope_text}'
+            +content+'</main></body></html>').encode()
 
 def control(field, name=None):
     label = field.replace("_"," ").capitalize()
@@ -232,21 +245,43 @@ def control(field, name=None):
 def hidden(name,value):
     return f'<input type="hidden" name="{name}" value="{html.escape(value, quote=True)}">'
 
-def overview(scope,csrf,admin_only=False,advanced=False):
+AREA_TITLES = {"keys":"Keys","integrations":"Integrations","administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
+            "contracts":"Contracts","packs":"Capability Packs","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
+
+def overview(scope,csrf,admin_only=False,advanced=False,health=""):
     groups={}
     for name,(family,_,fields,title) in FORMS.items():
         if admin_only and family != "administration":
             continue
         action="Review" if name in CHANGES else "Open"
-        groups.setdefault(family,[]).append(f'<details><summary>{title}</summary><form method="post" action="/view/{name}">'
+        groups.setdefault(family,[]).append(f'<details><summary id="task-{name}">{title}</summary><form method="post" action="/view/{name}">'
             +hidden("csrf",csrf)+"".join(control(field, name) for field in fields)+f'<button>{action}</button></form></details>')
     if not admin_only:
         for kind in ("document","repository"):
-            groups["curate"].append(f"<details><summary>Import or refresh {kind}</summary>"+browser_upload.form(kind,csrf)+"</details>")
-    titles={"keys":"Keys","integrations":"Integrations","administration":"Projects and accounts","approvals":"Approvals","operations":"Operations","search":"Search","identity":"Account","audit":"Audit","knowledge":"Knowledge retrieval","policy":"Policies",
-            "contracts":"Contracts","packs":"Capability Packs","curate":"Knowledge administration","memory":"Memory","settings":"Installation settings"}
-    return document(scope,"Control Center",presentation.chooser(csrf, advanced)+"".join(f"<section><h2>{titles[group]}</h2>"+"".join(forms)+"</section>"
-                                                    for group,forms in groups.items()))
+            groups["curate"].append(f'<details><summary id="task-upload-{kind}">Import or refresh {kind}</summary>' +browser_upload.form(kind,csrf)+"</details>")
+    areas = (
+        ("overview", "Overview", ("operations", "search")),
+        ("activity", "Activity &amp; Audit", ("audit", "approvals")),
+        ("rules", "Rules &amp; Policies", ("policy", "contracts")),
+        ("knowledge-memory", "Knowledge &amp; Memory", ("knowledge", "curate", "memory")),
+        ("hosts", "Integrations", ("integrations", "packs")),
+        ("admin", "Administration", ("administration", "identity", "keys", "settings")),
+    )
+    links, sections = [], []
+    for anchor, title, families in areas:
+        visible = [family for family in families if family in groups]
+        if not visible:
+            continue
+        links.append(f'<a href="#section-{anchor}">{title}</a>')
+        topics = "".join(f'<h3 id="area-{family}" tabindex="-1">{AREA_TITLES[family]}</h3>'
+                         + "".join(groups[family]) for family in visible)
+        summary = health if anchor == "overview" else ""
+        sections.append(f'<section><h2 id="section-{anchor}" tabindex="-1">{title}</h2>{summary}{topics}</section>')
+    guides = "" if admin_only else presentation.guided_workflows()
+    return document(scope, "Control Center", presentation.chooser(csrf, advanced)
+                    + '<nav aria-label="Management areas">' + "".join(links) + '</nav>'
+                    + guides + "".join(sections))
+
 
 def form_body(name,scope,form):
     _,op,fields,_=FORMS[name]
@@ -256,6 +291,10 @@ def form_body(name,scope,form):
         raw=form.get(k,"")
         if raw:
             values[k]=json.loads(raw,object_pairs_hook=unique) if k in JSON_FIELDS else int(raw) if k in NUMBERS and not (name in TEXT_CURSORS and k=="after") else raw
+    if name in {"draft-history", "admin-history"}:
+        values.setdefault("after", 0)
+    if name == "draft-history":
+        values.setdefault("limit", 50)
     if name in {"draft","validate"}:
         values={"draft":{"id":values["id"],"revision":values["revision"]}}
     if name in {"simulate","compare"}:
@@ -278,6 +317,16 @@ def form_body(name,scope,form):
 def review_signature(cookie,name,review):
     return hmac.new(bytes.fromhex(cookie),("writ-browser-review/1\0"+name+"\0"+review).encode(),hashlib.sha256).hexdigest()
 
+def destructive_target(name, body):
+    if name == "project-delete":
+        return "delete " + body["scope"]["tenant"] + "/" + body["scope"]["project"]
+    if name == "project-archive":
+        return body["scope"]["project"]
+    field = {"account-disable":"subject", "role-revoke":"subject", "keys-revoke":"key_id",
+             "import-cancel":"job", "refresh-cancel":"job", "reindex-cancel":"job"}.get(name)
+    return body[field] if field else None
+
+
 def review_page(name,body,form,result,scope,csrf,cookie,expires,advanced=False):
     reviewed=body|{"preview":False}
     if name in ADMIN_CHANGES or name in {"integration-select","keys-rotate","keys-revoke"}:
@@ -294,8 +343,8 @@ def review_page(name,body,form,result,scope,csrf,cookie,expires,advanced=False):
     title=FORMS[name][3]
     summary=presentation.json_result(result, advanced)
     inputs=hidden("csrf",csrf)+hidden("review",review)+hidden("signature",review_signature(cookie,name,review))
-    if name == "project-delete":
-        target = html.escape("delete " + scope["tenant"] + "/" + scope["project"])
+    if (target := destructive_target(name, body)) is not None:
+        target = html.escape(target)
         inputs += f'<label>Type {target} <input name="typed_confirmation" required></label>'
     if name in MEMORY_CHANGES or name in {"source-archive","source-restore"}:
         phrase=MEMORY_CHANGES[name][1]+" "+body["memory_id"] if name in MEMORY_CHANGES else result["confirmation"]
@@ -305,6 +354,18 @@ def review_page(name,body,form,result,scope,csrf,cookie,expires,advanced=False):
         if name!="undo":
             inputs+='<label>Fresh step-up proof ID <input name="proof_id" required></label>'
     return document(scope,title,summary+f'<form method="post" action="/apply/{name}">{inputs}<button>Confirm change</button></form>')
+
+def receipt_link(name, body, result, scope):
+    if name in {"draft-create", "draft-edit", "draft-clone"} and type(result.get("audit_id")) is int:
+        path = permalink("explain", scope, {"event_id": "draft-" + str(result["audit_id"])})
+    elif name in ADMIN_CHANGES and type(result.get("revision")) is int and result["revision"] > 0:
+        path = permalink("admin-history", scope, {"installation": body["installation"], "after": result["revision"] - 1})
+    elif name == "contract-draft":
+        path = permalink("contract-receipt", scope, {"idempotency_key": body["idempotency_key"]})
+    else:
+        return ""
+    return f'<p><a href="{html.escape(path, quote=True)}">View the recorded change</a></p>'
+
 
 class Management(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -316,7 +377,7 @@ class Management(BaseHTTPRequestHandler):
         return values[0]
 
     def respond(self, status, data, kind, cookie=None, streaming=False):
-        if kind.startswith("text/html") and self.path != "/management-help.html":
+        if status != 403 and kind.startswith("text/html") and self.path != "/management-help.html":
             name = self.path.partition("?")[0].rsplit("/", 1)[-1]
             family = FORMS[name][0] if name in FORMS else "curate" if self.path.startswith("/upload/") else name
             topic = presentation.help_topic(family).encode()
@@ -338,6 +399,31 @@ class Management(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict")
         self.end_headers()
         self.wfile.write(data)
+
+    def health_summary(self, config, scope, fingerprint, expires):
+        request = {"version":"/manage/v1", "scope":scope, "operation":"control.health"}
+        try:
+            response = subprocess.run(
+                [config.management, "operations", config.management_db, config.credentials / fingerprint[7:]],
+                input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                env=os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db),
+                                  "WRIT_BROWSER_CREDENTIAL_DIGEST":fingerprint},
+                timeout=max(0.01, min(2.0, expires-time.time())), check=True)
+            rows = json.loads(response.stdout)["result"]["components"]
+            entries = []
+            for row in rows:
+                component, status = row["component"], row["status"]
+                checked = row["checked_at"]
+                if checked is None:
+                    when = "No observation"
+                else:
+                    when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(checked))
+                entries.append(f"<dt>{html.escape(component.capitalize())}</dt><dd>{html.escape(status)} · {when}</dd>")
+            content = "<dl>" + "".join(entries) + "</dl>"
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError, OverflowError):
+            content = "<p>Component observations unavailable. Check the observation source and your scoped access.</p>"
+        require(time.time() < expires)
+        return "<h3>Component health</h3>" + content
 
     def upload(self, config, cookie):
         match=re.fullmatch(r"/upload/(confirm-)?(document|repository)",self.path)
@@ -425,11 +511,13 @@ class Management(BaseHTTPRequestHandler):
                 form = decoded_form(data.decode())
                 require(form.keys() == {"csrf","mode"} and hmac.compare_digest(form["csrf"],csrf) and form["mode"] in {"basic","advanced"})
                 self.preference = pref + "=" + form["mode"]
-                return self.respond(200, overview(scope,csrf,advanced=form["mode"]=="advanced"), "text/html; charset=utf-8")
+                return self.respond(200, overview(scope,csrf,advanced=form["mode"]=="advanced",
+                                                   health=self.health_summary(config,scope,fingerprint,expires)), "text/html; charset=utf-8")
             if admin_home:
                 return self.respond(200, overview(scope, csrf, admin_only=True, advanced=advanced), "text/html; charset=utf-8", cookie)
             if self.command == "GET" and self.path=="/":
-                return self.respond(200,overview(scope,csrf,advanced=advanced),"text/html; charset=utf-8",cookie)
+                return self.respond(200,overview(scope,csrf,advanced=advanced,
+                                               health=self.health_summary(config,scope,fingerprint,expires)),"text/html; charset=utf-8",cookie)
             name=None
             apply=False
             if self.path.startswith(("/view/","/apply/")):
@@ -455,8 +543,10 @@ class Management(BaseHTTPRequestHandler):
                     body=approved["body"]
                     require(body.get("scope")==scope and body.get("operation")==FORMS[name][1] and body.get("preview") is False)
                     extra={"confirmation","proof_id"} if name in {"delete","purge"} else {"confirmation"} if name in MEMORY_CHANGES or name in {"undo","source-archive","source-restore"} else set()
-                    if name == "project-delete":
-                        extra = {"typed_confirmation"}
+                    if (target := destructive_target(name, body)) is not None:
+                        require(form.pop("typed_confirmation", None) == target)
+                        if name == "project-delete":
+                            body["typed_confirmation"] = target
                     require(set(form)==extra)
                     body.update(form)
                 else:
@@ -486,7 +576,8 @@ class Management(BaseHTTPRequestHandler):
                     page=review_page(name,body,form,report["result"],scope,csrf,cookie,expires,advanced)
                 else:
                     result=report.get("result",report.get("error",report))
-                    page=document(scope,FORMS[name][3],presentation.json_result(result,advanced)+'<a href="/">Control Center</a>')
+                    record = receipt_link(name, body, result, scope) if apply and cmd.returncode == 0 else ""
+                    page=document(scope,FORMS[name][3],presentation.json_result(result,advanced)+record+'<a href="/">Control Center</a>')
                 return self.respond(200 if cmd.returncode==0 else 400,page,"text/html; charset=utf-8")
             content=cmd.stdout
             if as_html and cmd.returncode==0 and name != "approvals":
@@ -500,7 +591,14 @@ class Management(BaseHTTPRequestHandler):
         try:
             self.dispatch()
         except (Denied,ValueError,KeyError,UnicodeError,RecursionError,sqlite3.Error,OSError,subprocess.SubprocessError):
-            self.respond(403,b"Management request refused.\n","text/plain")
+            if self.path.partition("?")[0].startswith(("/view/", "/apply/")):
+                # Identical response for inaccessible and nonexistent entities.
+                page = document(None, "Management request refused",
+                                '<p>Open the Control Center with a current session and select the task in your authorized project.</p>'
+                                '<p><a href="/">Control Center</a> · <a href="/management-help.html#UNAUTHORIZED">Access help</a></p>')
+                self.respond(403, page, "text/html; charset=utf-8")
+            else:
+                self.respond(403,b"Management request refused.\n","text/plain")
     do_POST=do_GET
 
 class Server(HTTPServer):

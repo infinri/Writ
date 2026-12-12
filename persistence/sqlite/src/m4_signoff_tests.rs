@@ -1305,6 +1305,9 @@ fn sc12_refused_invalid_binding_consumes_nothing_then_the_same_key_succeeds() {
         w.count("SELECT count(*) FROM promotion_receipts WHERE idempotency_key = 'k-sc12'"),
         0
     );
+    let audit_sql = "SELECT (SELECT value FROM meta JOIN promotion_receipts
+        ON meta.key = 'workflow-promotion-audit-v1/' || receipt_id
+        WHERE idempotency_key = 'k-sc12')";
     let refusals = w.count("SELECT count(*) FROM audit_refusals");
     // Invalid binding: the request's acceptance attributes name another snapshot than the
     // trusted record acc-1 binds.
@@ -1324,6 +1327,7 @@ fn sc12_refused_invalid_binding_consumes_nothing_then_the_same_key_succeeds() {
     let signoff_after = w.ledger.signoff("so-1").unwrap().unwrap();
     assert_eq!(signoff_after, signoff_before);
     assert!(!signoff_after.consumed);
+    assert_eq!(w.text(audit_sql), None);
     // The corrected request with the same key commits and consumes exactly once.
     assert_eq!(w.promote(&accept("k-sc12", 1, "acc-1")), Ok(committed(2)));
     assert_eq!(w.state(), ("accepted".into(), 2));
@@ -1339,6 +1343,46 @@ fn sc12_refused_invalid_binding_consumes_nothing_then_the_same_key_succeeds() {
         w.count("SELECT count(*) FROM consumed_records WHERE acceptance_record_id = 'acc-1'"),
         1
     );
+    let raw = w.text(audit_sql).unwrap();
+    let audit = parse(&raw);
+    let request = accept("k-sc12", 1, "acc-1");
+    assert_eq!(audit.get("record"), Some(&json::s("acc-1")));
+    assert_eq!(
+        audit.get("authorization_policy"),
+        Some(&json::s(bundle().sha.as_str()))
+    );
+    assert_eq!(audit.get("grant_sha256"), Some(&Value::Null));
+    let criteria = audit.get("criteria").and_then(Value::as_arr).unwrap();
+    assert_eq!(criteria.len(), 3);
+    for (id, evaluator, trust, attestation, signoff) in [
+        ("build", "ci-runner", "M", Some("att-1"), None),
+        ("docs", "doc-check", "E", None, None),
+        ("signoff", "approval-service", "H", None, Some("so-1")),
+    ] {
+        let row = criteria
+            .iter()
+            .find(|c| c.get("criterion") == Some(&json::s(id)))
+            .unwrap();
+        assert_eq!(row.get("evaluation"), Some(&json::s(&format!("eval-{id}"))));
+        assert_eq!(row.get("evaluator"), Some(&json::s(evaluator)));
+        assert_eq!(row.get("trust"), Some(&json::s(trust)));
+        assert_eq!(row.get("reported_mandatory"), Some(&Value::Bool(true)));
+        assert_eq!(row.get("reported_result"), Some(&json::s("pass")));
+        assert_eq!(
+            row.get("attestation"),
+            Some(&attestation.map_or(Value::Null, json::s))
+        );
+        assert_eq!(
+            row.get("signoff"),
+            Some(&signoff.map_or(Value::Null, json::s))
+        );
+        assert_eq!(row.get("resolved_evidence"), Some(&Value::Arr(vec![])));
+    }
+    assert!(matches!(
+        w.promote(&request),
+        Ok(PromotionOutcome::Replayed { revision: 2, .. })
+    ));
+    assert_eq!(w.text(audit_sql).as_deref(), Some(raw.as_str()));
 }
 
 // ---------------------------------------------------------------------------

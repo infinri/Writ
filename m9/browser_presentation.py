@@ -8,11 +8,14 @@ import json
 LABELS = {
     "status", "recorded status", "state", "event type", "action", "time", "effect state",
     "class", "component", "type", "phase", "count", "title", "severity", "role", "level",
-    "coverage", "authority level", "record type", "review status", "confidence", "consent",
+    "selected enforcement profile", "coverage", "authority level", "record type", "review status", "confidence", "consent",
     "health", "total", "version", "revision", "bytes received", "expected bytes", "expected files",
     "eligible", "legal hold", "held", "open references", "impact", "outcome", "reason",
     "rollback generation", "changed sql statements", "migration statement", "reviewed source records", "reviewed source relationships",
-    "decision", "result", "message", "recovery", "operation", "active", "retention", "warnings",
+    "decision", "result", "message", "summary", "condition", "recovery",
+    "recorded action", "previous state", "recorded state", "reported result", "reported class",
+    "observed workflow revision", "requested source state", "requested destination state",
+    "recorded authorization decision", "decision reason", "broker refusal", "recorded attempt outcome", "grant presented", "operation", "active", "retention", "warnings",
 }
 
 
@@ -126,3 +129,73 @@ def help_topic(family):
     topic = TOPICS.get(family, "Choose a task in the current project. Open Advanced record details to inspect technical evidence.")
     return ('<aside><details><summary>Help for this screen</summary><p>' + html.escape(topic) +
             '</p><a href="/management-help.html">Error messages and recovery</a></details></aside>')
+
+
+# Each link selects an existing operation in the authenticated scope. Steps with
+# a separate authority explain where the operator continues the same workflow.
+JOURNEYS = (
+    ("First run", (
+        (None, "The installation owner runs writ bootstrap-admin IDENTITY_DB CREDENTIAL_FILE --preview, reviews the subject and scope, then applies the exact confirmation."),
+        ("account", "Check the signed-in account and its validity."),
+        ("components", "Check installation health."),
+        ("integration-inspect", "Select the first host installation."))),
+    ("Connect a host adapter", (
+        ("integration-inspect", "Inspect the installation and supported host configuration."),
+        ("integration-select", "Preview and confirm the reviewed configuration."),
+        ("adapter-coverage", "Check registration, observed events and unmediated capabilities for this version."))),
+    ("Decide an approval", (
+        ("approvals", "Open the admitted approval inbox. Select the request, verify its target, digest and expiry, then complete the human step-up to approve or deny."),
+        ("timeline", "Find the associated decision and receipt using the trace or request."))),
+    ("Investigate a denied or failed action", (
+        ("audit", "Filter activity by status, principal or time."),
+        ("timeline", "Follow the request or trace to related decisions and effects."),
+        ("explain", "Read the recorded reason and the deciding rule or missing condition."))),
+    ("Change a policy", (
+        ("draft-clone", "Clone the selected revision."),
+        ("draft-edit", "Review and confirm the draft changes."),
+        ("validate", "Validate the revised draft."),
+        ("compare", "Compare outcomes for the same requests on both revisions."),
+        (None, "Publication, verification of the active selection and rollback require the admitted signed policy owner."),
+        ("audit", "Inspect the recorded policy changes."))),
+    ("Add knowledge", (
+        ("upload-document", "Select and review a document to import."),
+        ("upload-repository", "For a repository, review the selected files and their logical paths."),
+        ("import-job", "Follow the job returned by the import."),
+        ("provenance", "Inspect the chunk and its source version."),
+        ("health", "Check index health."),
+        ("retrieval", "Run a scoped query and inspect its ranking."))),
+    ("Correct a memory", (
+        ("memory-list", "Find the memory in the current project."),
+        ("memory", "Inspect its sources, confidence and current revision."),
+        ("memory-correct", "Preview the admitted replacement and confirm the correction."),
+        ("memory-list", "Verify the successor in the current memory list."))),
+    ("Delete a knowledge source", (
+        ("impact", "Inspect affected records, holds and open references."),
+        ("delete", "Review the source and confirm scheduled deletion."),
+        ("undo", "During the grace period, undo the request if the source must be retained."),
+        ("purge", "After the grace period, review erasure with the designated owner."),
+        ("readback", "Verify reconciliation against the original source and receipt."),
+        ("decision", "Read the surviving decision evidence."))),
+    ("Rotate a key", (
+        ("keys-list", "Inspect the key and independently provisioned successor."),
+        ("keys-rotate", "Preview and confirm the successor selected by the custodian."),
+        ("keys-list", "Verify current metadata and confirm dependent systems use the successor."),
+        ("keys-revoke", "Revoke the prior key according to its custody state."))),
+    ("Back up and restore", (
+        (None, "With writers stopped, use the installed recover_local_stores.py capture command and independently retain its manifest and recipient binding."),
+        (None, "Use the installed recovery operator to restore into a private scratch destination. Check the integrity report, scoped store heads and audit continuity before requesting activation."),
+        ("restore-drill", "Inspect the integrity and audit-continuity receipt for the verified recovery stage."))),
+)
+
+
+def guided_workflows():
+    workflows = []
+    for title, steps in JOURNEYS:
+        items = []
+        for target, text in steps:
+            label = html.escape(text)
+            if target:
+                label = f'<a href="#task-{target}">{label}</a>'
+            items.append("<li>" + label + "</li>")
+        workflows.append(f"<details><summary>{title}</summary><ol>{''.join(items)}</ol></details>")
+    return '<section><h2>Guided workflows</h2>' + "".join(workflows) + "</section>"

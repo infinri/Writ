@@ -214,6 +214,16 @@ impl OperationsBoundary for Observer {
             ("rows", Value::Arr(rows)),
         ]))
     }
+    fn posture(
+        &self,
+        scope: &Scope,
+        guard: &dyn PinnedPrincipal,
+        installation: &str,
+        offset: i64,
+        snapshot: Option<&str>,
+    ) -> Result<Value> {
+        reports::posture(self, scope, guard, installation, offset, snapshot)
+    }
     fn metrics(&self, scope: &Scope, guard: &dyn PinnedPrincipal, window: i64) -> Result<Value> {
         reports::metrics(self, scope, guard, window)
     }

@@ -153,6 +153,8 @@ def collect(args):
         # reconciliation state remain under their own retention authorities.
         db.execute("DELETE FROM metric_event WHERE tenant=? AND project=? AND occurred_at<=?", (*scope, now-7*86400))
         db.execute("DELETE FROM resource_sample WHERE tenant=? AND project=? AND sampled_at<=?", (*scope, now-7*86400))
+        if args.command == "posture":
+            return collect_posture(db, args, scope, now)
         if args.command == "coverage":
             return collect_coverage(db, args, scope, now)
         if args.command == "resources":
@@ -170,32 +172,85 @@ def collect(args):
             return {"observed_at": now}
 
 
+def pinned_observation(args):
+    path = Path(args.source)
+    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", args.source_digest)
+            or not path.is_absolute() or path.resolve(strict=True) != path):
+        raise ValueError("invalid observation source")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("expected a regular observation source")
+        raw = stream.read(1024 * 1024 + 1)
+    stamp = "sha256:" + sha256(raw).hexdigest()
+    if len(raw) > 1024 * 1024 or stamp != args.source_digest:
+        raise ValueError("observation source differs")
+    def unique(items):
+        doc = dict(items)
+        if len(doc) != len(items):
+            raise ValueError("duplicate observation field")
+        return doc
+    return json.loads(raw, object_pairs_hook=unique), stamp
+
+
+def collect_posture(db, args, scope, now):
+    doc, stamp = pinned_observation(args)
+    fields = {"contract", "installation", "tenant", "project", "observed_at", "valid_until",
+              "selected_profile", "unverified_items", "key_expiry", "open_risk_acceptances"}
+    if (type(doc) is not dict or set(doc) != fields or doc["contract"] != "writ-security-posture-observation/1"
+            or (doc["tenant"], doc["project"]) != scope or doc["installation"] != label(args.installation)
+            or type(doc["observed_at"]) is not int or type(doc["valid_until"]) is not int
+            or not 0 <= doc["observed_at"] <= now < doc["valid_until"] <= 2**53-1
+            or doc["selected_profile"] not in (None, "broker-enforced", "hook-integrated/advisory")):
+        raise ValueError("invalid scoped posture observation")
+    binding = (*scope, args.installation)
+    previous = db.execute("SELECT observed_at, source_digest FROM security_posture WHERE tenant=? AND project=? AND installation=?", binding).fetchone()
+    if previous and (doc["observed_at"] < previous[0] or doc["observed_at"] == previous[0] and stamp != previous[1]):
+        raise ValueError("superseded or conflicting posture observation")
+    rows = []
+    categories = ("unverified_items", "key_expiry", "open_risk_acceptances")
+    for category in categories:
+        records = doc[category]
+        if records is None:
+            continue
+        if type(records) is not list:
+            raise ValueError("invalid posture items")
+        seen = set()
+        for record in records:
+            expires = None
+            if category == "key_expiry":
+                if type(record) is not dict or set(record) != {"key_id", "expires"}:
+                    raise ValueError("invalid public key metadata")
+                ref, expires = record["key_id"], record["expires"]
+                if (not isinstance(ref, str) or len(ref) > 64
+                        or not re.fullmatch(r"(ingress|permit|acceptance-record|runner-attestation)/[a-z0-9._-]+", ref)
+                        or not isinstance(expires, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", expires)):
+                    raise ValueError("invalid key expiry")
+                observed_time(expires)
+            else:
+                if not isinstance(record, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}|sha256:[0-9a-f]{64}", record):
+                    raise ValueError("invalid posture reference")
+                ref = record
+            if ref in seen:
+                raise ValueError("duplicate posture item")
+            seen.add(ref)
+            rows.append((*binding, stamp, category, ref, expires))
+    db.execute("DELETE FROM security_posture_item WHERE tenant=? AND project=? AND installation=?", binding)
+    db.executemany("INSERT INTO security_posture_item VALUES(?,?,?,?,?,?,?)", rows)
+    db.execute("INSERT OR REPLACE INTO security_posture VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (*binding, doc["observed_at"], doc["valid_until"], stamp, doc["selected_profile"],
+                *(doc[name] is not None for name in categories)))
+    return {"observed_at": doc["observed_at"], "source_digest": stamp}
+
 def collect_coverage(db, args, scope, now):
     """Ingest a locally selected, byte-pinned M5b host-coverage document under its evidence kind."""
     adapter = label(args.adapter)
     if args.valid_until <= now:
         raise ValueError("expired observation")
-    path = Path(args.source)
-    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", args.source_digest)
-            or not path.is_absolute() or path.resolve(strict=True) != path):
-        raise ValueError("invalid coverage source")
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ValueError("expected a regular coverage source")
-        raw = stream.read(1024 * 1024 + 1)
-    stamp = "sha256:" + sha256(raw).hexdigest()
-    if len(raw) > 1024 * 1024 or stamp != args.source_digest:
-        raise ValueError("coverage source differs")
-    def unique(items):
-        doc = dict(items)
-        if len(doc) != len(items):
-            raise ValueError("duplicate coverage field")
-        return doc
+    doc, stamp = pinned_observation(args)
     def text(value, size):
         if not isinstance(value, str) or not 0 < len(value) <= size or not value.isprintable():
             raise ValueError("invalid coverage label")
         return value
-    doc = json.loads(raw, object_pairs_hook=unique)
     if (set(doc) != {"contract_version","host","host_version","environment","evidence_kind","rows"}
             or doc["contract_version"] != "writ-host-coverage/1"
             or doc["evidence_kind"] not in ("fixture", "observed") or type(doc["rows"]) is not list
@@ -248,6 +303,9 @@ def main():
         sub.add_argument("--valid-until", type=int, required=True)
         if command == "audit":
             sub.add_argument("--source-generation", required=True)
+    posture = commands.add_parser("posture")
+    for field in ("installation", "source", "source-digest"):
+        posture.add_argument("--"+field, required=True)
     coverage = commands.add_parser("coverage")
     for field in ("adapter", "source", "source-digest"):
         coverage.add_argument("--"+field, required=True)

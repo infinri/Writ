@@ -551,12 +551,209 @@ fn audit_event(out: &mut String, row: &Value) -> Result<()> {
     Ok(())
 }
 
+fn render_criterion_claims(details: &mut String, data: &Value) -> Result<()> {
+    if let Some(claims) = data
+        .get("acceptance_record_claims")
+        .filter(|v| v.as_obj().is_some())
+    {
+        details.push_str("<h2>Claims in the captured acceptance record</h2><dl>");
+        item(details, "Policy", &value(claims, "policy_id")?);
+        item(details, "Policy version", &value(claims, "policy_version")?);
+        details.push_str("</dl>");
+        for criterion in array(claims, "criteria")? {
+            details.push_str(&format!(
+                "<section><h3>{}</h3><dl>",
+                value(criterion, "criterion_id")?
+            ));
+            for (key, label) in [
+                ("required_class", "Reported class"),
+                ("status", "Reported result"),
+                ("evaluator_trust", "Claimed evaluator trust"),
+                ("evaluator_id", "Evaluator"),
+            ] {
+                item(details, label, &value(criterion, key)?);
+            }
+            let mandatory = field(criterion, "mandatory")?
+                .as_bool()
+                .ok_or(Error::Unavailable)?;
+            item(
+                details,
+                "Reported mandatory",
+                if mandatory { "Yes" } else { "No" },
+            );
+            details.push_str("</dl></section>");
+        }
+    }
+    Ok(())
+}
+
 fn audit_view(operation: &str, data: &Value) -> Result<(&'static str, String)> {
     let mut details = String::new();
     let title = match operation {
         "audit.export" | "audit.verify" => {
             details.push_str(&format!("<pre>{}</pre>", escape(&data.to_json_text())));
             "Scoped audit export"
+        }
+        "audit.transition_attempt" => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("workflow_id", "Workflow"),
+                ("revision", "Observed workflow revision"),
+                ("from_state", "Requested source state"),
+                ("to_state", "Requested destination state"),
+                ("request_id", "Request"),
+                ("request_fingerprint", "Original request fingerprint"),
+                ("record_id", "Presented acceptance record"),
+                ("decision_status", "Recorded authorization decision"),
+                ("decision_reason", "Decision reason"),
+                ("refusal_code", "Broker refusal"),
+                ("outcome", "Recorded attempt outcome"),
+                ("archive_sha256", "Source archive"),
+            ] {
+                let v = field(data, key)?;
+                item(
+                    &mut details,
+                    label,
+                    &if v == &Value::Null {
+                        "Unrecorded".into()
+                    } else {
+                        value(data, key)?
+                    },
+                );
+            }
+            let presented = field(data, "grant_presented")?
+                .as_bool()
+                .ok_or(Error::Unavailable)?;
+            item(
+                &mut details,
+                "Grant presented",
+                if presented { "Yes" } else { "No" },
+            );
+            details.push_str("</dl>");
+            render_criterion_claims(&mut details, data)?;
+            details.push_str("<p>A presented grant or acceptance record alone provides no evidence of grant consumption, human signoff or promotion.</p>");
+            "Workflow transition attempt"
+        }
+        "audit.transition" => {
+            details.push_str("<dl>");
+            for (key, label) in [
+                ("workflow_id", "Workflow"),
+                ("cause", "Recorded action"),
+                ("previous_state", "Previous state"),
+                ("next_state", "Recorded state"),
+                ("revision", "Revision"),
+                ("receipt_id", "Promotion receipt"),
+                ("consumed_record", "Consumed acceptance record"),
+                ("fingerprint", "Original request fingerprint"),
+                ("archive_sha256", "Source archive"),
+            ] {
+                let entry = field(data, key)?;
+                let display = if entry == &Value::Null {
+                    "Unrecorded".into()
+                } else {
+                    value(data, key)?
+                };
+                item(&mut details, label, &display);
+            }
+            details.push_str("</dl>");
+            render_criterion_claims(&mut details, data)?;
+            if let Some(proof) = data
+                .get("consumed_evidence")
+                .filter(|v| v.as_obj().is_some())
+            {
+                details.push_str("<h2>Evidence consumed with this promotion</h2>");
+                if let Some(auth) = proof.get("authorization").filter(|a| a.as_obj().is_some()) {
+                    details.push_str("<dl>");
+                    item(
+                        &mut details,
+                        "Authorization policy",
+                        &value(auth, "authorization_policy")?,
+                    );
+                    if let Some(grant) = auth.get("grant_sha256").and_then(Value::as_str) {
+                        item(
+                            &mut details,
+                            "Required approval grant consumed (SHA-256)",
+                            &escape(grant),
+                        );
+                    } else {
+                        item(&mut details, "Decision", "Allowed without a grant");
+                    }
+                    details.push_str("</dl>");
+                    for criterion in array(auth, "criteria")? {
+                        details
+                            .push_str(&format!("<h3>{}</h3><dl>", value(criterion, "criterion")?));
+                        for (key, label) in [
+                            ("evaluator", "Evaluator"),
+                            ("evaluation", "Evaluation"),
+                            ("trust", "Evaluator trust"),
+                            ("reported_result", "Reported result"),
+                        ] {
+                            item(&mut details, label, &value(criterion, key)?);
+                        }
+                        item(
+                            &mut details,
+                            "Reported mandatory",
+                            if field(criterion, "reported_mandatory")?.as_bool() == Some(true) {
+                                "Yes"
+                            } else {
+                                "No"
+                            },
+                        );
+                        if string(criterion, "trust")? == "MA" {
+                            item(&mut details, "Assurance", "Model-assisted advice");
+                        }
+                        for (key, label) in [
+                            ("attestation", "Consumed runner attestation"),
+                            ("signoff", "Consumed human signoff"),
+                        ] {
+                            if let Some(id) = field(criterion, key)?.as_str() {
+                                item(&mut details, label, &escape(id));
+                            }
+                        }
+                        for d in array(criterion, "resolved_evidence")? {
+                            item(
+                                &mut details,
+                                "Resolved evidence digest",
+                                &escape(d.as_str().ok_or(Error::Unavailable)?),
+                            );
+                        }
+                        details.push_str("</dl>");
+                    }
+                } else {
+                    details.push_str("<p>The historical archive has no authorization or evaluator binding for this promotion.</p>");
+                }
+                let attestations = array(proof, "attestations")?;
+                let signoffs = array(proof, "human_signoffs")?;
+                details.push_str(&format!(
+                    "<p>{} runner attestations · {} human signoffs</p><ul>",
+                    attestations.len(),
+                    signoffs.len()
+                ));
+                for id in attestations {
+                    details.push_str(&format!(
+                        "<li>Attestation {}</li>",
+                        escape(id.as_str().ok_or(Error::Unavailable)?)
+                    ));
+                }
+                for signoff in signoffs {
+                    details.push_str(&format!(
+                        "<li>Human signoff for {} · {}</li>",
+                        value(signoff, "criterion")?,
+                        value(signoff, "signoff")?
+                    ));
+                }
+                details.push_str("</ul>");
+            }
+            if data
+                .get("consumed_evidence")
+                .and_then(|proof| proof.get("authorization"))
+                .and_then(Value::as_obj)
+                .is_none()
+            {
+                details.push_str("<p>Historical decision reasons and grant use require their original evidence.</p>");
+            }
+            details.push_str("<p>The workflow archive records the committed transition. A subsequent effect has its own decision and grant history.</p>");
+            "Workflow transition"
         }
         "audit.explain" => {
             audit_event(&mut details, data)?;
@@ -797,6 +994,9 @@ pub fn render(scope: &Scope, operation: &str, response: ResponseV1) -> Result<St
             "Scoped result",
             &format!("<pre>{}</pre>", escape(&data.to_json_text())),
         ));
+    }
+    if operation == "control.posture" {
+        return operational::posture(scope, &data);
     }
     if operation == "control.metrics" {
         return operational::metrics(scope, &data);
@@ -1313,6 +1513,31 @@ fn page(scope: &str, title: &str, status: &str, details: &str) -> String {
 
 /// Render data already scoped and authorized inside the independent credential owner's transaction.
 pub fn local_administration(scope: &Scope, operation: &str, data: &Value) -> Result<String> {
+    if operation == "admin.recovery.inspect" {
+        let record = field(data, "records")?;
+        let mut details = String::from("<dl>");
+        for (label, name) in [
+            ("Backup generation", "generation"),
+            ("Encrypted archive digest", "archive_sha256"),
+            ("Verified stage receipt", "stage_sha256"),
+            ("Grant history commitment", "sha256"),
+            ("Grant history through sequence", "through"),
+            ("Verified grant history events", "events"),
+            (
+                "Historical rows without installation identity",
+                "installation_identity_unrecorded",
+            ),
+        ] {
+            item(&mut details, label, &value(record, name)?);
+        }
+        details.push_str("</dl>");
+        return Ok(document(
+            scope,
+            "Restore drill",
+            "Offline store integrity and scoped grant audit continuity verified at the recorded recovery point",
+            &details,
+        ));
+    }
     if operation == "admin.migration.inspect" {
         let plan = field(data, "records")?;
         let selection = field(plan, "selection")?;

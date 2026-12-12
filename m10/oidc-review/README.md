@@ -37,3 +37,16 @@ go-jose.v2 2.6.3-3 with four OSV findings. Debian Iddawc 1.1.9+ds-2
 requires GnuTLS, whose Debian 3.8.9-3+deb13u4 candidate had nine OSV
 findings. Neither selection cleared dependency enforcement. The official
 Go module service also returned a local network policy denial.
+
+The December 12 review verified the Debian archive signatures on the current
+trixie security and updates indexes, checked their package-list SHA-256
+digests and matched the current main InRelease to the authenticated local
+index. The signed Docker Hardened Images index offered the same GnuTLS
+build. No reviewed runtime acquired a clearing update. Current Debian OSV
+results include 17 findings on the Authlib source package, three on
+cryptography and 27 on CPython, four on go-jose.v2 and nine on each reviewed
+GnuTLS build. The earlier disposable acceptance evidence still applies only
+to the exercised build. Ship the provider-neutral adapter once an authenticated
+clear runtime is integrated and conventionally tested against its service
+binding. Actual issuer, assurance policy and service identity designation
+remain deployment-specific. [Combined acquisition inputs](../../docs/implementation/REGISTRY-ACQUISITION.md)

@@ -2,8 +2,10 @@
 
 from contextlib import closing
 import hashlib
+import fcntl
 import json
 import os
+import shutil
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -124,6 +126,66 @@ class ControlledRecovery(unittest.TestCase):
         divergent = self.root/"missing-effect.cms"
         self.command("capture", *stores, "--destination", divergent, *profile1, ok=False)
         self.assertFalse(divergent.exists())
+
+    def test_scheduled_capture_overlap_missed_period_and_recovery(self):
+        from scheduled_backup import capture, load
+        key, flags = self.profile(1)
+        directory = self.root/"archives"
+        directory.mkdir(mode=0o700)
+        config = self.root/'daily $job%.json'
+        profile = {"contract":"writ-local-backup-schedule/1","period":"daily",
+                   "profile":str(flags[1]),"profile_sha256":flags[3],"directory":str(directory),
+                   "scratch":str(self.root),"recipient":str(flags[-1]),
+                   **{k:str(v) for k,v in self.files.items()}}
+        config.write_text(json.dumps(profile))
+        config.chmod(0o600)
+        command = self.program.with_name("scheduled_backup.py")
+        launch = [sys.executable, "-E", "-s", "-S", "-B", command]
+        service = subprocess.check_output([*launch,"service",config]).decode()
+        self.assertIn('daily $$job%%.json"',service)
+        self.assertIn('--period daily',service)
+        timer = subprocess.check_output([*launch,"timer",config]).decode()
+        self.assertIn("OnCalendar=*-*-* 00:00:00 UTC",timer)
+        self.assertIn("Persistent=true",timer)
+        if analyzer := shutil.which("systemd-analyze"):
+            service_path = self.root/"writ-backup.service"
+            service_path.write_text(service)
+            timer_path = self.root/"writ-backup.timer"
+            timer_path.write_text(timer)
+            subprocess.run([analyzer, "verify", service_path, timer_path], check=True)
+        mutable = self.root/"mutable"
+        mutable.mkdir()
+        mutable.chmod(0o777)
+        inner = mutable/"private"
+        inner.mkdir(mode=0o700)
+        for field in ("directory", "scratch"):
+            config.write_text(json.dumps(profile | {field:str(inner)}))
+            self.assertNotEqual(subprocess.run([*launch,"capture",config],capture_output=True).returncode,0)
+        config.write_text(json.dumps(profile))
+        run = [*launch,"capture",config,"--period","daily"]
+        with stopped_writer(self.files["ledger"]):
+            self.assertNotEqual(subprocess.run(run,capture_output=True).returncode,0)
+        self.assertEqual(list(directory.iterdir()),[])
+        fd = os.open(directory,os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.assertNotEqual(subprocess.run(run,capture_output=True).returncode,0)
+        finally:
+            os.close(fd)
+        first = json.loads(subprocess.check_output(run))
+        self.assertEqual(json.loads(subprocess.check_output(run)),first)
+        initial = first["period_start"]
+        slot = directory/str(initial)
+        self.command("restore","--archive",slot/"archive.cms","--archive-sha256",first["archive_sha256"],
+                     "--destination",self.root/"readback","--key",key,*flags)
+        period,pin,output,args = load(config)
+        later = capture(args,output,pin,period,initial+2*86400+180)
+        self.assertEqual(later["period_start"],initial+2*86400)
+        self.assertFalse((directory/str(initial+86400)).exists())
+        self.assertEqual(json.loads((slot/"receipt.json").read_bytes()),first)
+        with (slot/"archive.cms").open("ab") as stream:
+            stream.write(b"altered")
+        self.assertNotEqual(subprocess.run(run,capture_output=True).returncode,0)
 
     def test_capture_and_stage_the_pinned_recall_state_and_mutation_journal(self):
         # The four-owner profile uses the full native installation, including the

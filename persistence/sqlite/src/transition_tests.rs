@@ -962,6 +962,20 @@ fn storage_faults_fail_closed_and_an_unknown_commit_is_recovered_from_durable_st
             stage == fault::Stage::Commit,
             "{stage:?}"
         );
+        let metadata: String = w.ledger.db().conn.query_row(
+            "SELECT m.value FROM audit_refusals a JOIN meta m ON m.key='workflow-transition-refusal-v1/'||a.seq WHERE a.code='LEDGER_UNAVAILABLE'",
+            [], |r| r.get(0)).unwrap();
+        let metadata = parse(&metadata);
+        assert_eq!(
+            metadata.get("outcome"),
+            Some(&json::s(if failure.outcome_unknown {
+                "unknown"
+            } else {
+                "refused"
+            }))
+        );
+        assert_eq!(metadata.get("decision_status"), Some(&json::s("allow")));
+        assert_eq!(metadata.get("record_id"), Some(&json::s("acc-1")));
         unchanged(&w);
         assert!(w.ledger.db().conn.is_autocommit());
         // Recovery: the identical retry reads the durable state (here nothing committed)

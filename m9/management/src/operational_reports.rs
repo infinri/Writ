@@ -201,3 +201,132 @@ pub(super) fn warnings(
         ("classes", Value::Arr(classes)),
     ]))
 }
+
+pub(super) fn posture(
+    observer: &Observer,
+    scope: &Scope,
+    guard: &dyn PinnedPrincipal,
+    installation: &str,
+    offset: i64,
+    snapshot: Option<&str>,
+) -> Result<Value> {
+    let db = observer.open()?;
+    let now = crate::source_lifecycle::local_time(guard)?;
+    let mut report = Map::from([
+        ("installation".into(), json::s(installation)),
+        ("next_offset".into(), Value::Null),
+        ("selected_profile".into(), Value::Null),
+        ("unverified_items".into(), Value::Null),
+        ("key_expiry".into(), Value::Null),
+        ("open_risk_acceptances".into(), Value::Null),
+        ("source_digest".into(), Value::Null),
+        ("observed_at".into(), Value::Null),
+    ]);
+    let installed: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='security_posture')",
+        [], |r| r.get(0)).map_err(|_| Error::Unavailable)?;
+    if installed {
+        type Head = (String, Option<String>, i64, i64, bool, bool, bool);
+        let head: Option<Head> = db.query_row(
+            "SELECT source_digest,selected_profile,observed_at,valid_until,unverified_known,keys_known,risks_known
+             FROM security_posture WHERE tenant=? AND project=? AND installation=? AND observed_at<=? AND ?<valid_until",
+            params![scope.tenant,scope.project,installation,now,now],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))
+            .optional().map_err(|_|Error::Unavailable)?;
+        if let Some((digest, profile, at, until, unverified, keys, risks)) = head {
+            if !ids::is_digest(&digest)
+                || profile
+                    .as_deref()
+                    .is_some_and(|p| !matches!(p, "broker-enforced" | "hook-integrated/advisory"))
+            {
+                return Err(Error::Unavailable);
+            }
+            if snapshot.is_some_and(|s| s != digest) {
+                return Err(Error::RevisionConflict);
+            }
+            report.insert("source_digest".into(), json::s(&digest));
+            report.insert("observed_at".into(), Value::Int(at));
+            report.insert(
+                "selected_profile".into(),
+                profile.as_deref().map_or(Value::Null, json::s),
+            );
+            for (category, available) in [
+                ("unverified_items", unverified),
+                ("key_expiry", keys),
+                ("open_risk_acceptances", risks),
+            ] {
+                if !available {
+                    continue;
+                }
+                let mut statement = db.prepare("SELECT reference,expires FROM security_posture_item
+                    WHERE tenant=? AND project=? AND installation=? AND source_digest=? AND category=? ORDER BY reference LIMIT 65 OFFSET ?")
+                    .map_err(|_|Error::Unavailable)?;
+                let mut rows = statement
+                    .query(params![
+                        scope.tenant,
+                        scope.project,
+                        installation,
+                        digest,
+                        category,
+                        offset
+                    ])
+                    .map_err(|_| Error::Unavailable)?;
+                let mut items = Vec::new();
+                while let Some(row) = rows.next().map_err(|_| Error::Unavailable)? {
+                    if items.len() == 64 {
+                        report.insert("next_offset".into(), Value::Int(offset + 64));
+                        break;
+                    }
+                    let id: String = row.get(0).map_err(|_| Error::Unavailable)?;
+                    let expires: Option<String> = row.get(1).map_err(|_| Error::Unavailable)?;
+                    if category == "key_expiry" {
+                        let Some((purpose, name)) = id.split_once('/') else {
+                            return Err(Error::Unavailable);
+                        };
+                        let valid = matches!(
+                            purpose,
+                            "ingress" | "permit" | "acceptance-record" | "runner-attestation"
+                        ) && !name.is_empty()
+                            && id.len() <= 64
+                            && name.bytes().all(|b| {
+                                b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+                            });
+                        let expiry = expires
+                            .filter(|s| writ_kernel::time::Timestamp::parse_strict(s).is_some())
+                            .ok_or(Error::Unavailable)?;
+                        if !valid {
+                            return Err(Error::Unavailable);
+                        }
+                        items.push(json::obj([
+                            ("key_id", json::s(&id)),
+                            ("expires", json::s(&expiry)),
+                        ]));
+                    } else if expires.is_none()
+                        && (ids::is_digest(&id)
+                            || (id.len() <= 64
+                                && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+                                && id
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))))
+                    {
+                        items.push(json::s(&id));
+                    } else {
+                        return Err(Error::Unavailable);
+                    }
+                }
+                report.insert(category.into(), Value::Arr(items));
+            }
+            let finished = crate::source_lifecycle::local_time(guard)?;
+            if finished < now || finished >= until {
+                return Err(Error::Unavailable);
+            }
+        }
+    }
+    if snapshot.is_some() && report.get("source_digest") == Some(&Value::Null) {
+        return Err(Error::RevisionConflict);
+    }
+    if !guard.still_valid() {
+        return Err(Error::Unauthorized);
+    }
+    Ok(Value::Obj(report))
+}

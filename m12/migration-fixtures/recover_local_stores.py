@@ -336,8 +336,13 @@ def run(args):
                     sync(candidate)
                     candidate.rename(args.destination)
             os.fsync(fd)
-        return {"profile_sha256": args.profile_sha256, "archive_sha256": args.archive_sha256,
-                "status": "verified offline stage"}
+        result = {"profile_sha256": args.profile_sha256, "archive_sha256": args.archive_sha256,
+                  "status": "verified offline stage"}
+        if control is not None:
+            result.update(contract="writ-verified-local-stage/1", tenant=record["tenant"],
+                          project=record["project"], generation=profile["generation"],
+                          identity_sha256=control["stores"]["identity"])
+        return result
 
 
 def copy_bounded(src, out, limit):

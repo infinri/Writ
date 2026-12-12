@@ -441,6 +441,24 @@ jobs:
           cargo build --release --locked --example m1_line_adapter
           python3 m1/driver/parity.py --proto "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter" --manifest m1/fixtures/manifest.json --repeat 2 \
             --sets canonical-vector,strict-json,golden-decisions,transition-decisions,acceptance-binding,external-refusal,protocol-decide,protocol-acceptance
+      - name: CC-SEC-01 gateway lifecycle, decision and receipt independence
+        run: |
+          cargo build --release --locked -p writ-kernel --example control_independence
+          examples="$GITHUB_WORKSPACE/target/release/examples"
+          status=0
+          m3/tools/run-with-clean-fds.sh python3 m9/check_control_independence.py \
+            --kernel "$examples/control_independence" --adapter "$examples/m1_line_adapter" \
+            --broker "$examples/m3_line_adapter" --evidence "$RUNNER_TEMP/cc-sec-01-evidence" > "$RUNNER_TEMP/cc-sec-01.json" || status=$?
+          cat "$RUNNER_TEMP/cc-sec-01.json"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cc-sec-01-management-independence
+          path: |
+            ${{ runner.temp }}/cc-sec-01.json
+            ${{ runner.temp }}/cc-sec-01-evidence
+          if-no-files-found: ignore
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

@@ -83,11 +83,20 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             && fields.contains(r#""preview":false"#)
             && (fields.contains(r#""operation":"memory.correct""#)
                 || fields.contains(r#""operation":"memory.finalize_delete""#));
-        let mut command = if paired {
+        let capture = html
+            && std::env::var_os("WRIT_TEST_SCREEN_DIR").is_some()
+            && fields.contains(r#""preview":true"#)
+            && ["memory.capture", "memory.correct", "memory.finalize_delete"]
+                .iter()
+                .any(|op| fields.contains(&format!(r#""operation":"{op}""#)));
+        let mut command = if paired || capture {
             let mut c = Command::new(python);
             c.args(["-I", "-B"])
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"))
-                .arg(&program);
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"));
+            if capture {
+                c.arg("--screen");
+            }
+            c.arg(&program);
             c
         } else {
             Command::new(&program)

@@ -28,6 +28,7 @@ struct Capture {
     at: Timestamp,
     record: AcceptanceRecord,
     current: CurrentState,
+    criteria: Value,
 }
 
 /// Host-selected bounded capture. The wire protocol accepts only scoped record identifiers.
@@ -132,6 +133,10 @@ impl RecordedTransitions {
                 .insert(
                     key,
                     Capture {
+                        criteria: field("acceptance_record")?
+                            .get("criteria")
+                            .cloned()
+                            .ok_or(Error::Unavailable)?,
                         request: raw.clone(),
                         revision,
                         at,
@@ -145,6 +150,83 @@ impl RecordedTransitions {
             }
         }
         Ok(Self(records))
+    }
+    /// Match the retained promotion to a scoped capture. Report the record's
+    /// claims separately from the original owner's recorded consumption.
+    pub(crate) fn criterion_claims(
+        &self,
+        scope: &Scope,
+        event: &Value,
+        attempt: bool,
+    ) -> Result<Value> {
+        let (record_key, fingerprint_key, from_key, to_key) = if attempt {
+            ("record_id", "request_fingerprint", "from_state", "to_state")
+        } else {
+            (
+                "consumed_record",
+                "fingerprint",
+                "previous_state",
+                "next_state",
+            )
+        };
+        let Some(id) = event.get(record_key).and_then(Value::as_str) else {
+            return Ok(Value::Null);
+        };
+        let fingerprint = event
+            .get(fingerprint_key)
+            .and_then(Value::as_str)
+            .ok_or(Error::Unavailable)?;
+        let mut candidates = self
+            .0
+            .iter()
+            .filter(|((tenant, project, _), capture)| {
+                tenant == &scope.tenant
+                    && project == &scope.project
+                    && capture.record.acceptance_record_id == id
+            })
+            .peekable();
+        if candidates.peek().is_none() {
+            return Ok(Value::Null);
+        }
+        let mut selected = None;
+        for (_, capture) in candidates {
+            let actual = json::digest(&capture.request).map_err(|_| Error::Unavailable)?;
+            if actual.as_str() == fingerprint && selected.replace(capture).is_some() {
+                return Err(Error::Unavailable);
+            }
+        }
+        let capture = selected.ok_or(Error::Unavailable)?;
+        let record = &capture.record;
+        let current = &capture.current;
+        if record.record_digest != record.computed_digest.as_str()
+            || event.get("workflow_id").and_then(Value::as_str) != Some(record.workflow_id.as_str())
+            || event.get(from_key).and_then(Value::as_str)
+                != Some(record.transition.from_state.as_str())
+            || event.get(to_key).and_then(Value::as_str)
+                != Some(record.transition.to_state.as_str())
+            // A refused attempt may have presented a stale revision. Only a
+            // committed promotion has advanced the stored revision by one.
+            || (!attempt && event.get("revision").and_then(Value::as_int)
+                != record.state_revision.get().checked_add(1))
+            || record.workflow_id != current.workflow_id
+            || record.task_id != current.task_id
+            || record.transition != current.transition
+            || record.state_revision != current.state_revision
+            || record.artifact_snapshot_id != current.artifact_snapshot_id
+            || record.artifact_digest != current.artifact_digest
+            || record.policy != current.policy
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(json::obj([
+            ("policy_id", json::s(&record.policy.acceptance_policy_id)),
+            (
+                "policy_version",
+                json::s(&record.policy.acceptance_policy_version),
+            ),
+            ("record_digest", json::s(&record.record_digest)),
+            ("criteria", capture.criteria.clone()),
+        ]))
     }
 }
 

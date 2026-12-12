@@ -1,9 +1,12 @@
 """Exercise the installed administration client and the separate credential owner."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import html
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import sqlite3
@@ -13,6 +16,8 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
 
 ROOT = Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY", Path(__file__).resolve().parents[1]))
 CLI = os.environ.get("WRIT_TEST_MANAGEMENT") or (str(ROOT / "bin/writ-manage-local") if "WRIT_TEST_NATIVE_DELIVERY" in os.environ else None)
@@ -278,6 +283,29 @@ class InstallationTest(unittest.TestCase):
                     custodian.execute(restored)
                     custodian.commit()
                 self.assertFalse(call("admin.project.delete", **(erase | {"typed_confirmation": "wrong"}))["ok"])
+                spec = importlib.util.spec_from_file_location("writ_admin_browser_test",
+                    Path(__file__).parent/"management/tests/paired_cli.py")
+                paired = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(paired)
+                scope = {"tenant":"tenant", "project":"project"}
+                with patch.dict(os.environ,env), paired.open_session(
+                        CLI, root/"store", admin, scope, home_path="/administration") as (exchange, origin, csrf):
+                    def page(route, fields, expected_status):
+                        code, content = exchange("POST", route, urlencode({"csrf":csrf, **fields}),
+                            {"Origin":origin, "Content-Type":"application/x-www-form-urlencoded"})
+                        self.assertEqual(code,expected_status)
+                        return content
+                    shown = page("/view/project-delete",
+                                 {"installation":"site","expected_revision":"11","idempotency_key":"retire"},200)
+                    def hidden(name):
+                        return html.unescape(re.search(rb'name="'+name.encode()+rb'" value="([^"]+)"',shown)[1].decode())
+                    approved = {"review":hidden("review"), "signature":hidden("signature")}
+                    self.assertEqual(json.loads(approved["review"])["body"]["confirmation"],deletion["preview_digest"])
+                    paired.capture_owner_screen("project-delete","review",shown)
+                    page("/apply/project-delete", approved|{"typed_confirmation":"wrong"}, 403)
+                    saved = page("/apply/project-delete", approved|{"typed_confirmation":"delete tenant/project"}, 200)
+                    self.assertIn(b"deleted", saved)
+                    paired.capture_owner_screen("project-delete","receipt",saved)
                 receipt = call("admin.project.delete", **erase)
                 self.assertTrue(receipt["ok"], receipt)
                 self.assertEqual(call("admin.project.delete", **erase), receipt)

@@ -152,7 +152,21 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         if request["operation"] == "memory.list" || request["operation"] == "control.search" {
             request.as_object_mut().unwrap().remove("memory_id");
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"))
+        let program = env!("CARGO_BIN_EXE_writ-manage-local");
+        let mut command = if html
+            && request["operation"] == "memory.graph"
+            && std::env::var_os("WRIT_TEST_SCREEN_DIR").is_some()
+        {
+            let mut c = Command::new(&python);
+            c.args(["-I", "-B"])
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"))
+                .arg("--screen")
+                .arg(program);
+            c
+        } else {
+            Command::new(program)
+        };
+        let mut child = command
             .arg(if request["operation"] == "control.search" {
                 "search"
             } else {
@@ -334,11 +348,25 @@ for label, other in [('tenant', Scope('neighbor',scope.project)), ('project', Sc
         .unwrap();
     let lifecycle_at = |req: Value, html: bool, selected: &Path, paired: bool| {
         let program = env!("CARGO_BIN_EXE_writ-manage-local");
-        let mut command = if paired {
+        let capture = std::env::var_os("WRIT_TEST_SCREEN_DIR").is_some()
+            && (html || req["preview"] == true)
+            && matches!(
+                req["operation"].as_str(),
+                Some(
+                    "knowledge.source.delete_impact"
+                        | "knowledge.source.deletion_audit"
+                        | "knowledge.source.undo_delete"
+                        | "knowledge.source.schedule_delete"
+                )
+            );
+        let mut command = if paired || capture {
             let mut c = Command::new(&python);
             c.args(["-I", "-B"])
-                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"))
-                .arg(program);
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/paired_cli.py"));
+            if capture {
+                c.arg("--screen");
+            }
+            c.arg(program);
             c
         } else {
             Command::new(program)

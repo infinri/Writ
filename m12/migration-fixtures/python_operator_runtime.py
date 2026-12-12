@@ -39,6 +39,7 @@ COMMANDS = (
     "m12/migration-fixtures/local_audit_segment.py",
     "m12/migration-fixtures/compact_local_ceremonies.py",
     "m12/migration-fixtures/recover_local_stores.py",
+    "m12/migration-fixtures/scheduled_backup.py",
     "m12/migration-fixtures/management_recovery.py",
     "m12/migration-fixtures/owner_recovery.py",
     "m12/migration-fixtures/stage_legacy_collision.py",

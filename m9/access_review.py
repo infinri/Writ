@@ -221,6 +221,36 @@ def restored_events(db, tenant, project):
         yield event
 
 
+def staged_recovery(args, recovered):
+    if not args.stage_receipt:
+        return {}
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from integration_configuration import read_payload
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "m12/migration-fixtures"))
+    from management_recovery import checkpoint_db
+    from migration_plan import unique_fields
+
+    path, expected = args.stage_receipt
+    raw = read_payload(path, 4096)
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError("stage receipt differs from the independently retained digest")
+    record = json.loads(raw, object_pairs_hook=unique_fields)
+    fields = {"contract", "tenant", "project", "generation", "profile_sha256", "archive_sha256",
+              "status", "identity_sha256"}
+    if (not isinstance(record, dict) or set(record) != fields
+            or record["contract"] != "writ-verified-local-stage/1"
+            or record["status"] != "verified offline stage"
+            or (record["tenant"], record["project"]) != (args.tenant, args.project)
+            or not sequence(record["generation"]) or record["generation"] < 1
+            or not all(isinstance(record[k], str) and re.fullmatch("[a-f0-9]{64}", record[k])
+                       for k in ("profile_sha256", "archive_sha256", "identity_sha256"))
+            or checkpoint_db(recovered) != record["identity_sha256"]):
+        raise ValueError("recovered identity store differs from the pinned scoped stage")
+    return {"contract": "writ-verified-local-recovery-drill/1", "stage_sha256": expected,
+            "archive_sha256": record["archive_sha256"], "profile_sha256": record["profile_sha256"],
+            "generation": record["generation"]}
+
+
 def verify_restored(args):
     """Compare inert recovered history and publish under current scoped authorization."""
     current = Path(os.environ.get("WRIT_MANAGEMENT_IDENTITY_DB", ""))
@@ -260,7 +290,8 @@ def verify_restored(args):
         deadline = time.monotonic() + 5
         if next(events, None) is not None:
             raise ValueError("restored grant history extends beyond the retained checkpoint")
-        receipt = encode({"contract": "writ-restored-grant-history/1", **summary,
+        stage = staged_recovery(args, recovered)
+        receipt = encode({"contract": "writ-restored-grant-history/1", **summary, **stage,
                           "installation_identity_unrecorded": unbound_installations}) + b"\n"
     # Serialize only the final authorization and receipt with revocation. The bounded
     # receipt is smaller than PIPE_BUF, so a full pipe refuses instead of stalling a writer.
@@ -344,6 +375,7 @@ if __name__ == "__main__":
     restored = commands.add_parser("verify-restored", help="verify the selected recovered identity catalog against a retained scoped checkpoint")
     restored.set_defaults(run=verify_restored)
     restored.add_argument("--identity-db", required=True, type=Path)
+    restored.add_argument("--stage-receipt", nargs=2, metavar=("RECEIPT", "SHA256"))
     for command in (writer, restored):
         command.add_argument("--manage", default="writ-manage-local")
         command.add_argument("--management-db", required=True)
@@ -379,6 +411,7 @@ if __name__ == "__main__":
             protected.add_argument("--sha256", required=True)
         if name == "verify-restored":
             protected.add_argument("--identity-db", required=True, type=Path)
+            protected.add_argument("--stage-receipt", nargs=2, metavar=("RECEIPT", "SHA256"))
     args = parser.parse_args()
     try:
         if not all(LABEL.fullmatch(v) for v in (args.tenant, args.project)):

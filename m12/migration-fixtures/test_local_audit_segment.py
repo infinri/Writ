@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
-from local_audit_segment import archive_path, run, ZERO
+from local_audit_segment import archive_path, project_workflow, run, ZERO
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES
 
 
@@ -150,6 +150,60 @@ class LocalAuditSegmentTest(unittest.TestCase):
         last = json.loads(archive_path(self.root, *self.scope, 2, "workflow").read_bytes())["events"][0]
         self.assertEqual(last["promotion_receipt"], {"idempotency_key":"key", "request_fingerprint":fp})
         self.assertEqual(last["consumed_record"], "rec")
+        replica = self.root/"audit-replica"
+        with closing(sqlite3.connect(replica)) as db, db:
+            db.executescript((Path(__file__).resolve().parents[2]/"m6/management/src/audit_workflow.sql").read_text())
+            db.execute("INSERT INTO audit_workflow_source VALUES(1,?)",self.scope[:1])
+        intake = SimpleNamespace(archive_dir=self.root,replica=replica,ledger_id=self.scope[0],
+                                 tenant="tenant",project="project",after=2,sha256=closed["sha256"])
+        self.assertEqual(project_workflow(intake)["projected"],1)
+        self.assertEqual(project_workflow(intake)["projected"],1)
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("INSERT INTO consumed_attestations VALUES('runner-receipt','rec','tenant','key')")
+            fields = ('signed','tenant','project','task','work','verifying','accepted','rec','review','snapshot',fp,
+                      'policy','1',fp,1,'2026-12-08T00:00:00Z','2026-12-09T00:00:00Z','issuer','subject','private-credential',
+                      'challenge','v2','[]')
+            db.execute("INSERT INTO signoffs VALUES("+",".join("?"*len(fields))+")",fields)
+            db.execute("INSERT INTO consumed_signoffs VALUES('signed','tenant','key')")
+            criteria = [
+                {"criterion":"execute","evaluation":"eval1","evaluator":"runner","trust":"M",
+                 "reported_mandatory":True,"reported_result":"pass","attestation":"runner-receipt",
+                 "signoff":None,"resolved_evidence":[fp]},
+                {"criterion":"review","evaluation":"eval2","evaluator":"human","trust":"H",
+                 "reported_mandatory":True,"reported_result":"pass","attestation":None,
+                 "signoff":"signed","resolved_evidence":[]},
+            ]
+            authorization = {"criteria":criteria, "grant_sha256":fp, "authorization_policy":fp}
+            db.execute("INSERT INTO meta VALUES('workflow-promotion-audit-v1/promotion:work:2',?)",
+                       (json.dumps(dict(authorization,tenant="tenant",project="project",workflow="work",
+                                        record="rec",fingerprint=fp)),))
+
+        proof = self.call(stream="workflow-evidence",through=3)
+        self.assertEqual(self.call(stream="workflow-evidence",through=3,mode="verify",sha256=proof["sha256"]),proof)
+        # The independent proof extends the same scoped event without changing the historical archive.
+        self.assertEqual(self.call(mode="verify", sha256=closed["sha256"], **tail),closed)
+        enriched=SimpleNamespace(**(vars(intake)|{"stream":"workflow-evidence","after":0,"sha256":proof["sha256"]}))
+        self.assertEqual(project_workflow(enriched)["projected"],2)
+        with closing(sqlite3.connect(replica)) as db:
+            attested,signed=db.execute("SELECT attestations,signoffs FROM audit_workflow_proofs WHERE sequence=3").fetchone()
+            self.assertEqual(json.loads(attested),["runner-receipt"])
+            raw = db.execute("SELECT authorization FROM audit_workflow_proofs WHERE sequence=3").fetchone()[0]
+            self.assertEqual(json.loads(raw),authorization)
+
+            self.assertEqual(json.loads(signed),[{"signoff":"signed","criterion":"review"}])
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("UPDATE signoffs SET project_id='other'")
+        with self.assertRaisesRegex(ValueError,"signoff differs"):
+            self.call(stream="workflow-evidence",through=3,mode="verify",sha256=proof["sha256"])
+        with closing(sqlite3.connect(replica)) as db, db:
+            self.assertEqual(db.execute("SELECT workflow_id,revision,consumed_record,fingerprint FROM audit_workflow_events WHERE sequence=3").fetchall(),
+                             [("work",2,"rec",fp)])
+            db.execute("UPDATE audit_workflow_events SET revision=7")
+        with self.assertRaisesRegex(ValueError,"conflicts"):
+            project_workflow(intake)
+        intake.sha256 = ZERO
+        with self.assertRaisesRegex(ValueError,"commitment"):
+            project_workflow(intake)
         with closing(sqlite3.connect(self.source)) as db:
             db.execute("UPDATE promotion_receipts SET project_id='other'")
             db.commit()
@@ -161,6 +215,46 @@ class LocalAuditSegmentTest(unittest.TestCase):
             db.commit()
         with self.assertRaises(ValueError):
             self.call(**tail)
+
+    def test_attempt_archive_requires_original_scope_and_atomic_refusal_record(self):
+        attempt = {"tenant_id":"tenant","project_id":"project","workflow_id":"work","revision":2,
+                   "from_state":"verifying","to_state":"accepted","decision_status":"require_approval",
+                   "decision_reason":"APPROVAL_REQUIRED","record_id":"record","grant_presented":False,
+                   "outcome":"refused","request_fingerprint":"sha256:"+"7"*64,"request_id":"original"}
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.executemany("INSERT INTO audit_refusals(seq,code) VALUES(?,?)",
+                           [(1,"HISTORICAL"),(2,"APPROVAL_MISSING"),(3,"APPROVAL_MISSING"),(4,"PROGRESS_UNKNOWN")])
+            for seq,row in [(2,attempt),(3,attempt|{"project_id":"other","request_id":"foreign-canary"}),
+                            (4,attempt|{"outcome":"unknown","decision_status":None,"decision_reason":None,
+                                        "record_id":None,"request_id":"untrusted label <test>"})]:
+                db.execute("INSERT INTO meta VALUES(?,?)",("workflow-transition-refusal-v1/"+str(seq),json.dumps(row)))
+        args=dict(stream="workflow-attempt",through=4,scope_event=2)
+        archive=self.call(**args)
+        self.assertEqual(self.call(**args,mode="verify",sha256=archive["sha256"]),archive)
+        raw=archive_path(self.root,*self.scope,0,"workflow-attempt").read_bytes()
+        self.assertNotIn(b"foreign-canary",raw)
+        self.assertNotIn(b"HISTORICAL",raw)
+        self.assertNotIn(b"untrusted label",raw)
+        self.assertEqual([e["seq"] for e in json.loads(raw)["events"]],[2,4])
+        replica=self.root/"audit-replica"
+        with closing(sqlite3.connect(replica)) as db, db:
+            db.executescript((Path(__file__).resolve().parents[2]/"m6/management/src/audit_workflow.sql").read_text())
+            db.execute("INSERT INTO audit_workflow_source VALUES(1,?)",self.scope[:1])
+        intake=SimpleNamespace(archive_dir=self.root,replica=replica,ledger_id=self.scope[0],tenant="tenant",
+                               project="project",after=0,stream="workflow-attempt",sha256=archive["sha256"])
+        self.assertEqual(project_workflow(intake)["projected"],2)
+        self.assertEqual(project_workflow(intake)["projected"],2)
+        with closing(sqlite3.connect(replica)) as db:
+            recorded=[json.loads(facts) for (facts,) in db.execute("SELECT facts FROM audit_workflow_attempts ORDER BY sequence")]
+        self.assertFalse(recorded[0]["grant_presented"])
+        self.assertIsNone(recorded[1]["decision_reason"])
+        self.assertEqual(recorded[1]["outcome"],"unknown")
+        with closing(sqlite3.connect(self.source)) as db, db:
+            db.execute("UPDATE audit_refusals SET code='CHANGED' WHERE seq=2")
+        with self.assertRaisesRegex(ValueError,"differs from its source"):
+            self.call(**args,mode="verify",sha256=archive["sha256"])
+        with self.assertRaisesRegex(ValueError,"scope does not match"):
+            self.call(**(args|{"scope_event":1}))
 
     def test_decision_owner_corroborates_scoped_challenge_and_grant(self):
         for seq, project, verdict, label in [(1, "project", "approved", "g"), (2, "foreign", "denied", None)]:
