@@ -1,4 +1,4 @@
-//! Disposable M4 ledger test channel shared by the storage backend tests.
+//! Assertion channel for the disposable PostgreSQL ledger fixture.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -70,29 +70,17 @@ impl RegistrationVerifier for TestVerifier {
         }
     }
 
-    fn begin_registration(&self, _subject: &SubjectId) -> Result<RegistrationStart, VerifierError> {
-        let state = format!("reg-{}", NONCE.fetch_add(1, Ordering::SeqCst)).into_bytes();
-        Ok(RegistrationStart {
-            client_options: Vec::new(),
-            state: CeremonyState::from_bytes(state),
-        })
+    fn begin_registration(&self, _: &SubjectId) -> Result<RegistrationStart, VerifierError> {
+        Err(VerifierError::Unavailable)
     }
 
     fn finish_registration(
         &self,
-        cap: &VerifierCapability,
-        binding: &RegistrationBinding,
-        _state: &CeremonyState,
-        response: &[u8],
+        _: &VerifierCapability,
+        _: &RegistrationBinding,
+        _: &CeremonyState,
+        _: &[u8],
     ) -> Result<VerifiedRegistration, VerifierError> {
-        let credential = std::str::from_utf8(response).map_err(|_| VerifierError::Malformed)?;
-        Ok(VerifiedRegistration::new(
-            cap,
-            binding,
-            credential,
-            format!("pk-{credential}").into_bytes(),
-            ES256,
-            true,
-        ))
+        Err(VerifierError::Unavailable)
     }
 }

@@ -18,8 +18,10 @@ use writ_ledger_postgres::{
     Admission, FenceReceipt, MigrationBinding, MigrationStore, PostgresLedger,
 };
 
-#[path = "../../../broker/tests/support/m4_channel.rs"]
-mod m4_channel;
+mod support {
+    pub(super) mod m4_channel;
+}
+use support::m4_channel;
 
 const FIRST: &str = "093fd24a-7c43-404d-884c-067a818e2bb4";
 const SECOND: &str = "cfd8fafa-33d1-4c58-b132-1e100059460b";
