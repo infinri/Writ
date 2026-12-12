@@ -9,12 +9,12 @@
 //!   M1 it is `#[cfg(test)] pub(crate)` in the broker; verifiers receive the capability by
 //!   reference from the `ApprovalChannel` that calls them), and it must stay non-`pub`;
 //! - `LedgerCapability::for_ledger_implementation`: production code only
-//!   under `persistence/sqlite/src/` (the SQLite ledger);
+//!   under `persistence/sqlite/src/` or in the D-066 PostgreSQL ceremony module;
 //! - either, in test code of the `broker/`, `approval/` or
 //!   `persistence/sqlite/` crates.
 //!
 //! C3 also flags, in production code under `approval/` and
-//! `persistence/sqlite/src/`, any `pub` (or `pub(..)`) function, `const` or
+//! the SQLite and PostgreSQL ledger sources, any `pub` (or `pub(..)`) function, `const` or
 //! `static` whose type or return type names a `*Capability` or a
 //! `VerifiedAssertion`: those crates may use a capability, never hand one (or
 //! an assertion built with one) to other code.
@@ -44,11 +44,13 @@ const LEDGER: &str = "for_ledger_implementation";
 const PRODUCTION_ALLOWED: [(&str, &[&str]); 2] =
     [(VERIFIER, &[]), (LEDGER, &["persistence/sqlite/src/"])];
 
+const POSTGRES_CEREMONY: &str = "m10/postgres/src/ledger/ceremony.rs";
+
 /// Crates whose test code may use either capability.
 const TEST_ALLOWED: &[&str] = &["broker/", "approval/", "persistence/sqlite/"];
 
 /// Production code that must never return a capability or an assertion (C3).
-const NO_TRUST_EXPORT: &[&str] = &["approval/", "persistence/sqlite/src/"];
+const NO_TRUST_EXPORT: &[&str] = &["approval/", "persistence/sqlite/src/", "m10/postgres/src/"];
 
 const SKIPPED_DIRS: &[&str] = &["target", ".claude", ".git", ".venv", "node_modules"];
 
@@ -231,8 +233,9 @@ fn violations(rel: &str, text: &str, test_file: bool) -> Vec<String> {
                 continue;
             }
             let test_code = test_from.is_some_and(|start| i >= start);
-            let allowed =
-                prefixes.iter().any(|p| rel.starts_with(p)) || (test_code && in_test_crate);
+            let allowed = prefixes.iter().any(|p| rel.starts_with(p))
+                || (name == LEDGER && rel == POSTGRES_CEREMONY)
+                || (test_code && in_test_crate);
             if !allowed {
                 found.push(format!("{rel}:{}: {name}", i + 1));
             }
@@ -336,6 +339,11 @@ fn the_scanner_flags_synthetic_violations() {
     assert_eq!(
         violations("persistence/sqlite/src/approval_store.rs", &both, false),
         ["persistence/sqlite/src/approval_store.rs:2: for_verifier_implementation"]
+    );
+    assert!(violations(POSTGRES_CEREMONY, call_l, false).is_empty());
+    assert_eq!(
+        violations("m10/postgres/src/ledger.rs", call_l, false).len(),
+        1
     );
     // An aliased type is still caught by the method name.
     let aliased = "use writ_broker::human::VerifierCapability as V;\nlet c = V::for_verifier_implementation();\n";

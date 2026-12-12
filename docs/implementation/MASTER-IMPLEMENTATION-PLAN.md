@@ -240,7 +240,7 @@ Details and gates: [implementation plan](../control-center/implementation-plan.m
 
 ## 18. Acceptance Gate Integrity (normative requirement; design proposed)
 
-Owner direction 2026-11-06 ([D-016](DECISION-LOG.md)): Writ makes authorization **and acceptance** requirements enforceable outside the model's reasoning. Two mandatory boundaries in Governed Execution mode: the Action Authorization Gate (kernel plus broker, existing design) and the Acceptance and Promotion Gate (acceptance service plus transition service). The kernel stays the only permission authority. Specification and proposed design: [acceptance gate integrity](../architecture/acceptance-gate-integrity.md), [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md).
+Owner direction 2026-11-06 ([D-016](DECISION-LOG.md)): Writ makes authorization **and acceptance** requirements enforceable outside the model's reasoning. Two mandatory boundaries in Governed Execution mode: the Action Authorization Gate (kernel plus broker, existing design) and the Acceptance and Promotion Gate (acceptance service plus transition service). The kernel stays the only permission authority. Accepted design (D-066): [acceptance gate integrity](../architecture/acceptance-gate-integrity.md), [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md).
 
 | Milestone | Added scope |
 |---|---|
@@ -262,4 +262,4 @@ Owner-authorized direction (2026-11-10, America/Chicago): [enterprise readiness]
 
 Self-hosted release requires the applicable security gates and a documented customer assurance package. A hosted/managed offering additionally needs a defined service boundary, assigned operational controls and an owner-approved assurance plan informed by a qualified CPA and customer commitments. Type I and Type II reports concern the defined organization's service controls; customers do not inherit or complete a Writ-operated service's examination. No SOC 2 report or certification claim is authorized by this plan.
 
-Detailed acceptance evidence, responsibility allocation, control-register requirements and staged release gates are in the readiness plan. ADR-0002 ACCEPTED (Rust, trusted kernel and broker only), ADR-0008 APPROVED IN PRINCIPLE, and production/release NO-GO. Documentation is not implementation or attestation.
+Detailed acceptance evidence, responsibility allocation, control-register requirements and staged release gates are in the readiness plan. ADR-0002 ACCEPTED (Rust, trusted kernel and broker only), ADR-0008 ACCEPTED at demonstrated design scope (D-066), and production/release NO-GO. Documentation is not implementation or attestation.

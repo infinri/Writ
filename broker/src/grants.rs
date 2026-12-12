@@ -809,7 +809,7 @@ pub enum ReserveOutcome {
 
 /// The effective grant of a reservation and what it must match.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GrantUse {
+pub struct GrantUse {
     label: GrantLabel,
     expected: Option<String>,
     /// Presenting realm and project independent of optional agent identity.
@@ -822,7 +822,8 @@ pub(crate) struct GrantUse {
 }
 
 impl GrantUse {
-    pub(crate) fn realm_scope(&self) -> (&str, &str) {
+    /// Ingress realm and project of the sealed request.
+    pub fn realm_scope(&self) -> (&str, &str) {
         (&self.realm, &self.project)
     }
 
@@ -844,8 +845,23 @@ impl GrantUse {
             .is_none_or(|approved| approved == self.request_fingerprint)
     }
 
+    /// Canonical approved binding expected for the guard-bound kernel decision.
+    pub fn expected_binding(&self) -> Option<&str> {
+        self.expected.as_deref()
+    }
+
+    /// Agent of the presenting request, authenticated in its ingress realm.
+    pub fn agent(&self) -> Option<&SubjectId> {
+        self.agent.as_ref()
+    }
+
+    /// Time observed by the broker for this use.
+    pub fn observed_at(&self) -> Timestamp {
+        self.now
+    }
+
     /// The grant label.
-    pub(crate) fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         self.label.as_str()
     }
 
@@ -906,11 +922,10 @@ impl GrantUse {
 pub struct ReserveRequest<'a> {
     tenant_id: &'a str,
     idempotency_key: &'a str,
-    fingerprint: &'a str,
+    verified: &'a VerifiedRequest,
     grant: Option<GrantUse>,
     effect: EffectContext<'a>,
     independent_of_workflow_state: bool,
-    seal_key: Option<(&'a KeyId, &'a MaterialDigest)>,
 }
 
 /// What an effect's prerequisites are checked against (D-019 N-3, M3-05):
@@ -985,7 +1000,7 @@ impl<'a> ReserveRequest<'a> {
         Ok(ReserveRequest {
             tenant_id: &request.tenant_id,
             idempotency_key: &request.idempotency_key,
-            fingerprint: authorized.verified().fingerprint().as_str(),
+            verified: authorized.verified(),
             grant,
             effect: EffectContext {
                 project_id: &request.project_id,
@@ -1008,7 +1023,6 @@ impl<'a> ReserveRequest<'a> {
                     .attributes
                     .as_ref()
                     .is_none_or(|attrs| attrs.get("workflow_id").is_none()),
-            seal_key: authorized.verified().seal_key(),
         })
     }
 
@@ -1017,7 +1031,12 @@ impl<'a> ReserveRequest<'a> {
     /// and T-dispatch (J-3) and refuses `INGRESS_UNAUTHENTICATED` when either
     /// was revoked.
     pub fn seal_key(&self) -> Option<(&'a KeyId, &'a MaterialDigest)> {
-        self.seal_key
+        self.verified.seal_key()
+    }
+
+    /// Complete sealed request used for the D-012 receipt and approval binding.
+    pub fn verified(&self) -> &'a VerifiedRequest {
+        self.verified
     }
 
     /// True when the sealed action names no workflow and pins no state
@@ -1096,7 +1115,7 @@ impl<'a> ReserveRequest<'a> {
 
     /// D-012 fingerprint of the complete request.
     pub fn fingerprint(&self) -> &str {
-        self.fingerprint
+        self.verified.fingerprint().as_str()
     }
 
     /// The effective grant label; `None` for an `allow` decision.
@@ -1105,7 +1124,7 @@ impl<'a> ReserveRequest<'a> {
     }
 
     /// The effective grant with its expected binding and observed time.
-    pub(crate) fn grant(&self) -> Option<&GrantUse> {
+    pub fn grant(&self) -> Option<&GrantUse> {
         self.grant.as_ref()
     }
 
@@ -1114,7 +1133,7 @@ impl<'a> ReserveRequest<'a> {
     /// status: replay, `RECONCILIATION_REQUIRED`, or resume from `reserved`
     /// (the only outcome the store commits, writing nothing).
     pub fn existing(&self, stored: &StoredReceipt) -> Result<ReserveOutcome, Refusal> {
-        if stored.fingerprint != self.fingerprint
+        if stored.fingerprint != self.fingerprint()
             || stored.grant_label.as_deref() != self.grant_label()
         {
             return Err(Refusal::IdempotencyConflict);

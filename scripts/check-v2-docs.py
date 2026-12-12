@@ -57,6 +57,10 @@ EXISTING_SCHEMAS = {
 }
 # M0-03a authority contracts (docs/implementation/TASKS.md).
 AUTHORITY_SCHEMAS = {"principal-proof", "approval-grant", "broker-permit", "policy-bundle"}
+PUBLISHED_ACCEPTANCE_SCHEMAS = {
+    "authenticated-acceptance-record-1", "authenticated-acceptance-record-2",
+    "evaluator-registry-entry", "runner-attestation",
+}
 EXPECTED_PACKS = {"software-engineering", "research-investigation", "review-audit"}
 EXPECTED_TASKS = {"code-review", "research", "document-review"}
 
@@ -162,7 +166,13 @@ def main() -> int:
             errors.append(f"Incomplete schema: {source.relative_to(ROOT)}")
         schema_by_name[source.name.removesuffix(".schema.json")] = document
 
-    expected_schema_names = NEW_SCHEMAS | EXISTING_SCHEMAS | AUTHORITY_SCHEMAS
+    for name in PUBLISHED_ACCEPTANCE_SCHEMAS:
+        published = DOCS / "contracts" / f"{name}.schema.json"
+        reviewed = published.parent / "proposed" / published.name
+        if not reviewed.is_file() or not published.is_file() or published.read_bytes() != reviewed.read_bytes():
+            errors.append(f"Published schema differs from reviewed contract: {name}")
+
+    expected_schema_names = NEW_SCHEMAS | EXISTING_SCHEMAS | AUTHORITY_SCHEMAS | PUBLISHED_ACCEPTANCE_SCHEMAS
     if set(schema_by_name) != expected_schema_names:
         errors.append(f"Expected schema names {sorted(expected_schema_names)}, got {sorted(schema_by_name)}")
 

@@ -18,6 +18,9 @@ use writ_ledger_postgres::{
     Admission, FenceReceipt, MigrationBinding, MigrationStore, PostgresLedger,
 };
 
+#[path = "../../../broker/tests/support/m4_channel.rs"]
+mod m4_channel;
+
 const FIRST: &str = "093fd24a-7c43-404d-884c-067a818e2bb4";
 const SECOND: &str = "cfd8fafa-33d1-4c58-b132-1e100059460b";
 
@@ -1116,10 +1119,10 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         broker.reserve(&signed, revision, None),
         Err(Refusal::ApprovalRequired)
     );
-    assert!(matches!(
+    assert_eq!(
         broker.reserve(&signed, revision, Some(&grant)),
-        Err(Refusal::LedgerUnavailable(_))
-    ));
+        Err(Refusal::GrantUnknown)
+    );
     assert_eq!(
         reserve(&with_key("quota-two"))?,
         Ok(ReserveOutcome::Reserved)
@@ -1326,6 +1329,201 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         reserve(&declined)?,
         Ok(ReserveOutcome::Replayed(Replay::EffectFailed))
     );
+    // The same sealed broker path now crosses a scoped M4 ceremony before
+    // reserving, dispatching to the independent target and reconciling.
+    let authority_login: Config = std::env::var("WRIT_M10_TEST_POSTGRES_M4_DSN")
+        .map_err(io_error)?
+        .parse()
+        .map_err(io_error)?;
+    let authority = PostgresLedger::connect_tls(&authority_login, &ca, binding.clone(), 1)
+        .map_err(io_error)?
+        .with_m4_channel(
+            m4_channel::test_channel().ok_or_else(fixture)?,
+            FixedClock::new(at),
+        );
+    let actor = SubjectId::new("writ-local", "alice");
+    let approve = writ_broker::approval::ChallengeOperation::Approve;
+    let local_revoker = SubjectId::new("writ-local", "project-revoker");
+    let global_target = writ_broker::approval::RevocationTarget::Subject(actor.clone());
+    assert_eq!(
+        authority
+            .begin_revocation(&local_revoker, &global_target, "scope check", "scope-check")
+            .map_err(io_error)?
+            .err(),
+        Some(writ_broker::approval::ApprovalCode::PermissionMissing)
+    );
+    let revoke = |target: &writ_broker::approval::RevocationTarget| -> io::Result<()> {
+        let reason = "scoped fixture withdrawal";
+        let key = target.target_id();
+        let issued = authority
+            .begin_revocation(&actor, target, reason, &key)
+            .map_err(io_error)?
+            .map_err(|code| io_error(format!("{code:?}")))?;
+        let finish = |reason, response: &[u8]| {
+            authority
+                .finish_revocation(target, reason, &issued.challenge_id, &key, response)
+                .map_err(io_error)
+        };
+        assert_eq!(finish(reason, b"ok:cred-alice")?, Ok(()));
+        if matches!(target, writ_broker::approval::RevocationTarget::Subject(_)) {
+            assert!(finish(reason, b"ok:cred-alice")?.is_err());
+        } else {
+            assert_eq!(finish(reason, b"ok:cred-alice")?, Ok(()));
+        }
+        assert!(finish("changed reason", b"ok:cred-alice")?.is_err());
+        assert!(finish(reason, b"wrong credential")?.is_err());
+        Ok(())
+    };
+    for (id, action_digest) in [("m4-approved", "a"), ("m4-race", "b")] {
+        let mut value = publish.clone();
+        let json::Value::Obj(fields) = &mut value else {
+            return Err(fixture());
+        };
+        fields.insert("idempotency_key".into(), json::s(id));
+        let Some(json::Value::Obj(action)) = fields.get_mut("action") else {
+            return Err(fixture());
+        };
+        action.insert(
+            "action_digest".into(),
+            json::s(&format!("sha256:{}", action_digest.repeat(64))),
+        );
+        let seal = Seal::create_keyed(&value, adapter, &key, &material).ok_or_else(fixture)?;
+        let verified = verify_ingress_keyed(&value, Some(&seal.to_value()), &source, &bindings, at)
+            .map_err(io_error)?;
+        assert_eq!(
+            executor.execute(&verified, revision, None).result,
+            Err(Refusal::ApprovalRequired)
+        );
+
+        let observed = broker.observe().map_err(io_error)?;
+        let hold = active.shared();
+        let decision =
+            writ_broker::authorize::authorize(&verified, &hold.trusted_inputs(revision), &observed)
+                .map_err(io_error)?;
+        let request = writ_broker::approval_store::approval_request_for(&decision, observed)
+            .ok_or_else(fixture)?;
+        assert_eq!(
+            ledger.record_approval_request(&request).map_err(io_error)?,
+            RequestRecorded::Exists(ApprovalStatus::Pending)
+        );
+        drop(hold);
+        let begin = |key| {
+            authority
+                .begin(&request, &actor, approve, key)
+                .map_err(io_error)?
+                .map_err(|code| io_error(format!("{code:?}")))
+        };
+        let finish = |challenge: &str, key: &str, response: &[u8]| {
+            authority
+                .finish(&request, approve, challenge, key, response)
+                .map_err(io_error)
+        };
+        let refused = begin("refused-attempt")?;
+        assert!(finish(&refused.challenge_id, "refused-attempt", b"wrong")?.is_err());
+        assert!(finish(&refused.challenge_id, "refused-attempt", b"ok:cred-alice")?.is_err());
+        let issued = begin(id)?;
+        // Revoke cannot consume a purpose-bound approval challenge.
+        assert!(authority
+            .finish_revocation(
+                &writ_broker::approval::RevocationTarget::Role("fixture-role".into()),
+                "withdraw role",
+                &issued.challenge_id,
+                id,
+                b"ok:cred-alice"
+            )
+            .map_err(io_error)?
+            .is_err());
+        let grant = finish(&issued.challenge_id, id, b"ok:cred-alice")?
+            .map_err(|code| io_error(format!("{code:?}")))?
+            .ok_or_else(fixture)?;
+        assert_eq!(
+            finish(&issued.challenge_id, id, b"ok:cred-alice")?,
+            Ok(Some(grant.clone()))
+        );
+        assert!(finish(&issued.challenge_id, "different", b"ok:cred-alice")?.is_err());
+        if id == "m4-race" {
+            let script =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test_m4_use_order.py");
+            let canonical = json::canonical(&value).map_err(|_| fixture())?;
+            let check_order = |phase| -> io::Result<()> {
+                let status = std::process::Command::new("python3")
+                    .arg("-B")
+                    .arg(&script)
+                    .args([
+                        phase,
+                        grant.as_str(),
+                        key.as_str(),
+                        digest.as_str(),
+                        &canonical,
+                    ])
+                    .status()?;
+                assert!(status.success());
+                Ok(())
+            };
+            check_order("before")?;
+            let role = writ_broker::approval::RevocationTarget::Role("fixture-role".into());
+            let reason = "fixture role withdrawal";
+            let issued = authority
+                .begin_revocation(&actor, &role, reason, "withdraw-role")
+                .map_err(io_error)?
+                .map_err(|code| io_error(format!("{code:?}")))?;
+            for _ in 0..2 {
+                assert_eq!(
+                    authority
+                        .finish_revocation(
+                            &role,
+                            reason,
+                            &issued.challenge_id,
+                            "withdraw-role",
+                            b"ok:cred-alice"
+                        )
+                        .map_err(io_error)?,
+                    Ok(())
+                );
+            }
+            check_order("after")?;
+            continue;
+        }
+        assert_eq!(
+            broker.reserve(&verified, revision, Some(&grant)),
+            Ok(ReserveOutcome::Reserved)
+        );
+        assert_eq!(
+            broker2.reserve(&verified, revision, Some(&grant)),
+            Ok(ReserveOutcome::Resumed)
+        );
+        let execution = executor.execute(&verified, revision, Some(&grant));
+        let permit = execution
+            .permit
+            .ok_or_else(|| io_error(format!("{:?}", execution.result)))?;
+        assert_eq!(
+            target
+                .evidence(permit.permit_id())
+                .map_err(io_error)?
+                .ok_or_else(fixture)?
+                .result,
+            writ_broker::effects::EffectResult::Applied
+        );
+        reconciling.reconcile().map_err(io_error)?;
+        assert_eq!(
+            broker.reserve(&verified, revision, Some(&grant)),
+            Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
+        );
+        revoke(&writ_broker::approval::RevocationTarget::Grant(
+            grant.as_str().into(),
+        ))?;
+        // A later withdrawal cannot undo the dispatched effect or its durable outcome.
+        assert_eq!(
+            broker.reserve(&verified, revision, Some(&grant)),
+            Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
+        );
+    }
+    revoke(&writ_broker::approval::RevocationTarget::Credential(
+        "cred-spare".into(),
+    ))?;
+    revoke(&writ_broker::approval::RevocationTarget::Subject(
+        actor.clone(),
+    ))?;
     let offline = ActivePolicy::new(PolicyState::Absent);
     assert_eq!(
         custodian

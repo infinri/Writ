@@ -352,13 +352,18 @@ pub struct DispatchIntent<'a> {
     effect: &'a crate::grants::EffectContext<'a>,
     receipt: ReceiptRef<'a>,
     grant: Option<&'a GrantUse>,
-    seal_key: Option<(&'a KeyId, &'a MaterialDigest)>,
+    verified: &'a VerifiedRequest,
 }
 
 impl<'a> DispatchIntent<'a> {
     /// The original guard-bound project, action kind, active authorization bundle and effect prerequisites.
     pub fn effect(&self) -> &crate::grants::EffectContext<'a> {
         self.effect
+    }
+
+    /// Guard-bound grant facts to revalidate in the dispatch transaction.
+    pub fn grant(&self) -> Option<&GrantUse> {
+        self.grant
     }
 
     /// Presenting ingress realm and project for use-time separation at dispatch.
@@ -375,14 +380,19 @@ impl<'a> DispatchIntent<'a> {
                 fingerprint: request.fingerprint(),
             },
             grant: request.grant(),
-            seal_key: request.seal_key(),
+            verified: request.verified(),
         }
     }
 
     /// The seal key of the request (see [`ReserveRequest::seal_key`]),
     /// looked up again inside T-dispatch (J-3).
     pub fn seal_key(&self) -> Option<(&'a KeyId, &'a MaterialDigest)> {
-        self.seal_key
+        self.verified.seal_key()
+    }
+
+    /// Original sealed request, authenticated by the broker for this dispatch.
+    pub fn verified(&self) -> &'a VerifiedRequest {
+        self.verified
     }
 
     /// Tenant of the receipt.

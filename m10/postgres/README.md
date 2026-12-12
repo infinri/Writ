@@ -265,9 +265,9 @@ same 5,000-receipt synthetic workload described above.
 
 The broker's existing `GrantLedger::reserve` calls the broker's
 `ReserveRequest` checks on facts read from the authoritative database inside
-T-reserve. The Rust PostgreSQL migration and clock adapter provides transaction
-ownership and project admission. Completing T-reserve requires PostgreSQL
-readers and governed writers for these facts.
+T-reserve. The Rust PostgreSQL adapter provides transaction ownership and
+project admission. Each supported route needs authoritative readers and
+coordinated writers for the facts it uses.
 
 - J-3 ingress revocations for the exact sealing key ID and its material
   digest, checked even when an existing receipt resumes.
@@ -286,9 +286,8 @@ readers and governed writers for these facts.
 PostgreSQL must read those facts under the same transaction and coordination
 rules that serialize their authoritative writers and revocations. A separate
 SQLite connection or a caller-supplied snapshot cannot provide that
-ordering. Once the PostgreSQL authority is in place, reserve can apply the
-broker's checks and commit grant use, quota charge, receipt and its event
-together. Accounted takeover must reconcile the same persisted receipts and
+ordering. The ordinary M4-backed route commits grant use, quota charge,
+receipt and its event together under the current fence. Accounted takeover must reconcile the same persisted receipts and
 charges before advancing the epoch. Effect authority and observed outcomes
 continue to require the governed adapter integration.
 
@@ -383,12 +382,10 @@ grants neither to PUBLIC. The operation returns only the newly expired count.
 A missing trusted-time floor refuses the Rust entry. Human ceremonies, challenge
 expiry, current grant and revocation checks still require their admitted authorities.
 
-The creation transaction creates pending records only. PostgreSQL grant issuance
-requires the protected approval ceremony to persist and verify the exact
-challenge, subject, credential, role, verdict and use-time revocations.
-The SQLite D-042 direct insertion path refuses executable grants. General
-reservation and dispatch also require governed ingress key revocation and
-active workflow/acceptance facts in the same PostgreSQL transaction.
+The creation transaction creates pending records only. D-066 extends the D-042
+M4 ceremony to the fenced PostgreSQL ledger for ordinary approvals. Its scope
+and deployment requirements appear below. Governed reservation and dispatch
+retain the current ingress key and policy checks.
 
 The fenced failure-audit transaction records the broker refusal, lifecycle
 transaction and stage, sanitized category and code, definite progress,
@@ -684,10 +681,65 @@ reauthorization a matching reservation retains its identity and records the
 new revision. A migrated reserved receipt lacks the live creation event and
 cannot be resumed by this operation.
 
-An accepted reservation has no permit. M4 grant issuance and consumption,
-governed workflow/promotion facts, cross-worker dispatch and controlled
-effect coordination remain required. Installed workers stay gated on the
-complete enterprise authority path and qualification.
+An accepted reservation has no permit. Grant-backed ordinary requests follow
+the M4 route below. Effects that require governed workflow/promotion facts
+still require that authority. Installed admission and independent multi-worker
+qualification remain open.
+
+### D-066 ordinary M4 grant authority
+
+The scope’s trusted M4 process connects with its dedicated TLS/SCRAM login
+and fixes its approval channel and effective clock once. The configured
+channel uses the same M4 WebAuthn verifier, challenge checks, reviewer
+separation, decision and grant constructor as SQLite. Its callers submit
+the displayed request, approve/deny intent, idempotency identity and raw
+assertion response. The ledger compares the exact canonical displayed
+context to the stored ordinary pending request and its audited creation.
+A decision targets one explicitly admitted ordinary ingress realm per scope.
+Delegated approvals, stopped-recovery requests and workflow-dependent uses
+retain their own authority prerequisites.
+
+Under the scope fence the ledger selects the enrolled human, complete linked
+identities, current scoped approver assignment and active passkeys. It binds
+RP, origin, channel, subject, allowed credentials, intent, idempotency key,
+request fingerprint, issue time and expiry to a private challenge. M4
+re-verifies user verification, credential, method and digest against that
+challenge. The transaction records any credential update, consumes the
+challenge, closes the pending request, links its audit event and persists
+the decision. Only an approved decision supplies the single-use, 600-second
+grant and canonical binding. Identical committed retries recover the durable
+result after reauthentication. Terminal refusals burn an identified issued
+challenge; verifier unavailability leaves it eligible until expiry. A failed
+commit returns storage uncertainty. A subsequent attempt re-reads durable
+state before deciding.
+
+The broker's reserve and dispatch paths use the scoped `current_m4_grant`
+lookup internally. It joins the consumed challenge and decision, reviewed
+request, approval event, subject, credential and original role assignment.
+It compares the original displayed action with the sealed request, rechecks
+the channel profile, and checks both the grant and the principal's current
+authority. M4 revocation uses a separately challenge-bound intent on the same
+channel. A scoped revoker can revoke a grant in its scope; its approver can
+revoke their own unused grant. Withdrawal of a subject, credential or role
+requires an explicitly designated global M4 revoker. The identity fence
+serializes those withdrawals against grant issuance and use across scopes.
+The audit retains the consumed challenge, identity and the grant's use state
+when revoked. Ordinary runtime receives only the grant-use entry.
+All M4 tables and constructor routines are private
+by default. M4 function privileges, including the commit routine, belong
+exclusively to the trusted ceremony process. Their credential has the same
+sensitivity as direct access to the SQLite M4 ledger. Keep it isolated from
+broker workers, OIDC verifiers, effects, migration callers and agents.
+
+The three migrations are `m4_ceremony.sql`, `m4_grant_use.sql` and
+`m4_revocation.sql`; the disposable harness records their installation order.
+They create no authorized identity. Production requires an admitted M4
+channel/login, verified passkey enrollment and complete identity links,
+attributable scoped roles, distinct runtime and effect custody, and tested
+withdrawal, custody, reconciliation and cutover under the designated
+deployment's failure and recovery conditions. OIDC assurance and archived
+SQLite grants retain their existing semantics. Neither can issue a positive
+grant through this route.
 
 ### Close and verify a scoped broker audit range
 

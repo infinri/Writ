@@ -66,30 +66,43 @@ def append(code, epoch=2):
 
 
 def durable(standby=False):
-    # Include grant-free dispatch, independent committed target effect, and an
-    # uncertain receipt for which no independent effect was observed.
+    # Grant-free and M4-backed effects share the sink. Preserve the outstanding
+    # reservation whose approver was withdrawn and the unknown legacy outcome.
     found = owner("""SELECT json_build_array(r.tenant,r.project,r.idempotency_key,r.fingerprint,
                      r.status,r.permit,q.outstanding) FROM writ_ledger.execution_receipt r
                      JOIN writ_ledger.tenant_quota q USING(tenant)
                      WHERE (r.tenant,r.idempotency_key) IN (('fixture-tenant','quota-three'),
-                     ('fixture-tenant','declined-target'),('reconcile-race','first'))
+                     ('fixture-tenant','declined-target'),('fixture-tenant','m4-approved'),
+                     ('fixture-tenant','m4-race'),('reconcile-race','first'))
                      ORDER BY r.tenant,r.idempotency_key""", standby=standby)
     receipts = [json.loads(row) for row in found.splitlines()]
-    checked(len(receipts) == 3 and {r[4] for r in receipts} ==
-            {"observed_success", "observed_failure", "unknown_reconcile"}, "unexpected broker outcomes")
+    checked(len(receipts) == 5 and {r[4] for r in receipts} ==
+            {"observed_success", "observed_failure", "unknown_reconcile", "reserved"}, "unexpected broker outcomes")
     target = owner("""SELECT json_build_array(p.idempotency_key,p.permit,p.fingerprint,p.outcome,
                      (SELECT count(*) FROM writ_effect_target.changed c WHERE c.permit=p.permit))
                      FROM writ_effect_sink.permit p WHERE p.tenant='fixture-tenant' AND p.idempotency_key IN
-                     ('quota-three','declined-target') ORDER BY p.idempotency_key""",
+                     ('quota-three','declined-target','m4-approved') ORDER BY p.idempotency_key""",
                    standby=standby, database="fixture_effect")
     sinks = [json.loads(row) for row in target.splitlines()]
-    checked(len(sinks) == 2 and [row[3:] for row in sinks] == [["failed", 0], ["applied", 1]],
+    checked([row[3:] for row in sinks] == [["failed", 0], ["applied", 1], ["applied", 1]],
             "unexpected independent target accounting")
     for key, permit, fingerprint, outcome, _ in sinks:
         checked(any(r[2] == key and r[3] == fingerprint and r[5] == permit and
                     r[4] == ("observed_success" if outcome == "applied" else "observed_failure")
                     for r in receipts), "ledger and target bindings differ")
-    return receipts, sinks
+    grants = owner("""SELECT json_build_array(r.idempotency_key,r.status,r.permit,u.grant_label,
+                     a.binding,a.challenge_id,a.request_fingerprint,a.revoked)
+                     FROM writ_ledger.execution_receipt r JOIN writ_ledger.m4_grant_use u
+                     USING (tenant,project,idempotency_key,grant_label)
+                     JOIN LATERAL writ_ledger.current_m4_grant(r.tenant,r.project,r.grant_label) a
+                     ON a.request_fingerprint=r.fingerprint WHERE r.tenant='fixture-tenant'
+                     AND r.idempotency_key IN ('m4-approved','m4-race') ORDER BY r.idempotency_key""",
+                   standby=standby)
+    lineage = [json.loads(row) for row in grants.splitlines()]
+    checked(len(lineage) == 2 and [row[1] for row in lineage] == ["observed_success", "reserved"]
+            and lineage[0][2] is not None and lineage[1][2] is None and all(row[7] for row in lineage),
+            "M4 grant use, permit, withdrawal or decision lineage lost")
+    return receipts, sinks, lineage
 
 
 before = durable()
@@ -147,8 +160,8 @@ try:
                   standby=True) == committed + ":PHYSICAL_COMMITTED", "commit boundary changed")
     sink_env = {**worker_env(standby_port), "PGDATABASE": "fixture_effect"}
     for key, permit, fingerprint, outcome, _ in before[1]:
-        # Both keys and both outcomes are fixed by durable()'s original fixture checks.
-        checked(key in ("quota-three", "declined-target") and isinstance(permit, int), "unexpected source binding")
+        # These exact keys and outcomes were read from the original primary.
+        checked(key in ("quota-three", "declined-target", "m4-approved") and isinstance(permit, int), "unexpected source binding")
         checked(fingerprint.startswith("sha256:") and len(fingerprint) == 71 and
                 all(c in "0123456789abcdef" for c in fingerprint[7:]), "invalid content fingerprint")
         bound = "'fixture-tenant','fixture-project',repeat('a',64),repeat('b',64),1"
@@ -171,6 +184,6 @@ try:
     print(json.dumps({"physical_backup": "verified", "damaged_copy": "refused", "synchronous_apply": True,
                       "original_primary": "offline", "fresh_tls_worker": "verified",
                       "loss_to_checked_successor_ms": round((time.monotonic_ns()-start)/1e6, 2),
-                      "committed_effects": 1, "unresolved_receipt": "unknown_reconcile"}))
+                      "committed_effects": 2, "m4_grant_uses": len(before[2]), "unresolved_receipt": "unknown_reconcile"}))
 finally:
     call([pg("pg_ctl"), "-D", replica, "-m", "fast", "-w", "stop"])

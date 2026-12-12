@@ -832,3 +832,58 @@ dispositions. D-048 continues to refuse release for locked, unbuilt Chrono
 0.4.45 under RUSTSEC-2026-0543. D-049's original built-shim exception
 expires at 2026-12-18 00:00 UTC. The owner authorized development integration
 and exact-source verification only.
+
+## D-066 — Deployment responsibility, acceptance design, published contracts and PostgreSQL M4 grants
+
+On December 12, 2026 UTC the owner reviewed the consolidated decision packet
+at `73c2842d9c10051d2c67ef29ef448258a5baafce` and approved four dispositions.
+
+1. **ENT-01.** Support self-hosted, Writ-operated and mixed-responsibility
+   deployments with provider-neutral, configurable assignments. Writ owns
+   software and release evidence. Customers own controls over the infrastructure
+   they operate. Writ owns controls over services it operates. A mixed deployment
+   assigns identity, keys, patching, support, backup and incident notification
+   per component. Each deployment still needs its actual boundary, data inventory,
+   TSC/control register, accountable people, operating evidence and scope review.
+2. **AG-00.** Accept [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md)
+   at design scope. Use an agent-unwritable content-addressed immutable snapshot,
+   verify its digest at creation and every consumption, and bind evidence and
+   promotion to its identity. Current authorization, evaluator and evidence
+   checks, revision comparison and atomic single consumption govern promotion.
+   Missing guarantees fail closed. Independent observation, deployment isolation
+   and the real-host and adversarial qualification obligations retain their
+   original gates.
+3. **AG-M2.** Publish exactly `authenticated-acceptance-record/1`,
+   `authenticated-acceptance-record/2`, `evaluator-registry-entry/1` and
+   `runner-attestation/1` as reviewed, preserving schema identity, authenticated
+   bytes, consumers and compatibility. D-038 leaves `evaluation-record-scope/1`
+   historical. D-061 continues to govern the separate quorum record /3 and
+   attestation /2. Runtime publication authority and protected activation still
+   require admission.
+4. **ENT-06.** Extend the existing D-042 trusted M4 grant constructor to the
+   fenced PostgreSQL ledger. The configured M4 channel authenticates the human
+   ceremony. The ledger binds the consumed challenge, approved immutable request,
+   principal, agent, subject, credential, role and decision. Under the admitted
+   scope and ownership epoch, serialize use and revocation with authoritative
+   writes, commit grant consumption, quota, receipt and audit atomically, and
+   retain exact replay and reconciliation after uncertainty. Keep grant creation
+   inaccessible to runtime callers. This authorizes implementation and verification
+   in disposable PostgreSQL and retains refusal until verified. Isolated deployment
+   credentials, custodian admission, failover/cutover and independent multi-worker
+   qualification remain outstanding.
+
+The published bytes match these reviewed checkpoint schema digests.
+
+| Published contract | SHA-256 |
+| --- | --- |
+| `authenticated-acceptance-record/1` | `30be0af3e4497495e34b7335c7aef24dd26f0a5c3c37c98e99ff9ab60d93d76a` |
+| `authenticated-acceptance-record/2` | `7f7dfa9750910cc6db1f8da0474ec6bf7b807c205875fcefc3257910c63f7246` |
+| `evaluator-registry-entry/1` | `1026a08da4834db03f49d9997b819f254a33130aa584477444236376e3f4abc4` |
+| `runner-attestation/1` | `44fa4b9e9a056821a000e7b18a5cac822487db9f699c13e9fc7b75f829a02e9e` |
+
+M5a-GATE and M5b-GATE remain held, including the 44 readiness cases, all 48
+publication obligations, independent observations and destruction, J-2/J-8,
+SR-06 and installed host and authenticator qualification. M11 remains deferred
+under D-051. CO-DEP-01 and ENT-02 remain open. D-049 expires at 2026-12-18
+00:00 UTC under its approved fingerprints. All original acceptance conditions
+and dependency enforcement remain applicable.

@@ -1,3 +1,5 @@
+mod ceremony;
+pub use ceremony::M4PostgresAuthority;
 mod acceptance;
 pub mod enterprise;
 mod keys;

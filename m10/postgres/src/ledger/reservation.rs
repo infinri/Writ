@@ -2,14 +2,114 @@ use super::PostgresLedger;
 use crate::{driver_error, unavailable, write_transaction, Finish};
 use writ_broker::authorize::{Authorized, UseTimeStatus};
 use writ_broker::grants::{
-    GrantInsert, NewGrant, ReceiptStatus, ReserveOutcome, ReserveRequest, StoredReceipt,
+    EffectContext, GrantInsert, GrantUse, NewGrant, ReceiptStatus, ReserveOutcome, ReserveRequest,
+    StoredReceipt,
 };
 use writ_broker::policy::SharedPolicy;
 use writ_broker::refusal::Refusal;
 use writ_broker::store::{GrantLedger, StoreError, TxFailure, TxStage};
 use writ_broker::writ_kernel::decision::Policy;
 
+enum M4Use {
+    Reserved(ReserveOutcome),
+    Dispatched(writ_broker::execute::Dispatched),
+}
+
 impl PostgresLedger {
+    // Called only with the broker's guard-bound reservation or dispatch.
+    #[allow(clippy::too_many_arguments)]
+    fn use_m4_grant(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        phase: &str,
+        effect: &EffectContext<'_>,
+        key: &str,
+        verified: &writ_broker::ingress::VerifiedRequest,
+        seal: (
+            &writ_broker::keys::KeyId,
+            &writ_broker::keys::MaterialDigest,
+        ),
+        grant: &GrantUse,
+    ) -> Result<Result<M4Use, Refusal>, StoreError> {
+        const CATEGORY: &str = "transaction m4_grant_use";
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        let body = writ_broker::writ_kernel::json::canonical(verified.request())
+            .map_err(|_| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+        // A delegated projection carries the outer envelope's fingerprint.
+        // Its inner action must never use an ordinary approval.
+        if writ_broker::writ_kernel::json::Digest::of_bytes(body.as_bytes()).as_str()
+            != verified.fingerprint().as_str()
+        {
+            return Ok(Err(Refusal::GrantMismatch));
+        }
+        let decode = |error| driver_error(CATEGORY, &error);
+        let row = tx
+            .query_one(
+                "SELECT * FROM writ_ledger.use_m4_grant(
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+                &[
+                    tenant,
+                    project,
+                    source,
+                    staged,
+                    epoch,
+                    &seal.0.as_str(),
+                    &seal.1.as_str(),
+                    &key,
+                    &body,
+                    &effect.kind,
+                    &effect.authorization_bundle_sha,
+                    &grant.label(),
+                    &phase,
+                    &grant.expected_binding(),
+                    &grant.realm_scope().0,
+                    &grant.agent().map(|agent| agent.subject.as_str()),
+                    &grant.observed_at().to_string(),
+                ],
+            )
+            .map_err(decode)?;
+        self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+        let outcome = row.try_get::<_, &str>("outcome").map_err(decode)?;
+        Ok(match outcome {
+            "reserved" => Ok(M4Use::Reserved(ReserveOutcome::Reserved)),
+            "resumed" => Ok(M4Use::Reserved(ReserveOutcome::Resumed)),
+            "dispatched" => {
+                let number: i64 = row.try_get("permit_number").map_err(decode)?;
+                let expires: &str = row.try_get("grant_expires_at").map_err(decode)?;
+                let integrity = || unavailable(CATEGORY, "POSTGRES_INTEGRITY");
+                let grant_expires_at =
+                    writ_broker::store::Timestamp::parse_rfc3339(expires).ok_or_else(integrity)?;
+                let permit_number = u64::try_from(number)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or_else(integrity)?;
+                Ok(M4Use::Dispatched(writ_broker::execute::Dispatched {
+                    permit_number,
+                    grant_expires_at: Some(grant_expires_at),
+                }))
+            }
+            "seal" => Err(Refusal::IngressUnauthenticated),
+            "conflict" => Err(Refusal::IdempotencyConflict),
+            "unknown" => Err(Refusal::GrantUnknown),
+            "revoked" => Err(Refusal::Approval(
+                writ_broker::approval::ApprovalCode::GrantRevoked,
+            )),
+            "mismatch" => Err(Refusal::GrantMismatch),
+            "agent" => Err(Refusal::GrantAgentMismatch),
+            "expired" => Err(Refusal::GrantExpired),
+            "exhausted" => Err(Refusal::GrantExhausted),
+            "quota" => return Err(unavailable(CATEGORY, "POSTGRES_QUOTA_EXCEEDED")),
+            "authority" => {
+                return Err(unavailable(
+                    CATEGORY,
+                    "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
+                ))
+            }
+            _ => return Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+        })
+    }
+
     /// Commit a fresh grantless ALLOW dispatch for an already reserved request.
     /// The returned number identifies durable intent only. The separately
     /// admitted sink still authenticates the J-3 permit and its issuing epoch.
@@ -242,11 +342,26 @@ impl GrantLedger for PostgresLedger {
                     return Ok(Finish::Rollback(Err(Refusal::PromotionReceiptInvalid)));
                 }
             }
-            if request.grant_label().is_some() || !request.independent_of_workflow_state() {
+            if !request.independent_of_workflow_state() {
                 return Err(unavailable(
                     CATEGORY,
                     "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
                 ));
+            }
+            if let Some(grant) = request.grant() {
+                return match self.use_m4_grant(
+                    tx,
+                    "reserve",
+                    request.effect(),
+                    request.idempotency_key(),
+                    request.verified(),
+                    (id, digest),
+                    grant,
+                )? {
+                    Ok(M4Use::Reserved(result)) => Ok(Finish::Commit(Ok(result))),
+                    Ok(M4Use::Dispatched(_)) => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+                    Err(reason) => Ok(Finish::Rollback(Err(reason))),
+                };
             }
             let row = tx
                 .query_one(
@@ -288,16 +403,36 @@ impl writ_broker::store::ExecuteLedger for PostgresLedger {
         &self,
         intent: &writ_broker::execute::DispatchIntent<'_>,
     ) -> Result<Result<writ_broker::execute::Dispatched, Refusal>, TxFailure> {
-        if intent.grant_label().is_some() {
-            return Err(TxFailure::new(
-                TxStage::Body,
-                unavailable(
-                    "transaction dispatch",
-                    "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
-                ),
-            ));
-        }
         let effect = intent.effect();
+        if let Some(grant) = intent.grant() {
+            const CATEGORY: &str = "transaction dispatch";
+            if (intent.tenant_id(), effect.project_id)
+                != (self.binding.tenant(), self.binding.project())
+            {
+                return Ok(Err(Refusal::RequestScopeMismatch));
+            }
+            let Some(seal) = intent.seal_key() else {
+                return Ok(Err(Refusal::IngressUnauthenticated));
+            };
+            let mut client = self.client.lock().map_err(|_| {
+                TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK"))
+            })?;
+            return write_transaction(&mut client, CATEGORY, |tx| {
+                match self.use_m4_grant(
+                    tx,
+                    "dispatch",
+                    effect,
+                    intent.idempotency_key(),
+                    intent.verified(),
+                    seal,
+                    grant,
+                )? {
+                    Ok(M4Use::Dispatched(result)) => Ok(Finish::Commit(Ok(result))),
+                    Ok(M4Use::Reserved(_)) => Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+                    Err(reason) => Ok(Finish::Rollback(Err(reason))),
+                }
+            });
+        }
         self.dispatch_allow(
             intent.tenant_id(),
             effect.project_id,

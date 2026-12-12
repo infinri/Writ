@@ -40,8 +40,8 @@ hostssl fixture_effect fixture_observer,fixture_worker 127.0.0.1/32 scram-sha-25
 hostssl fixture_effect fixture_observer,fixture_worker ::1/128 scram-sha-256
 local replication fixture_owner peer map=writfixture
 local all fixture_owner,retention_custodian,retention_verifier,retention_holder peer map=writfixture
-hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
-hostssl postgres fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
+hostssl postgres fixture_m4,fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
+hostssl postgres fixture_m4,fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
 HBA
 for login in fixture_owner retention_custodian retention_verifier retention_holder; do
     printf 'writfixture %s %s\n' "$(id -un)" "$login"
@@ -74,7 +74,7 @@ VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$schema/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql" -f "$schema/allow_dispatch.sql"
+owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql" -f "$schema/allow_dispatch.sql" -f "$schema/m4_ceremony.sql" -f "$schema/m4_grant_use.sql" -f "$schema/m4_revocation.sql"
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -123,6 +123,7 @@ owner_sql -f "$project/test_writer_admission.sql" -f "$project/test_enterprise_a
     python3 -B "$project/test_enterprise_contention.py"
     python3 -B "$project/test_sqlite_copy.py"
 )
+m4_password=$(openssl rand -hex 20)
 migrator_password=$(openssl rand -hex 20)
 worker_password=$(openssl rand -hex 20)
 readonly_password=$(openssl rand -hex 20)
@@ -131,13 +132,14 @@ observer_password=$(openssl rand -hex 20)
 owner_sql <<SQL
 CREATE ROLE fixture_observer LOGIN PASSWORD '$observer_password' IN ROLE fixture_previous_observer;
 GRANT USAGE ON SCHEMA writ_ledger TO fixture_observer;
+CREATE ROLE fixture_m4 LOGIN PASSWORD '$m4_password';
 CREATE ROLE fixture_migrator LOGIN PASSWORD '$migrator_password';
 CREATE ROLE fixture_worker LOGIN PASSWORD '$worker_password';
 CREATE ROLE fixture_readonly LOGIN PASSWORD '$readonly_password';
 CREATE ROLE fixture_takeover LOGIN PASSWORD '$takeover_password';
 ALTER ROLE fixture_readonly SET default_transaction_read_only = on;
 REVOKE CONNECT ON DATABASE postgres FROM PUBLIC;
-GRANT CONNECT ON DATABASE postgres TO fixture_migrator, fixture_worker, fixture_readonly, fixture_takeover, fixture_observer;
+GRANT CONNECT ON DATABASE postgres TO fixture_m4, fixture_migrator, fixture_worker, fixture_readonly, fixture_takeover, fixture_observer;
 GRANT USAGE ON SCHEMA writ_migration TO fixture_migrator;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA writ_migration TO fixture_migrator;
 GRANT SELECT, UPDATE ON writ_migration.writer_admission TO fixture_migrator;
@@ -176,8 +178,8 @@ FROM (VALUES ('enterprise', 'active', 1), ('enterprise', 'other', 1), ('enterpri
              ('miscount', 'active', 1), ('invalid-permit', 'active', 1)) AS seeds(tenant, project, admitted_epoch);
 INSERT INTO writ_ledger.tenant_quota (tenant, quota_limit, outstanding)
 VALUES ('enterprise', 8, 0), ('miscount', 8, 1), ('invalid-permit', 8, 0);
--- Three real grantless dispatches below advance the allocator to the persisted takeover fixture (15002).
-UPDATE writ_ledger.permit_allocator SET next_permit = 14999;
+-- Four real dispatches below advance the allocator to the persisted takeover fixture (15002).
+UPDATE writ_ledger.permit_allocator SET next_permit = 14998;
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
 VALUES ('enterprise', 'active', 'reserved', 'sha256:' || repeat('a', 64), 'reserved', NULL),
        ('enterprise', 'active', 'dispatched', 'sha256:' || repeat('b', 64), 'dispatched', 10),
@@ -202,10 +204,62 @@ INSERT INTO writ_migration.writer_admission VALUES
     ('fixture-tenant','fixture-project',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_worker'),
     ('fixture-tenant','fixture-project','fixture_takeover'), ('fixture-tenant','fixture-project','fixture_migrator');
-GRANT USAGE ON SCHEMA writ_ledger TO fixture_migrator;
+GRANT USAGE ON SCHEMA writ_ledger TO fixture_m4,fixture_migrator;
+INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_m4');
+INSERT INTO writ_ledger.m4_profile VALUES ('fixture-tenant','fixture-project','fixture_m4','localhost',
+    'http://localhost:8443','approval-listener','writ-host-adapter:fixture');
+INSERT INTO writ_ledger.m4_human VALUES ('fixture-tenant','fixture-project','writ-local','alice',
+    '2026-11-01T00:00:00Z','writ-local','admin',ARRAY[]::text[],ARRAY[]::text[],false);
+INSERT INTO writ_ledger.m4_passkey VALUES ('fixture-tenant','fixture-project','writ-local','alice',
+    'cred-alice','fixture-credential',false);
+INSERT INTO writ_ledger.m4_passkey VALUES ('fixture-tenant','fixture-project','writ-local','alice',
+    'cred-spare','second-fixture-credential',false);
+INSERT INTO writ_ledger.m4_approver_role VALUES ('fixture-tenant','fixture-project','writ-local','alice',
+    'fixture-role','2026-11-01T00:00:00Z',false);
+INSERT INTO writ_ledger.m4_approver_role VALUES ('fixture-tenant','fixture-project','writ-local','alice',
+     'fixture-revoker','2026-11-01T00:00:00Z',false,'revoker',true);
+INSERT INTO writ_ledger.m4_human VALUES ('fixture-tenant','fixture-project','writ-local','project-revoker',
+    '2026-11-01T00:00:00Z','writ-local','admin',ARRAY[]::text[],ARRAY[]::text[],false);
+INSERT INTO writ_ledger.m4_passkey VALUES ('fixture-tenant','fixture-project','writ-local','project-revoker',
+    'local-revoker-key','fixture-credential',false);
+INSERT INTO writ_ledger.m4_approver_role VALUES ('fixture-tenant','fixture-project','writ-local','project-revoker',
+    'project-revoker-role','2026-11-01T00:00:00Z',false,'revoker',false);
+
+-- The same human legitimately holds a separate scoped enrollment and passkey.
+INSERT INTO writ_migration.writer_admission VALUES('fixture-tenant','identity-peer',repeat('a',64),repeat('b',64),1,1);
+INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','identity-peer','fixture_m4');
+INSERT INTO writ_ledger.m4_profile VALUES ('fixture-tenant','identity-peer','fixture_m4','localhost',
+    'http://localhost:8443','approval-listener','writ-host-adapter:fixture');
+INSERT INTO writ_ledger.m4_human VALUES ('fixture-tenant','identity-peer','writ-local','alice',
+    '2026-11-01T00:00:00Z','writ-local','admin',ARRAY[]::text[],ARRAY[]::text[],false);
+INSERT INTO writ_ledger.m4_approver_role VALUES ('fixture-tenant','identity-peer','writ-local','alice',
+    'peer-approver','2026-11-01T00:00:00Z',false);
+INSERT INTO writ_ledger.m4_passkey VALUES ('fixture-tenant','identity-peer','writ-local','alice',
+    'peer-alice-key','other-fixture-credential',false);
+GRANT EXECUTE ON FUNCTION
+    writ_ledger.m4_context(text,text,text,text,bigint,text),
+    writ_ledger.m4_actor(text,text,text,text,bigint,text,text),
+    writ_ledger.m4_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text[],bytea,text,text,text),
+    writ_ledger.m4_read_challenge(text,text,text,text,bigint,text),
+    writ_ledger.m4_refuse(text,text,text,text,bigint,text,text,text),
+    writ_ledger.m4_commit(text,text,text,text,bigint,text,text,text,text,text,bytea),
+    writ_ledger.m4_permission_actor(text,text,text,text,bigint,text,text,text),
+    writ_ledger.m4_revoke_target(text,text,text,text,bigint,text,text,text),
+    writ_ledger.m4_revoke_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text[],bytea,text,text,text),
+    writ_ledger.m4_revoke_read(text,text,text,text,bigint,text),
+    writ_ledger.m4_revoke_refuse(text,text,text,text,bigint,text,text,text),
+    writ_ledger.m4_revoke_commit(text,text,text,text,bigint,text,text,text,text,bytea)
+    TO fixture_m4;
+SET SESSION AUTHORIZATION fixture_m4;
+SELECT 1/(CASE WHEN count(*)=1 THEN 1 ELSE 0 END)
+FROM writ_ledger.m4_actor('fixture-tenant','identity-peer',repeat('a',64),repeat('b',64),1,'writ-local','alice');
+RESET SESSION AUTHORIZATION;
+GRANT EXECUTE ON FUNCTION writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text)
+    TO fixture_worker;
+
 GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
     writ_ledger.raise_floor(text,text,text,text,bigint,bigint,integer),
-    writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_migrator;
+    writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_migrator,fixture_m4;
 INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_observer');
 INSERT INTO writ_ledger.takeover_sink VALUES ('fixture-tenant','fixture-project','independent-test-sink','fixture_observer');
 GRANT EXECUTE ON FUNCTION writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
@@ -311,6 +365,19 @@ SQL
     python3 -B "$project/test_key_order.py"
     python3 -B "$project/test_policy_order.py"
 )
+# Only the configured M4 process can use the ceremony routines, and even
+# that login has no direct write privileges on the underlying authority rows.
+test "$(owner_sql -Atc "
+    SELECT NOT EXISTS (
+        SELECT FROM pg_proc p CROSS JOIN (VALUES ('fixture_worker'),('fixture_migrator'),
+            ('fixture_observer'),('fixture_takeover'),('fixture_readonly')) AS ordinary(login)
+        WHERE p.pronamespace='writ_ledger'::regnamespace AND left(p.proname,3)='m4_'
+            AND has_function_privilege(login,p.oid,'EXECUTE'))
+    AND NOT EXISTS (
+        SELECT FROM pg_class c CROSS JOIN (VALUES ('fixture_worker'),('fixture_m4'),
+            ('fixture_migrator'),('fixture_observer'),('fixture_takeover'),('fixture_readonly')) AS client(login)
+        WHERE c.relnamespace='writ_ledger'::regnamespace AND c.relkind='r' AND left(c.relname,3)='m4_'
+            AND has_table_privilege(login,c.oid,'INSERT,UPDATE,DELETE'))")" = t
 owner_sql -f "$project/test_ordinary_approval_context.sql" -f "$project/test_approval_expiry.sql" -f "$project/test_enterprise_identity.sql" -f "$project/test_sink_takeover.sql"
 (
     export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
@@ -335,7 +402,7 @@ CREATE FUNCTION writ_effect_target.apply(num bigint, value jsonb) RETURNS boolea
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
     INSERT INTO writ_effect_target.changed VALUES (num,value);
-    RETURN value->>'idempotency_key'='quota-three';
+    RETURN value->>'idempotency_key' IN ('quota-three','m4-approved');
 END;
 $$;
 REVOKE ALL ON FUNCTION writ_effect_target.apply(bigint,jsonb) FROM PUBLIC;
@@ -347,9 +414,11 @@ INSERT INTO writ_effect_sink.epoch_adapter VALUES ('fixture-tenant','fixture-pro
 INSERT INTO writ_effect_sink.scope VALUES ('fixture-tenant','fixture-project','independent-test-sink',repeat('a',64),repeat('b',64),
     1,true,'fixture_worker','fixture_takeover','fixture_observer');
 SQL
+export WRIT_M10_TEST_OWNER_SOCKET="$fixture/socket" WRIT_M10_TEST_PORT="$port"
 export WRIT_M10_TEST_POSTGRES_CA="$fixture/ca.pem"
 export WRIT_M10_TEST_POSTGRES_WRONG_CA="$fixture/wrong-ca.pem"
 export WRIT_M10_TEST_POSTGRES_DSN="host=localhost port=$port dbname=postgres user=fixture_migrator password=$migrator_password"
+export WRIT_M10_TEST_POSTGRES_M4_DSN="host=localhost port=$port dbname=postgres user=fixture_m4 password=$m4_password"
 export WRIT_M10_TEST_POSTGRES_WORKER_DSN="host=localhost port=$port dbname=postgres user=fixture_worker password=$worker_password"
 export WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN="host=localhost port=$port dbname=postgres user=fixture_takeover password=$takeover_password"
 export WRIT_M10_TEST_POSTGRES_OBSERVER_DSN="host=localhost port=$port dbname=postgres user=fixture_observer password=$observer_password"
@@ -383,6 +452,40 @@ observer_case test_reconciliation_scan.py stale
 cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
     --ignored --nocapture --skip restarted_server_retains_the_fence_audit_and_exact_time_floor \
     --skip live_admission_replay_contention_measurement
+owner_sql <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM writ_ledger.m4_identity_withdrawal) <> 3 OR NOT EXISTS (
+        SELECT FROM writ_ledger.m4_human WHERE tenant='fixture-tenant' AND project='identity-peer' AND subject='alice' AND NOT withdrawn
+    ) THEN RAISE EXCEPTION 'M4 global withdrawal provenance missing'; END IF;
+    IF (SELECT count(*) FROM writ_ledger.m4_revocation r JOIN writ_ledger.audit_event a
+        ON (r.audit_seq,r.tenant,r.project,r.id)=(a.sequence,a.tenant,a.project,a.operator_id)
+        WHERE (r.tenant,r.project,r.status,a.event_class,a.code) =
+            ('fixture-tenant','fixture-project','consumed','approval','revoked')) <> 4
+       OR NOT EXISTS (SELECT FROM writ_ledger.m4_revocation WHERE kind='grant' AND use_state='after_dispatch') THEN
+        RAISE EXCEPTION 'M4 revocation sequence or dispatch disposition missing';
+    END IF;
+    BEGIN
+        UPDATE writ_ledger.m4_approver_role SET withdrawn=false WHERE assignment='fixture-role' AND withdrawn;
+        RAISE EXCEPTION 'role reactivated' USING ERRCODE='XX000';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'M4 history is permanent' THEN RAISE; END IF;
+    END;
+    BEGIN
+        DELETE FROM writ_ledger.m4_revocation WHERE status='consumed';
+        RAISE EXCEPTION 'revocation evidence deleted' USING ERRCODE='XX000';
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM <> 'M4 history is permanent' THEN RAISE; END IF;
+    END;
+END $$;
+SET SESSION AUTHORIZATION fixture_m4;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM writ_ledger.m4_actor('fixture-tenant','identity-peer',repeat('a',64),repeat('b',64),
+        1,'writ-local','alice')) THEN RAISE EXCEPTION 'global withdrawal missed another project'; END IF;
+END $$;
+RESET SESSION AUTHORIZATION;
+SQL
 if [ "${WRIT_M10_TEST_BENCHMARK:-1}" != 0 ]; then
     cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live -- \
         --ignored --nocapture live_admission_replay_contention_measurement
@@ -458,7 +561,7 @@ test "$(owner_sql -Atc "
       AND a.tenant = r.tenant AND a.project = r.project AND a.effective = r.created_at
       AND e.request_fingerprint = 'request-fingerprint' AND e.policy_bundle_sha = 'policy'
       AND e.provenance_version = 'writ-provenance-2'")" = 1
-test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval' AND code='request_created'")" = 3
+test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.audit_event WHERE event_class = 'approval' AND code='request_created' AND tenant='integration'")" = 3
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.approval_expiry_event e
     JOIN writ_ledger.approval_request r USING(request_id) JOIN writ_ledger.audit_event a ON a.sequence=e.audit_seq
     WHERE r.status='expired' AND r.request_id IN ('pending','approval-race') AND a.epoch=1 AND a.code='expired'
@@ -481,7 +584,7 @@ test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.key_revocation")" = 4
 
 # Inspect the exact fresh reservation after restart, including the separately
 # authorized replay. No attempted insert survived a suppressed creation event.
-test "$(owner_sql -Atc "SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant='fixture-tenant'")" = 3
+test "$(owner_sql -Atc "SELECT outstanding FROM writ_ledger.tenant_quota WHERE tenant='fixture-tenant'")" = 4
 test "$(owner_sql -Atc "SELECT authorization_revision,acceptance_revision,epoch,recorded_by
   FROM writ_ledger.allow_reservation_event WHERE tenant='fixture-tenant' AND idempotency_key='new-receipt'
   ORDER BY authorization_revision")" = '1|2|1|fixture_worker
@@ -489,7 +592,7 @@ test "$(owner_sql -Atc "SELECT authorization_revision,acceptance_revision,epoch,
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.execution_receipt WHERE tenant='fixture-tenant'
   AND idempotency_key IN ('failed-event','quota-full','requires-stored-revision','requires-a-grant')")" = 0
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.allow_reservation_event WHERE idempotency_key='historic-no-event'")" = 0
-test "$(effect_sql -Atc "SELECT array_agg(idempotency_key ORDER BY idempotency_key)=ARRAY['declined-target','quota-three','quota-two'] FROM writ_effect_sink.dispatch_binding
+test "$(effect_sql -Atc "SELECT array_agg(idempotency_key ORDER BY idempotency_key)=ARRAY['declined-target','m4-approved','quota-three','quota-two'] FROM writ_effect_sink.dispatch_binding
  WHERE tenant='fixture-tenant' AND project='fixture-project' AND epoch=1")" = t
 test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_target.changed t JOIN writ_effect_sink.permit p USING(permit)
   WHERE p.tenant='fixture-tenant' AND p.idempotency_key='quota-three' AND t.request->>'idempotency_key'=p.idempotency_key

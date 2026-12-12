@@ -4,7 +4,25 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
-### December 12 pre-SME engineering review
+### D-066 owner dispositions
+
+[Decision D-066](DECISION-LOG.md#d-066--deployment-responsibility-acceptance-design-published-contracts-and-postgresql-m4-grants)
+approves all three provider-neutral responsibility profiles, accepts ADR-0008 at
+design scope, publishes the four reviewed M3/M4 schemas, and extends D-042's M4
+grant authority to fenced PostgreSQL for conventional implementation. Actual
+deployment people, operational evidence, protected credential admission and
+independent qualification remain open. M5a and M5b stay held. M11 remains deferred.
+
+The named workspace register has 174 rows: 115 sufficient, two ordinary open,
+25 protected integration, 16 qualification, ten independent, two decisions,
+zero contract review and four conditional. AG-00 and AG-M2 are sufficient;
+ENT-01 now awaits deployment integration, in addition to the existing 24-row
+preparation packet. ENT-06 remains a protected integration. CO-DEP-01 and
+ENT-02 retain their authenticated-input blockers. D-065 cleared the earlier
+p521 finding. D-048 still refuses locked Chrono. D-049 expires at
+2026-12-18 00:00 UTC. The exact job outcomes at 73c2842 belong to that checkpoint.
+
+### Earlier December 12 pre-SME engineering review
 
 The exact final job states and named 174-row dispositions are tracked in the sandbox workspace inventory `Writ-V2-completion-inventory.md` and in the architecture branch commit checks. Neither a previous CI success nor a hosted job skipped after an earlier failure establishes the missing criterion.
 
