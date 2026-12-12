@@ -13,11 +13,15 @@ grant authority to fenced PostgreSQL for conventional implementation. Actual
 deployment people, operational evidence, protected credential admission and
 independent qualification remain open. M5a and M5b stay held. M11 remains deferred.
 
-The named workspace register has 174 rows: 115 sufficient, two ordinary open,
-25 protected integration, 16 qualification, ten independent, two decisions,
-zero contract review and four conditional. AG-00 and AG-M2 are sufficient;
-ENT-01 now awaits deployment integration, in addition to the existing 24-row
-preparation packet. ENT-06 remains a protected integration. CO-DEP-01 and
+The authoritative 174-row register is the sandbox workspace file
+`Writ-V2-completion-inventory.md`. At decision review, 115 rows were
+sufficient, two ordinary/open, 25 protected integration, 16 qualification,
+ten independent, two decisions, zero contract review and four conditional.
+This included CC-M2 on the accepted 73c2842 checkpoint evidence. On each
+integrated candidate its original exact-source independence test still applies.
+AG-00 and AG-M2 are sufficient. ENT-01 now awaits deployment integration,
+in addition to the original 24-row preparation packet. ENT-06 remains a
+protected integration. CO-DEP-01 and
 ENT-02 retain their authenticated-input blockers. D-065 cleared the earlier
 p521 finding. D-048 still refuses locked Chrono. D-049 expires at
 2026-12-18 00:00 UTC. The exact job outcomes at 73c2842 belong to that checkpoint.
@@ -48,6 +52,30 @@ and 21 schemas. The M6 mediation source binding was regenerated with its
 prescribed disposable enforcement and lifecycle replay. Local PostgreSQL
 log SHA-256: `c71140af151a661c9df46e80c57bd0ccc8d1acabad4959089abc7fc6f4709b55`.
 The workspace evidence directory is `owner-handoff/d066-owner-engineering/`.
+
+**Subsequent exact-source verification.** At `9740e9b` the native
+dependency source rule refused the SQLite test's cross-crate path import.
+`0969f207673022a5a8ada25264aab8a7db103de3` restores that fixture and keeps
+the disposable verifier inside the PostgreSQL tests. The unchanged source
+gate and both native Linux jobs passed. The packaged PostgreSQL suite passed
+again, including the two durable M4 use links after physical promotion.
+
+The production job at `0969f20` failed its original CC-SEC-01 step. The
+local exact-source run retained identical decision, parity and fixed-order
+broker outputs in all four phases. Its idle ceiling was 2,846 ns. The stopped,
+crashed and loaded median p95s were 2,876, 2,885 and 2,996 ns. It exited 3.
+The hosted run lists timing artifact 16639003266, SHA-256
+`4bb65e542841c412d11d1b8e85d57a028586bd9daf0fcb0be5bad47ffcf67c24`;
+its raw hosted samples were unavailable here. The kernel tree and original
+driver match 73c2842. At the failed revision CC-M2 returns to Open; CC-M3
+and CC-M9 retain their inherited timing condition under their existing
+primary dispositions. This gives 114 sufficient and three ordinary/open at
+that revision. Earlier passing results remain historical. Use the final
+candidate's check results and named register for its disposition. The
+existing reference-host procedure governs causal attribution; the available
+measurements identify no specific production hot-path change.
+[Exact source checks](https://github.com/infinri/Writ/commit/0969f207673022a5a8ada25264aab8a7db103de3/checks)
+· [CC-SEC-01 procedure](M6-CLOSURE-CHECKLIST.md#cc-sec-01-conventional-acceptance)
 
 ### Earlier December 12 pre-SME engineering review
 
