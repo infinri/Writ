@@ -1,6 +1,7 @@
 """Exercise the provider-neutral verifier with an isolated authorization-code token endpoint."""
 
 import hashlib
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import secrets
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 import json
 
@@ -74,7 +76,12 @@ class ProviderTest(unittest.TestCase):
                     for browser,state in (("other-browser",login.state),(login.browser_session,"wrong-state")):
                         with self.assertRaises(ValueError):
                             login.finish(browser,profile.redirect_uri,state,code,tls_context=ca)
-                    result = login.finish(login.browser_session,profile.redirect_uri,login.state,code,tls_context=ca)
+                    weak = ssl.create_default_context(cafile=cert)
+                    weak.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+                    with self.assertRaisesRegex(ValueError, "requires authenticated TLS"):
+                        login.finish(login.browser_session,profile.redirect_uri,login.state,code,tls_context=weak)
+                    with patch.dict(os.environ, {"SSL_CERT_FILE": cert}):
+                        result = login.finish(login.browser_session,profile.redirect_uri,login.state,code)
                     self.assertEqual((result["subject"],result["credential"]),("alice","key-1"))
                     self.assertEqual(len(used),1)
                 finally:

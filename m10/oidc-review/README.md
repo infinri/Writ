@@ -50,3 +50,14 @@ to the exercised build. Ship the provider-neutral adapter once an authenticated
 clear runtime is integrated and conventionally tested against its service
 binding. Actual issuer, assurance policy and service identity designation
 remain deployment-specific. [Combined acquisition inputs](../../docs/implementation/REGISTRY-ACQUISITION.md)
+
+The authenticated December 12 acquisition supplied Authlib 1.9.11,
+cryptography 51.0.1 and their Python dependencies for CPython 3.13 on
+x86-64 and ARM64. On the retained x86-64 interpreter the disposable PKCE
+exchange and refusal tests passed with both the acquired wheels and the
+previous Debian packages. The verifier sets a minimum of TLS 1.2 on its own
+default client context and refuses a caller-supplied context with a weaker
+minimum. Claim validation failures from the acquired joserfc backend are
+handled as refusals. Installed integration still requires a cleared and
+authenticated interpreter and native-library closure for both target
+architectures, followed by target packaging and regressions.

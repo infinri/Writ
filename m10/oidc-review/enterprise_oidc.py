@@ -17,6 +17,13 @@ from authlib.oidc.core import CodeIDToken
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
+try:
+    from joserfc.errors import JoseError as ClaimValidationError
+except ModuleNotFoundError as error:
+    if error.name != "joserfc":
+        raise
+    from authlib.jose import JoseError as ClaimValidationError
+
 
 def https_endpoint(value):
     parsed = urlsplit(value)
@@ -101,7 +108,10 @@ class PendingLogin:
         request = Request(profile.token_endpoint, method="POST", headers={"Accept":"application/json"},
             data=urlencode({"grant_type":"authorization_code","client_id":profile.client_id,
                 "redirect_uri":profile.redirect_uri,"code":code,"code_verifier":self.verifier}).encode("ascii"))
-        tls_context = tls_context or ssl.create_default_context()
+        if tls_context is None:
+            tls_context = ssl.create_default_context()
+            if tls_context.minimum_version < ssl.TLSVersion.TLSv1_2:
+                tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
         if (tls_context.verify_mode != ssl.CERT_REQUIRED or not tls_context.check_hostname
                 or tls_context.minimum_version < ssl.TLSVersion.TLSv1_2):
             raise ValueError("enterprise token transport requires authenticated TLS")
@@ -131,7 +141,10 @@ class PendingLogin:
             claims_options={"iss":{"essential":True,"value":profile.issuer},
                             "aud":{"essential":True,"value":profile.client_id}},
             claims_params={"client_id":profile.client_id,"nonce":self.nonce,"access_token":response.get("access_token")})
-        claims.validate(now=now,leeway=0)
+        try:
+            claims.validate(now=now,leeway=0)
+        except ClaimValidationError as error:
+            raise ValueError("enterprise ID token claims refused") from error
         methods = claims.get("amr")
         if (claims["aud"] not in (profile.client_id,[profile.client_id]) or claims.get("acr")!=profile.acr
                 or not isinstance(methods,list) or not all(isinstance(x,str) and x for x in methods)
