@@ -74,3 +74,20 @@ display digest, principal, credential and nonce before its PostgreSQL
 transaction commits. The returned digest identifies evidence for that review.
 [FreeType advisory](https://www.cve.org/CVERecord?id=CVE-2026-23865) ·
 [Ubuntu glibc advisory](https://api.osv.dev/v1/vulns/UBUNTU-CVE-2026-146837)
+
+### Isolated headless install
+
+With Python 3.14 and zstd support, use the verified Astral receiving kit and the
+authenticated wheel-resolution directories to assemble a new private test tree.
+
+```sh
+python3 assemble_headless.py "$KIT" "$WHEELS" x86_64 "$RUNTIME" > manifest.json
+"$RUNTIME/bin/python3.13" -IB -c 'import enterprise_oidc, ssl; print(ssl.OPENSSL_VERSION)'
+```
+
+Use `aarch64` for the ARM64 tree. Each manifest binds the installed adapter,
+interpreter, selected standard library, five wheels, license files and ELF
+inputs to file hashes. The assembler uses release-specific pins. External
+system libraries, the database client, trust roots and the deployed session
+and verifier bindings require separate target receipts. This install is for
+conventional testing under the existing OIDC review profile.

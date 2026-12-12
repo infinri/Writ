@@ -178,14 +178,16 @@ class ApprovalBinding:
 
     def begin(self, verifier_connection, profile, browser_session):
         """The caller supplies its separately authenticated verifier connection."""
+        if not browser_session:
+            raise ValueError("enterprise challenge binding missing")
         with verifier_connection.transaction():
             nonce = verifier_connection.execute(
                 "SELECT writ_ledger.begin_enterprise_review(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (*self.scope(),self.operation,self.enrollment,self.request_id,self.display_digest,self.verdict)
             ).fetchone()[0]
-        if nonce is None:
-            raise ValueError("enterprise approval unavailable")
-        return PendingLogin.begin(profile,browser_session,str(nonce))
+            if nonce is None:
+                raise ValueError("enterprise approval unavailable")
+            return PendingLogin.begin(profile,browser_session,str(nonce))
 
     def finish(self, verifier_connection, login, browser_session, callback_uri, state, code, *, tls_context=None):
         claims = login.finish(browser_session,callback_uri,state,code,tls_context=tls_context)

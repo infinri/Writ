@@ -24,6 +24,20 @@ import base64
 
 
 class ProviderTest(unittest.TestCase):
+    def test_begin_commits_only_a_browser_bound_challenge(self):
+        binding = ApprovalBinding("tenant", "project", "source", "staged", 1,
+                                  "op", "enrollment", "request", "display", "approved")
+        db = MagicMock()
+        with self.assertRaisesRegex(ValueError, "binding missing"):
+            binding.begin(db, MagicMock(), "")
+        db.execute.assert_not_called()
+
+        db.execute.return_value.fetchone.return_value = ("nonce",)
+        with patch.object(PendingLogin, "begin", side_effect=ValueError("issuance failed")):
+            with self.assertRaisesRegex(ValueError, "issuance failed"):
+                binding.begin(db, MagicMock(), "session")
+        self.assertIs(db.transaction.return_value.__exit__.call_args.args[0], ValueError)
+
     def test_callback_commits_only_the_bound_database_review(self):
         binding = ApprovalBinding("tenant", "project", "source", "staged", 1,
                                   "operation", "enrollment", "request", "display", "approved")
@@ -114,7 +128,7 @@ class ProviderTest(unittest.TestCase):
                     endpoint.shutdown()
                     thread.join()
                 for changes in ({"iss":"https://other.invalid"},{"aud":["app","other"]},{"azp":"other"},
-                        {"nonce":"wrong"},{"acr":"password"},{"amr":[]},{"auth_time":now-1},{"exp":now},
+                        {"nonce":"wrong"},{"acr":"password"},{"amr":[]},{"auth_time":login.issued-1},{"exp":now},
                         {"iat":now+3},{"credential_id":""}):
                     with self.subTest(changes=changes), self.assertRaises((ValueError,JoseError)):
                         login.verify({"id_token":signed({**claims,**changes})},now)
