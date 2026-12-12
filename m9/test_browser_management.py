@@ -611,7 +611,9 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                         started = int(time.time())
                         direct = subprocess.run([cmd, family, config.management_db, credential], input=envelope, text=True,
                             capture_output=True, env=os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db)}, timeout=6)
+                        between = int(time.time())
                         code, _, payload = request("POST", "/manage/v1/"+family, envelope, **headers)
+                        finished = int(time.time())
                         self.assertEqual(code,200,payload)
                         self.assertEqual(direct.returncode,0,direct.stdout)
                         local, remote = json.loads(direct.stdout), json.loads(payload)
@@ -620,6 +622,12 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                                 timestamp=report["result"].pop("observed_at")
                                 self.assertLessEqual(started,timestamp)
                                 self.assertLessEqual(timestamp,int(time.time()))
+                        if operation == "memory.delete" and fields.get("preview") is True:
+                            grace = 7 * 86400
+                            for report, earliest, latest in ((local, started, between), (remote, between, finished)):
+                                deadline = report["result"].pop("delete_after")
+                                self.assertLessEqual(earliest + grace, deadline)
+                                self.assertLessEqual(deadline, latest + grace)
                         self.assertEqual(local,remote)
                         if fields.get("preview") is not True:
                             observed.add(operation)
