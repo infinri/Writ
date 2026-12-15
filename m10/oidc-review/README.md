@@ -91,3 +91,12 @@ inputs to file hashes. The assembler uses release-specific pins. External
 system libraries, the database client, trust roots and the deployed session
 and verifier bindings require separate target receipts. This install is for
 conventional testing under the existing OIDC review profile.
+
+The cffi 2.1.1 Linux wheel build selects libffi v3.4.6 with static linking.
+Both retained wheel binaries define the recipe's renamed `cffistatic_ffi_call`
+symbol. The headless assembly includes the v3.4.6 copyright and permission
+notice alongside the interpreter's separate libffi notice. The build recipe
+downloads a tag URL without checking a content digest. Native clearance still
+requires evidence binding the wheel build to its exact source input.
+[Wheel recipe](https://github.com/python-cffi/cffi/blob/fd33e7700f0ebafe6f30bd5053f13327221b77a2/.github/workflows/ci.yaml#L165-L181)
+· [libffi notice](https://github.com/libffi/libffi/blob/3d0ce1e6fcf19f853894862abcbac0ae78a7be60/LICENSE)

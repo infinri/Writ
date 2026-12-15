@@ -135,6 +135,12 @@ with TemporaryDirectory(prefix=".oidc-", dir=args.destination.parent) as scratch
                         wheel.name+"/"+member.filename)
     if len(wheel_inputs) != 5:
         raise ValueError("wheel resolution")
+    # The Linux cffi wheel recipe statically builds a separate libffi.
+    notice = Path("licenses/libffi-3.4.6.txt")
+    content = (Path(__file__).parent/notice).read_bytes()
+    if digest(content) != "67894089811f93fca47a76f85e017da6f8582d4ba0905963c6e0f1ad6df7a195":
+        raise ValueError("libffi 3.4.6 notice digest")
+    put(notice, content, "https://github.com/libffi/libffi/blob/3d0ce1e6fcf19f853894862abcbac0ae78a7be60/LICENSE")
     adapter = Path(__file__).with_name("enterprise_oidc.py")
     put(stdlib/"site-packages"/adapter.name, adapter.read_bytes(), "writ/m10/oidc-review/"+adapter.name)
     root.rename(args.destination)
