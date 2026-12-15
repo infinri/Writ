@@ -935,3 +935,26 @@ Base: verified D-062 checkpoint `aea6d53d4682215d5e355f75578867dad7453ab2`. The 
 - The browser suite retains the D-062 inspection and labeling checks and drives authenticated mutations through the separate UI. It exercises external approval, replay, mandatory refusal and credential revocation. Direct registry protections and management-outage parity remain in the required Rust job. The registered mediation source digest changed with the comparison helpers. All four registered owner tests passed against the renewed source seal with Rust 1.99.1 and pinned SQLite 3.54.1.
 - Audit tests exercise the exact owner receipt of a committed draft, redaction, the 26 M0 golden explanations, scoped trace collisions, bounded pagination, effect states, missing receipts and source outages. Historical multi-component correlation requires an owner-provided scoped and ordered replica. The service excludes raw messages, model output and arbitrary payload fields.
 - Focused automated development review covered credential lifetime and revocation ordering, read reauthorization, owner lookup, capture file handling, quorum limits, browser authorization, scoped audit fields and receipt provenance. Independent human review, governed issuer/clock and trust configuration, source completeness, evaluator independence and real guest verification remain open. Release and production remain NO-GO.
+
+### ENT-02 headless review assembly on December 15
+
+On review source `f8c40f1`, two independent assemblies from the authenticated
+inputs agreed byte-for-byte on each architecture manifest. Each headless tree
+contained 926 regular files including 31 ELF objects. Independent readback
+checked the file set, modes, hashes and the libffi 3.4.6 notice against
+upstream commit `3d0ce1e6`. Removing the added notice entry from each
+manifest reproduced its prior 925-file manifest and dependency metadata
+exactly. The x86-64 manifest SHA-256 was
+`a39ead16fb96f563851e257961ce2e70609c3de5c072c6fd87b91aa74024b369`
+and the ARM64 digest was
+`92dce548b8fec88fab172b29c442980f72c320600e714a8cef51bec5c5b761e5`.
+
+On the Debian x86-64 sandbox the assembled interpreter ran
+`-IB m10/oidc-review/test_enterprise_oidc.py -v`. All three tests passed,
+covering challenge transaction failure, callback binding, the TLS/S256
+exchange and claim refusals. ARM64 received file-level verification in this
+series. The Ubuntu Noble glibc advisory still lists 2.39-0ubuntu8.13.
+Native execution on the two target images, target closure and installed
+service acceptance remain outstanding.
+[Review assembly](../../m10/oidc-review/README.md#isolated-headless-install)
+· [Noble advisory](https://api.osv.dev/v1/vulns/UBUNTU-CVE-2026-146837)

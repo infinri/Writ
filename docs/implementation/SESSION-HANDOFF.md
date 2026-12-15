@@ -4,6 +4,46 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+### ENT-02 and CC-M2 after the December 15 component review
+
+The 174-row inventory has 115 sufficient and 59 outstanding. Its two ordinary
+open rows are ENT-02 and CC-M2. CO-DEP-01 is closed.
+
+**ENT-02.** The headless OIDC review assembly now carries the license for the
+cffi wheel recipe's libffi 3.4.6. Challenge issuance and creation of bound
+browser state share a transaction. Both manifests reproduced on the review
+source and the installed x86-64 adapter passed its three tests. Complete
+target clearance requires the native Noble x86-64 and ARM64 image identities,
+signed package/index chains, loader, libc, libgcc, DB client, resolver and
+trust-store receipts, vendor applicability dispositions and the wheel's
+static input provenance. The retained Noble libc6 2.39-0ubuntu8.13 still
+has an open glibc advisory. Use the existing private target receipt collector
+on each actual target. The isolated installed service and admitted issuer,
+assurance and session authorities follow clearance.
+[Component evidence](TEST-EVIDENCE.md#ent-02-headless-review-assembly-on-december-15)
+· [Review profile](../../m10/oidc-review/README.md#isolated-headless-install)
+
+**CC-M2.** At `6acb95f` the hosted driver exited 3. Functional comparisons
+passed, a phase median exceeded the largest idle p95 and M2 gate evidence
+was skipped. The sandbox could verify the artifact identity but the Actions
+API returned a local-rule 403. Use the existing Actions-readable host to
+acquire the original ZIP in a new private directory. Run the following in Bash.
+
+```bash
+set -euo pipefail
+umask 077
+cd "$(mktemp -d)"
+gh api repos/infinri/Writ/actions/artifacts/16940016707/zip > cc-sec-01-6acb95f.zip
+echo '32f8b7ee5f7ac67cca738a31ec11d51a13435f76c701f6db7446932069205db1  cc-sec-01-6acb95f.zip' | sha256sum --strict -c -
+```
+
+Return the ZIP through the private handoff. The workspace kit
+`owner-handoff/reference-6acb95f/OWNER.md` includes the verifier, job-log
+fallback and the frozen two-trial procedure on a reserved KVM host with
+scheduler and physical-frequency telemetry. Source attribution and the original
+hosted acceptance criterion remain open.
+[Run 49666691673](https://github.com/infinri/Writ/actions/runs/49666691673)
+
 ### CO-DEP-01 closed
 
 On December 15 the owner approved the exact WebAuthn serializer, distributable
