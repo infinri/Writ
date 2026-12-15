@@ -4,7 +4,7 @@
 [workspace]
 resolver = "2"
 members = ["kernel", "broker", "persistence/sqlite", "approval", "approval-server", "keys", "hostsys", "rpc", "service", "containment", "fs-effects", "m5/mcp-shim"]
-exclude = ["m0", "m1"]
+exclude = ["m0", "m1", "vendor/serde_with"]
 
 [workspace.package]
 edition = "2021"
@@ -32,3 +32,6 @@ debug = false
 [profile.launcher]
 inherits = "release"
 panic = "abort"
+
+[patch.crates-io]
+serde_with = { path = "vendor/serde_with" }

@@ -6,7 +6,9 @@ dependencies, from `cargo metadata`) must match that crate's reviewed allow-list
 (name, exact version, checksum where recorded), contain no forbidden crate, and
 use only approved licences. The kernel closure therefore stays exactly as
 reviewed in kernel/DEPENDENCIES.md even when other crates add dependencies.
-Every registry package in Cargo.lock must belong to some member's closure. Optional:
+The approved vendored serde_with is checked by source path and complete tree SHA-256.
+OSV queries cover both its derivative version and its original crates.io version.
+Every external package in Cargo.lock must belong to a reviewed closure. Optional:
   --osv        query api.osv.dev for known advisories of every locked package
   --sbom PATH  write a minimal CycloneDX-style JSON SBOM of the locked packages
   --release    query advisories and treat recorded development-only exceptions as problems
@@ -36,7 +38,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import tomllib
@@ -84,8 +88,54 @@ def metadata() -> dict:
     return json.loads(out)
 
 
+def vendored_files_sha256(rows) -> str:
+    """Canonical SHA-256 of (relative POSIX path, Git mode, raw content digest) records."""
+    digest = hashlib.sha256()
+    for name, mode, file_hash in sorted(rows):
+        digest.update(name.encode() + b"\0" + mode.encode() + b"\0" + file_hash)
+    return digest.hexdigest()
+
+
+def vendored_tree_sha256(path: Path) -> str:
+    """Pin every file's relative POSIX path, Git mode and contents in lexical path order."""
+    if path.resolve() != path.absolute() or not path.is_dir():
+        raise ValueError(f"vendored source must be a real directory: {path}")
+
+    def fail(error):
+        raise error
+
+    files = []
+    for directory, dirs, names in os.walk(path, onerror=fail):
+        for name in dirs + names:
+            item = Path(directory) / name
+            mode = item.lstat().st_mode
+            if stat.S_ISREG(mode):
+                git_mode = "100755" if mode & stat.S_IXUSR else "100644"
+                files.append((item.relative_to(path).as_posix(), git_mode, hashlib.sha256(item.read_bytes()).digest()))
+            elif not stat.S_ISDIR(mode):
+                raise ValueError(f"unsupported vendored file type: {item}")
+    return vendored_files_sha256(files)
+
+
+def vendored_package(meta: dict, root: Path, entry: dict) -> dict:
+    """Require exactly the reviewed local dependency, at its pinned source and version."""
+    path = root / entry["vendored"]["path"]
+    patch = tomllib.loads((root / "Cargo.toml").read_text()).get("patch", {}).get("crates-io", {})
+    if patch.get("serde_with") != {"path": entry["vendored"]["path"]}:
+        raise ValueError("serde_with must be patched from its reviewed source path")
+    external_paths = [p for p in meta["packages"] if p["source"] is None
+                      and p["id"] not in meta["workspace_members"]]
+    identities = [(p["name"], p["version"], Path(p["manifest_path"])) for p in external_paths]
+    if identities != [("serde_with", entry["version"], path / "Cargo.toml")]:
+        raise ValueError(f"unreviewed path dependency resolution: {identities}")
+    checksum = vendored_tree_sha256(path)
+    if checksum != entry["checksum"]:
+        raise ValueError(f"vendored serde_with source differs from reviewed tree: {checksum}")
+    return {"name": "serde_with", "version": entry["version"], "checksum": checksum}
+
+
 def licences(meta: dict) -> dict:
-    return {(p["name"], p["version"]): p.get("license") for p in meta["packages"] if p.get("source")}
+    return {(p["name"], p["version"]): p.get("license") for p in meta["packages"]}
 
 
 def forbidden_features(meta: dict, allow: dict) -> list[str]:
@@ -101,7 +151,7 @@ def forbidden_features(meta: dict, allow: dict) -> list[str]:
 
 
 def closures(meta: dict) -> dict:
-    """{member name: set of (name, version) registry packages}: each member's own closure of
+    """{member name: set of (name, version) external packages}: each member's own closure of
     normal and build dependencies, with that member's own feature resolution (`cargo tree -p`,
     not the workspace-unified resolve, where another crate's features would leak in), and with
     other workspace members pruned (their dependencies are gated by their own allow-lists)."""
@@ -120,7 +170,7 @@ def closures(meta: dict) -> dict:
         for line in lines:
             line = line.replace(" (proc-macro)", "")
             parts = line.replace(" (*)", "").split()
-            if len(parts) >= 2 and parts[1].startswith("v") and "(" not in line:
+            if len(parts) >= 2 and parts[1].startswith("v") and ("(" not in line or parts[0] == "serde_with"):
                 found.add((parts[0], parts[1][1:]))
         out[name] = found
     return out
@@ -587,7 +637,9 @@ def combined(edges: str, *, all_features: bool = False) -> dict:
         if level == 0:
             root = rest[0]
             out.setdefault(root, set())
-        elif root and len(rest) >= 2 and "(" not in " ".join(rest[2:3]) and not line.rstrip().endswith(")"):
+        elif root and len(rest) >= 2:
+            if rest[0] != "serde_with" and ("(" in " ".join(rest[2:3]) or line.rstrip().endswith(")")):
+                continue
             out[root].add((rest[0], rest[1][1:]))
     return out
 
@@ -770,8 +822,15 @@ def main() -> int:
     if a.lock.read_bytes() != (ROOT / "Cargo.lock").read_bytes():
         ap.error("the supplied lock differs from the workspace lock used for the Cargo graphs")
     meta = metadata()
+    entry = json.loads((ROOT / MEMBERS["writ-approval"]).read_text())["packages"]["serde_with"]
+    origin = entry["vendored"]
+    try:
+        derivative = vendored_package(meta, ROOT, entry)
+    except (ValueError, OSError) as error:
+        print(f"dependency gate: {error}", file=sys.stderr)
+        return 1
     lic, clos = licences(meta), closures(meta)
-    pkgs = locked(a.lock)
+    pkgs = [*locked(a.lock), derivative]
     by_key = {(p["name"], p["version"]): p for p in pkgs}
     problems = []
     if set(clos) != set(MEMBERS):
@@ -858,7 +917,8 @@ def main() -> int:
         exceptions = {key: entry for key, entry in exceptions.items() if not entry.get("locked_only")}
     kernel_extra = sorted(release.get("writ-kernel", set()) - clos.get("writ-kernel", set()))
     notes = []
-    hits = osv(pkgs) if a.osv or a.release else {}
+    upstream = {"name": derivative["name"], "version": origin["upstream_version"]}
+    hits = osv([*pkgs, upstream]) if a.osv or a.release else {}
     if a.osv or a.release:
         adv_problems, notes = advisories(hits, exceptions, a.release)
         problems += [f"advisory: {x}" for x in adv_problems]
@@ -873,6 +933,11 @@ def main() -> int:
                     out.append({"name": "writ:allow-list", "value": f"{allow_path} {group}"})
                     if entry.get("licence_decision"):
                         out.append({"name": "writ:licence-decision", "value": entry["licence_decision"]})
+        properties = props.setdefault((derivative["name"], derivative["version"]), [])
+        for name, value in origin.items():
+            properties.append({"name": f"writ:vendored:{name}", "value": value})
+        for advisory in hits.get((upstream["name"], upstream["version"]), []):
+            properties.append({"name": "writ:upstream-advisory", "value": advisory})
         for (name, ver), ids in hits.items():
             props.setdefault((name, ver), []).extend(
                 {"name": "writ:advisory", "value": advisory} for advisory in ids)
@@ -884,7 +949,8 @@ def main() -> int:
                     {"name": "writ:advisory-exception",
                      "value": f"{exc['scope']} {exc['ids']} ({exc['decision']}){expiry}"})
         a.sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [
-            {"type": "library", "name": p["name"], "version": p["version"], "purl": f"pkg:cargo/{p['name']}@{p['version']}",
+            {"type": "library", "name": p["name"], "version": p["version"], "purl": (f"pkg:generic/writ/serde_with@{p['version'].replace('+', '%2B')}"
+                 if p is derivative else f"pkg:cargo/{p['name']}@{p['version']}"),
              "licenses": [{"expression": lic.get((p["name"], p["version"]))}],
              "hashes": [{"alg": "SHA-256", "content": p["checksum"]}] if p.get("checksum") else [],
              "properties": props.get((p["name"], p["version"]), [])} for p in pkgs]},

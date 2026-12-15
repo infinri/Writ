@@ -725,9 +725,14 @@
       "role": "transitive"
     },
     "serde_with": {
-      "version": "3.24.0",
-      "checksum": "df9adc193c780ef8f159aee8b61e2d5801aaa555e6eb0947fe45530ec506296f",
-      "role": "transitive"
+      "version": "3.24.0+writ.1",
+      "checksum": "6707c6c0fc48a59b01156b5da02b568b92223763cab01cc8dfebd8e6ebd98711",
+      "role": "WebAuthn serialization. Writ vendors the Chrono-free derivative and checks upstream serde_with advisories.",
+      "vendored": {
+        "path": "vendor/serde_with",
+        "upstream_version": "3.24.0",
+        "upstream_checksum": "df9adc193c780ef8f159aee8b61e2d5801aaa555e6eb0947fe45530ec506296f"
+      }
     },
     "serde_with_macros": {
       "version": "3.24.0",
@@ -1175,57 +1180,15 @@
     }
   },
   "locked_unbuilt": {
-    "android_system_properties": {
-      "version": "0.1.6",
-      "checksum": "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
     "bs58": {
       "version": "0.5.1",
       "checksum": "bf88ba1141d185c399bee5288d850d63b8369520c1eafc32a0430b5b6c287bf4",
       "licence": "MIT/Apache-2.0",
       "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
     },
-    "cc": {
-      "version": "1.11.2",
-      "checksum": "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "chrono": {
-      "version": "0.4.45",
-      "checksum": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327",
-      "licence": "MIT OR Apache-2.0",
-      "role": "Optional WebAuthn dependency through serde_with 3.24.0, absent from all supported builds (D-048)."
-    },
-    "core-foundation-sys": {
-      "version": "0.8.7",
-      "checksum": "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "find-msvc-tools": {
-      "version": "0.1.15",
-      "checksum": "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
     "hashbrown@0.12.3": {
       "version": "0.12.3",
       "checksum": "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "iana-time-zone": {
-      "version": "0.1.65",
-      "checksum": "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "iana-time-zone-haiku": {
-      "version": "0.1.2",
-      "checksum": "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f",
       "licence": "MIT OR Apache-2.0",
       "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
     },
@@ -1289,12 +1252,6 @@
       "licence": "Apache-2.0 OR MIT",
       "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
     },
-    "shlex": {
-      "version": "2.0.1",
-      "checksum": "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
     "tls_codec": {
       "version": "0.4.2",
       "checksum": "0de2e01245e2bb89d6f05801c564fa27624dbd7b1846859876c7dad82e90bf6b",
@@ -1307,36 +1264,6 @@
       "licence": "Apache-2.0 OR MIT",
       "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
     },
-    "windows-core": {
-      "version": "0.62.2",
-      "checksum": "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "windows-implement": {
-      "version": "0.60.2",
-      "checksum": "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "windows-interface": {
-      "version": "0.59.3",
-      "checksum": "3f316c4a2570ba26bbec722032c4099d8c8bc095efccdc15688708623367e358",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "windows-result": {
-      "version": "0.4.1",
-      "checksum": "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
-    "windows-strings": {
-      "version": "0.5.1",
-      "checksum": "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091",
-      "licence": "MIT OR Apache-2.0",
-      "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
-    },
     "zeroize_derive": {
       "version": "1.5.0",
       "checksum": "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328",
@@ -1344,14 +1271,5 @@
       "role": "in Cargo.lock only (optional dependency of an approved package, never enabled); no supported build compiles it"
     }
   },
-  "advisory_exceptions": {
-    "chrono@0.4.45": {
-      "ids": ["RUSTSEC-2026-0543"],
-      "scope": "DEVELOPMENT-ONLY, LOCKED-ONLY",
-      "decision": "D-048",
-      "locked_only": true,
-      "path": "optional chrono dependency of serde_with 3.24.0 through the WebAuthn closure",
-      "update_plan": "remove when the lock no longer retains chrono; review at dependency changes; release needs an explicit disposition"
-    }
-  }
+  "advisory_exceptions": {}
 }

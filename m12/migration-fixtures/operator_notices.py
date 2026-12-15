@@ -18,7 +18,7 @@ from python_operator_runtime import installed_inputs
 from python_stdlib import MEMBER as PYTHON_INVENTORY
 from release_evidence import sha256
 from runtime_bom import BOM_LIMIT, _read_regular
-from service_cargo_bom import NATIVE_INPUTS, TRIPLES
+from service_cargo_bom import NATIVE_INPUTS, TRIPLES, VENDORED_PATH
 from service_cargo_notices import add, ARCHIVE_LIMIT, REGISTRY, NOTICE
 from service_distribution_bom import binary_digest
 from service_platform_notices import distribution_notices, property_value, system_link_inputs
@@ -178,6 +178,16 @@ def bundle(repo, commit, target, binaries, evidence, notices_pin, crate_dirs, de
                             packages[purl] = {"source_sha256": checksum, "service_package": purl}
                         else:
                             packages[purl] = record_crate(out, crate_dirs, name, version, checksum)
+                    elif ref.startswith(VENDORED_PATH + "#"):
+                        version = item["version"]
+                        purl = "pkg:generic/writ/serde_with@" + version.replace("+", "%2B")
+                        shared = service[purl]
+                        if (lockfile != "Cargo.lock" or item["name"] != "serde_with"
+                                or ref != f"{VENDORED_PATH}#serde_with@{version}"
+                                or property_value(item, "writ:vendored:path") != VENDORED_PATH
+                                or property_value(item, "writ:cargo:tree-sha256") != shared["tree_sha256"]):
+                            raise ValueError("operator derivative differs from the service source")
+                        packages[purl] = {"source_sha256": shared["source_sha256"], "service_package": purl}
                     elif ref.startswith("rust-sysroot/"):
                         name = ref.removeprefix("rust-sysroot/")
                         if not re.fullmatch(r"lib[A-Za-z0-9_]+-[0-9a-f]+\.rlib", name):

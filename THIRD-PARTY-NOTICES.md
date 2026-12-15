@@ -38,6 +38,10 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## WebAuthn serialization
+
+Writ uses a vendored derivative of `serde_with` 3.24.0, licensed under MIT OR Apache-2.0. The derivative removes the optional Chrono integration. Native Linux service deliveries include its full source in `sources/serde_with-3.24.0+writ.1.tar` within `share/writ/service-cargo-notices.tar`. The archive index records both its source archive SHA-256 and the dependency gate’s reviewed tree SHA-256. The approval operator uses the same source. [Upstream MIT terms](vendor/serde_with/LICENSE-MIT) · [Upstream Apache-2.0 terms](vendor/serde_with/LICENSE-APACHE)
+
 ## writ-approval components (D-041 DR-2, D-042 DR-5, D-064)
 
 These entries record the approval dependency graph. The MCP shim also uses the Unicode normalization package under D-064. Each licence below is approved for the exact package and version listed only (`approval/deps-allowlist.json`); full licence texts are in [`third-party-licenses/`](third-party-licenses/) with their SHA-256. Every component is used unmodified. Checksums are the crates.io package checksums recorded in `Cargo.lock`; the CI SBOM lists the same entries.

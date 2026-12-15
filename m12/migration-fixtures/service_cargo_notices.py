@@ -2,18 +2,22 @@
 
 import argparse
 from io import BytesIO
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tarfile
+import tomllib
 from tempfile import NamedTemporaryFile
 
 from installed_release import _directory_sync
 from migration_plan import unique_fields
 from release_evidence import sha256
 from release_review import _archive_entry, _pin
+from service_cargo_bom import VENDORED_PATH
+from check_deps import vendored_files_sha256
 from runtime_bom import BOM_LIMIT, _read_regular
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
@@ -63,6 +67,62 @@ def add(output, name, data):
     output.addfile(_archive_entry(name, len(data)), BytesIO(data))
 
 
+def vendored_notice(output, repo, commit, lock, build, review):
+    local = [p for p in tomllib.loads(lock.decode())["package"] if p["name"] == "serde_with" and "source" not in p]
+    items = [c for c in build["components"] if c["name"] == "serde_with"]
+    if not local:
+        if any(c["bom-ref"].startswith(VENDORED_PATH) for c in items):
+            raise ValueError("vendored build unit absent from the selected lock")
+        return []
+    version = local[0]["version"]
+    if (len(local) != 1 or len(items) != 1
+            or items[0]["bom-ref"] != f"{VENDORED_PATH}#serde_with@{version}"):
+        raise ValueError("missing or ambiguous vendored service build unit")
+    purl = "pkg:generic/writ/serde_with@" + version.replace("+", "%2B")
+    records = [r for r in review["components"] if r["purl"] == purl]
+    if len(records) != 1:
+        raise ValueError("missing vendored dependency review")
+    record, = records
+    props = {p["name"]: p["value"] for p in items[0]["properties"]}
+    tree_pin = _pin(props["writ:cargo:tree-sha256"])
+    if (record["name"] != "serde_with" or record["version"] != version
+            or record["hashes"] != [{"alg": "SHA-256", "content": tree_pin}]
+            or props["writ:vendored:path"] != VENDORED_PATH
+            or not any(p["name"] == "writ:allow-list" for p in record["properties"])
+            or any({"name": key, "value": props[key]} not in record["properties"] for key in
+                   ("writ:vendored:path", "writ:vendored:upstream_checksum", "writ:vendored:upstream_version"))):
+        raise ValueError("vendored build unit differs from dependency review")
+    raw = subprocess.check_output(["git", "-c", "tar.umask=0022", "archive", "--format=tar", commit,
+                                   "--", VENDORED_PATH], cwd=repo)
+    files, notices = {}, {}
+    with tarfile.open(fileobj=BytesIO(raw), mode="r:") as archive:
+        for member in archive:
+            if member.isdir():
+                continue
+            rel = PurePosixPath(member.name).relative_to(VENDORED_PATH)
+            if not member.isfile() or ".." in rel.parts or rel.as_posix() in files:
+                raise ValueError("invalid vendored release source member")
+            with archive.extractfile(member) as stream:
+                data = stream.read()
+            mode = "100755" if member.mode & 0o100 else "100644"
+            files[rel.as_posix()] = (mode, hashlib.sha256(data).digest())
+            if NOTICE.fullmatch(rel.name):
+                notices[member.name] = data
+        with archive.extractfile(VENDORED_PATH + "/Cargo.toml") as manifest:
+            package = tomllib.load(manifest)["package"]
+    if (vendored_files_sha256((name, *entry) for name, entry in files.items()) != tree_pin
+            or (package["name"], package["version"]) != ("serde_with", version)
+            or record["licenses"] != [{"expression": package["license"]}]
+            or not {VENDORED_PATH + "/LICENSE-MIT", VENDORED_PATH + "/LICENSE-APACHE"} <= notices.keys()):
+        raise ValueError("vendored archive differs from its reviewed source or licences")
+    path = "sources/serde_with-" + version + ".tar"
+    add(output, path, raw)
+    for name, data in sorted(notices.items()):
+        add(output, "notices/" + name, data)
+    return [{"package": purl, "source_path": path, "source_sha256": sha256(raw), "tree_sha256": tree_pin,
+             "licenses": record["licenses"], "review": record["properties"], "archive_notices": sorted(notices)}]
+
+
 def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dirs, destination,
            *, sqlite_archive=None, rust_sysroot=None, installed_raw=None, installed_pin=None):
     build = reviewed_inputs(build_raw, build_pin)
@@ -107,7 +167,7 @@ def bundle(repo, commit, build_raw, build_pin, review_raw, review_pin, crate_dir
                 for name, data in sorted(materials.items()):
                     add(output, name, data)
                 add(output, "platform/index.json", (json.dumps(platform, indent=2, sort_keys=True) + "\n").encode())
-            records = []
+            records = vendored_notice(output, repo, commit, lock, build, review)
             for stem, (checksum, record) in sorted(selected.items()):
                 name = f"{stem}.crate"
                 source_path = next((directory / name for directory in crate_dirs if (directory / name).is_file()), None)

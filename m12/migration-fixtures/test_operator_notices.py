@@ -1,5 +1,8 @@
 from io import BytesIO
 import hashlib
+import json
+import shutil
+import subprocess
 from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
@@ -7,6 +10,8 @@ import unittest
 from unittest.mock import patch
 from subprocess import CompletedProcess
 
+from service_cargo_bom import VENDORED_PATH, package_identity
+from service_cargo_notices import vendored_notice
 from operator_notices import record_crate
 from release_evidence import sha256
 from python_stdlib import optional_tk
@@ -14,6 +19,52 @@ from service_platform_notices import package_owners
 
 
 class OperatorSources(unittest.TestCase):
+    def test_service_derivative_is_delivered_from_reviewed_git_source(self):
+        source = Path(__file__).resolve().parents[2]
+        allowlist = "approval/deps-allowlist.json"
+        review = json.loads((source / allowlist).read_bytes())["packages"]["serde_with"]
+        version, checksum = review["version"], review["checksum"]
+        with TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            shutil.copytree(source / VENDORED_PATH, repo / VENDORED_PATH)
+            (repo / "approval").mkdir()
+            shutil.copyfile(source / allowlist, repo / allowlist)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "add", "."], cwd=repo, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", "fixture"], cwd=repo, check=True)
+            commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            manifest = repo / VENDORED_PATH / "Cargo.toml"
+            artifact = {"package_id": f"path+{manifest.parent.as_uri()}#{version}", "manifest_path": manifest}
+            name, version, ref, props = package_identity(artifact, repo, {("serde_with", version, None): {}})
+            lock = f'version = 4\n[[package]]\nname = "serde_with"\nversion = "{version}"'.encode()
+            build = {"components": [{"name": name, "version": version, "bom-ref": ref, "properties": props}]}
+            entry = {"name": name, "version": version, "purl": "pkg:generic/writ/serde_with@" + version.replace("+", "%2B"),
+                     "properties": [{"name": "writ:allow-list", "value": allowlist}, *props],
+                     "hashes": [{"alg": "SHA-256", "content": checksum}],
+                     "licenses": [{"expression": "MIT OR Apache-2.0"}]}
+            manifest.write_bytes(manifest.read_bytes() + b"\n# uncommitted replacement\n")
+            with self.assertRaises(ValueError):
+                package_identity(artifact, repo, {("serde_with", version, None): {}})
+            buf = BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as out:
+                row, = vendored_notice(out, repo, commit, lock, build, {"components": [entry]})
+                with self.assertRaisesRegex(ValueError, "dependency review"):
+                    vendored_notice(out, repo, commit, lock, build, {"components": []})
+                with self.assertRaisesRegex(ValueError, "build unit"):
+                    vendored_notice(out, repo, commit, lock, {"components": []}, {"components": [entry]})
+            buf.seek(0)
+            with tarfile.open(fileobj=buf, mode="r:") as out:
+                archive = out.extractfile(row["source_path"]).read()
+                self.assertEqual(row["source_sha256"], sha256(archive))
+                self.assertEqual(row["tree_sha256"], checksum)
+                with tarfile.open(fileobj=BytesIO(archive)) as packaged:
+                    for file in ("Cargo.toml", "src/lib.rs", "LICENSE-APACHE", "LICENSE-MIT"):
+                        path = VENDORED_PATH + "/" + file
+                        self.assertEqual(packaged.extractfile(path).read(), (source / path).read_bytes())
+                        if file.startswith("LICENSE"):
+                            self.assertEqual(out.extractfile("notices/" + path).read(), (source / path).read_bytes())
+
     def test_service_ownership_requires_an_exact_attributable_spelling(self):
         canonical = Path("/usr/lib/unit/libc.so")
         legacy = Path("/lib/unit/libc.so")

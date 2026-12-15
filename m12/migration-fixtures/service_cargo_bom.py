@@ -7,10 +7,16 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import tomllib
 
 from service_runtime_bom import component
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "kernel/tools"))
+from check_deps import vendored_tree_sha256
+
+VENDORED_PATH = "vendor/serde_with"
 
 
 TRIPLES = {"x86_64-unknown-linux-gnu": 62, "aarch64-unknown-linux-gnu": 183}
@@ -106,7 +112,15 @@ def package_identity(artifact, repo, lock):
         name = tomllib.load(stream)["package"]["name"]
     entry_source = None if source.startswith("path+") else source
     entry = lock[name, version, entry_source]
-    if entry_source is None:
+    if entry_source is None and name == "serde_with":
+        review = json.loads((repo / "approval/deps-allowlist.json").read_bytes())["packages"][name]
+        origin = manifest.parent.relative_to(repo).as_posix()
+        if (origin != VENDORED_PATH or review["vendored"]["path"] != origin
+                or review["version"] != version or vendored_tree_sha256(manifest.parent) != review["checksum"]):
+            raise ValueError("native build differs from the reviewed serde_with derivative")
+        pins = [prop("cargo:tree-sha256", review["checksum"]),
+                *(prop("vendored:" + key, value) for key, value in review["vendored"].items())]
+    elif entry_source is None:
         origin = "workspace/" + manifest.parent.relative_to(repo).as_posix()
         pins = [prop("cargo:workspace-path", origin)]
     else:

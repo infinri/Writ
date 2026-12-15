@@ -96,6 +96,54 @@ class Versions(unittest.TestCase):
         self.assertTrue(any("approved 1.0.27" in x for x in problems))
 
 
+class VendoredDependency(unittest.TestCase):
+    def test_only_reviewed_path_source_can_satisfy_approval(self):
+        root = check_deps.ROOT
+        entry = json.loads((root / "approval/deps-allowlist.json").read_text())["packages"]["serde_with"]
+        path = root / entry["vendored"]["path"]
+        package = {"name": "serde_with", "version": entry["version"], "id": "derivative",
+                   "source": None, "manifest_path": str(path / "Cargo.toml")}
+        meta = {"workspace_members": [], "packages": [package]}
+        self.assertEqual(check_deps.vendored_package(meta, root, entry)["checksum"], entry["checksum"])
+        for packages in [[], [{**package, "source": "registry"}],
+                         [{**package, "manifest_path": "/tmp/elsewhere/Cargo.toml"}],
+                         [package, {**package, "name": "other-dependency", "id": "another-path"}]]:
+            with self.subTest(packages=packages), self.assertRaisesRegex(ValueError, "unreviewed path"):
+                check_deps.vendored_package({**meta, "packages": packages}, root, entry)
+        with self.assertRaisesRegex(ValueError, "differs from reviewed tree"):
+            check_deps.vendored_package(meta, root, {**entry, "checksum": "0" * 64})
+
+    def test_unapproved_member_cannot_hide_a_vendored_dependency(self):
+        node = {"id": "kernel", "deps": []}
+        meta = {"workspace_members": ["kernel"], "packages": [{"id": "kernel", "name": "writ-kernel"}],
+                "resolve": {"nodes": [node]}}
+        text = "writ-kernel v0.1.0 (/src/kernel)\nserde_with v3.24.0+writ.1 (/src/vendor/serde_with)\n"
+        with patch.object(check_deps.subprocess, "run") as cargo:
+            cargo.return_value.stdout = text
+            packages = check_deps.closures(meta)["writ-kernel"]
+        self.assertEqual(packages, {("serde_with", "3.24.0+writ.1")})
+        self.assertIn("not on the allow-list: serde_with 3.24.0+writ.1",
+                      check_deps.check([{"name": name, "version": ver} for name, ver in packages], ALLOW, {}))
+
+    def test_tree_covers_file_contents_paths_modes_and_refuses_symlinks(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            f = root / "file"
+            f.write_bytes(b"bytes")
+            original = check_deps.vendored_tree_sha256(root)
+            f.write_bytes(b"other bytes")
+            self.assertNotEqual(original, check_deps.vendored_tree_sha256(root))
+            f.write_bytes(b"bytes")
+            f.chmod(0o755)
+            self.assertNotEqual(original, check_deps.vendored_tree_sha256(root))
+            f.chmod(0o644)
+            f.rename(root / "renamed")
+            self.assertNotEqual(original, check_deps.vendored_tree_sha256(root))
+            f.symlink_to(root, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "unsupported vendored"):
+                check_deps.vendored_tree_sha256(root)
+
+
 class Advisories(unittest.TestCase):
     EXC = {"rsa@0.10.0-rc.19": {"ids": ["RUSTSEC-2023-0071"], "scope": "DEVELOPMENT-ONLY", "decision": "D-041"}}
 
@@ -114,8 +162,11 @@ class Advisories(unittest.TestCase):
     def test_chrono_exception_requires_a_complete_graph_and_an_unbuilt_entry(self):
         allow = json.loads((check_deps.ROOT / "approval/deps-allowlist.json").read_text())
         key = ("chrono", "0.4.45")
-        entry = allow["locked_unbuilt"]["chrono"]
-        exceptions = allow["advisory_exceptions"]
+        self.assertNotIn("chrono", allow["locked_unbuilt"])
+        self.assertNotIn("chrono@0.4.45", allow["advisory_exceptions"])
+        entry = {"version": "0.4.45"}
+        exceptions = {"chrono@0.4.45": {"ids": ["RUSTSEC-2026-0543"], "scope": "DEVELOPMENT-ONLY",
+                                        "decision": "D-048", "locked_only": True}}
         graph = {member: set() for member in check_deps.MEMBERS}
         unbuilt = {key: entry}
         hit = {key: ["RUSTSEC-2026-0543"]}
@@ -193,7 +244,7 @@ class Advisories(unittest.TestCase):
         hit = {check_deps.CHRONO: ["RUSTSEC-2026-0543"]}
         approval = json.loads((check_deps.ROOT / check_deps.MEMBERS["writ-approval"]).read_text())
         exceptions = approval["advisory_exceptions"]
-        self.assertTrue(exceptions[check_deps.CHRONO_KEY]["locked_only"])
+        self.assertNotIn(check_deps.CHRONO_KEY, exceptions)
         self.assertTrue(check_deps.advisories(hit, exceptions, release=True)[0])
 
     def test_all_features_graph_rejects_an_unknown_row(self):
