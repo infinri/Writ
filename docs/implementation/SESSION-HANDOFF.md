@@ -4,12 +4,13 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
-### CO-DEP-01 dependency review
+### CO-DEP-01 closed
 
-The candidate based on `da89bbb` replaces the locked Chrono edge with the
-pinned WebAuthn serializer at `375ef4a`. Both live dependency gates pass.
-The exact distributable and replacement lock are ready for the owner review
-specified in the remediation handoff. [Source, hashes and verification](M5-DEPENDENCY-REVIEW.md#co-dep-01-replacement-at-375ef4a)
+On December 15 the owner approved the exact WebAuthn serializer, distributable
+and Cargo.lock at `38c2411102337a6a15fe5e870e6ce320e897befa`. The integration
+branch fast-forwarded to that commit. The release dependency gate passed on
+the integrated source with 261 external packages and zero problems. The four
+D-065 shim graph fingerprints reproduced. [Dependency review and package hashes](M5-DEPENDENCY-REVIEW.md#co-dep-01-replacement-at-375ef4a) · [Hosted checks](https://github.com/infinri/Writ/commit/38c2411102337a6a15fe5e870e6ce320e897befa/checks)
 
 ### D-066 owner dispositions
 
