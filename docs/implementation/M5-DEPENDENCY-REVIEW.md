@@ -162,3 +162,49 @@ synthetic ES256 authenticator. The live development gate generated the SBOM
 with zero problems. Release mode reported exactly one problem,
 RUSTSEC-2026-0543 on locked Chrono 0.4.45. The combined release-build graph
 contains 238 registry identities and the test-build graph contains 246.
+
+### CO-DEP-01 replacement at 375ef4a
+
+The prior refusal at `da89bbb` applies to the D-065 lock. The replacement
+uses the authenticated crates.io archive of serde_with 3.24.0, SHA-256
+`df9adc193c780ef8f159aee8b61e2d5801aaa555e6eb0947fe45530ec506296f`.
+Its recorded upstream Git revision is `35ac84c8faf34d6822991bbf2397056994c9208b`.
+Of the 164 shipped files, 156 match the archive byte for byte. The source
+changes remove the optional Chrono module, its conditional schema and
+duration support, examples and tests. The derivative carries a standalone
+manifest and both upstream licence texts. The three WebAuthn consumers keep
+their exact 0.6.2 registry checksums.
+
+| Reviewed input | SHA-256 |
+| --- | --- |
+| Complete Cargo.lock | `f373b68e2afa866e93ff5985de81a19193c94f91070ff3314353f9d4bb29c39a` |
+| Vendored file paths, Git modes and content hashes | `6707c6c0fc48a59b01156b5da02b568b92223763cab01cc8dfebd8e6ebd98711` |
+| Derivative source tar at implementation commit 375ef4a | `e011fde6c0f63d6ba8a2a069070e1f143a8bcafb323f755862ccddd08510b273` |
+
+The lock reproduces the reviewed trial. All four D-065 shim graph hashes
+reproduce. The combined all-target normal/build closure has 238 packages
+and the test closure has 246. The full lock and the all-features graph omit
+Chrono. Both the development and release gate passed with zero problems.
+On December 15, 2026 UTC, the OSV batch covered 260 registry identities,
+the derivative and its upstream base. All 262 results were empty.
+D-048 and the December 18 00:00 UTC D-049 expiry keep their original scope.
+
+The approval and approval-server suites passed 56 tests. In both directions,
+the baseline and candidate verifiers consumed each other's persisted credentials,
+open registration and authentication states, and updated credential material.
+The dependency gate checks the source tree before accepting the path package.
+The release assembler matches the selected service build to the locked package,
+the reviewed SBOM and the same tree in its Git source archive.
+[Maintenance responsibility](../../approval/DEPENDENCIES.md) ·
+[Distribution notices](../../THIRD-PARTY-NOTICES.md#webauthn-serialization)
+
+The CI-mode browser suite passed all 40 checks in 25 flows with a Chromium
+virtual authenticator and simulated user verification. The release binary
+check found the production verifier and excluded the test authenticator.
+Strict Clippy passed on both approval crates and all their targets. The
+31 dependency-gate tests passed, including source changes, symlinks and
+unexpected path resolutions. The live release SBOM SHA-256 was
+`c923d9c6d3e0e177835ccdc8615bbfac0c8133dc84c4cad58856a95924bddc20`.
+Its 21:53:12 UTC OSV request and response have SHA-256
+`0024d51cc78bdc0b243147e17b429b84ad3b0402a1db0b3d9fc15c186a455793`
+and `cc903a243725cb33f0f256fde951484280dd3816cfe45f2493e660a1e7a6326e`.

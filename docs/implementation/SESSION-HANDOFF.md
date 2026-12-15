@@ -4,6 +4,13 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+### CO-DEP-01 dependency review
+
+The candidate based on `da89bbb` replaces the locked Chrono edge with the
+pinned WebAuthn serializer at `375ef4a`. Both live dependency gates pass.
+The exact distributable and replacement lock are ready for the owner review
+specified in the remediation handoff. [Source, hashes and verification](M5-DEPENDENCY-REVIEW.md#co-dep-01-replacement-at-375ef4a)
+
 ### D-066 owner dispositions
 
 [Decision D-066](DECISION-LOG.md#d-066--deployment-responsibility-acceptance-design-published-contracts-and-postgresql-m4-grants)
@@ -21,8 +28,8 @@ This included CC-M2 on the accepted 73c2842 checkpoint evidence. On each
 integrated candidate its original exact-source independence test still applies.
 AG-00 and AG-M2 are sufficient. ENT-01 now awaits deployment integration,
 in addition to the original 24-row preparation packet. ENT-06 remains a
-protected integration. CO-DEP-01 and
-ENT-02 retain their authenticated-input blockers. D-065 cleared the earlier
+protected integration. At the D-066 checkpoint, CO-DEP-01 and
+ENT-02 retained their authenticated-input blockers. D-065 cleared the earlier
 p521 finding. D-048 still refuses locked Chrono. D-049 expires at
 2026-12-18 00:00 UTC. The exact job outcomes at 73c2842 belong to that checkpoint.
 
