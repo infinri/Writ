@@ -1434,6 +1434,12 @@ fn the_revoke_page_covers_every_target_kind() {
             RevocationTarget::Signoff("so-1".into()),
         ),
         (
+            "waiver",
+            "",
+            "waiver-id",
+            RevocationTarget::Waiver("waiver-id".into()),
+        ),
+        (
             "credential",
             "",
             "cred-x",
