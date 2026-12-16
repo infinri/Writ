@@ -871,12 +871,15 @@ database. A fresh installation applies the same update after
    preserved. A promotion or publication without its audit anchor rolls back.
 4. `ordinary_transition.sql` installs unprotected transition receipts, their
    readback checks and the separate broker entry point.
-5. Apply `human_signoff.sql` and `quorum_promotion.sql` in that order. Grant
+5. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
+
+For an existing coordinator at `a54a218f`, apply `m4_read_session.sql`,
+`delegated_promotion.sql`, `human_signoff.sql` and `quorum_promotion.sql`
+in that order. These migrations create private tables and functions. Grant
    `record_signoff_source`, `signoff_context`, `signoff_sources_fresh` and `promotion_signoff` to the
    seal-verifying broker. Grant `signoff_context`, `signoff_issue`,
    `signoff_read`, `signoff_commit` and `signoff_refuse` to the configured
    M4 process. Each role still requires its scoped admission.
-6. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
 
 From the `bc8fbab` schema, reapply the current `promotion_bindings.sql` and
 then apply `ordinary_transition.sql` once. The schema update preserves the
@@ -1203,7 +1206,7 @@ serialization of the individual accepted operations. Mutations weakening
 request identity, single-use claims, unresolved-drain handling, epoch login
 isolation or terminal outcomes each failed its associated property.
 
-Install `quorum_promotion.sql` once after the ordinary transition upgrade.
+Install `quorum_promotion.sql` once after the delegated transition and human signoff migrations.
 It retains the existing promotion broker ACL. Its empty `quorum_selection`
 table admits no high-stakes policy on installation. Each row pins the closed
 eligible evaluator to independence-group map of one criterion under its
