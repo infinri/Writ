@@ -23,6 +23,7 @@ COORDINATOR = (
     "approval_expiry", "approval_window", "enterprise_identity", "enterprise_review", "sink_takeover", "sink_dispatch",
     "key_registry", "sealed_receipt", "acceptance_policy", "allow_reservation", "allow_dispatch",
     "m4_ceremony", "m4_grant_use", "m4_revocation", "workflow_authority", "audit_segments", "audit_retention", "security_owner_audit",
+    "protected_promotion", "m4_grant_lineage", "promotion_bindings",
 )
 STAGING = ("stage_approval_requests", "stage_revocations", "stage_execution_receipts", "stage_receipt_accounting")
 

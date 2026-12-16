@@ -630,8 +630,8 @@ grant binding before returning an observed outcome. Conflicts disclose no
 other receipt contents. This path also preserves reconciliation-required for
 an already dispatched or uncertain receipt. New reservations and resumes
 use the live policy and typed ALLOW path below. A replay issues no permit or
-effect. Dispatch and promotion still require their own transactional key
-and authority checks.
+effect. Dispatch and protected promotion recheck their keys and authority in
+their respective transactions.
 
 
 ### Live acceptance requirements at reservation
@@ -671,10 +671,10 @@ authorization head.
 The real broker produces a grantless `ReserveRequest` only for a fresh
 kernel ALLOW. PostgreSQL rechecks the seal, the current authorization bundle
 and current acceptance policy inside the reservation transaction. The action
-may name an admitted workflow. Its effect kind must have no current
-promotion prerequisite. An approval-required decision cannot use this
-route. With the tenant quota locked, the transaction claims the idempotency
-key, charges one outstanding receipt and appends an event tied to the live
+may name an admitted workflow. A promotion-dependent effect must match the
+current workflow, promoted artifact, both policy digests and the durable
+promotion receipt at reservation and dispatch. With the tenant quota locked,
+the transaction claims the idempotency key, charges one outstanding receipt and appends an event tied to the live
 policy revisions, seal identity, SQL principal and fence. A concurrent exact
 retry resumes the existing reservation without a second charge. After
 reauthorization a matching reservation retains its identity and records the
@@ -682,8 +682,7 @@ new revision. A migrated reserved receipt lacks the live creation event and
 cannot be resumed by this operation.
 
 An accepted reservation has no permit. Grant-backed ordinary requests follow
-the M4 route below. Effects that depend on a promotion receipt still
-require the corresponding evidence authority. Installed admission and independent multi-worker
+the M4 route below. Installed admission and independent multi-worker
 qualification remain open.
 
 ### PostgreSQL workflow worker
@@ -719,11 +718,48 @@ requests to that process. Initial creation rejects both protected states and
 the target of any protected edge. An artifact update retains the state and
 advances the revision.
 
-PostgreSQL currently supports creation, artifact replacement and effects on
-those revisions. The broker evaluates each effect's published prerequisites.
-A protected effect needs a durable promotion receipt and its consumed evidence.
-PostgreSQL promotion and evaluator/signoff transactions remain outstanding, so
-the worker refuses such effects.
+A worker provisioned with `with_promotion_sources` accepts a sealed
+`workflow.transition` through `promote`. Its owner supplies the acceptance
+record and attestation sources, immutable snapshot store, scoped evidence
+catalog and current signed acceptance selection. D-052 publication uses a
+separate authenticated evaluator publisher. Its exact intent is recoverable
+through `evaluator_publication_revision` after an uncertain commit.
+
+The fenced promotion transaction checks the workflow revision, both policies,
+registered evaluators, evidence freshness, signing keys and prior use. It
+advances the workflow, consumes the record and attestations, and records the
+receipt and ordered security audit together. An exact retry verifies the
+current ingress key and recovers the committed receipt. The sealed effect
+paths check the bound receipt, artifact, workflow and policy again before use.
+
+Provisioning assigns the promotion writer only to the existing seal-verifying
+broker, and evaluator publication and its recovery read only to the admitted
+D-052 publisher. Human signoff, delegated transitions and high-stakes quorum
+require their own current PostgreSQL authorities and remain fail-closed.
+The scoped integration exercise uses disposable evidence. Governed deployment,
+independent multi-worker qualification, and M5 and release gates remain open.
+
+#### In-place promotion schema update
+
+For a coordinator already at the `c0f9e1c` schema, the schema owner applies the
+following files in order, with `psql -v ON_ERROR_STOP=1` on the coordinator
+database. A fresh installation applies the same update after
+`security_owner_audit.sql`.
+
+1. `protected_promotion.sql` installs the evaluator and promotion facts, their
+   role bindings and private transaction routines.
+2. `m4_grant_lineage.sql` extends ordinary M4 single-use tracking to promotion receipts.
+3. `promotion_bindings.sql` replaces the sealed effect entry points and the
+   enterprise audit view in place, then installs the audit triggers. Existing
+   grants on the sealed entry points and existing audit identities are
+   preserved. A promotion or publication without its audit anchor rolls back.
+4. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
+
+The update creates empty role-binding tables. Installation and subsequent
+provisioning of the existing broker and publisher logins are separate. The
+disposable installer checks that a previous worker retains its sealed entry
+point, receives no protected commit or internal helper privileges, and that
+the original historical audit bytes still match.
 
 ### D-066 ordinary M4 grant authority
 
@@ -735,8 +771,12 @@ the displayed request, approve/deny intent, idempotency identity and raw
 assertion response. The ledger compares the exact canonical displayed
 context to the stored ordinary pending request and its audited creation.
 A decision targets one explicitly admitted ordinary ingress realm per scope.
-Delegated approvals, stopped-recovery requests and workflow-dependent uses
-retain their own authority prerequisites.
+Delegated approvals and stopped-recovery requests retain their own authority
+prerequisites. An ordinary grant-backed protected transition checks the exact
+approved action, current grant, signed evidence and workflow in one transaction.
+It spends the grant against the promotion receipt without reserving an effect
+slot or issuing a permit. A failed evidence check leaves the grant available.
+Recovery requires the original grant-use row alongside the consumed evidence.
 
 Under the scope fence the ledger selects the enrolled human, complete linked
 identities, current scoped approver assignment and active passkeys. It binds
@@ -752,8 +792,8 @@ challenge; verifier unavailability leaves it eligible until expiry. A failed
 commit returns storage uncertainty. A subsequent attempt re-reads durable
 state before deciding.
 
-The broker's reserve and dispatch paths use the scoped `current_m4_grant`
-lookup internally. It joins the consumed challenge and decision, reviewed
+The broker's reserve, dispatch and protected promotion paths share the scoped
+`current_m4_grant` lookup. It joins the consumed challenge and decision, reviewed
 request, approval event, subject, credential and original role assignment.
 It compares the original displayed action with the sealed request, rechecks
 the channel profile, and checks both the grant and the principal's current
@@ -770,8 +810,10 @@ exclusively to the trusted ceremony process. Their credential has the same
 sensitivity as direct access to the SQLite M4 ledger. Keep it isolated from
 broker workers, OIDC verifiers, effects, migration callers and agents.
 
-The three migrations are `m4_ceremony.sql`, `m4_grant_use.sql` and
-`m4_revocation.sql`; the disposable harness records their installation order.
+The disposable harness installs `m4_ceremony.sql`, `m4_grant_use.sql` and
+`m4_revocation.sql`. After protected promotion is installed,
+`m4_grant_lineage.sql` binds each grant use to its execution or promotion
+receipt and preserves existing execution references during upgrade.
 They create no authorized identity. Production requires an admitted M4
 channel/login, verified passkey enrollment and complete identity links,
 attributable scoped roles, distinct runtime and effect custody, and tested
