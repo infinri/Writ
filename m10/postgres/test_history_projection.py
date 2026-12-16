@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-def exercise(product, receipts, approvals, global_revocations):
+def exercise(product, receipts, approvals, global_revocations, directory, converter, mapping_pin):
     # The disposable source converter keeps its own database. Create a distinct
     # governed database to catch accidental dependence on source staging tables.
     subprocess.run(["createdb", "fixture_history_target"], check=True)
@@ -81,6 +81,8 @@ def exercise(product, receipts, approvals, global_revocations):
         operator("install", success=False)
         operator("recover", success=False)
         assert sql("SELECT records FROM writ_migration.historical_projection") == "{}"
+        from test_history_set import exercise as verify_set
+        verify_set(directory, product, converter, mapping_pin, sql, installer)
     finally:
         subprocess.run(["dropdb","fixture_history_target"], check=True)
         subprocess.run(["psql","-XqAtw","-v","ON_ERROR_STOP=1","-c","DROP ROLE IF EXISTS fixture_history"],check=True)

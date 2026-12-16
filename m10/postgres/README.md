@@ -643,7 +643,63 @@ GRANT EXECUTE ON FUNCTION
 
 Run the same operator command as the named installer with `install` in place of `inspect`. It locks the scope's admission record, verifies the reviewed plan on the target, and publishes the complete document in one transaction. After an uncertain response, reconnect and repeat the exact command under the same fence. Replay compares the retained rows and all commitments. After admission or an epoch advance, use `recover` with the original epoch and archive. Its read-only database function checks the stored document and commitments against the original target identity and the retained authorization for the login. A changed plan, damaged history or wrong archive fails recovery. Native recovery includes both migration tables. The target cluster and database OID commitment requires a fresh owner decision for installation on a different restore target.
 
-The document supplies historical evidence only. Active receipts, quota and allocator state, effects, grants, identity enrollment, current revocation and writer admission belong to their existing authorities. Multi-source merges, global assignments and production cutover still require separate implementation and qualification.
+The document supplies historical evidence only. Active receipts, quota and allocator state, effects, grants, identity enrollment, current revocation and writer admission belong to their existing authorities. The source-set operator below handles multi-source historical projections. Production cutover requires the applicable migration and custody authorities.
+
+### Merge scoped history from several SQLite ledgers
+
+Export each historical projection using the converter above, adding
+`--source-ledger "$ledger_id"`. The converter checks this 32-character
+lowercase hex identity against the locked SQLite metadata in the verified
+PostgreSQL stage. Store the version 6 projection as
+`private/projections/<ledger_id>.tar`. This mode supports the historical
+receipt, approval and revocation streams; select the required streams during
+conversion. Separate reviews govern accounting and controlled-effect evidence.
+
+Prepare a private plan with one entry per source ledger. Pin its exact bytes
+independently. Each projection digest covers its source stage, original
+archive, scope and permit assignments, and the selected history streams.
+For each source, list the exact source sequence numbers of global revocations
+whose historical records have been approved for inclusion in this scope.
+The list must be sorted and unique. Missing or additional allocations fail
+verification. Scoped events must already match the plan's tenant and project.
+
+```json
+{
+  "contract": "writ-historical-source-set/1",
+  "tenant": "tenant",
+  "project": "project",
+  "sources": [
+    {"ledger":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","projection_sha256":"<first projection SHA-256>","global_revocations":[1]},
+    {"ledger":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","projection_sha256":"<second projection SHA-256>","global_revocations":[]}
+  ]
+}
+```
+
+```sh
+python3 -B m10/postgres/install_history.py inspect private/source-set.json \
+  --source-directory private/projections --expected-archive "$reviewed_plan_sha256" \
+  --tenant "$tenant" --project "$project" --epoch "$expected_epoch"
+```
+
+The operator verifies 2–64 different source ledgers, every projection pin,
+and the aggregate archive size limit of 16 MiB plus 64 KiB of tar overhead.
+The source and stage commitments each hash a domain string and the sorted
+ledger/digest pairs as compact, sorted-key ASCII JSON. The domains are
+`writ-history-sources/1` and `writ-history-stages/1`. The plan digest binds
+the full set and allocations. Review the resulting source, stage, archive
+and records commitments and apply the same independent installation plan,
+scoped login and pre-admission checks as for a single archive.
+
+Every installed record retains its source ledger. Per-stream order is by
+source ledger and original COPY order. This preserves source-local event,
+grant and challenge references even when sequence numbers overlap. The
+operator rejects duplicate target receipt keys and target permits across
+the entire set. Historical global revocations retain their original wildcard
+tenant and project in `source_tenant` and `source_project`. The chosen
+scope controls access to that historical copy. The whole set commits
+atomically through `install`; `recover` verifies it with the original
+inputs and epoch. These commands do not provision active roles, move quota
+or allocator state, or reissue effects or grants.
 
 ### Broker key registry and revocation
 

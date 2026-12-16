@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tarfile
@@ -18,7 +19,7 @@ LIMIT = 16 * 1024 * 1024
 CONTRACT = "writ-migration-receipt-projection/"
 
 
-def prepare(package, directory):
+def prepare(package, directory, *, ledger=None, prefix=""):
     members = package.getmembers()
     require(len(members) <= 8 and all(m.isreg() and m.size <= LIMIT for m in members)
             and sum(m.size for m in members) <= LIMIT, "unsupported historical archive size")
@@ -27,6 +28,15 @@ def prepare(package, directory):
     with package.extractfile(meta) as stream:
         manifest = json.load(stream, object_pairs_hook=unique_object)
     version = manifest["contract"]
+    extra = set()
+    if version == CONTRACT + "6":
+        require(ledger is not None and isinstance(manifest["source_ledger"], str)
+                and re.fullmatch("[a-f0-9]{32}", manifest["source_ledger"]),
+                "invalid source identity")
+        extra = {"source_ledger", "projection_contract"}
+        version = CONTRACT + manifest["projection_contract"]
+    if ledger is not None:
+        require(extra and ledger == manifest["source_ledger"], "source ledger differs")
     require(version in {CONTRACT + v for v in ("1", "3", "5")}, "unsupported history contract")
     specs = dict(PROJECTIONS)
     bindings = {"projection_sql_sha256": "stage_execution_receipts.sql"}
@@ -37,7 +47,7 @@ def prepare(package, directory):
         specs["staged_revocation"] = (REVOCATION_COLUMNS, "source_seq")
         bindings["revocation_sql_sha256"] = "stage_revocations.sql"
     fields = {"contract","schema","archive_sha256","source_rows_sha256","staged_inventory_sha256",
-              "tables","assignment_sha256","streams"} | bindings.keys()
+              "tables","assignment_sha256","streams"} | bindings.keys() | extra
     require(set(manifest) == fields and manifest["streams"].keys() == specs.keys(),
             "unexpected source or projection stream")
     for field in ("archive_sha256","source_rows_sha256","staged_inventory_sha256","assignment_sha256"):
@@ -60,13 +70,14 @@ def prepare(package, directory):
         with package.extractfile(name) as stream:
             raw = stream.read()
         require(hashlib.sha256(raw).hexdigest() == desc["sha256"], "stream digest differs")
-        (directory / name).write_bytes(raw)
+        (directory / (prefix + name)).write_bytes(raw)
         fields = ",".join(col + " " + kind for col, kind in zip(columns.split(","), kinds, strict=True))
         statements += [
             f"CREATE TEMP TABLE {table} (row_number bigint GENERATED ALWAYS AS IDENTITY,{fields}) ON COMMIT DROP;",
-            f"\\copy pg_temp.{table} ({columns}) FROM '{name}' WITH (FORMAT binary)",
+            f"\\copy pg_temp.{table} ({columns}) FROM '{prefix}{name}' WITH (FORMAT binary)",
             f"INSERT INTO pg_temp.streams SELECT '{table}',coalesce(jsonb_agg(to_jsonb(r)-'row_number'"
             f" ORDER BY row_number),'[]'::jsonb) FROM pg_temp.{table} r;",
+            f"DROP TABLE pg_temp.{table};",
         ]
     return manifest, statements
 
@@ -80,10 +91,17 @@ def run(args):
     connection = "sslmode=verify-full channel_binding=" + ("prefer" if os.path.isabs(os.environ["PGHOST"]) else "require")
     with tempfile.TemporaryDirectory(prefix="writ-install-history-") as tmp:
         directory = Path(tmp)
-        with tempfile.TemporaryFile(dir=directory) as frozen:
-            private_snapshot(args.archive, frozen, args.expected_archive, max_bytes=LIMIT + 65536)
-            with tarfile.open(fileobj=frozen, mode="r:") as archive:
-                manifest, copy = prepare(archive, directory)
+        if args.source_directory is not None:
+            from merge_history import prepare_set
+            source, stage, copy = prepare_set(args.archive, args.expected_archive, args.source_directory,
+                                              directory, args.tenant, args.project)
+        else:
+            with tempfile.TemporaryFile(dir=directory) as frozen:
+                private_snapshot(args.archive, frozen, args.expected_archive, max_bytes=LIMIT + 65536)
+                with tarfile.open(fileobj=frozen, mode="r:") as archive:
+                    manifest, copy = prepare(archive, directory)
+            source = manifest["source_rows_sha256"]
+            stage = manifest["staged_inventory_sha256"]
         script = ["BEGIN;", "SET LOCAL search_path=pg_catalog;", "SET LOCAL synchronous_commit=on;",
                   "SET LOCAL client_encoding='UTF8';",
                   "CREATE TEMP TABLE streams (name text PRIMARY KEY, entries jsonb NOT NULL) ON COMMIT DROP;", *copy,
@@ -99,7 +117,7 @@ def run(args):
                        ":'stage',:'epoch'::bigint,:'archive',records) FROM pg_temp.inventory;"]
         script.append("COMMIT;")
         variables = {"tenant":args.tenant,"project":args.project,"epoch":str(args.epoch),"archive":args.expected_archive,
-                     "source":manifest["source_rows_sha256"],"stage":manifest["staged_inventory_sha256"]}
+                     "source":source,"stage":stage}
         command = ["psql","-XqAtw","-v","ON_ERROR_STOP=1","--dbname",connection]
         for key, value in variables.items():
             command += ["-v", key + "=" + value]
@@ -114,6 +132,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("inspect","install","recover"))
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--source-directory", type=Path, help="read the pinned source-set plan and its ledger-named archives")
     for option in ("expected-archive","tenant","project"):
         parser.add_argument("--" + option, required=True)
     parser.add_argument("--epoch", required=True, type=int)
