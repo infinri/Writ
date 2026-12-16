@@ -73,6 +73,12 @@ impl PostgresLedger {
 
 impl KeyRevocations for &PostgresLedger {
     fn is_revoked(&self, id: &KeyId, material: &MaterialDigest) -> Result<bool, KeysUnavailable> {
+        KeyRevocations::is_revoked(*self, id, material)
+    }
+}
+
+impl KeyRevocations for PostgresLedger {
+    fn is_revoked(&self, id: &KeyId, material: &MaterialDigest) -> Result<bool, KeysUnavailable> {
         self.key_operation(
             "transaction key_revocation_lookup",
             "SELECT epoch, revoked FROM writ_ledger.key_revoked($1,$2,$3,$4,$5,$6,$7)",

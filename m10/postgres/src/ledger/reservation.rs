@@ -47,7 +47,7 @@ impl PostgresLedger {
         let row = tx
             .query_one(
                 "SELECT * FROM writ_ledger.use_m4_grant(
-              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)",
                 &[
                     tenant,
                     project,
@@ -66,6 +66,7 @@ impl PostgresLedger {
                     &grant.realm_scope().0,
                     &grant.agent().map(|agent| agent.subject.as_str()),
                     &grant.observed_at().to_string(),
+                    &effect.state_revision,
                 ],
             )
             .map_err(decode)?;
@@ -92,6 +93,10 @@ impl PostgresLedger {
             "seal" => Err(Refusal::IngressUnauthenticated),
             "conflict" => Err(Refusal::IdempotencyConflict),
             "unknown" => Err(Refusal::GrantUnknown),
+            "workflow_unknown" => Err(Refusal::WorkflowUnknown),
+            "revision" => Err(Refusal::RevisionConflict(
+                writ_broker::refusal::ConflictStage::Transaction,
+            )),
             "revoked" => Err(Refusal::Approval(
                 writ_broker::approval::ApprovalCode::GrantRevoked,
             )),
@@ -126,10 +131,9 @@ impl PostgresLedger {
             &request.tenant_id,
             &request.project_id,
             &request.idempotency_key,
-            authorized.verified().fingerprint().as_str(),
-            &request.action.kind,
+            authorized.verified(),
+            authorized.decision().state_revision.get(),
             authorized.policy_bundle_sha(),
-            authorized.verified().seal_key(),
         )
     }
 
@@ -139,19 +143,23 @@ impl PostgresLedger {
         tenant_id: &str,
         project_id: &str,
         idempotency_key: &str,
-        fingerprint: &str,
-        kind: &str,
+        verified: &writ_broker::ingress::VerifiedRequest,
+        revision: i64,
         policy: &str,
-        seal: Option<(
-            &writ_broker::keys::KeyId,
-            &writ_broker::keys::MaterialDigest,
-        )>,
     ) -> Result<Result<u64, Refusal>, TxFailure> {
         const CATEGORY: &str = "transaction dispatch";
         if tenant_id != self.binding.tenant() || project_id != self.binding.project() {
             return Ok(Err(Refusal::RequestScopeMismatch));
         }
-        let Some((key, material)) = seal else {
+        let body = writ_broker::writ_kernel::json::canonical(verified.request()).map_err(|_| {
+            TxFailure::new(TxStage::Body, unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
+        })?;
+        if writ_broker::writ_kernel::json::Digest::of_bytes(body.as_bytes()).as_str()
+            != verified.fingerprint().as_str()
+        {
+            return Ok(Err(Refusal::IngressUnauthenticated));
+        }
+        let Some((key, material)) = verified.seal_key() else {
             return Ok(Err(Refusal::IngressUnauthenticated));
         };
         let mut client = self
@@ -163,13 +171,16 @@ impl PostgresLedger {
         write_transaction(&mut client, CATEGORY, |tx| {
             let decode = |error| driver_error(CATEGORY, &error);
             let row = tx.query_one(
-                "SELECT * FROM writ_ledger.dispatch_reserved_allow($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                "SELECT * FROM writ_ledger.dispatch_sealed_allow($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
                 &[tenant, project, source, staged, epoch, &key.as_str(), &material.as_str(),
-                  &idempotency_key, &fingerprint, &kind, &policy],
+                  &idempotency_key, &body, &policy,&revision],
             ).map_err(decode)?;
             self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
             match row.try_get::<_, Option<&str>>("outcome").map_err(decode)? {
                 Some("seal") => Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated))),
+                Some("revision") => Ok(Finish::Rollback(Err(Refusal::RevisionConflict(
+                    writ_broker::refusal::ConflictStage::Transaction,
+                )))),
                 Some("conflict") => Err(unavailable(CATEGORY, StoreError::STATE_CONFLICT)),
                 Some("authority") => Err(unavailable(
                     CATEGORY,
@@ -202,6 +213,10 @@ impl PostgresLedger {
             Policy::Loaded(bundle) => Some(bundle.sha.as_str()),
             Policy::Rejected | Policy::Absent => None,
         };
+        let protection = match policy.policy() {
+            Policy::Loaded(bundle) => bundle.protection(),
+            _ => None,
+        };
         if expected_revision < 0 || expected_revision == i64::MAX || current != expected_bundle {
             return Ok(None);
         }
@@ -228,17 +243,38 @@ impl PostgresLedger {
                 )
                 .map_err(decode)?;
             self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
-            let revision = row.try_get("revision").map_err(decode)?;
-            Ok(
-                match row
-                    .try_get::<_, Option<bool>>("committed")
-                    .map_err(decode)?
-                {
-                    Some(true) => Finish::Commit(Some(revision)),
-                    Some(false) => Finish::Rollback(Some(revision)),
-                    None => Finish::Rollback(None),
-                },
-            )
+            let revision: i64 = row.try_get("revision").map_err(decode)?;
+            let committed: Option<bool> = row.try_get("committed").map_err(decode)?;
+            if committed.is_some() {
+                if let Some(protection) = protection {
+                    use writ_broker::writ_kernel::json;
+                    let edges = json::Value::Arr(
+                        protection
+                            .protected_transitions
+                            .iter()
+                            .map(|edge| {
+                                json::obj([
+                                    ("from_state", json::s(&edge.from_state)),
+                                    ("to_state", json::s(&edge.to_state)),
+                                ])
+                            })
+                            .collect(),
+                    );
+                    let canonical = json::canonical(&edges)
+                        .map_err(|_| unavailable(CATEGORY, "POSTGRES_INTEGRITY"))?;
+                    let result = tx.query_one("SELECT writ_ledger.bind_workflow_protection($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                        &[tenant,project,source,staged,epoch,&revision,&current,&protection.protected_to_states,&canonical]).map_err(decode)?;
+                    if !result.try_get::<_, bool>(0).map_err(decode)? {
+                        return Err(unavailable(CATEGORY, "POSTGRES_POLICY_CONFLICT"));
+                    }
+                }
+            }
+            Ok(match committed {
+                Some(true) => Finish::Commit(Some(revision)),
+                Some(false) if protection.is_some() => Finish::Commit(Some(revision)),
+                Some(false) => Finish::Rollback(Some(revision)),
+                None => Finish::Rollback(None),
+            })
         })
     }
 }
@@ -325,24 +361,43 @@ impl GrantLedger for PostgresLedger {
                 )
                 .map_err(decode)?;
             self.verify_epoch(policy.try_get("epoch").map_err(decode)?)?;
-            if let Some(required_states) = policy
+            let workflow =
+                match writ_broker::execute::execution_workflow(request.verified().request()) {
+                    Ok(key) => key,
+                    Err(reason) => return Ok(Finish::Rollback(Err(reason))),
+                };
+            let stored = workflow
+                .as_ref()
+                .map(|key| self.read_workflow_locked(tx, key))
+                .transpose()?
+                .flatten();
+            let required_states = policy
                 .try_get::<_, Option<Vec<String>>>("states")
                 .map_err(decode)?
-            {
-                let effect = request.effect();
-                if !required_states.is_empty()
-                    && [
-                        effect.workflow_id,
-                        effect.artifact_snapshot_id,
-                        effect.artifact_digest,
-                        effect.promotion_receipt_id,
-                    ]
-                    .contains(&None)
-                {
-                    return Ok(Finish::Rollback(Err(Refusal::PromotionReceiptInvalid)));
+                .unwrap_or_default();
+            let stored_revision = stored.as_ref().map(|row| row.revision);
+            if !required_states.is_empty() {
+                let view = writ_broker::grants::PrerequisiteView {
+                    required_states,
+                    acceptance_policy_bundle_sha: policy.try_get("policy_sha").map_err(decode)?,
+                    workflow: stored,
+                };
+                if let Err(reason) = request.check_prerequisite(&view) {
+                    return Ok(Finish::Rollback(Err(reason)));
                 }
             }
-            if !request.independent_of_workflow_state() {
+            if workflow.is_some() {
+                let Some(revision) = stored_revision else {
+                    return Ok(Finish::Rollback(Err(Refusal::WorkflowUnknown)));
+                };
+                if revision != request.effect().state_revision {
+                    return Ok(Finish::Rollback(Err(Refusal::RevisionConflict(
+                        writ_broker::refusal::ConflictStage::Transaction,
+                    ))));
+                }
+            } else if !request.independent_of_workflow_state()
+                && request.effect().state_revision != 0
+            {
                 return Err(unavailable(
                     CATEGORY,
                     "POSTGRES_EXECUTION_AUTHORITY_UNAVAILABLE",
@@ -363,26 +418,20 @@ impl GrantLedger for PostgresLedger {
                     Err(reason) => Ok(Finish::Rollback(Err(reason))),
                 };
             }
-            let row = tx
-                .query_one(
-                    "SELECT * FROM writ_ledger.reserve_allowed($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                    &[
-                        tenant,
-                        project,
-                        source,
-                        staged,
-                        epoch,
-                        &id.as_str(),
-                        &digest.as_str(),
-                        &request.idempotency_key(),
-                        &request.fingerprint(),
-                        &request.effect().kind,
-                        &request.effect().authorization_bundle_sha,
-                    ],
-                )
-                .map_err(decode)?;
+            let row = {
+                let body = writ_broker::writ_kernel::json::canonical(request.verified().request())
+                    .map_err(|_| unavailable(CATEGORY,"POSTGRES_INTEGRITY"))?;
+                if writ_broker::writ_kernel::json::Digest::of_bytes(body.as_bytes()).as_str() != request.fingerprint() {
+                    return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
+                }
+                tx.query_one("SELECT * FROM writ_ledger.reserve_sealed_allow($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    &[tenant,project,source,staged,epoch,&id.as_str(),&digest.as_str(),&request.idempotency_key(),&body,&request.effect().authorization_bundle_sha,&request.effect().state_revision])
+            }.map_err(decode)?;
             self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
             match row.try_get::<_, Option<&str>>("outcome").map_err(decode)? {
+                Some("revision") => Ok(Finish::Rollback(Err(Refusal::RevisionConflict(
+                    writ_broker::refusal::ConflictStage::Transaction,
+                )))),
                 Some("reserved") => Ok(Finish::Commit(Ok(ReserveOutcome::Reserved))),
                 Some("resumed") => Ok(Finish::Commit(Ok(ReserveOutcome::Resumed))),
                 Some("seal") => Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated))),
@@ -437,10 +486,9 @@ impl writ_broker::store::ExecuteLedger for PostgresLedger {
             intent.tenant_id(),
             effect.project_id,
             intent.idempotency_key(),
-            intent.fingerprint(),
-            effect.kind,
+            intent.verified(),
+            effect.state_revision,
             effect.authorization_bundle_sha,
-            intent.seal_key(),
         )
         .map(|result| {
             result.map(|permit_number| writ_broker::execute::Dispatched {

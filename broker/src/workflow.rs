@@ -1348,6 +1348,7 @@ pub enum AdminRequest {
 /// A validated administrative change: built only by the broker.
 pub struct AdminChange<'a> {
     request: AdminRequest,
+    authorization_bundle_sha: Option<String>,
     operator: AuthorizedOperator,
     at: Timestamp,
     requirements_text: Option<String>,
@@ -1356,6 +1357,11 @@ pub struct AdminChange<'a> {
 }
 
 impl AdminChange<'_> {
+    /// Loaded authorization bundle held while checking workflow initialization.
+    pub fn authorization_bundle_sha(&self) -> Option<&str> {
+        self.authorization_bundle_sha.as_deref()
+    }
+
     /// Exact human authorization for D-052 evaluator registry operations.
     pub fn publisher(&self) -> Option<&EvaluatorPublication<'_>> {
         self.publisher.as_ref()
@@ -1488,6 +1494,7 @@ where
                 effect_prerequisites,
             )?);
             let change = AdminChange {
+                authorization_bundle_sha: None,
                 request,
                 operator,
                 at,
@@ -2539,6 +2546,7 @@ where
         };
         let request = intent.request().clone();
         let change = AdminChange {
+            authorization_bundle_sha: None,
             registry_revision: Some(publisher.expected_revision() + 1),
             request,
             operator: publisher.operator().clone(),
@@ -2672,6 +2680,10 @@ where
             }
         }
         let change = AdminChange {
+            authorization_bundle_sha: match hold.policy() {
+                Policy::Loaded(bundle) => Some(bundle.sha.to_string()),
+                Policy::Absent | Policy::Rejected => None,
+            },
             request,
             operator,
             at: observed.at(),

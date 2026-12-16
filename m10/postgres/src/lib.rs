@@ -11,7 +11,7 @@ pub use sink_adapter::PostgresEffectAdapter;
 
 pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
 pub use ledger::enterprise;
-pub use ledger::{ExecutionReceipt, M4PostgresAuthority, PostgresLedger};
+pub use ledger::{ExecutionReceipt, M4PostgresAuthority, PostgresLedger, PostgresWorker};
 
 pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, MigrationStore};
 

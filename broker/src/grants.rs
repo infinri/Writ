@@ -933,6 +933,8 @@ pub struct ReserveRequest<'a> {
 /// authorization bundle of its use-time decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectContext<'a> {
+    /// Workflow revision observed by the guard-bound use-time decision.
+    pub state_revision: i64,
     /// Project.
     pub project_id: &'a str,
     /// Action kind.
@@ -1003,6 +1005,7 @@ impl<'a> ReserveRequest<'a> {
             verified: authorized.verified(),
             grant,
             effect: EffectContext {
+                state_revision: authorized.decision().state_revision.get(),
                 project_id: &request.project_id,
                 kind: &request.action.kind,
                 workflow_id: attr("workflow_id"),

@@ -75,6 +75,13 @@ SQL
 owner_sql -f "$schema/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
 owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql" -f "$schema/allow_dispatch.sql" -f "$schema/m4_ceremony.sql" -f "$schema/m4_grant_use.sql" -f "$schema/m4_revocation.sql"
+owner_sql -c 'GRANT EXECUTE ON FUNCTION writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text),
+    writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_previous_worker'
+owner_sql -f "$schema/workflow_authority.sql"
+test "$(owner_sql -Atc "SELECT NOT has_function_privilege('fixture_previous_worker',
+    'writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text)','EXECUTE')
+    AND NOT has_function_privilege('fixture_previous_worker',
+    'writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_observer','writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text)','EXECUTE')")" = t
 test "$(owner_sql -Atc "
     SELECT count(*) FROM writ_ledger.execution_receipt r JOIN writ_ledger.tenant_quota q USING (tenant)
@@ -254,15 +261,16 @@ SET SESSION AUTHORIZATION fixture_m4;
 SELECT 1/(CASE WHEN count(*)=1 THEN 1 ELSE 0 END)
 FROM writ_ledger.m4_actor('fixture-tenant','identity-peer',repeat('a',64),repeat('b',64),1,'writ-local','alice');
 RESET SESSION AUTHORIZATION;
-GRANT EXECUTE ON FUNCTION writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text)
+GRANT EXECUTE ON FUNCTION writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text,bigint),
+    writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text)
     TO fixture_worker;
 
 GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
     writ_ledger.raise_floor(text,text,text,text,bigint,bigint,integer),
-    writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_migrator,fixture_m4;
+    writ_ledger.append_audit(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_migrator,fixture_m4,fixture_takeover;
 INSERT INTO writ_ledger.scope_role VALUES ('fixture-tenant','fixture-project','fixture_observer');
 INSERT INTO writ_ledger.takeover_sink VALUES ('fixture-tenant','fixture-project','independent-test-sink','fixture_observer');
-GRANT EXECUTE ON FUNCTION writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_ledger.dispatch_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint) TO fixture_worker;
 INSERT INTO writ_migration.writer_admission VALUES ('integration','identity-driver',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES ('integration','identity-driver','fixture_takeover'),
     ('integration','identity-driver','fixture_observer'),('integration','identity-driver','fixture_worker');
@@ -276,8 +284,13 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_floor(text,text,text,text,bigint),
  writ_ledger.verify_enterprise_challenge(text,text,text,text,bigint,uuid,uuid,text,text,text,text,text,text[],bigint,bigint,text)
  TO fixture_observer;
 INSERT INTO writ_ledger.authorization_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');
-GRANT EXECUTE ON FUNCTION writ_ledger.publish_authorization(text,text,text,text,bigint,bigint,text) TO fixture_takeover;
-GRANT EXECUTE ON FUNCTION writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_ledger.bind_workflow_protection(text,text,text,text,bigint,bigint,text,text[],text),
+    writ_ledger.publish_authorization(text,text,text,text,bigint,bigint,text) TO fixture_takeover;
+GRANT EXECUTE ON FUNCTION writ_ledger.read_workflow(text,text,text,text,bigint,text),
+    writ_ledger.reserve_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint) TO fixture_worker;
+INSERT INTO writ_ledger.workflow_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');
+GRANT EXECUTE ON FUNCTION writ_ledger.administer_workflow(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text),
+    writ_ledger.read_workflow(text,text,text,text,bigint,text) TO fixture_takeover;
 INSERT INTO writ_migration.writer_admission VALUES ('integration','acceptance-test',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES
     ('integration','acceptance-test','fixture_worker'), ('integration','acceptance-test','fixture_takeover');
@@ -601,4 +614,10 @@ test "$(effect_sql -Atc "SELECT count(*) FROM writ_effect_sink.permit p WHERE p.
  AND p.outcome='failed' AND NOT EXISTS (SELECT FROM writ_effect_target.changed t WHERE t.permit=p.permit)")" = 1
 
 PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGDATABASE=postgres python3 -B "$project/test_security_owner_audit.py"
+
+# Exercise a separate scoped workflow after checking the fixed permit inventory.
+(
+    export PATH="$pgbin:$PATH" PGHOST="$fixture/socket" PGPORT="$port" PGUSER=fixture_owner PGDATABASE=postgres
+    python3 -B "$project/test_workflow_authority.py"
+)
 PGPASSWORD="$worker_password" python3 -B "$project/tests/physical_failover.py" "$fixture" "$pgbin" "$port"

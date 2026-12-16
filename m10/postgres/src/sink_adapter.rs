@@ -50,6 +50,10 @@ where
         })
     }
 
+    pub(crate) fn bound_to(&self, binding: &MigrationBinding, epoch: i64) -> bool {
+        self.epoch == epoch && self.binding == *binding
+    }
+
     fn client(&self) -> Result<std::sync::MutexGuard<'_, Client>, TxFailure> {
         self.client
             .lock()

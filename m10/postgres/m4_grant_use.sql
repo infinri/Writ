@@ -1,7 +1,7 @@
 -- Install after m4_ceremony, allow_reservation and allow_dispatch. Only the
 -- broker worker needs EXECUTE. It receives no rights on ceremony or grant rows.
 BEGIN;
-CREATE TABLE writ_ledger.m4_grant_use (
+CREATE TABLE IF NOT EXISTS writ_ledger.m4_grant_use (
     tenant text COLLATE "C" NOT NULL,
     project text COLLATE "C" NOT NULL,
     grant_label text COLLATE "C" NOT NULL,
@@ -12,9 +12,9 @@ CREATE TABLE writ_ledger.m4_grant_use (
         REFERENCES writ_ledger.execution_receipt (tenant,idempotency_key)
 );
 
-CREATE FUNCTION writ_ledger.use_m4_grant(
+CREATE OR REPLACE FUNCTION writ_ledger.use_m4_grant(
     t text,p text,s text,g text,e bigint,seal text,material text,k text,body text,
-    kind text,bundle text,label text,phase text,expected_binding text,realm text,agent text,observed text
+    kind text,bundle text,label text,phase text,expected_binding text,realm text,agent text,observed text,decision_revision bigint
 ) RETURNS TABLE(epoch bigint,outcome text,permit_number bigint,grant_expires_at text)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
@@ -28,6 +28,8 @@ DECLARE
     floor_ns numeric;
     fp text;
     request jsonb;
+    workflow_id text;
+    workflow_revision bigint;
 BEGIN
     -- read_sealed_receipt requires READ COMMITTED and serializes the current
     -- scope, its fence, and the ingress key registry until this transaction ends.
@@ -53,10 +55,18 @@ BEGIN
         IS DISTINCT FROM (t,p,k,kind,realm,agent) THEN
         outcome := 'mismatch'; RETURN NEXT; RETURN;
     END IF;
-    IF request->>'expected_state_revision' IS NOT NULL
-        OR request #>> '{action,resource,canonical_resource_id}' LIKE 'workflow:%'
-        OR request #> '{action,attributes}' ? 'workflow_id' THEN
-        outcome := 'authority'; RETURN NEXT; RETURN;
+    workflow_id := writ_ledger.action_workflow(t,p,request);
+    IF workflow_id IS NOT NULL THEN
+        SELECT r.revision INTO workflow_revision FROM writ_ledger.workflow_revision r
+            WHERE (r.tenant,r.project,r.workflow)=(t,p,workflow_id) ORDER BY r.revision DESC LIMIT 1;
+        IF workflow_revision IS NULL THEN outcome:='workflow_unknown'; RETURN NEXT; RETURN; END IF;
+        IF workflow_revision IS DISTINCT FROM decision_revision THEN outcome:='revision'; RETURN NEXT; RETURN; END IF;
+    END IF;
+    IF (request->>'expected_state_revision')::bigint <> coalesce(workflow_revision,0)
+        OR existing.occupied AND workflow_id IS NOT NULL AND NOT EXISTS (
+            SELECT FROM writ_ledger.workflow_reservation b WHERE (b.tenant,b.project,b.idempotency_key,b.workflow,b.revision)
+            =(t,p,k,workflow_id,workflow_revision)) THEN
+        outcome:='revision'; RETURN NEXT; RETURN;
     END IF;
     SELECT a.* INTO auth FROM writ_ledger.authorization_revision a
         WHERE (a.tenant,a.project)=(t,p) ORDER BY a.revision DESC LIMIT 1;
@@ -114,6 +124,10 @@ BEGIN
             IF NOT FOUND THEN RAISE EXCEPTION 'grant reservation did not persist'; END IF;
             INSERT INTO writ_ledger.m4_grant_use VALUES (t,p,label,k);
             IF NOT FOUND THEN RAISE EXCEPTION 'grant use did not persist'; END IF;
+            IF workflow_id IS NOT NULL THEN
+                INSERT INTO writ_ledger.workflow_reservation VALUES(t,p,k,workflow_id,workflow_revision);
+                IF NOT FOUND THEN RAISE EXCEPTION 'workflow reservation missing'; END IF;
+            END IF;
             outcome := 'reserved';
         ELSIF used_by=k THEN
             outcome := 'resumed';
@@ -151,5 +165,16 @@ BEGIN
     RETURN NEXT;
 END;
 $$;
-REVOKE ALL ON FUNCTION writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text) FROM PUBLIC;
+-- Old clients did not supply the decision revision and therefore cannot use a
+-- workflow-bound grant. Keep ordinary M4 use compatible during upgrades.
+CREATE OR REPLACE FUNCTION writ_ledger.use_m4_grant(
+    t text,p text,s text,g text,e bigint,seal text,material text,k text,body text,
+    kind text,bundle text,label text,phase text,expected_binding text,realm text,agent text,observed text
+) RETURNS TABLE(epoch bigint,outcome text,permit_number bigint,grant_expires_at text)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+    SELECT * FROM writ_ledger.use_m4_grant(t,p,s,g,e,seal,material,k,body,kind,bundle,label,phase,
+        expected_binding,realm,agent,observed,NULL::bigint);
+$$;
+REVOKE ALL ON FUNCTION writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text),
+    writ_ledger.use_m4_grant(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text,text,bigint) FROM PUBLIC;
 COMMIT;

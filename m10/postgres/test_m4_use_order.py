@@ -57,18 +57,18 @@ def main(stage, label, key, material, body):
                       PGPORT=os.environ["WRIT_M10_TEST_PORT"], PGUSER="fixture_owner", PGDATABASE="postgres")
     # PostgreSQL quotes each argument. Read the bound facts from the consumed
     # ceremony once, then run the actual uses as the restricted worker login.
-    def invocation(phase, receipt="m4-race"):
+    def invocation(phase, receipt="m4-race", revision=1):
         sql = """
             SELECT format(
                 'SELECT outcome FROM writ_ledger.use_m4_grant(%L,%L,repeat(''a'',64),repeat(''b'',64),1,
-                  %L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L);',
+                  %L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L,%L::bigint);',
                 :'tenant',:'project',:'key',:'material',:'receipt',:'body',a.binding::jsonb->>'action_kind',
-                a.policy_bundle_sha,:'label',:'phase',a.binding,a.requester_issuer,a.agent_subject,a.approved_at)
+                a.policy_bundle_sha,:'label',:'phase',a.binding,a.requester_issuer,a.agent_subject,a.approved_at,:'revision')
             FROM writ_ledger.current_m4_grant(:'tenant',:'project',:'label') a;
         """
         args = []
         for name, value in dict(tenant=TENANT, project=PROJECT, key=key, material=material,
-                                label=label, phase=phase, receipt=receipt, body=body).items():
+                                label=label, phase=phase, receipt=receipt, body=body, revision=revision).items():
             args.extend(("-v", f"{name}={value}"))
         statement = run((*PSQL, *args), input=sql, capture_output=True, text=True,
                         check=True, timeout=5).stdout.strip()
@@ -89,6 +89,7 @@ def main(stage, label, key, material, body):
     if stage != "before":
         raise ValueError("unknown fixture phase")
     expect(psql(WORKER + invocation("reserve", "m4-other-key")), "mismatch")
+    expect(psql(WORKER + invocation("reserve", revision=0)), "revision")
     baseline = psql(STATE)
     expect(baseline.split("|")[1:5], ["0", "0", "0", "0"])
 

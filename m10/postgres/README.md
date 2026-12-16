@@ -671,8 +671,8 @@ authorization head.
 The real broker produces a grantless `ReserveRequest` only for a fresh
 kernel ALLOW. PostgreSQL rechecks the seal, the current authorization bundle
 and current acceptance policy inside the reservation transaction. The action
-must be independent of a workflow revision and its effect kind must have no
-current promotion prerequisite. An approval-required decision cannot use this
+may name an admitted workflow. Its effect kind must have no current
+promotion prerequisite. An approval-required decision cannot use this
 route. With the tenant quota locked, the transaction claims the idempotency
 key, charges one outstanding receipt and appends an event tied to the live
 policy revisions, seal identity, SQL principal and fence. A concurrent exact
@@ -682,9 +682,48 @@ new revision. A migrated reserved receipt lacks the live creation event and
 cannot be resumed by this operation.
 
 An accepted reservation has no permit. Grant-backed ordinary requests follow
-the M4 route below. Effects that require governed workflow/promotion facts
-still require that authority. Installed admission and independent multi-worker
+the M4 route below. Effects that depend on a promotion receipt still
+require the corresponding evidence authority. Installed admission and independent multi-worker
 qualification remain open.
+
+### PostgreSQL workflow worker
+
+The coordinator schema package includes `workflow_authority.sql`. The
+installation order and separate login privileges are exercised in
+[the disposable deployment](tests/run-disposable.sh). The policy custodian
+publishes the current workflow protections. An authenticated M3 operator
+creates the initial workflow or updates its immutable artifact through the
+broker and a separate workflow custodian. Each commit records the scoped
+revision and provenance in PostgreSQL.
+
+A host can construct one long-lived `PostgresWorker` per controlled target
+from the admitted ledger and sink at the same scope and epoch, the active
+policy, trusted clock, current keys and ingress bindings. Its `execute`
+method takes a request, its keyed ingress seal and an optional grant label.
+The broker reads the workflow revision from PostgreSQL. Reservation and
+dispatch check it again under the database fence. An exact retry cannot
+rebind a pending receipt to a later revision. The sink bridge and observer
+retain their separate credentials and reconciliation duties.
+
+For an existing coordinator, install `workflow_authority.sql` and reapply
+`m4_grant_use.sql` with the schema owner. The upgrade withdraws direct
+worker grants on the old fingerprint-only ALLOW routines. Configure the
+current worker login for `read_workflow`, `reserve_sealed_allow`,
+`dispatch_sealed_allow` and the revision-taking `use_m4_grant` overload.
+Grant `bind_workflow_protection` to the authorization custodian. Republish
+the current policy using its original expected predecessor to bind its
+protection rules. Grant `administer_workflow` only to the scoped workflow
+custodian behind the authenticated administration service. The worker login
+belongs to the trusted seal-verifying broker process. End users submit sealed
+requests to that process. Initial creation rejects both protected states and
+the target of any protected edge. An artifact update retains the state and
+advances the revision.
+
+PostgreSQL currently supports creation, artifact replacement and effects on
+those revisions. The broker evaluates each effect's published prerequisites.
+A protected effect needs a durable promotion receipt and its consumed evidence.
+PostgreSQL promotion and evaluator/signoff transactions remain outstanding, so
+the worker refuses such effects.
 
 ### D-066 ordinary M4 grant authority
 

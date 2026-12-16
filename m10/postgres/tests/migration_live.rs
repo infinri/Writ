@@ -834,10 +834,24 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     )
     .map_err(io_error)?;
     let ledger = PostgresLedger::connect_tls(&config, &ca, binding.clone(), 1).map_err(io_error)?;
-    let document = json::parse(include_bytes!(
+    let mut document = json::parse(include_bytes!(
         "../../../docs/contracts/fixtures/policy/m0-reference.bundle.json"
     ))
     .map_err(|_| fixture())?;
+    let transition = json::parse(include_bytes!(
+        "../../../m1/fixtures/transition/m1-transition.bundle.json"
+    ))
+    .map_err(|_| fixture())?;
+    let json::Value::Obj(fields) = &mut document else {
+        return Err(fixture());
+    };
+    fields.insert(
+        "workflow_protection".into(),
+        transition
+            .get("workflow_protection")
+            .ok_or_else(fixture)?
+            .clone(),
+    );
     let active = ActivePolicy::new(PolicyState::loaded(
         load_bundle(&document).map_err(|_| fixture())?,
     ));
@@ -922,8 +936,12 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             if presentation.credential != b"fixture-proof" {
                 return Err(AdminRefusal::Unauthenticated);
             }
-            if operation != AdminOperation::ActivateAcceptancePolicy
-                || tenant != "fixture-tenant"
+            if !matches!(
+                operation,
+                AdminOperation::ActivateAcceptancePolicy
+                    | AdminOperation::CreateWorkflow
+                    | AdminOperation::UpdateArtifact
+            ) || tenant != "fixture-tenant"
                 || project != "fixture-project"
             {
                 return Err(AdminRefusal::Unauthorized);
@@ -1245,7 +1263,9 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         source: &source,
         revocations: &writer,
     };
-    let executor = Broker::with_permit_keys(&active, &clock, &ledger, &target, keyed);
+    use writ_ledger_postgres::PostgresWorker;
+    let executor = PostgresWorker::new(&ledger, &target, &active, &clock, &source, &bindings)
+        .map_err(io_error)?;
     let effect_request = with_key("quota-three");
     let seal = Seal::create_keyed(&effect_request, adapter, &key, &material).ok_or_else(fixture)?;
     let verified_effect = verify_ingress_keyed(
@@ -1256,19 +1276,32 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         at,
     )
     .map_err(io_error)?;
-    let other_executor =
-        Broker::with_permit_keys(&active, &clock, &runtime2, &second_target, keyed);
+    let other_executor = PostgresWorker::new(
+        &runtime2,
+        &second_target,
+        &active,
+        &clock,
+        &source,
+        &bindings,
+    )
+    .map_err(io_error)?;
+    let wire_seal = seal.to_value();
+    assert_eq!(
+        executor.execute(&effect_request, &json::Value::Null, None),
+        Err(Refusal::IngressUnauthenticated)
+    );
     let start = Barrier::new(2);
     let (first, second) = thread::scope(|threads| {
         let one = threads.spawn(|| {
             start.wait();
-            executor.execute(&verified_effect, revision, None)
+            executor.execute(&effect_request, &wire_seal, None)
         });
         start.wait();
-        let two = other_executor.execute(&verified_effect, revision, None);
+        let two = other_executor.execute(&effect_request, &wire_seal, None);
         one.join().map(|one| (one, two))
     })
     .map_err(|_| fixture())?;
+    let (first, second) = (first.map_err(io_error)?, second.map_err(io_error)?);
     assert_ne!(first.permit.is_some(), second.permit.is_some());
     let execution = if first.permit.is_some() {
         first
@@ -1283,7 +1316,8 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         execution.result
     );
     assert_eq!(
-        executor.present_permit(&issued, &effect_request),
+        Broker::with_permit_keys(&active, &clock, &ledger, &target, keyed)
+            .present_permit(&issued, &effect_request),
         Refusal::PermitReplayed
     );
     let evidence = target
@@ -1312,11 +1346,89 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
         reserve(&effect_request)?,
         Ok(ReserveOutcome::Replayed(Replay::EffectCompleted))
     );
-    let declined = with_key("declined-target");
-    let seal = Seal::create_keyed(&declined, adapter, &key, &material).ok_or_else(fixture)?;
-    let sealed = verify_ingress_keyed(&declined, Some(&seal.to_value()), &source, &bindings, at)
+    // The custodian enters through the M3 broker, which verifies the human
+    // operation, current protection classification and artifact bytes.
+    use writ_broker::workflow::{SnapshotCheck, SnapshotStore, SourceUnavailable, WorkflowKey};
+    struct Artifacts;
+    impl SnapshotStore for Artifacts {
+        fn check(
+            &self,
+            tenant: &str,
+            project: &str,
+            snapshot: &str,
+            digest: &str,
+        ) -> Result<SnapshotCheck, SourceUnavailable> {
+            if (tenant, project) != ("fixture-tenant", "fixture-project")
+                || !matches!(snapshot, "first" | "second")
+            {
+                return Ok(SnapshotCheck::Unknown);
+            }
+            Ok(
+                if json::Digest::of_bytes(snapshot.as_bytes()).as_str() == digest {
+                    SnapshotCheck::Matches
+                } else {
+                    SnapshotCheck::Differs
+                },
+            )
+        }
+    }
+    let workflow = WorkflowKey {
+        tenant_id: "fixture-tenant".into(),
+        project_id: "fixture-project".into(),
+        workflow_id: "delivery".into(),
+    };
+    let create = AdminRequest::CreateWorkflow {
+        key: workflow.clone(),
+        task_id: "delivery-task".into(),
+        initial_state: "draft".into(),
+        artifact_snapshot_id: "first".into(),
+        artifact_digest: json::Digest::of_bytes(b"first").as_str().into(),
+    };
+    let admin = Broker::with_permit_keys(&active, &clock, &custodian, &target, keyed);
+    admin
+        .administer(&PolicyOperator, &presentation, &Artifacts, create)
         .map_err(io_error)?;
-    let failure = executor.execute(&sealed, revision, None);
+    admin
+        .administer(
+            &PolicyOperator,
+            &presentation,
+            &Artifacts,
+            AdminRequest::UpdateArtifact {
+                key: workflow,
+                artifact_snapshot_id: "second".into(),
+                artifact_digest: json::Digest::of_bytes(b"second").as_str().into(),
+            },
+        )
+        .map_err(io_error)?;
+    let mut declined = with_key("declined-target");
+    let json::Value::Obj(fields) = &mut declined else {
+        return Err(fixture());
+    };
+    fields.insert("expected_state_revision".into(), json::Value::Int(0));
+    let Some(json::Value::Obj(action)) = fields.get_mut("action") else {
+        return Err(fixture());
+    };
+    action.insert(
+        "attributes".into(),
+        json::obj([("workflow_id", json::s("delivery"))]),
+    );
+    let stale = Seal::create_keyed(&declined, adapter, &key, &material).ok_or_else(fixture)?;
+    let refusal = executor
+        .execute(&declined, &stale.to_value(), None)
+        .map_err(io_error)?
+        .result;
+    assert_eq!(
+        refusal.err().ok_or_else(fixture)?.code(),
+        "STATE_REVISION_CONFLICT"
+    );
+    let json::Value::Obj(fields) = &mut declined else {
+        return Err(fixture());
+    };
+    fields.insert("expected_state_revision".into(), json::Value::Int(1));
+    let seal = Seal::create_keyed(&declined, adapter, &key, &material).ok_or_else(fixture)?;
+    let failure = executor
+        .execute(&declined, &seal.to_value(), None)
+        .map_err(io_error)?;
     let failed = failure.permit.ok_or_else(fixture)?;
     assert_eq!(
         target
@@ -1328,8 +1440,13 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     );
     reconciling.reconcile().map_err(io_error)?;
     assert_eq!(
-        reserve(&declined)?,
-        Ok(ReserveOutcome::Replayed(Replay::EffectFailed))
+        executor
+            .execute(&declined, &seal.to_value(), None)
+            .map_err(io_error)?
+            .result,
+        Ok(writ_broker::execute::Executed::Replayed(
+            Replay::EffectFailed
+        ))
     );
     // The same sealed broker path now crosses a scoped M4 ceremony before
     // reserving, dispatching to the independent target and reconciling.
@@ -1389,11 +1506,20 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             "action_digest".into(),
             json::s(&format!("sha256:{}", action_digest.repeat(64))),
         );
+        if id == "m4-race" {
+            action.insert(
+                "attributes".into(),
+                json::obj([("workflow_id", json::s("delivery"))]),
+            );
+        }
         let seal = Seal::create_keyed(&value, adapter, &key, &material).ok_or_else(fixture)?;
         let verified = verify_ingress_keyed(&value, Some(&seal.to_value()), &source, &bindings, at)
             .map_err(io_error)?;
         assert_eq!(
-            executor.execute(&verified, revision, None).result,
+            executor
+                .execute(&value, &seal.to_value(), None)
+                .map_err(io_error)?
+                .result,
             Err(Refusal::ApprovalRequired)
         );
 
@@ -1494,7 +1620,9 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             broker2.reserve(&verified, revision, Some(&grant)),
             Ok(ReserveOutcome::Resumed)
         );
-        let execution = executor.execute(&verified, revision, Some(&grant));
+        let execution = executor
+            .execute(&value, &seal.to_value(), Some(&grant))
+            .map_err(io_error)?;
         let permit = execution
             .permit
             .ok_or_else(|| io_error(format!("{:?}", execution.result)))?;

@@ -1,0 +1,141 @@
+use super::PostgresLedger;
+use crate::{driver_error, unavailable, write_transaction, Finish};
+use writ_broker::policy::SharedPolicy;
+use writ_broker::refusal::Refusal;
+use writ_broker::store::{ExecutionStateLedger, StoreError, TxFailure, TxStage};
+use writ_broker::workflow::{
+    AdminChange, AdminRequest, PromotionIntent, PromotionOutcome, StoredWorkflow, WorkflowKey,
+    WorkflowLedger,
+};
+
+const CATEGORY: &str = "transaction workflow";
+
+impl PostgresLedger {
+    fn workflow_failure() -> TxFailure {
+        TxFailure::new(
+            TxStage::Body,
+            unavailable(CATEGORY, "POSTGRES_WORKFLOW_AUTHORITY_UNAVAILABLE"),
+        )
+    }
+
+    pub(super) fn read_workflow_locked(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        key: &WorkflowKey,
+    ) -> Result<Option<StoredWorkflow>, StoreError> {
+        if (key.tenant_id.as_str(), key.project_id.as_str())
+            != (self.binding.tenant(), self.binding.project())
+        {
+            return Err(unavailable(CATEGORY, "POSTGRES_SCOPE_UNAVAILABLE"));
+        }
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        let decode = |error| driver_error(CATEGORY, &error);
+        let row = tx
+            .query_one(
+                "SELECT * FROM writ_ledger.read_workflow($1,$2,$3,$4,$5,$6)",
+                &[tenant, project, source, staged, epoch, &key.workflow_id],
+            )
+            .map_err(decode)?;
+        self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+        let Some(revision) = row.try_get("revision").map_err(decode)? else {
+            return Ok(None);
+        };
+        Ok(Some(StoredWorkflow {
+            revision,
+            task_id: row.try_get("task").map_err(decode)?,
+            state: row.try_get("state").map_err(decode)?,
+            artifact_snapshot_id: row.try_get("snapshot").map_err(decode)?,
+            artifact_digest: row.try_get("digest").map_err(decode)?,
+            last_promotion: None,
+        }))
+    }
+}
+
+impl ExecutionStateLedger for PostgresLedger {
+    fn execution_revision(
+        &self,
+        key: &WorkflowKey,
+        _policy: &SharedPolicy<'_>,
+    ) -> Result<Option<i64>, StoreError> {
+        Ok(self.workflow(key)?.map(|row| row.revision))
+    }
+}
+
+impl WorkflowLedger for PostgresLedger {
+    fn workflow(&self, key: &WorkflowKey) -> Result<Option<StoredWorkflow>, StoreError> {
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        write_transaction(&mut client, CATEGORY, |tx| {
+            self.read_workflow_locked(tx, key).map(Finish::Rollback)
+        })
+        .map_err(StoreError::from)
+    }
+
+    fn administer(&self, change: &AdminChange<'_>) -> Result<Result<(), Refusal>, TxFailure> {
+        let (key, task, state, snapshot, digest) = match change.request() {
+            AdminRequest::CreateWorkflow {
+                key,
+                task_id,
+                initial_state,
+                artifact_snapshot_id,
+                artifact_digest,
+            } => (
+                key,
+                Some(task_id.as_str()),
+                Some(initial_state.as_str()),
+                artifact_snapshot_id,
+                artifact_digest,
+            ),
+            AdminRequest::UpdateArtifact {
+                key,
+                artifact_snapshot_id,
+                artifact_digest,
+            } => (key, None, None, artifact_snapshot_id, artifact_digest),
+            _ => return Err(Self::workflow_failure()),
+        };
+        if (key.tenant_id.as_str(), key.project_id.as_str())
+            != (self.binding.tenant(), self.binding.project())
+        {
+            return Ok(Err(Refusal::RequestScopeMismatch));
+        }
+        let op = change.operator();
+        let epoch = Some(self.epoch);
+        let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let decode = |error| driver_error(CATEGORY, &error);
+            let row=tx.query_one("SELECT * FROM writ_ledger.administer_workflow($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+                &[tenant,project,source,staged,epoch,&key.workflow_id,&task,&state,snapshot,digest,&change.authorization_bundle_sha(),&op.id,&op.issuer,&op.channel,&op.evidence_ref,&change.at().to_string()]).map_err(decode)?;
+            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+            Ok(match row.try_get("outcome").map_err(decode)? {
+                "committed" => Finish::Commit(Ok(())),
+                "protected" => Finish::Rollback(Err(Refusal::WorkflowInitialStateProtected)),
+                "policy" => Finish::Rollback(Err(Refusal::PolicyDependencyMismatch)),
+                "exists" => Finish::Rollback(Err(Refusal::WorkflowExists)),
+                "unknown" => Finish::Rollback(Err(Refusal::WorkflowUnknown)),
+                _ => return Err(unavailable(CATEGORY, "POSTGRES_INTEGRITY")),
+            })
+        })
+    }
+
+    fn promotion_receipt(
+        &self,
+        _tenant: &str,
+        _key: &str,
+    ) -> Result<Option<(String, PromotionOutcome)>, StoreError> {
+        Err(Self::workflow_failure().into())
+    }
+
+    fn promote(
+        &self,
+        _intent: &PromotionIntent<'_>,
+    ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
+        Err(Self::workflow_failure())
+    }
+}
