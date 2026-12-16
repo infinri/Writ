@@ -12,6 +12,9 @@ use writ_broker::{
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), StoreError> + Sync>(
+    file: &str,
+    workflow: &str,
+    protected: bool,
     ledger: &PostgresLedger,
     target: &PostgresEffectAdapter<F>,
     active: &ActivePolicy,
@@ -22,7 +25,7 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), StoreError> + Sync>(
     now: Timestamp,
 ) {
     let path = std::path::PathBuf::from(std::env::var("WRIT_PROMOTION_INPUT").unwrap())
-        .with_file_name("grant.json");
+        .with_file_name(file);
     let sources = Sources {
         input: json::parse(&std::fs::read(path).unwrap()).unwrap(),
         admitted: AtomicBool::new(true),
@@ -59,7 +62,7 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), StoreError> + Sync>(
             &display,
             &SubjectId::new("writ-local", "promo-reviewer"),
             op,
-            "promote-decision",
+            workflow,
         )
         .unwrap()
         .unwrap();
@@ -68,7 +71,7 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), StoreError> + Sync>(
             &display,
             op,
             &issued.challenge_id,
-            "promote-decision",
+            workflow,
             b"ok:promotion-passkey",
         )
         .unwrap()
@@ -76,24 +79,26 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), StoreError> + Sync>(
         .unwrap();
     let unknown = writ_broker::grants::GrantLabel::new("approval/absent").unwrap();
     assert_eq!(promote(Some(&unknown)).unwrap_err().code(), "GRANT_UNKNOWN");
-    sources.admitted.store(false, Ordering::SeqCst);
-    assert_eq!(
-        promote(Some(&label)).unwrap_err().code(),
-        "ACCEPTANCE_EVIDENCE_UNAVAILABLE"
-    );
-    sources.admitted.store(true, Ordering::SeqCst);
+    if protected {
+        sources.admitted.store(false, Ordering::SeqCst);
+        assert_eq!(
+            promote(Some(&label)).unwrap_err().code(),
+            "ACCEPTANCE_EVIDENCE_UNAVAILABLE"
+        );
+        sources.admitted.store(true, Ordering::SeqCst);
+    }
     assert_eq!(
         promote(Some(&label)),
         Ok(PromotionOutcome::Committed {
             revision: 1,
-            receipt_id: "promotion:wf-grant:1".into()
+            receipt_id: format!("promotion:{workflow}:1")
         })
     );
     assert_eq!(
         promote(Some(&label)),
         Ok(PromotionOutcome::Replayed {
             revision: 1,
-            receipt_id: "promotion:wf-grant:1".into()
+            receipt_id: format!("promotion:{workflow}:1")
         })
     );
     let target = writ_broker::approval::RevocationTarget::Grant(label.as_str().to_owned());

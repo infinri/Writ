@@ -262,6 +262,137 @@ impl PostgresLedger {
         })
     }
 
+    fn promotion_view(
+        &self,
+        tx: &mut Transaction<'_>,
+        intent: &PromotionIntent<'_>,
+    ) -> Result<Result<PromotionView, Refusal>, StoreError> {
+        let workflow = self.read_workflow_locked(tx, intent.key())?;
+        let Some(record) = intent.record_id() else {
+            return Ok(Ok(PromotionView {
+                workflow,
+                policy: None,
+                registry: Vec::new(),
+                record_consumed: false,
+                consumed_attestations: Default::default(),
+                signoffs: Vec::new(),
+            }));
+        };
+        let e = Some(self.epoch);
+        let [t, p, s, g, e] = self.binding.params(&e);
+        // Envelope fields contain legacy labels. The admitted J-3 key ID
+        // binds the same label to one purpose and the exact material.
+        for (index, (label, digest, refusal)) in intent.signing_keys().into_iter().enumerate() {
+            let purpose = if index == 0 {
+                "acceptance-record"
+            } else {
+                "runner-attestation"
+            };
+            let id = format!("{purpose}/{label}");
+            if !self.promotion_key_current(tx, &id, digest)? {
+                return Ok(Err(refusal));
+            }
+        }
+        let row = tx
+            .query_one(
+                "SELECT * FROM writ_ledger.promotion_inputs($1,$2,$3,$4,$5,$6,$7,$8)",
+                &[
+                    t,
+                    p,
+                    s,
+                    g,
+                    e,
+                    &record,
+                    &intent.attestation_ids(),
+                    &intent.evaluator_ids(),
+                ],
+            )
+            .map_err(decode)?;
+        self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+        let entries = json::parse(
+            row.try_get::<_, &str>("registry")
+                .map_err(decode)?
+                .as_bytes(),
+        )
+        .map_err(|_| integrity())?;
+        let mut registry = Vec::new();
+        for entry in entries.as_arr().ok_or_else(integrity)? {
+            let field = |name| {
+                entry
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .ok_or_else(integrity)
+            };
+            if entry.get("anchored") != Some(&Value::Bool(true)) {
+                return Err(integrity());
+            }
+            let evaluator = field("id")?;
+            let revoked = match entry.get("revoked") {
+                Some(Value::Bool(b)) => *b,
+                _ => return Err(integrity()),
+            };
+            if !revoked {
+                let key = field("key")?;
+                let digest = MaterialDigest::parse(field("material")?).ok_or_else(integrity)?;
+                if !self.promotion_key_current(tx, &format!("runner-attestation/{key}"), &digest)? {
+                    return Ok(Err(Refusal::Acceptance(
+                        AcceptanceCode::AttestationUnauthenticated,
+                    )));
+                }
+                if let Err(refusal) = intent.check_evaluator_key(key, &digest) {
+                    return Ok(Err(refusal));
+                }
+            }
+            registry.push((
+                evaluator.to_owned(),
+                StoredEntry {
+                    entry: field("entry")?.to_owned(),
+                    revoked,
+                },
+            ));
+        }
+        let policy = match row
+            .try_get::<_, Option<String>>("requirements")
+            .map_err(decode)?
+        {
+            None => None,
+            Some(requirements) => {
+                let prerequisites = json::parse(
+                    row.try_get::<_, &str>("prerequisites")
+                        .map_err(decode)?
+                        .as_bytes(),
+                )
+                .map_err(|_| integrity())?;
+                let mut effect_prerequisites = Vec::new();
+                for (kind, list) in prerequisites.as_obj().ok_or_else(integrity)? {
+                    let states = list
+                        .as_arr()
+                        .ok_or_else(integrity)?
+                        .iter()
+                        .map(|state| state.as_str().map(str::to_owned).ok_or_else(integrity))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    effect_prerequisites.push((kind.clone(), states));
+                }
+                Some(StoredPolicy {
+                    requirements,
+                    effect_prerequisites,
+                })
+            }
+        };
+        Ok(Ok(PromotionView {
+            workflow,
+            policy,
+            record_consumed: row.try_get("used").map_err(decode)?,
+            consumed_attestations: row
+                .try_get::<_, Vec<String>>("consumed")
+                .map_err(decode)?
+                .into_iter()
+                .collect(),
+            registry,
+            signoffs: Vec::new(),
+        }))
+    }
+
     pub(super) fn commit_promotion(
         &self,
         intent: &PromotionIntent<'_>,
@@ -288,9 +419,7 @@ impl PostgresLedger {
                 Err(refusal) => return Ok(Finish::Rollback(Err(refusal))),
                 Ok(None) => (),
             }
-            let Some(record) = intent.record_id() else {
-                return Err(unavailable(CATEGORY, "POSTGRES_PROTECTED_RECORD_REQUIRED"));
-            };
+            let record = intent.record_id();
             if !intent.signoff_ids().is_empty() {
                 return Ok(Finish::Rollback(Err(Refusal::Acceptance(
                     AcceptanceCode::HumanUnavailable,
@@ -306,120 +435,9 @@ impl PostgresLedger {
             if json::Digest::of_bytes(body.as_bytes()).as_str() != request.fingerprint() {
                 return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
             }
-            // Envelope fields contain legacy labels. The admitted J-3 key ID
-            // binds the same label to one purpose and the exact material.
-            for (index, (label, digest, refusal)) in intent.signing_keys().into_iter().enumerate() {
-                let purpose = if index == 0 {
-                    "acceptance-record"
-                } else {
-                    "runner-attestation"
-                };
-                let id = format!("{purpose}/{label}");
-                if !self.promotion_key_current(tx, &id, digest)? {
-                    return Ok(Finish::Rollback(Err(refusal)));
-                }
-            }
-            let row = tx
-                .query_one(
-                    "SELECT * FROM writ_ledger.promotion_inputs($1,$2,$3,$4,$5,$6,$7,$8)",
-                    &[
-                        t,
-                        p,
-                        s,
-                        g,
-                        e,
-                        &record,
-                        &intent.attestation_ids(),
-                        &intent.evaluator_ids(),
-                    ],
-                )
-                .map_err(decode)?;
-            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
-            let entries = json::parse(
-                row.try_get::<_, &str>("registry")
-                    .map_err(decode)?
-                    .as_bytes(),
-            )
-            .map_err(|_| integrity())?;
-            let mut registry = Vec::new();
-            for entry in entries.as_arr().ok_or_else(integrity)? {
-                let field = |name| {
-                    entry
-                        .get(name)
-                        .and_then(Value::as_str)
-                        .ok_or_else(integrity)
-                };
-                if entry.get("anchored") != Some(&Value::Bool(true)) {
-                    return Err(integrity());
-                }
-                let evaluator = field("id")?;
-                let revoked = match entry.get("revoked") {
-                    Some(Value::Bool(b)) => *b,
-                    _ => return Err(integrity()),
-                };
-                if !revoked {
-                    let key = field("key")?;
-                    let digest = MaterialDigest::parse(field("material")?).ok_or_else(integrity)?;
-                    if !self.promotion_key_current(
-                        tx,
-                        &format!("runner-attestation/{key}"),
-                        &digest,
-                    )? {
-                        return Ok(Finish::Rollback(Err(Refusal::Acceptance(
-                            AcceptanceCode::AttestationUnauthenticated,
-                        ))));
-                    }
-                    if let Err(refusal) = intent.check_evaluator_key(key, &digest) {
-                        return Ok(Finish::Rollback(Err(refusal)));
-                    }
-                }
-                registry.push((
-                    evaluator.to_owned(),
-                    StoredEntry {
-                        entry: field("entry")?.to_owned(),
-                        revoked,
-                    },
-                ));
-            }
-            let policy = match row
-                .try_get::<_, Option<String>>("requirements")
-                .map_err(decode)?
-            {
-                None => None,
-                Some(requirements) => {
-                    let prerequisites = json::parse(
-                        row.try_get::<_, &str>("prerequisites")
-                            .map_err(decode)?
-                            .as_bytes(),
-                    )
-                    .map_err(|_| integrity())?;
-                    let mut effect_prerequisites = Vec::new();
-                    for (kind, list) in prerequisites.as_obj().ok_or_else(integrity)? {
-                        let states = list
-                            .as_arr()
-                            .ok_or_else(integrity)?
-                            .iter()
-                            .map(|state| state.as_str().map(str::to_owned).ok_or_else(integrity))
-                            .collect::<Result<Vec<_>, _>>()?;
-                        effect_prerequisites.push((kind.clone(), states));
-                    }
-                    Some(StoredPolicy {
-                        requirements,
-                        effect_prerequisites,
-                    })
-                }
-            };
-            let view = PromotionView {
-                workflow: self.read_workflow_locked(tx, scope)?,
-                policy,
-                record_consumed: row.try_get("used").map_err(decode)?,
-                consumed_attestations: row
-                    .try_get::<_, Vec<String>>("consumed")
-                    .map_err(decode)?
-                    .into_iter()
-                    .collect(),
-                registry,
-                signoffs: Vec::new(),
+            let view = match self.promotion_view(tx, intent)? {
+                Ok(view) => view,
+                Err(reason) => return Ok(Finish::Rollback(Err(reason))),
             };
             if let Err(reason) = intent.check_signed_policy(view.policy.as_ref()) {
                 return Ok(Finish::Rollback(Err(reason)));
@@ -428,12 +446,11 @@ impl PostgresLedger {
                 Ok(write) => write,
                 Err(reason) => return Ok(Finish::Rollback(Err(reason))),
             };
-            let last = write.last_promotion.as_ref().ok_or_else(integrity)?;
             let audit = json::canonical(&intent.promotion_audit()).map_err(|_| integrity())?;
-            let proof = json::canonical(&intent.promotion_evidence().ok_or_else(integrity)?)
-                .map_err(|_| integrity())?;
-            let row = tx
-                .query_one(
+            let row = if let Some(last) = &write.last_promotion {
+                let proof = json::canonical(&intent.promotion_evidence().ok_or_else(integrity)?)
+                    .map_err(|_| integrity())?;
+                tx.query_one(
                     "SELECT * FROM writ_ledger.commit_protected_promotion(
                     $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
                     &[
@@ -455,7 +472,29 @@ impl PostgresLedger {
                         &request.grant().and_then(|grant| grant.expected_binding()),
                     ],
                 )
-                .map_err(decode)?;
+                .map_err(decode)?
+            } else {
+                tx.query_one(
+                    "SELECT * FROM writ_ledger.commit_ordinary_transition(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+                    &[
+                        t,
+                        p,
+                        s,
+                        g,
+                        e,
+                        &seal.as_str(),
+                        &material.as_str(),
+                        &body,
+                        &request.effect().authorization_bundle_sha,
+                        &audit,
+                        &intent.observed_at().to_string(),
+                        &request.grant_label(),
+                        &request.grant().and_then(|grant| grant.expected_binding()),
+                    ],
+                )
+                .map_err(decode)?
+            };
             self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
             match row.try_get("outcome").map_err(decode)? {
                 "committed" => (),
@@ -517,7 +556,12 @@ impl PostgresLedger {
             let floor = self
                 .read_floor_row(CATEGORY, floor)?
                 .ok_or_else(integrity)?;
-            let now = match intent.final_quorum_check(&view, &write, floor) {
+            let checked_time = if record.is_some() {
+                intent.final_quorum_check(&view, &write, floor)
+            } else {
+                intent.final_transition_time(floor)
+            };
+            let now = match checked_time {
                 Ok(now) => now,
                 Err(reason) => return Ok(Finish::Rollback(Err(reason))),
             };

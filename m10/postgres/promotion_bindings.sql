@@ -108,14 +108,19 @@ SELECT tenant,project,'evaluator_publication',ceremony_sha,epoch,recorded_by,
         'commitment',encode(sha256(convert_to(to_jsonb(v)::text,'UTF8')),'hex'))
     FROM writ_ledger.evaluator_revision v
 UNION ALL
-SELECT r.tenant,r.project,'protected_promotion',r.record_id,r.epoch,r.recorded_by,
+SELECT r.tenant,r.project,CASE WHEN r.record_id IS NULL THEN 'ordinary_transition' ELSE 'protected_promotion' END,
+    coalesce(r.record_id,r.fingerprint),r.epoch,r.recorded_by,
     jsonb_build_object('workflow',r.workflow,'revision',r.revision,'fingerprint',r.fingerprint,
         'commitment',encode(sha256(convert_to(jsonb_build_array(to_jsonb(r),to_jsonb(h))::text,'UTF8')),'hex'))
     FROM writ_ledger.promotion_receipt r JOIN writ_ledger.workflow_revision h USING (tenant,project,workflow,revision);
 
-CREATE TRIGGER audit_evaluator_publication AFTER INSERT ON writ_ledger.evaluator_revision FOR EACH ROW
+CREATE OR REPLACE TRIGGER audit_evaluator_publication AFTER INSERT ON writ_ledger.evaluator_revision FOR EACH ROW
     EXECUTE FUNCTION writ_ledger.capture_enterprise_fact('ceremony_sha','{evaluator_publication}');
-CREATE TRIGGER audit_protected_promotion AFTER INSERT ON writ_ledger.promotion_receipt FOR EACH ROW
+CREATE OR REPLACE TRIGGER audit_protected_promotion AFTER INSERT ON writ_ledger.promotion_receipt FOR EACH ROW
+    WHEN (NEW.record_id IS NOT NULL)
     EXECUTE FUNCTION writ_ledger.capture_enterprise_fact('record_id','{protected_promotion}');
+CREATE OR REPLACE TRIGGER audit_ordinary_transition AFTER INSERT ON writ_ledger.promotion_receipt FOR EACH ROW
+    WHEN (NEW.record_id IS NULL)
+    EXECUTE FUNCTION writ_ledger.capture_enterprise_fact('fingerprint','{ordinary_transition}');
 
 COMMIT;

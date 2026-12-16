@@ -539,6 +539,8 @@ pub struct PromotionIntent<'a> {
     to_state: String,
     expected_revision: Option<i64>,
     protected: Option<ProtectedInputs<'a>>,
+    clock: &'a dyn EffectiveClock,
+    deadline: Option<Timestamp>,
     authorization_bundle_sha: &'a str,
     protection_policy_sha: Option<String>,
     now: Timestamp,
@@ -547,8 +549,6 @@ pub struct PromotionIntent<'a> {
 
 struct ProtectedInputs<'a> {
     member_digests: Option<&'a BTreeMap<String, Digest>>,
-    clock: &'a dyn EffectiveClock,
-    deadline: Option<Timestamp>,
     record_keys: &'a dyn AcceptanceKeyRing,
     policy_guard: Option<&'a dyn crate::quorum_policy::QuorumPolicyGuard>,
     record: &'a VerifiedRecord,
@@ -784,16 +784,18 @@ impl<'a> PromotionIntent<'a> {
         for member in protected.attestations {
             self.check_evaluator_key(member.key_id(), member.key_digest())?;
         }
-        let now = protected
-            .clock
-            .read()
-            .map_err(|err| err.refusal())?
-            .effective;
-        if now < self.now || now < floor || protected.deadline.is_some_and(|d| now >= d) {
-            return Err(Refusal::TimeUnavailable);
-        }
+        let now = self.final_transition_time(floor)?;
         if &self.check_at(view, now)? != expected {
             return Err(Refusal::PolicyDependencyMismatch);
+        }
+        Ok(now)
+    }
+
+    /// Read trusted time under the transaction fence for the sealed transition.
+    pub fn final_transition_time(&self, floor: Timestamp) -> Result<Timestamp, Refusal> {
+        let now = self.clock.read().map_err(|err| err.refusal())?.effective;
+        if now < self.now || now < floor || self.deadline.is_some_and(|d| now >= d) {
+            return Err(Refusal::TimeUnavailable);
         }
         Ok(now)
     }
@@ -2296,14 +2298,14 @@ where
                 .request()
                 .expected_state_revision
                 .map(StateRevision::get),
+            clock: self.grants().clock,
+            deadline: authorized.request().deadline_at,
             protected: record.as_ref().map(|record| ProtectedInputs {
                 record,
                 attestations: &attestations,
                 runner_keys: trust.runner_keys,
                 policy_guard: self.quorum_policy,
                 record_keys: trust.record_keys,
-                clock: self.grants().clock,
-                deadline: authorized.request().deadline_at,
                 member_digests: member_digests.as_ref(),
             }),
             authorization_bundle_sha: authorized.policy_bundle_sha(),

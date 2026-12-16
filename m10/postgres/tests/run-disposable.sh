@@ -120,7 +120,7 @@ promotion_baseline=$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enter
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")
 test -n "$promotion_baseline"
 owner_sql -f "$schema/protected_promotion.sql" -f "$schema/m4_grant_lineage.sql" \
-    -f "$schema/promotion_bindings.sql" -f "$schema/m4_grant_use.sql"
+    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/m4_grant_use.sql"
 test "$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enterprise_fact(a.audit_seq)),'hex')
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")" = "$promotion_baseline"
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.m4_grant_use u
@@ -130,7 +130,7 @@ test "$(owner_sql -Atc "SELECT has_function_privilege('fixture_previous_worker',
     'writ_ledger.reserve_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint)','EXECUTE')
     AND NOT EXISTS (SELECT FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
       WHERE n.nspname='writ_ledger' AND f.proname IN ('reserve_allowed_body','dispatch_reserved_allow_body',
-      'commit_protected_promotion','publish_evaluator') AND has_function_privilege('fixture_previous_worker',f.oid,'EXECUTE'))")" = t
+      'commit_protected_promotion','commit_ordinary_transition','publish_evaluator') AND has_function_privilege('fixture_previous_worker',f.oid,'EXECUTE'))")" = t
 
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.enterprise_audit_anchor a JOIN writ_ledger.audit_event e
     ON a.audit_seq=e.sequence WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'
@@ -311,7 +311,8 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_promoted_workflow(text,text,text,text
 GRANT EXECUTE ON FUNCTION writ_ledger.read_promotion_receipt(text,text,text,text,bigint,text),
     writ_ledger.promotion_key_current(text,text,text,text,bigint,text,text),
     writ_ledger.promotion_inputs(text,text,text,text,bigint,text,text[],text[]),
-    writ_ledger.commit_protected_promotion(text,text,text,text,bigint,text,text,text,text,text,text[],text,text,text,text,text) TO fixture_worker;
+    writ_ledger.commit_protected_promotion(text,text,text,text,bigint,text,text,text,text,text,text[],text,text,text,text,text),
+    writ_ledger.commit_ordinary_transition(text,text,text,text,bigint,text,text,text,text,text,text,text,text) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.publish_evaluator(text,text,text,text,bigint,bigint,text,text,text,text,text,text,text),
     writ_ledger.read_evaluator_publication(text,text,text,text,bigint,text) TO fixture_takeover;
 INSERT INTO writ_ledger.workflow_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');

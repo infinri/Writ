@@ -768,12 +768,23 @@ catalog and current signed acceptance selection. D-052 publication uses a
 separate authenticated evaluator publisher. Its exact intent is recoverable
 through `evaluator_publication_revision` after an uncertain commit.
 
-The fenced promotion transaction checks the workflow revision, both policies,
+For a protected edge the fenced transaction checks the workflow revision, both policies,
 registered evaluators, evidence freshness, signing keys and prior use. It
 advances the workflow, consumes the record and attestations, and records the
 receipt and ordered security audit together. An exact retry verifies the
 current ingress key and recovers the committed receipt. The sealed effect
 paths check the bound receipt, artifact, workflow and policy again before use.
+
+An unprotected edge uses the same provisioned promotion worker and sealed
+`promote` entry point. The broker classifies the edge under its held
+authorization policy. PostgreSQL rechecks the exact published bundle and
+classification, source state, expected revision, ingress key and epoch. The
+transaction retains the artifact and last protected acceptance, records the
+new ordinary receipt and security audit, and spends an effective M4 grant
+against that receipt. The broker rechecks trusted time and the request
+deadline before commit. Ordinary receipts carry no acceptance proof.
+Downstream effects requiring promotion bind to the retained protected
+receipt for the current artifact, state and policies.
 
 Provisioning assigns the promotion writer only to the existing seal-verifying
 broker, and evaluator publication and its recovery read only to the admitted
@@ -796,7 +807,17 @@ database. A fresh installation applies the same update after
    enterprise audit view in place, then installs the audit triggers. Existing
    grants on the sealed entry points and existing audit identities are
    preserved. A promotion or publication without its audit anchor rolls back.
-4. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
+4. `ordinary_transition.sql` installs unprotected transition receipts, their
+   readback checks and the separate broker entry point.
+5. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
+
+From the `bc8fbab` schema, reapply the current `promotion_bindings.sql` and
+then apply `ordinary_transition.sql` once. The schema update preserves the
+original receipt and workflow row shapes used by protected audit commitments.
+Provision EXECUTE on
+`writ_ledger.commit_ordinary_transition(text,text,text,text,bigint,text,text,text,text,text,text,text,text)`
+only for the admitted seal-verifying broker with a matching scoped
+`promotion_broker` assignment.
 
 The update creates empty role-binding tables. Installation and subsequent
 provisioning of the existing broker and publisher logins are separate. The

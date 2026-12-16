@@ -47,6 +47,11 @@ def fixture(directory):
                         .replace("fixture-tenant", T).replace("fixture-project", P))
     # This fixture starts at verifying and tests the protected accepted destination.
     bundle["workflow_protection"]["protected_transitions"] = []
+    for statement in bundle["statements"]:
+        if statement["statement_id"] == "permit-start-verification":
+            statement["from_states"].append("accepted")
+        if statement["statement_id"] == "approve-deploy":
+            statement["to_states"].append("staged")
     authorization = digest(canonical({k: v for k, v in bundle.items() if k != "publisher_signature"}))
     artifact = digest(b"immutable fixture")
     command = digest(canonical({"contract": "writ-command/1", "command_id": "cargo-test",
@@ -80,6 +85,9 @@ def fixture(directory):
     values = {"effect": effect,"record": record, "attestation": attestation, "entry": entry, "request": request, "bundle": bundle}
     requirements = {key: r[key] for key in ("acceptance_policy_id", "acceptance_policy_version", "acceptance_policy_bundle_sha")}
     requirements["criteria"] = [{"criterion_id": "build", "required_class": "mechanical"}]
+    reopen = dict(request, request_id="reopen", idempotency_key="reopen", expected_state_revision=1,
+                  action=dict(request["action"], attributes={"from_state":"accepted","to_state":"verifying"}))
+    values["reopen"] = reopen
     values["requirements"] = requirements
     (directory / "input.json").write_bytes(canonical(values))
     query(f"""
@@ -92,7 +100,7 @@ def fixture(directory):
         INSERT INTO writ_ledger.workflow_revision VALUES ('{T}','{P}','wf-1',0,'task-1','verifying','snap-1','{artifact}',
             1,'alice','fixture','test','source','2026-11-07T10:00:00Z',1,'fixture_takeover');
         INSERT INTO writ_ledger.acceptance_policy_revision VALUES ('{T}','{P}',1,{literal(canonical(requirements).decode())},
-            '{{"file.write":["accepted"]}}','2026-11-07T10:00:00Z','alice','fixture','test','source',1,'fixture_takeover');
+            '{{"file.write":["accepted","verifying"]}}','2026-11-07T10:00:00Z','alice','fixture','test','source',1,'fixture_takeover');
         INSERT INTO writ_ledger.tenant_quota VALUES ('{T}',4,0);
         INSERT INTO writ_ledger.takeover_sink VALUES ('{T}','{P}','promotion-sink','fixture_observer');
     """)
@@ -107,16 +115,39 @@ def fixture(directory):
     promotion_grant.prepare(directory, values, query, canonical, digest, sign)
 
 
+def ordinary_refusals(reopen):
+    bundle = query(f"SELECT bundle_sha FROM writ_ledger.authorization_revision WHERE tenant='{T}'")
+    material = digest(b"writ-key-material/1\0" + bytes([17]) * 32)
+    scoped = f"tenant='{T}' AND project='{P}'"
+    def outcome(to_state, setup="", revision=2, label="ingress/promotion", key_material=material):
+        request = dict(reopen, idempotency_key="refused-edge", expected_state_revision=revision,
+                       action=dict(reopen["action"], attributes={"from_state":"verifying","to_state":to_state}))
+        raw = canonical(request)
+        audit = {"tenant":T,"project":P,"workflow":"wf-1","record":None,"criteria":[],
+                 "fingerprint":digest(raw),"authorization_policy":bundle,"grant_sha256":None}
+        return query(f"""BEGIN; {setup} SET SESSION AUTHORIZATION fixture_worker;
+            SELECT outcome FROM writ_ledger.commit_ordinary_transition({SCOPE},{literal(label)},
+                {literal(key_material)},{literal(raw.decode())},{literal(bundle)},{literal(canonical(audit).decode())},
+                '2026-11-07T11:00:00Z',NULL,NULL); ROLLBACK""")
+    assert outcome("accepted") == "policy"
+    edges = literal(canonical([{"from_state":"verifying","to_state":"planning"}]).decode())
+    assert outcome("planning", f"UPDATE writ_ledger.workflow_protection SET protected_edges={edges} WHERE {scoped};") == "policy"
+    assert outcome("planning", f"DELETE FROM writ_ledger.workflow_protection WHERE {scoped};") == "policy"
+    assert outcome("planning", revision=1) == "revision"
+    assert outcome("planning", label="ingress/withdrawn", key_material=digest(b"writ-key-material/1\0" + bytes([27])*32)) == "seal"
+    assert query(f"SELECT count(*) FROM writ_ledger.promotion_receipt WHERE {scoped} AND idempotency_key='refused-edge'") == "0"
+
+
 def downstream():
     def action(phase, receipt, key):
         attrs = {"workflow_id": "wf-1", "artifact_snapshot_id": "snap-1", "artifact_digest": digest(b"immutable fixture"),
                  "promotion_receipt_id": receipt}
-        body = canonical({"tenant_id": T, "project_id": P, "idempotency_key": key, "expected_state_revision": 1,
+        body = canonical({"tenant_id": T, "project_id": P, "idempotency_key": key, "expected_state_revision": 2,
                           "action": {"kind": "file.write", "attributes": attrs, "resource": {"canonical_resource_id": "file:one"}}})
         material = digest(b"writ-key-material/1\0" + bytes([17]) * 32)
         bundle = query(f"SELECT bundle_sha FROM writ_ledger.authorization_revision WHERE tenant='{T}'")
         return query(f"SET SESSION AUTHORIZATION fixture_worker; SELECT outcome FROM writ_ledger.{phase}_sealed_allow("
-                     f"{SCOPE},'ingress/promotion','{material}','{key}',{literal(body.decode())},'{bundle}',1)")
+                     f"{SCOPE},'ingress/promotion','{material}','{key}',{literal(body.decode())},'{bundle}',2)")
     # An incomplete restore must not produce a reusable promotion binding,
     # even when the visible workflow and receipt rows both survived.
     assert query(f"""BEGIN;
@@ -124,12 +155,28 @@ def downstream():
         SET SESSION AUTHORIZATION fixture_worker;
         SELECT promoted_revision IS NULL FROM writ_ledger.read_promoted_workflow({SCOPE},'wf-1');
         ROLLBACK""") == "t"
+    # Losing the ordinary audit/receipt must refuse even if the last protected
+    # record and its attestations survived. Roll each simulated loss back.
+    for missing in (
+        "DELETE FROM writ_ledger.enterprise_audit_anchor WHERE kind='ordinary_transition' AND tenant='promotion-test'",
+        "DELETE FROM writ_ledger.promotion_receipt WHERE tenant='promotion-test' AND idempotency_key='reopen'",
+    ):
+        assert query(f"""BEGIN; {missing};
+            SET SESSION AUTHORIZATION fixture_worker;
+            DO $$ BEGIN
+                PERFORM FROM writ_ledger.read_promoted_workflow({SCOPE},'wf-1');
+                RAISE EXCEPTION 'accepted damaged ordinary state';
+            EXCEPTION WHEN raise_exception THEN
+                IF SQLERRM <> 'ordinary transition history missing' THEN RAISE; END IF;
+            END $$;
+            SELECT true; ROLLBACK""") == "t"
+    assert action("reserve", "promotion:wf-1:2", "ordinary-is-no-proof") == "authority"
     assert action("reserve", "promotion:wf-1:0", "wrong") == "authority"
     assert action("reserve", "promotion:wf-1:1", "valid") == "reserved"
     assert action("dispatch", "promotion:wf-1:1", "valid") == "dispatched"
     assert action("reserve", "promotion:wf-1:1", "stale") == "reserved"
-    query(f"INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,workflow,2,task,state,'next',digest,authorization_revision,"
-          f"operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by FROM writ_ledger.workflow_revision WHERE tenant='{T}' AND workflow='wf-1' AND revision=1")
+    query(f"INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,workflow,3,task,state,'next',digest,authorization_revision,"
+          f"operator_id,issuer,'artifact-update','fixture-source',issued_at,epoch,recorded_by FROM writ_ledger.workflow_revision WHERE tenant='{T}' AND workflow='wf-1' AND revision=2")
     assert action("dispatch", "promotion:wf-1:1", "stale") == "revision"
 
 
@@ -139,11 +186,18 @@ def main():
         env = dict(os.environ, WRIT_PROMOTION_INPUT=str(Path(temp) / "input.json"))
         subprocess.run(["cargo", "test", "--locked", "--manifest-path", str(PROJECT / "Cargo.toml"), "--test",
                         "protected_promotion_live", "--", "--ignored", "--nocapture"], check=True, env=env)
-        assert query(f"SELECT count(*) FROM writ_ledger.promotion_receipt WHERE tenant='{T}'") == "2"
+        assert query(f"SELECT count(*) FROM writ_ledger.promotion_receipt WHERE tenant='{T}'") == "4"
         assert query("SELECT count(*) FROM writ_ledger.promotion_attestation WHERE record_id='acc-1'") == "1"
         assert query(f"SELECT count(writ_ledger.read_enterprise_fact(audit_seq)) FROM writ_ledger.enterprise_audit_anchor "
                      f"WHERE tenant='{T}' AND kind IN ('protected_promotion','evaluator_publication')") == "3"
         promotion_grant.verify(query, SCOPE, literal)
+        ordinary_refusals(json.loads((Path(temp) / "input.json").read_bytes())["reopen"])
+        assert query(f"SELECT count(writ_ledger.read_enterprise_fact(audit_seq)) FROM writ_ledger.enterprise_audit_anchor "
+                     f"WHERE tenant='{T}' AND kind='ordinary_transition'") == "2"
+        assert query(f"SELECT count(*) FROM writ_ledger.m4_grant_use u JOIN writ_ledger.promotion_receipt r "
+                     f"ON (u.tenant,u.project,u.promotion_key)=(r.tenant,r.project,r.idempotency_key) "
+                     f"WHERE u.tenant='{T}' AND u.idempotency_key='ordinary-grant' AND r.record_id IS NULL "
+                     f"AND r.audit->>'grant_sha256'='sha256:'||encode(sha256(convert_to(u.grant_label,'UTF8')),'hex')") == "1"
         downstream()
 
 

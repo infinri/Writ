@@ -23,7 +23,16 @@ def prepare(directory, values, query, canonical, digest, sign):
     request["action"]["resource"].update(uri="writ-workflow://wf-grant", canonical_resource_id=target)
     request["action"]["attributes"].update(to_state="deployed", acceptance_record_id="acc-grant")
     (directory / "grant.json").write_bytes(canonical(data))
+    ordinary = deepcopy(data)
+    r = ordinary["request"]
+    r.update(request_id="ordinary-grant", idempotency_key="ordinary-grant")
+    r["action"]["resource"] = {"uri":"writ-workflow://wf-stage", "canonical_resource_id":f"workflow:{t}/{p}/wf-stage"}
+    r["action"]["attributes"] = {"from_state":"verifying", "to_state":"staged"}
+    (directory / "ordinary-grant.json").write_bytes(canonical(ordinary))
     query(f"""
+        INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,'wf-stage',revision,task,state,
+            snapshot,digest,authorization_revision,operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by
+            FROM writ_ledger.workflow_revision WHERE (tenant,project,workflow,revision)=('{t}','{p}','wf-1',0);
         INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,'wf-grant',revision,task,state,
             snapshot,digest,authorization_revision,operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by
             FROM writ_ledger.workflow_revision WHERE (tenant,project,workflow,revision)=('{t}','{p}','wf-1',0);

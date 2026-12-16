@@ -425,9 +425,101 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     );
     let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
         .with_m4_channel(m4_channel::test_channel().unwrap(), FixedClock::new(now));
-    promotion_grant::exercise(
-        &ledger, &target, &active, &clock, &keys, &bindings, &m4, now,
+    for (file, workflow, protected) in [
+        ("grant.json", "wf-grant", true),
+        ("ordinary-grant.json", "wf-stage", false),
+    ] {
+        promotion_grant::exercise(
+            file, workflow, protected, &ledger, &target, &active, &clock, &keys, &bindings, &m4,
+            now,
+        );
+    }
+    let reopen = sources.input.get("reopen").unwrap();
+    let submit = |request: &Value| {
+        let seal = Seal::create_keyed(
+            request,
+            "writ-host-adapter:fixture",
+            &id,
+            &IngressKey::from_bytes(vec![17; 32]).unwrap(),
+        )
+        .unwrap()
+        .to_value();
+        after.promote(request, &seal, None).unwrap().result
+    };
+    // The sealed deadline expires after preflight and before COMMIT. The
+    // next caller must be able to commit exactly once at the old revision.
+    struct ExpiringClock {
+        now: Timestamp,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+    impl writ_broker::clock::EffectiveClock for ExpiringClock {
+        fn read(&self) -> Result<writ_broker::clock::Reading, writ_broker::clock::ClockError> {
+            let tick = self.reads.fetch_add(1, Ordering::SeqCst);
+            FixedClock::new(if tick < 2 {
+                self.now
+            } else {
+                self.now.plus_seconds(1)
+            })
+            .read()
+        }
+    }
+    let expiring = ExpiringClock {
+        now,
+        reads: 0.into(),
+    };
+    let timed = PostgresWorker::new(&reopened, &target, &active, &expiring, &keys, &bindings)
+        .unwrap()
+        .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+    let deadline = json::parse(
+        json::canonical(reopen)
+            .unwrap()
+            .replace(
+                r#""deadline_at":null"#,
+                r#""deadline_at":"2026-11-07T11:00:01Z""#,
+            )
+            .as_bytes(),
+    )
+    .unwrap();
+    let deadline_seal = Seal::create_keyed(
+        &deadline,
+        "writ-host-adapter:fixture",
+        &id,
+        &IngressKey::from_bytes(vec![17; 32]).unwrap(),
+    )
+    .unwrap()
+    .to_value();
+    assert_eq!(
+        timed
+            .promote(&deadline, &deadline_seal, None)
+            .unwrap()
+            .result
+            .unwrap_err()
+            .code(),
+        "TIME_UNAVAILABLE"
     );
+    assert_eq!(
+        submit(reopen),
+        Ok(PromotionOutcome::Committed {
+            revision: 2,
+            receipt_id: "promotion:wf-1:2".into()
+        })
+    );
+    assert_eq!(
+        submit(reopen),
+        Ok(PromotionOutcome::Replayed {
+            revision: 2,
+            receipt_id: "promotion:wf-1:2".into()
+        })
+    );
+    let other = json::parse(
+        json::canonical(reopen)
+            .unwrap()
+            .replace(r#""request_id":"reopen""#, r#""request_id":"changed""#)
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(submit(&other).unwrap_err().code(), "IDEMPOTENCY_CONFLICT");
+
     let stored = reopened
         .workflow(&WorkflowKey {
             tenant_id: T.into(),
@@ -436,6 +528,6 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
         })
         .unwrap()
         .unwrap();
-    assert_eq!(stored.state, "accepted");
+    assert_eq!(stored.state, "verifying");
     assert_eq!(stored.last_promotion.unwrap().record_id, "acc-1");
 }
