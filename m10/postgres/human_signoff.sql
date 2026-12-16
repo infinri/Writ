@@ -23,6 +23,7 @@ CREATE TABLE writ_ledger.signoff_challenge (
     FOREIGN KEY(tenant,project,issuer,subject) REFERENCES writ_ledger.m4_human,
     CHECK((status='consumed')=(credential IS NOT NULL AND response_digest IS NOT NULL AND decided_at IS NOT NULL AND audit_seq IS NOT NULL))
 );
+CREATE TRIGGER m4_id AFTER INSERT ON writ_ledger.signoff_challenge FOR EACH ROW EXECUTE FUNCTION writ_ledger.m4_remember_challenge();
 CREATE UNIQUE INDEX signoff_signed_once ON writ_ledger.signoff_challenge(signoff) WHERE status='consumed';
 CREATE TABLE writ_ledger.signoff_use (
     signoff text PRIMARY KEY, challenge text NOT NULL UNIQUE REFERENCES writ_ledger.signoff_challenge,

@@ -265,6 +265,21 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             {
                 return Err(ApprovalCode::PermissionMissing.into());
             }
+            match target {
+                ReadTarget::Signoff { signoff_id } => {
+                    return self
+                        .signoff_view(locked, subject, signoff_id, None)
+                        .map(Finish::Rollback);
+                }
+                ReadTarget::Ceremony(op) => {
+                    if let CeremonyOp::Signoff { binding, .. } = op.as_ref() {
+                        return self
+                            .signoff_view(locked, subject, &binding.signoff_id, Some(op))
+                            .map(Finish::Rollback);
+                    }
+                }
+                _ => {}
+            }
             let permission = match target {
                 ReadTarget::Form { permission } => *permission,
                 _ => Permission::Approver,
