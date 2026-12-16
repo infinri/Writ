@@ -4,8 +4,8 @@ mod acceptance;
 pub mod enterprise;
 mod keys;
 mod reservation;
-mod workflow;
 mod worker;
+mod workflow;
 pub use worker::PostgresWorker;
 
 use std::sync::Mutex;
