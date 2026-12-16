@@ -21,7 +21,7 @@ import browser_presentation as presentation
 import browser_upload
 import browser_telemetry
 COOKIE = "__Host-writ-session"
-FAMILIES = {"waivers", "packs", "keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
+FAMILIES = {"evaluators", "waivers", "packs", "keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
 ADMIN_READS = {"restore-drill":("admin.recovery.inspect",(),"Inspect verified restore drill"),
                "migration-preview":("admin.migration.inspect",(),"Inspect pending migrations and rollback image"),
                "project-deletion-impact":("admin.project.deletion_impact",(),"Review project deletion eligibility"),

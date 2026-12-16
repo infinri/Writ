@@ -14,6 +14,7 @@ use writ_policy_management_lab::{
 
 /// Configure each socket for exactly one owning service.
 pub enum Owner<'a> {
+    Evaluators(&'a dyn writ_policy_management_lab::EvaluatorBoundary),
     Waivers(&'a dyn WaiverBoundary),
     Publication {
         registry: &'a dyn PublicationBoundary,
@@ -80,6 +81,9 @@ impl Owner<'_> {
         };
         let service = Service::new(drafts, Some(identity));
         let service = match self {
+            Self::Evaluators(boundary) if request.evaluator_operation().is_some() => {
+                service.with_evaluator(*boundary)
+            }
             Self::Waivers(boundary) if request.waiver_operation().is_some() => {
                 service.with_waiver(*boundary)
             }

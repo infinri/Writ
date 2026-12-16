@@ -141,6 +141,13 @@ impl RequestV1 {
         matches!(self.operation, Operation::Publication(..)) || self.compares_publication()
     }
 
+    pub fn evaluator_operation(&self) -> Option<EvaluatorOperation> {
+        match self.operation {
+            Operation::Evaluator(op, _) => Some(op),
+            _ => None,
+        }
+    }
+
     pub fn waiver_operation(&self) -> Option<WaiverOperation> {
         match self.operation {
             Operation::Waiver(op, _) => Some(op),

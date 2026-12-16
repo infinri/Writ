@@ -167,6 +167,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         && command != "contracts"
         && command != "operations"
         && command != "search"
+        && command != "evaluators"
         && command != "waivers"
         && command != "policy"
         && command != "settings"
@@ -214,6 +215,23 @@ fn run() -> Result<(Vec<u8>, bool)> {
             false,
         );
     }
+    if command == "evaluators" {
+        use writ_policy_management_lab::EvaluatorOperation::{Inspect, Recover};
+        let op = request.evaluator_operation().ok_or(Error::InvalidRequest)?;
+        if html {
+            return Err(Error::InvalidRequest);
+        }
+        if !matches!(op, Inspect | Recover) || env::var_os("WRIT_EVALUATOR_OWNER_SOCKET").is_some()
+        {
+            return writ_local_management::administration_client::invoke(
+                "evaluators",
+                &identity.0,
+                &token,
+                &bytes,
+                false,
+            );
+        }
+    }
     if command == "waivers" {
         let op = request.waiver_operation().ok_or(Error::InvalidRequest)?;
         if html {
@@ -231,7 +249,8 @@ fn run() -> Result<(Vec<u8>, bool)> {
             );
         }
     }
-    if !(command == "waivers"
+    if !(command == "evaluators"
+        || command == "waivers"
         || command == "approvals"
             && request
                 .advisory_view()
@@ -288,7 +307,16 @@ fn run() -> Result<(Vec<u8>, bool)> {
             generation: env::var("WRIT_OPERATIONS_GENERATION").map_err(|_| Error::Unavailable)?,
         })
     };
-    let response = if command == "waivers" {
+    let response = if command == "evaluators" {
+        let owner = writ_policy_management_lab::managed_evaluator::ServiceEvaluatorInspection {
+            path: configured_path("WRIT_EVALUATOR_LEDGER")?,
+            ledger_id: env::var("WRIT_EVALUATOR_LEDGER_ID")
+                .ok()
+                .and_then(|id| writ_ledger_sqlite::LedgerId::parse(&id))
+                .ok_or(Error::Unavailable)?,
+        };
+        output(service.with_evaluator(&owner), &token, request, false)?
+    } else if command == "waivers" {
         let owner = writ_policy_management_lab::managed_waiver::GovernedWaiverInspection {
             path: configured_path("WRIT_WAIVER_LEDGER")?,
             ledger_id: env::var("WRIT_WAIVER_LEDGER_ID")

@@ -50,6 +50,7 @@ pub fn invoke(
         ),
         "keys" => ("WRIT_KEY_OWNER_SOCKET", "WRIT_KEY_OWNER_UID"),
         "policy" => ("WRIT_POLICY_OWNER_SOCKET", "WRIT_POLICY_OWNER_UID"),
+        "evaluators" => ("WRIT_EVALUATOR_OWNER_SOCKET", "WRIT_EVALUATOR_OWNER_UID"),
         "waivers" => ("WRIT_WAIVER_OWNER_SOCKET", "WRIT_WAIVER_OWNER_UID"),
         "administration" => ("WRIT_ADMIN_OWNER_SOCKET", "WRIT_ADMIN_OWNER_UID"),
         _ => return Err(Error::InvalidRequest),

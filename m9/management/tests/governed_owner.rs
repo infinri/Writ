@@ -254,3 +254,98 @@ fn installed_waiver_request_refuses_unsealed_transition_at_live_owner() {
     assert_eq!(count, 0);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn installed_evaluator_history_binds_the_live_ledger_and_scope() {
+    use writ_ledger_sqlite::SqliteLedger;
+    use writ_policy_management_lab::managed_evaluator::ServiceEvaluatorInspection;
+
+    let root = std::env::temp_dir().join(format!("writ-gov-eval-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let secret = root.join("credential");
+    let token = b"a-scoped-management-credential-for-evaluators";
+    common::credential(&secret, token).unwrap();
+    let identity = CatalogAuthority(root.join("identity.sqlite"));
+    let db = rusqlite::Connection::open(&identity.0).unwrap();
+    db.execute_batch(CATALOG_SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO principals VALUES ('reader','management',1); INSERT INTO scoped_grants VALUES ('reader','tenant','project','viewer')").unwrap();
+    db.execute(
+        "INSERT INTO credentials VALUES (?,'reader',0,4102444800,0)",
+        [Digest::of_bytes(token).as_str()],
+    )
+    .unwrap();
+
+    let drafts = root.join("drafts.sqlite");
+    let store = Store::create(&drafts).unwrap();
+    let path = root.join("ledger.sqlite");
+    let ledger = SqliteLedger::create(&path).unwrap();
+    let fixture = root.join("fixture.sqlite");
+    let fixture_ledger = SqliteLedger::create_evaluator_lab(&fixture).unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let socket = root.join("e.sock");
+    let invoke = |project: &str, db: &Path, expected: &str, live: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
+        cmd.arg("evaluators")
+            .arg(&drafts)
+            .arg(&secret)
+            .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity.0)
+            .env("WRIT_EVALUATOR_LEDGER", db)
+            .env("WRIT_EVALUATOR_LEDGER_ID", expected)
+            .env_remove("WRIT_EVALUATOR_OWNER_SOCKET");
+        if live {
+            cmd.env("WRIT_EVALUATOR_OWNER_SOCKET", &socket)
+                .env("WRIT_EVALUATOR_OWNER_UID", uid.to_string());
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(),r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"{project}"}},"operation":"evaluator_inspect","evaluator_id":"doc-check","after":0,"limit":5}}"#).unwrap();
+        json::parse(&child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let id = ledger.ledger_id().as_str();
+    let history = invoke("project", &path, id, false);
+    assert_eq!(
+        history.get("result").unwrap().get("history"),
+        Some(&Value::Arr(vec![]))
+    );
+    for refused in [
+        invoke("project", &path, fixture_ledger.ledger_id().as_str(), false),
+        invoke(
+            "project",
+            &fixture,
+            fixture_ledger.ledger_id().as_str(),
+            false,
+        ),
+        invoke("other", &path, id, false),
+        invoke("project", &path, id, true),
+    ] {
+        assert_eq!(refused.get("ok"), Some(&Value::Bool(false)));
+    }
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let owner = ServiceEvaluatorInspection {
+        path: path.clone(),
+        ledger_id: ledger.ledger_id().clone(),
+    };
+    std::thread::scope(|threads| {
+        let client = threads.spawn(|| invoke("project", &fixture, "wrong", true));
+        let stream = accept(&listener);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        Owner::Evaluators(&owner)
+            .serve_connection(
+                tokio::net::UnixStream::from_std(stream).unwrap(),
+                uid,
+                &identity,
+                &store,
+            )
+            .unwrap();
+        assert_eq!(client.join().unwrap(), history);
+    });
+    fs::remove_dir_all(root).unwrap();
+}

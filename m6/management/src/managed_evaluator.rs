@@ -13,7 +13,6 @@ use writ_kernel::{
     ids,
     json::{self, Digest, Map, Value},
 };
-#[cfg(feature = "fixtures")]
 use writ_ledger_sqlite::EvaluatorRegistryReader;
 use writ_ledger_sqlite::{EvaluatorRegistryRecord, EvaluatorRegistrySnapshot, SqliteLedger};
 
@@ -98,7 +97,6 @@ impl<A: EffectAdapter + ?Sized, H: EvaluatorPublisher> EvaluatorBoundary
 
 pub(crate) enum RegistryRead<'a> {
     Owned(&'a SqliteLedger),
-    #[cfg(feature = "fixtures")]
     ReadOnly(&'a EvaluatorRegistryReader),
 }
 
@@ -115,7 +113,6 @@ impl RegistryRead<'_> {
             Self::Owned(ledger) => {
                 ledger.evaluator_registry_history(tenant, project, evaluator, after, limit)
             }
-            #[cfg(feature = "fixtures")]
             Self::ReadOnly(ledger) => ledger.history(tenant, project, evaluator, after, limit),
         }
     }
@@ -131,7 +128,6 @@ impl RegistryRead<'_> {
             Self::Owned(ledger) => {
                 ledger.evaluator_management_receipt(tenant, project, intent, correlation)
             }
-            #[cfg(feature = "fixtures")]
             Self::ReadOnly(ledger) => ledger.receipt(tenant, project, intent, correlation),
         }
     }
@@ -146,6 +142,43 @@ pub(crate) fn read_operation(
 ) -> Result<Value> {
     use EvaluatorOperation::*;
     match operation {
+        Inspect | Recover => inspect_or_recover(registry, call, operation, fields),
+        PreviewPublish | PreviewRevoke => {
+            let intent = exact_intent(call, &mut fields, operation == PreviewPublish)?;
+            complete(&fields)?;
+            preview(&registry, dependencies, &intent, call)
+        }
+        _ => Err(Error::InvalidRequest),
+    }
+}
+
+/// Historical evaluator inspection against an installation-selected service ledger.
+pub struct ServiceEvaluatorInspection {
+    pub path: std::path::PathBuf,
+    pub ledger_id: writ_ledger_sqlite::LedgerId,
+}
+
+impl EvaluatorBoundary for ServiceEvaluatorInspection {
+    fn execute(
+        &self,
+        call: &LifecycleCall<'_>,
+        operation: EvaluatorOperation,
+        fields: Map,
+    ) -> Result<Value> {
+        let reader = EvaluatorRegistryReader::open_service(&self.path, self.ledger_id.clone())
+            .map_err(|_| Error::Unavailable)?;
+        inspect_or_recover(RegistryRead::ReadOnly(&reader), call, operation, fields)
+    }
+}
+
+fn inspect_or_recover(
+    registry: RegistryRead<'_>,
+    call: &LifecycleCall<'_>,
+    operation: EvaluatorOperation,
+    mut fields: Map,
+) -> Result<Value> {
+    use EvaluatorOperation::*;
+    let result = match operation {
         Inspect => {
             let evaluator = evaluator_id(&mut fields)?;
             let after = number(&mut fields, "after", 0, json::MAX_SAFE_INTEGER)?;
@@ -188,13 +221,10 @@ pub(crate) fn read_operation(
             let record = call.correlation(LifecycleKind::Evaluator, &key)?;
             recover(&registry, call, &record)
         }
-        PreviewPublish | PreviewRevoke => {
-            let intent = exact_intent(call, &mut fields, operation == PreviewPublish)?;
-            complete(&fields)?;
-            preview(&registry, dependencies, &intent, call)
-        }
         _ => Err(Error::InvalidRequest),
-    }
+    }?;
+    (call.reauthorize)()?;
+    Ok(result)
 }
 
 fn preview(

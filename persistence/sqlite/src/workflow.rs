@@ -214,12 +214,32 @@ pub struct EvaluatorRegistrySnapshot {
 }
 
 /// Read-only access to the same registry audit on disk, without taking writer ownership.
-pub struct EvaluatorRegistryReader(Connection);
+pub struct EvaluatorRegistryReader {
+    connection: Connection,
+    service_ledger: Option<crate::LedgerId>,
+}
 
 impl EvaluatorRegistryReader {
     /// Open an existing disposable evaluator store for read-only preview and inspection.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        connect(&existing_identity(path)?, OpenFlags::SQLITE_OPEN_READ_ONLY).map(Self)
+        Self::open_profile(path, None)
+    }
+
+    /// Inspect the named production service ledger without opening a writer or
+    /// advancing its owner epoch. Each read verifies the identity and schema
+    /// inside the same snapshot as the scoped result.
+    pub fn open_service(path: &Path, expected: crate::LedgerId) -> Result<Self, StoreError> {
+        Self::open_profile(path, Some(expected))
+    }
+
+    fn open_profile(
+        path: &Path,
+        service_ledger: Option<crate::LedgerId>,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            connection: connect(&existing_identity(path)?, OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            service_ledger,
+        })
     }
 
     /// Read a paginated, scoped evaluator history and current entry with no durable writes.
@@ -257,10 +277,21 @@ impl EvaluatorRegistryReader {
     ) -> Result<T, StoreError> {
         let name = "evaluator registry read-only";
         let tx = self
-            .0
+            .connection
             .unchecked_transaction()
             .map_err(|e| unavailable(name, code_name(&e)))?;
-        verify(&tx, super::SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)?;
+        if let Some(expected) = &self.service_ledger {
+            super::verify_production(&tx)?;
+            if crate::meta_value(&tx, "ledger_id")
+                .map_err(|e| unavailable(name, code_name(&e)))?
+                .as_deref()
+                != Some(expected.as_str())
+            {
+                return Err(unavailable(name, "identity"));
+            }
+        } else {
+            verify(&tx, super::SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)?;
+        }
         let result = body(&tx).map_err(|error| match error {
             BodyError::Sql(error) => unavailable(name, code_name(&error)),
             _ => unavailable(name, "integrity"),

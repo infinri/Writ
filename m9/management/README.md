@@ -1272,3 +1272,19 @@ For an interrupted acknowledgment, use `--bootstrap-status --governed-waivers`
 with the same configuration and subject to read the historical audit sequence.
 Both operations require exclusive ownership and the exact governed waiver
 schema. [Maintenance protocol](../../m5/authenticator-trials/README.md#first-administrator-on-the-stopped-ledger)
+
+## Evaluator registry
+
+The `evaluators` command and JSON API accept the existing scoped M6 evaluator
+operations. For `evaluator_inspect` and `evaluator_recover`, set
+`WRIT_EVALUATOR_LEDGER` to the service ledger's absolute path and
+`WRIT_EVALUATOR_LEDGER_ID` to its retained identity. The reader verifies
+the production schema and identity in the SQLite snapshot used for history
+or the caller's correlated receipt. A serving writer retains its owner lock.
+
+For publisher previews, publish and revoke, configure
+`WRIT_EVALUATOR_OWNER_SOCKET` and `WRIT_EVALUATOR_OWNER_UID` and serve the
+existing `ManagedEvaluator` through `governed_owner::Owner::Evaluators`.
+When configured, this socket handles every evaluator operation. Publication
+requires the owner's current human publisher ceremony, implementation and
+command bindings, and runner key source.
