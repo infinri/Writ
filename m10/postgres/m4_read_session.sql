@@ -12,6 +12,27 @@ CREATE TABLE writ_ledger.m4_read_login (
     CHECK ((status='consumed') = (credential IS NOT NULL AND accepted IS NOT NULL
         AND response_digest IS NOT NULL AND audit_seq IS NOT NULL))
 );
+-- All passkey purposes share one uniqueness boundary. Hold writes through
+-- backfill and trigger installation, including upgrades with existing rows.
+LOCK TABLE writ_ledger.m4_challenge,writ_ledger.m4_revocation IN SHARE ROW EXCLUSIVE MODE;
+CREATE TABLE writ_ledger.m4_challenge_identity (
+    id text PRIMARY KEY, state_digest bytea NOT NULL UNIQUE
+);
+INSERT INTO writ_ledger.m4_challenge_identity
+    SELECT id,sha256(state) FROM writ_ledger.m4_challenge UNION ALL
+    SELECT id,sha256(state) FROM writ_ledger.m4_revocation;
+CREATE FUNCTION writ_ledger.m4_remember_challenge() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+    INSERT INTO writ_ledger.m4_challenge_identity VALUES(NEW.id,sha256(NEW.state));
+    IF NOT FOUND THEN RAISE EXCEPTION 'M4 challenge identity missing'; END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER m4_id AFTER INSERT ON writ_ledger.m4_challenge FOR EACH ROW EXECUTE FUNCTION writ_ledger.m4_remember_challenge();
+CREATE TRIGGER m4_id AFTER INSERT ON writ_ledger.m4_revocation FOR EACH ROW EXECUTE FUNCTION writ_ledger.m4_remember_challenge();
+CREATE TRIGGER m4_id AFTER INSERT ON writ_ledger.m4_read_login FOR EACH ROW EXECUTE FUNCTION writ_ledger.m4_remember_challenge();
+REVOKE ALL ON writ_ledger.m4_challenge_identity,writ_ledger.m4_read_login FROM PUBLIC;
+REVOKE ALL ON FUNCTION writ_ledger.m4_remember_challenge() FROM PUBLIC;
 CREATE FUNCTION writ_ledger.m4_read_actor(t text,p text,s text,g text,e bigint,i text,h text)
 RETURNS TABLE(rp_id text,origin text,channel text,now_s bigint,now_ns integer,
     enrolled_at text,enrolled_by_issuer text,enrolled_by_subject text,credential text,material bytea)
@@ -38,8 +59,10 @@ BEGIN
         channel,allowed,state,digest,issued,expires)
         SELECT ch,t,p,e,i,h,page,idem,f.rp_id,f.origin,f.channel,allowed,state,digest,issued,expires
         FROM writ_ledger.m4_profile f WHERE (f.tenant,f.project)=(t,p);
+    IF NOT FOUND THEN RAISE EXCEPTION 'M4 read challenge missing'; END IF;
     INSERT INTO writ_ledger.audit_event(tenant,project,epoch,event_class,code,effective,operator_id)
         VALUES(t,p,e,'approval','read_challenge_issued',issued,ch);
+    IF NOT FOUND THEN RAISE EXCEPTION 'M4 read issue audit missing'; END IF;
     RETURN ch;
 END $$;
 CREATE FUNCTION writ_ledger.m4_login_row(t text,p text,s text,g text,e bigint,ch text)

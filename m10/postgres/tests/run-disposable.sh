@@ -503,6 +503,14 @@ cargo test --locked --manifest-path "$project/Cargo.toml" --test migration_live 
 owner_sql <<'SQL'
 DO $$
 BEGIN
+    -- A second purpose may not reuse the same verifier state, even with a fresh ID.
+    BEGIN
+        INSERT INTO writ_ledger.m4_read_login(id,tenant,project,epoch,issuer,subject,page,idem,rp_id,origin,channel,allowed,state,digest,issued,expires)
+            SELECT 'cross-purpose-copy',tenant,project,issued_epoch,issuer,subject,'page','login',rp_id,origin,channel,
+                allowed,state,state_digest,issued_at,expires_at FROM writ_ledger.m4_challenge LIMIT 1;
+        RAISE EXCEPTION 'reused verifier state accepted';
+    EXCEPTION WHEN unique_violation THEN NULL;
+    END;
     IF (SELECT count(*) FROM writ_ledger.m4_identity_withdrawal) <> 3 OR NOT EXISTS (
         SELECT FROM writ_ledger.m4_human WHERE tenant='fixture-tenant' AND project='identity-peer' AND subject='alice' AND NOT withdrawn
     ) THEN RAISE EXCEPTION 'M4 global withdrawal provenance missing'; END IF;
