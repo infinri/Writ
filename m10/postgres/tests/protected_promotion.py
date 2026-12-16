@@ -433,6 +433,29 @@ def main():
         assert query("SELECT count(*) FROM writ_ledger.signoff_source WHERE signoff='mixed-id' AND source_doc IS NOT NULL")=="2"
         assert query("SELECT count(*) FROM writ_ledger.signoff_use WHERE signoff='mixed-id' AND record_id='acc-mixed'")=="1"
 
+        # Repeat at the same live issuer head, with a new workflow requiring an M4 grant.
+        data=json.loads(canonical(data).decode().replace("wf-mixed","wf-mixed-grant").replace("acc-mixed","acc-mixed-grant")
+                        .replace("mixed-id","mixed-grant-id").replace("mixed-one","mixed-grant-one").replace("mixed-two","mixed-grant-two"))
+        data["mixed"]["grant_required"]=True
+        record=data["record"]["record"]
+        record["transition"]["to_state"]="deployed"
+        del record["record_digest"]
+        record["record_digest"]=digest(canonical(record))
+        sign(data["record"],19)
+        for packet in data["mixed"]["actions"]:
+            packet["envelope"]["action_request"]["action"]["attributes"]["to_state"]="deployed"
+            packet["attestation"]["request"]=digest(canonical(packet["envelope"]))
+        query(f"""INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,'wf-mixed-grant',0,task,state,snapshot,digest,
+            authorization_revision,operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by FROM writ_ledger.workflow_revision
+            WHERE tenant='{T}' AND workflow='wf-mixed' AND revision=0""")
+        path.write_bytes(canonical(data))
+        run_quorum()
+        assert query("""SELECT count(*) FROM writ_ledger.m4_grant_use u JOIN writ_ledger.promotion_receipt r
+            ON (u.tenant,u.project,u.promotion_key)=(r.tenant,r.project,r.idempotency_key)
+            JOIN writ_ledger.signoff_use h ON h.record_id=r.record_id
+            WHERE u.is_promotion AND u.idempotency_key='mixed-grant-one' AND h.signoff='mixed-grant-id'
+            AND r.audit ? 'delegation' AND r.audit->>'grant_sha256'='sha256:'||encode(sha256(convert_to(u.grant_label,'UTF8')),'hex')""")=="1"
+
 
 if __name__ == "__main__":
     main()
