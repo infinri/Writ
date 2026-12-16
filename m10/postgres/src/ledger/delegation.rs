@@ -91,6 +91,7 @@ fn parse_event<'a>(doc: &'a Value, scope: SessionScope<'a>) -> Result<Row<'a>, S
 
 struct Prefix {
     binding: Value,
+    floor: Timestamp,
     issuer_key: KeyId,
     host_key: KeyId,
     events: Vec<Value>,
@@ -158,8 +159,20 @@ impl Prefix {
             .iter()
             .map(|v| json::parse(v.as_bytes()).map_err(|_| invalid()))
             .collect::<Result<Vec<_>, _>>()?;
+        // session_prefix holds the epoch lock. A newer observation made before
+        // that lock must fence even a read-only promotion receipt replay.
+        let floor = tx
+            .query_opt(
+                "SELECT epoch,floor_s,floor_ns FROM writ_ledger.read_floor($1,$2,$3,$4,$5)",
+                &args,
+            )
+            .map_err(decode)?;
+        let floor = ledger
+            .read_floor_row(CATEGORY, floor)?
+            .ok_or_else(invalid)?;
         let prefix = Self {
             binding,
+            floor,
             issuer_key,
             host_key,
             events,
@@ -204,6 +217,9 @@ impl Prefix {
         keys: &dyn KeySource,
         now: Timestamp,
     ) -> Result<VerifiedRequest, StoreError> {
+        if now < self.floor {
+            return Err(invalid());
+        }
         let mut bindings = IngressBindings::new();
         if !bindings.bind(text(&self.binding, "issuer")?, self.issuer_key.clone()) {
             return Err(invalid());
@@ -283,12 +299,18 @@ impl<'a> PostgresSessionIssuer<'a> {
             if !row.try_get::<_, bool>("advanced").map_err(decode)? {
                 return Err(invalid());
             }
-            prefix.verify(
-                &head,
-                head_seal,
-                self.keys,
-                self.clock.read().map_err(|_| invalid())?.effective,
-            )?;
+            let final_time = self.clock.read().map_err(|_| invalid())?.effective;
+            if final_time < now || prefix.verify(&head, head_seal, self.keys, final_time)? != signed
+            {
+                return Err(invalid());
+            }
+            let floor = tx.query_opt(
+                "SELECT epoch,floor_s,floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
+                &[t,p,s,g,e,&final_time.unix_seconds(),&(final_time.subsec_nanos() as i32)]
+            ).map_err(decode)?;
+            if self.ledger.read_floor_row(CATEGORY, floor)? != Some(final_time) {
+                return Err(invalid());
+            }
             Ok(Finish::Commit(history.as_str().to_owned()))
         })
     }
