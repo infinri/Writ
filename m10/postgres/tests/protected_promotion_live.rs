@@ -373,8 +373,9 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     selection.high_stakes.store(quorum, Ordering::SeqCst);
     if let Some(fixture) = sources.input.get("mixed") {
         sources.admitted.store(true, Ordering::SeqCst);
-        let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
-            .with_m4_channel(m4_channel::test_channel().unwrap(), clock.clone());
+        let m4_config = config("WRIT_M10_TEST_POSTGRES_M4_DSN");
+        let m4 =
+            connect(&m4_config).with_m4_channel(m4_channel::test_channel().unwrap(), clock.clone());
         mixed_signoff::exercise(
             fixture,
             worker,
@@ -383,6 +384,9 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
             keys_for_lineage(now),
             &clock,
         );
+        if fixture.get("grant_required") == Some(&Value::Bool(true)) {
+            login_crossing_deadline(connect(&m4_config), now);
+        }
         return;
     }
     if sources.input.get("session_case").is_some() {
@@ -783,4 +787,58 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
         .unwrap();
     assert_eq!(stored.state, "verifying");
     assert_eq!(stored.last_promotion.unwrap().record_id, "acc-1");
+}
+
+/// Set the effective time to the deadline inside the verifier, after the ledger opens its transaction.
+fn login_crossing_deadline(ledger: PostgresLedger, now: Timestamp) {
+    use std::sync::Arc;
+    use writ_broker::{
+        approval::{ApprovalCode, ChallengeRefusal, CHALLENGE_TTL_SECONDS},
+        clock::{ClockError, EffectiveClock, FixedClock, Reading},
+        human::SubjectId,
+    };
+
+    struct VerifierClock {
+        start: Timestamp,
+        finished: Arc<AtomicBool>,
+    }
+    impl EffectiveClock for VerifierClock {
+        fn read(&self) -> Result<Reading, ClockError> {
+            let time = if self.finished.load(Ordering::SeqCst) {
+                self.start.plus_seconds(CHALLENGE_TTL_SECONDS)
+            } else {
+                self.start
+            };
+            FixedClock::new(time).read()
+        }
+    }
+
+    let finished = Arc::new(AtomicBool::new(false));
+    let channel = m4_channel::test_channel_with_finish_flag(Some(finished.clone())).unwrap();
+    let authority = ledger.with_m4_channel(
+        channel,
+        VerifierClock {
+            start: now,
+            finished,
+        },
+    );
+    let subject = SubjectId::new("writ-local", "promo-reviewer");
+    let issued = authority
+        .begin_read_session(&subject, "late-page", "late-login")
+        .unwrap()
+        .unwrap();
+    assert_eq!(issued.expires_at, now.plus_seconds(CHALLENGE_TTL_SECONDS));
+    assert_eq!(
+        authority
+            .finish_read_session(
+                &subject,
+                "late-page",
+                &issued.challenge_id,
+                "late-login",
+                b"ok:promotion-passkey"
+            )
+            .unwrap()
+            .unwrap_err(),
+        ApprovalCode::ChallengeInvalid(ChallengeRefusal::Expired)
+    );
 }

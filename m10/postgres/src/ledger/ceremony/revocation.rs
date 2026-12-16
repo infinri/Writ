@@ -330,14 +330,13 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             if challenge.expires_at() != timestamp(stored.try_get("expires_at")?)? {
                 return Err(integrity());
             }
+            let assertion = challenge.finish(&self.channel, response, &actor.credentials)?;
             let verification_time = if replay {
                 timestamp(stored.try_get("decided_at")?)?
             } else {
-                locked.now
+                self.final_ceremony_time(locked)?
             };
-            let accepted = challenge
-                .finish(&self.channel, response, &actor.credentials)?
-                .check(&challenge, &facts.binding, key, verification_time)?;
+            let accepted = assertion.check(&challenge, &facts.binding, key, verification_time)?;
             let own = match (target, facts.owner.as_ref()) {
                 (RevocationTarget::Grant(label), Some(owner)) => Some(OwnUnusedGrant {
                     grant_label: label,

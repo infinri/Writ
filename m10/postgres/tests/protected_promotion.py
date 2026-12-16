@@ -480,6 +480,8 @@ def main():
             WHERE tenant='{T}' AND workflow='wf-mixed' AND revision=0""")
         path.write_bytes(canonical(data))
         run_quorum()
+        assert query("""SELECT count(*) FROM writ_ledger.m4_read_login
+            WHERE idem='late-login' AND status='issued' AND accepted IS NULL AND audit_seq IS NULL""")=="1"
         assert query("""SELECT count(*) FROM writ_ledger.m4_grant_use u JOIN writ_ledger.promotion_receipt r
             ON (u.tenant,u.project,u.promotion_key)=(r.tenant,r.project,r.idempotency_key)
             JOIN writ_ledger.signoff_use h ON h.record_id=r.record_id

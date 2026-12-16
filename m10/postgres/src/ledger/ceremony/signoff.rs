@@ -273,33 +273,11 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         ctx: &Context,
         group: &[SignoffWitness<'_>],
     ) -> Checked<Timestamp> {
-        let now = self
-            .clock
-            .read()
-            .map_err(|_| Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")))?
-            .effective;
-        if now < locked.now {
-            return Err(Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")));
-        }
+        let now = self.final_ceremony_time(locked)?;
         let current = source_documents(&self.ledger, locked.tx, id, group, now, false)
             .map_err(source_failure)?;
         if current != ctx.exclusions.delegations {
             return Err(ApprovalCode::SeparationViolated.into());
-        }
-        let ns = now.subsec_nanos() as i32;
-        let raised = locked.one(
-            "SELECT epoch,floor_s,floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
-            &[&now.unix_seconds(), &ns],
-        )?;
-        self.ledger
-            .verify_epoch(raised.try_get("epoch")?)
-            .map_err(Failure::Storage)?;
-        if (
-            raised.try_get::<_, i64>("floor_s")?,
-            raised.try_get::<_, i32>("floor_ns")?,
-        ) != (now.unix_seconds(), ns)
-        {
-            return Err(integrity());
         }
         Ok(now)
     }
@@ -410,7 +388,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             if start.challenge_digest != Digest::of_bytes(start.state.as_bytes()) {
                 return Err(integrity());
             }
-            locked.now = self.final_signoff_time(locked, id, &ctx, &witnesses)?;
+            self.final_signoff_time(locked, id, &ctx, &witnesses)?;
             if expires <= locked.now {
                 return Err(ApprovalCode::SignoffExpired.into());
             }

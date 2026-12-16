@@ -1,12 +1,14 @@
 //! Assertion channel for the disposable PostgreSQL ledger fixture.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use writ_broker::human::*;
 use writ_broker::writ_kernel::json::Digest;
 
 /// Test human verifier (test code only): `ok:<credential>` verifies.
-struct TestVerifier;
+struct TestVerifier {
+    finished: Option<Arc<AtomicBool>>,
+}
 
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -49,6 +51,9 @@ impl HumanVerifier for TestVerifier {
         if !credentials.ids().iter().any(|c| c == credential) {
             return Err(VerifierError::CredentialUnknown);
         }
+        if let Some(finished) = &self.finished {
+            finished.store(true, Ordering::SeqCst);
+        }
         Ok(VerifiedAssertion::new(
             cap,
             credentials.subject().clone(),
@@ -63,7 +68,11 @@ impl HumanVerifier for TestVerifier {
 
 /// The test verifier as the ledger's configured approval channel (M1).
 pub fn test_channel() -> Option<ApprovalChannel> {
-    let v = Arc::new(TestVerifier);
+    test_channel_with_finish_flag(None)
+}
+
+pub fn test_channel_with_finish_flag(finished: Option<Arc<AtomicBool>>) -> Option<ApprovalChannel> {
+    let v = Arc::new(TestVerifier { finished });
     ApprovalChannel::new(v.clone(), v, "approval-listener")
 }
 

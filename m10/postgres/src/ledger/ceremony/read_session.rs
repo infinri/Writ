@@ -210,14 +210,13 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                 return Err(integrity());
             }
             let replayed = status == "consumed";
+            let assertion = challenge.finish(&self.channel, response, &creds)?;
             let at = if replayed {
                 timestamp(row.try_get("accepted")?)?
             } else {
-                locked.now
+                self.final_ceremony_time(locked)?
             };
-            let accepted = challenge
-                .finish(&self.channel, response, &creds)?
-                .check(&challenge, &binding, key, at)?;
+            let accepted = assertion.check(&challenge, &binding, key, at)?;
             let credential = accepted.credential_id();
             let hash = Digest::of_bytes(response);
             let ledger_seq = if replayed {

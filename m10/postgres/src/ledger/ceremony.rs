@@ -297,6 +297,36 @@ struct AdmittedHuman {
 }
 
 impl<C: EffectiveClock> M4PostgresAuthority<C> {
+    /// Re-observe after the human verifier returns. The scope floor and any
+    /// fresh authorization or deadline refusal commit in the same transaction.
+    fn final_ceremony_time(&self, locked: &mut Locked<'_, '_>) -> Checked<Timestamp> {
+        let now = self
+            .clock
+            .read()
+            .map_err(|_| Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")))?
+            .effective;
+        if now < locked.now {
+            return Err(Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")));
+        }
+        let ns = now.subsec_nanos() as i32;
+        let row = locked.one(
+            "SELECT epoch,floor_s,floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
+            &[&now.unix_seconds(), &ns],
+        )?;
+        self.ledger
+            .verify_epoch(row.try_get("epoch")?)
+            .map_err(Failure::Storage)?;
+        if (
+            row.try_get::<_, i64>("floor_s")?,
+            row.try_get::<_, i32>("floor_ns")?,
+        ) != (now.unix_seconds(), ns)
+        {
+            return Err(integrity());
+        }
+        locked.now = now;
+        Ok(now)
+    }
+
     fn ceremony<T>(
         &self,
         challenge: Option<&str>,
@@ -636,6 +666,8 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         }
         if let Some(proof) = review.proof {
             self.final_review_time(locked, proof)?;
+        } else {
+            self.final_ceremony_time(locked)?;
         }
         let accepted = assertion.check(&challenge, &binding, key, locked.now)?;
         let actor = Actor {

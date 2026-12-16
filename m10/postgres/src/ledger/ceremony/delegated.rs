@@ -37,33 +37,10 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         locked: &mut Locked<'_, '_>,
         proof: &SessionPresenter<'_>,
     ) -> Checked<()> {
-        let now = self
-            .clock
-            .read()
-            .map_err(|_| Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")))?
-            .effective;
-        if now < locked.now {
-            return Err(Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")));
-        }
+        let now = self.final_ceremony_time(locked)?;
         proof
             .authenticate(&self.ledger, locked.tx, now)
             .map_err(Failure::Storage)?;
-        let ns = now.subsec_nanos() as i32;
-        let row = locked.one(
-            "SELECT epoch,floor_s,floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
-            &[&now.unix_seconds(), &ns],
-        )?;
-        self.ledger
-            .verify_epoch(row.try_get("epoch")?)
-            .map_err(Failure::Storage)?;
-        if (
-            row.try_get::<_, i64>("floor_s")?,
-            row.try_get::<_, i32>("floor_ns")?,
-        ) != (now.unix_seconds(), ns)
-        {
-            return Err(integrity());
-        }
-        locked.now = now;
         Ok(())
     }
     pub(super) fn review<T>(
