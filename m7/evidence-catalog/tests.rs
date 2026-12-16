@@ -21,6 +21,35 @@ fn observe(reference: &str) -> Observation {
 }
 
 #[test]
+fn phrase_reorders_only_budgeted_qualified_hits() {
+    let mut catalog = Catalog::new(2048);
+    let repeated = "ledger entry ledger entry ledger entry";
+    let quotation = "The ledger for the entry is authoritative even in a long explanation.";
+    let ids = [repeated, quotation].map(|text| {
+        catalog
+            .record(SCOPE, text.as_bytes().to_vec(), observe("manual"))
+            .unwrap()
+    });
+    catalog
+        .refresh_generation(SCOPE, None, &ids.each_ref().map(Digest::as_str))
+        .unwrap();
+    let index = catalog.index_active(SCOPE, 32).unwrap();
+    let query = "ledger for the entry";
+    let hits = index.retrieve(query, 2, 256).unwrap();
+    assert_eq!(hits[0].evidence.digest(), &ids[1]);
+    assert!(hits[1].score_micros > hits[0].score_micros);
+    assert_eq!(hits, catalog.retrieve(SCOPE, query, 2, 256).unwrap());
+    assert_eq!(hits[..1], index.retrieve(query, 1, 256).unwrap());
+    assert_eq!(
+        index.retrieve(query, 1, repeated.len()).unwrap()[0]
+            .evidence
+            .digest(),
+        &ids[0]
+    );
+    assert!(index.retrieve("for the absent", 2, 256).unwrap().is_empty());
+}
+
+#[test]
 fn supplementary_hits_require_a_budgeted_full_query_match() {
     let mut catalog = Catalog::new(1024);
     let primary = "alpha beta gamma delta ".repeat(5);

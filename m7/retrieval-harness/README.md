@@ -64,7 +64,7 @@ parity gate still needs the actual V1 reference arm on identical inputs and
 controlled measurements across representative sizes. The historical V1
 benchmark uses distinct ranking, routing, and document ingestion semantics.
 
-## Current confidence gate and BM25 ranking
+## Scoped confidence gate and first-stage BM25 ranking
 
 The production reader uses a full-query primary and a scoped BM25 ranking (`k1=1.2`, `b=0.75`). The highest-scoring primary must satisfy the prior 25% rarity-weighted coverage threshold and fit the supplied byte and count budgets. Remaining slots accept other primary candidates or documents matching at least two distinct query terms and 25% of the indexed vocabulary weight. Repetition contributes to BM25 and counts once toward coverage. Source windows, ranking and the two coverage denominators all use the same selected generation. Missing or out-of-budget primary evidence leaves the result empty.
 
@@ -83,9 +83,27 @@ Three optimized Rust 1.99.1 replays per frozen input reproduced identical ordere
 | Expansion ambiguous / symptom hit@5 | 1/4, 1/4 | 1/4, 1/4 |
 | Original held-out / expansion negative abstention | 4/4, 3/3 | 4/4, 3/3 |
 
-Thirteen golden cases gained a top-five hit, with no top-five losses. Forbidden-methodology reciprocal rank@5 fell from 0.833 to 0.444 across three golden queries. Anti-pattern and red-flag reciprocal rank@5 also fell, from 1.000 to 0.833 and from 0.833 to 0.792. Held-out symptom recall@10 improved from 0.167 to 0.333. The original native V1 comparison, representative independent judgments and deployment performance qualification remain open.
+At `c0f9e1c`, thirteen golden cases gained a top-five hit, with no top-five losses. Forbidden-methodology reciprocal rank@5 fell from 0.833 to 0.444 across three golden queries. Anti-pattern and red-flag reciprocal rank@5 also fell, from 1.000 to 0.833 and from 0.833 to 0.792. Held-out symptom recall@10 improved from 0.167 to 0.333. The original native V1 comparison, representative independent judgments and deployment performance qualification remain open.
 
 To reproduce, prepare the three inputs using the commands above and the held-out options below. Run `--indexed-lexical` and `--weighted-coverage` on each input. Pass the former run as `--candidate` and the latter as `--reference` to `score`, using the matching held-out option when applicable. A paired run of the prior `336a302` binary also supplies the reference. Compare each result's ordered IDs within repeated runs and its empty-result flag and status across versions.
+
+## Bounded phrase reranking
+
+The reader now checks the five leading budgeted hits for contiguous query words. The initial BM25 order stands unless another full-coverage primary clears the 20% combined-score margin documented in the [catalog](../evidence-catalog/README.md). The 8 KiB scan cap applies to each shortlisted payload. Result count, payload bytes, source filters, both coverage tests and the query-length limit still apply. We explored the shortlist scoring on the golden cohort, then replayed the fixed candidate on the two previously used held-out cohorts.
+
+| Cohort with a changed mean reciprocal rank at 5 | Cases | `c0f9e1c` | Phrase reranking |
+| --- | ---: | ---: | ---: |
+| Golden methodology, forbidden | 3 | 0.444 | 0.833 |
+| Golden methodology, anti-pattern | 4 | 0.833 | 1.000 |
+| Golden methodology, red flag | 6 | 0.792 | 0.833 |
+| Golden methodology, rationalization | 9 | 0.750 | 0.806 |
+| Golden rules, ambiguous | 47 | 0.209 | 0.214 |
+
+Six golden queries moved their first relevant result earlier. None moved it later. Eight of the 265 golden lists changed order. Both held-out cohorts (12 and 11 queries) reproduced the prior reader’s exact order. Across all 288 cases, top-five membership, ordered results below five and completion/query-limit status matched the prior reader. Negative abstention remained 15/20, 4/4 and 3/3. Ambiguous hit@5 remains 12/47 on golden and 1/3 and 1/4 on the two held-out cohorts.
+
+The scan and reusable index produced the same ordered IDs and dispositions on all 288 cases. Three interleaved optimized Rust 1.99.1 replays per arm, pinned to the same CPU on a shared host, reproduced the orders. Median indexed query p95 rose from 24 to 126 µs on golden and from 50 to 360 µs on the original held-out set. Expansion median p95 was 38 and 32 µs respectively. Golden median process peak RSS was 13,972 and 13,908 KiB respectively. These are scoped workload measurements.
+
+For replication, build the indexed adapter here and at `c0f9e1c` and run both on the same prepared inputs. Compare with `score --reference` and supply repeat records with `--candidate-repeat` and `--reference-repeat`. Representative independent judgments, native V1 comparison and deployment-scale performance qualification remain open.
 
 ## Weighted-coverage lexical candidate
 

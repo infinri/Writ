@@ -98,13 +98,13 @@ pub struct SourceMember {
 }
 
 /// Ranked evidence for context only. Scores confer no authority.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdvisoryMatch<'a> {
     pub evidence: &'a Evidence,
     pub matched_terms: usize,
     /// Sum of the matched distinct content terms’ scope-local weights.
     pub matched_weight: usize,
-    /// Ranking score quantized to millionths before deterministic tie breaking.
+    /// First-stage BM25 score quantized to millionths before deterministic tie breaking.
     pub score_micros: u64,
 }
 

@@ -135,6 +135,119 @@ impl Candidate {
     }
 }
 
+// Reconsider only the leading BM25 results that already fit together. This
+// fixed shortlist makes the first hit independent of the caller's count cap.
+const PHRASE_SHORTLIST: usize = 5;
+const PHRASE_BYTES: usize = 8192;
+
+// Reverse query positions keep repeated words from extending a phrase
+// twice at a single payload position. Both axes count whole words,
+// including stop words, so quotations retain their natural word order.
+fn phrase_links(bytes: &[u8], positions: &BTreeMap<String, Vec<usize>>, count: usize) -> usize {
+    let words = |ch: char| !ch.is_alphanumeric();
+    let end = bytes.len().min(PHRASE_BYTES);
+    let prefix = &bytes[..end];
+    let text = match std::str::from_utf8(prefix) {
+        Ok(text) => text,
+        Err(e) => std::str::from_utf8(&prefix[..e.valid_up_to()]).unwrap(),
+    };
+    // Ignore a possibly split final word at the scan bound.
+    let text = if end < bytes.len() {
+        text.rsplit_once(words).map_or("", |(whole, _)| whole)
+    } else {
+        text
+    };
+    let mut previous = vec![(0usize, 0usize); count];
+    let mut longest = 0;
+    for (offset, word) in text.split(words).filter(|w| !w.is_empty()).enumerate() {
+        let lowercase;
+        let key = if word
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        {
+            word
+        } else {
+            lowercase = word.to_lowercase();
+            &lowercase
+        };
+        if let Some(indices) = positions.get(key) {
+            for &i in indices.iter().rev() {
+                let length = if i > 0 && previous[i - 1].0 == offset {
+                    previous[i - 1].1 + 1
+                } else {
+                    1
+                };
+                previous[i] = (offset + 1, length);
+                longest = longest.max(length);
+            }
+        }
+    }
+    longest.saturating_sub(1)
+}
+
+fn rerank_shortlist(query: &str, hits: &mut [AdvisoryMatch<'_>], query_weight: usize) {
+    if hits.len() < 2
+        || hits[1..]
+            .iter()
+            .all(|h| 4 * h.matched_weight < query_weight)
+    {
+        return;
+    }
+    let words = |ch: char| !ch.is_alphanumeric();
+    let mut positions = BTreeMap::<String, Vec<usize>>::new();
+    let mut count = 0;
+    for word in query.split(words).filter(|w| !w.is_empty()) {
+        positions
+            .entry(word.to_lowercase())
+            .or_default()
+            .push(count);
+        count += 1;
+    }
+    if count < 2 {
+        return;
+    }
+    let base_score =
+        |hit: &AdvisoryMatch<'_>| hit.score_micros + hit.matched_weight as u64 * 1_000_000;
+    let combined = |hit: &AdvisoryMatch<'_>| {
+        base_score(hit) + 4_000_000 * phrase_links(hit.evidence.payload(), &positions, count) as u64
+    };
+    // A query with N words has at most N-1 matching links. Skip payload
+    // scans when even a verbatim quotation cannot clear the primary margin.
+    let max_bonus = 4_000_000 * (count - 1) as u64;
+    let could_displace = |threshold| {
+        hits[1..].iter().any(|hit| {
+            hit.matched_weight * 4 >= query_weight
+                && (base_score(hit) + max_bonus) * 5 >= threshold * 6
+        })
+    };
+    if !could_displace(base_score(&hits[0])) {
+        return;
+    }
+    let initial = combined(&hits[0]);
+    if !could_displace(initial) {
+        return;
+    }
+    let mut ranked = vec![(initial, 0, hits[0])];
+    ranked.extend(
+        hits[1..]
+            .iter()
+            .enumerate()
+            .map(|(i, hit)| (combined(hit), i + 1, *hit)),
+    );
+    ranked.sort_by_key(|&(score, i, _)| (Reverse(score), i));
+    // Stronger phrase/coverage evidence must clear a 20% margin before
+    // displacing the established BM25 order. Only a full primary may lead.
+    let Some(primary) = ranked.iter().position(|&(score, _, hit)| {
+        hit.matched_weight * 4 >= query_weight && score * 5 >= initial * 6
+    }) else {
+        return;
+    };
+    ranked[..=primary].rotate_right(1);
+    for (destination, (_, _, hit)) in hits.iter_mut().zip(ranked) {
+        *destination = hit;
+    }
+}
+
 /// Ranked hits and the selection decisions made by the scoped lexical index.
 #[derive(Debug)]
 pub struct RetrievalInspection<'a> {
@@ -467,7 +580,7 @@ impl<'a> ActiveLexicalIndex<'a> {
             let hit = first.hit(&self.documents);
             remaining -= hit.evidence.payload().len();
             results.push(hit);
-            while remaining > 0 && results.len() < max_matches {
+            while remaining > 0 && results.len() < max_matches.max(PHRASE_SHORTLIST) {
                 let Some(candidate) = ranked.pop() else { break };
                 if candidate.document == first.document {
                     continue;
@@ -479,6 +592,9 @@ impl<'a> ActiveLexicalIndex<'a> {
                 }
             }
         }
+        let shortlist = results.len().min(PHRASE_SHORTLIST);
+        rerank_shortlist(query, &mut results[..shortlist], total_weight);
+        results.truncate(max_matches);
         Ok(RetrievalInspection {
             query_weight: Some(total_weight),
             indexed_query_weight: Some(indexed_weight),
