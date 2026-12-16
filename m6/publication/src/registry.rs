@@ -518,6 +518,20 @@ impl<T: TrustAuthority> Registry<T> {
             .ok_or(Error::Recovery)
     }
 
+    /// Copy the selected signed pair for advisory simulation. This verifies its compiler proof,
+    /// both signatures and current key windows. Only `with_selection` returns the fenced
+    /// selection with enforcement evidence required by a broker.
+    pub fn simulation_copy(&self) -> Result<(i64, i64, Publication), Error> {
+        let trust = self.authority.current()?;
+        self.store
+            .with_selected(|revision, version, publication, _| {
+                policy::load(publication, self.scope(), version)?;
+                current_signatures(publication, self.scope(), &trust)?;
+                Ok((revision, version, publication.clone()))
+            })?
+            .ok_or(Error::Recovery)
+    }
+
     /// Read one bounded lifecycle page and derive evidence for its exact selected publication.
     pub fn enforcement_labels(
         &self,
@@ -617,11 +631,13 @@ impl<T: TrustAuthority> Registry<T> {
             };
             match result {
                 Ok(()) => Ok(true),
-                Err(Error::Trust | Error::Time | Error::Signature | Error::InvalidPolicy)
-                    if selected.is_some() =>
-                {
-                    Ok(false)
-                }
+                Err(
+                    Error::Trust
+                    | Error::Time
+                    | Error::Signature
+                    | Error::InvalidPolicy
+                    | Error::DependencyUnavailable,
+                ) if selected.is_some() => Ok(false),
                 Err(error) => Err(error),
             }
         })
