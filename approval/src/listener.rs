@@ -2016,6 +2016,7 @@ fn form_op<'a>(
             let target = match field("target_kind") {
                 Some("grant") => RevocationTarget::Grant(target()?.to_string()),
                 Some("signoff") => RevocationTarget::Signoff(target()?.to_string()),
+                Some("waiver") => RevocationTarget::Waiver(target()?.to_string()),
                 Some("credential") => RevocationTarget::Credential(target()?.to_string()),
                 Some("subject") => RevocationTarget::Subject(SubjectId::new(issuer(), target()?)),
                 Some("role") => RevocationTarget::Role(target()?.to_string()),

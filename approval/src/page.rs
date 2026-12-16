@@ -303,7 +303,7 @@ pub fn target_page(d: &Target<'_>) -> String {
 /// Which operator form a form page carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormKind {
-    /// Revoke a grant, signoff, credential, subject or role assignment.
+    /// Revoke a grant, signoff, waiver, credential, subject or role assignment.
     Revoke,
     /// Grant or revoke one role assignment.
     Role,
@@ -315,6 +315,7 @@ const REVOKE_FORM: &str = "<form id=\"prepare\">\
 <input type=\"hidden\" name=\"operation\" value=\"revoke\">\
 <label>Target kind <select name=\"target_kind\">\
 <option value=\"grant\">grant</option><option value=\"signoff\">signoff</option>\
+<option value=\"waiver\">waiver (waiver ledger)</option>\
 <option value=\"credential\">credential</option><option value=\"subject\">subject</option>\
 <option value=\"role\">role</option></select></label>\
 <label>Target issuer (subject only) <input name=\"target_issuer\"></label>\
@@ -331,6 +332,7 @@ const ROLE_FORM: &str = "<form id=\"prepare\">\
 <label>Permission (grant) <select name=\"permission\">\
 <option value=\"approver\">approver</option>\
 <option value=\"signoff_authority\">signoff_authority</option>\
+<option value=\"waiver_authority\">waiver_authority (waiver ledger)</option>\
 <option value=\"operator\">operator</option><option value=\"revoker\">revoker</option>\
 </select></label>\
 <label>Tenant (grant) <input name=\"tenant_id\"></label>\

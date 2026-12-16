@@ -16,7 +16,8 @@
 //! - `--channel <identity>`: the channel identity recorded on decisions (O-2).
 //! - `--subject-issuer <issuer>`: the human realm of the subjects who sign in on the page.
 //!
-//! One optional setting (M5a-11, J-8): `--drain-seconds <1..30>`, the drain period of the
+//! An optional `--governed-waivers` flag selects the separately provisioned waiver ledger.
+//! Optional setting (M5a-11, J-8): `--drain-seconds <1..30>`, the drain period of the
 //! bounded graceful shutdown (default 10, [`shutdown::DEFAULT_DRAIN`]).
 
 pub mod shutdown;
@@ -30,13 +31,15 @@ use writ_approval::listener::RP_ID;
 /// The command-line synopsis.
 pub const USAGE: &str = "usage: writ-approval-server --ledger <path> --port <1..65535> \
 --rp-id localhost --origin http://localhost:<port> --channel <identity> --subject-issuer <issuer> \
-[--drain-seconds <1..30>]";
+[--drain-seconds <1..30>] [--governed-waivers]";
 
 /// The validated configuration of the entry point.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerConfig {
     /// The existing ledger file.
     pub ledger: PathBuf,
+    /// Use the exact governed waiver ledger schema.
+    pub governed_waivers: bool,
     /// The loopback port.
     pub port: u16,
     /// The WebAuthn RP id (always [`RP_ID`]).
@@ -109,10 +112,18 @@ impl ServerConfig {
     {
         let mut values: [Option<String>; 7] = Default::default();
         let mut args = args.into_iter();
+        let mut governed_waivers = false;
         while let Some(arg) = args.next() {
             let Some(text) = arg.to_str() else {
                 return Err(ConfigError::Unknown(arg.to_string_lossy().into_owned()));
             };
+            if text == "--governed-waivers" {
+                if governed_waivers {
+                    return Err(ConfigError::Repeated("governed-waivers"));
+                }
+                governed_waivers = true;
+                continue;
+            }
             let Some(index) = text.strip_prefix("--").and_then(|name| {
                 SETTINGS
                     .iter()
@@ -174,6 +185,7 @@ impl ServerConfig {
             },
         };
         Ok(ServerConfig {
+            governed_waivers,
             drain,
             ledger: PathBuf::from(ledger),
             port,

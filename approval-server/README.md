@@ -154,3 +154,13 @@ subject, an anonymous cookie and a page session cannot establish the
 person making the request. The installation owner would need to admit
 an authenticated ingress identity before a per-person reservation can
 be enforced. Existing authenticated work uses separate admission slots.
+
+
+For M4 administration of a separately provisioned governed waiver ledger, add
+`--governed-waivers` to the loopback server command. Stop the waiver owner
+before transferring exclusive ledger ownership to this process. A signed-in
+operator can enroll the scoped waiver authority and a revoker can select an
+existing waiver and review its stored context before confirming revocation
+with a passkey. Waiver issuance still requires the managed M6 owner and its
+keyed workflow transition. Return ownership to that process before requesting
+or validating a waiver.
