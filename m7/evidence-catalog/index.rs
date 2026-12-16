@@ -86,8 +86,53 @@ impl SourceWindows {
 pub struct ActiveLexicalIndex<'a> {
     revision: u64,
     documents: Vec<&'a Evidence>,
-    postings: BTreeMap<String, Vec<u32>>,
+    postings: BTreeMap<String, Vec<Posting>>,
+    length_norms: Vec<f64>,
     preferences: Vec<(u8, u64)>,
+}
+
+#[derive(Debug)]
+struct Posting {
+    document: u32,
+    frequency: u32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Score {
+    coverage: usize,
+    terms: usize,
+    bm25: f64,
+}
+
+impl Score {
+    fn add(&mut self, posting: &Posting, weight: usize, idf: f64, norm: f64) {
+        let tf = f64::from(posting.frequency);
+        self.bm25 += idf * 2.2 * tf / (tf + norm);
+        self.coverage += weight;
+        self.terms += 1;
+    }
+}
+
+// BM25 breaks relevance ties at a millionth before using admitted source
+// authority, observation time and digest. Later fields do not break document ties.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Candidate {
+    score_micros: u64,
+    preference: (u8, u64),
+    document: Reverse<usize>,
+    coverage: usize,
+    terms: usize,
+}
+
+impl Candidate {
+    fn hit<'a>(self, documents: &[&'a Evidence]) -> AdvisoryMatch<'a> {
+        AdvisoryMatch {
+            evidence: documents[self.document.0],
+            matched_terms: self.terms,
+            matched_weight: self.coverage,
+            score_micros: self.score_micros,
+        }
+    }
 }
 
 /// Ranked hits and the selection decisions made by the scoped lexical index.
@@ -95,6 +140,8 @@ pub struct ActiveLexicalIndex<'a> {
 pub struct RetrievalInspection<'a> {
     /// Total weight of distinct query content terms, including unknown terms.
     pub query_weight: Option<usize>,
+    /// Weight of the distinct query terms actually present in this selection.
+    pub indexed_query_weight: Option<usize>,
     pub matches: Vec<AdvisoryMatch<'a>>,
     /// Candidates meeting weighted query coverage whose payload fits the context cap.
     /// No candidates are evaluated when either output budget is zero.
@@ -159,34 +206,51 @@ impl<'a> ActiveLexicalIndex<'a> {
     ) -> Result<Self, CatalogError> {
         // Lower document IDs win score ties, in the same digest order as the scan.
         documents.sort_unstable_by(|first, second| first.digest.cmp(&second.digest));
-        let mut postings = BTreeMap::<String, Vec<u32>>::new();
+        let mut postings = BTreeMap::<String, Vec<Posting>>::new();
+        let mut lengths = vec![0usize; documents.len()];
         let mut remaining = max_postings;
         for (index, evidence) in documents.iter().enumerate() {
+            // A one-shot scan uses all document lengths, even for records with
+            // no matching terms. Active generation builds are already verified.
+            if query_terms.is_some() && !evidence.has_valid_payload() {
+                return Err(CatalogError::Integrity);
+            }
             let Ok(text) = std::str::from_utf8(evidence.payload()) else {
                 continue;
             };
             let document = u32::try_from(index).map_err(|_| CatalogError::SizeLimit)?;
-            let mut needs_verification = query_terms.is_some();
             for term in lexical_tokens(text) {
+                lengths[index] += 1;
                 if query_terms.is_some_and(|terms| !terms.contains(&term)) {
                     continue;
-                }
-                if needs_verification {
-                    if !evidence.has_valid_payload() {
-                        return Err(CatalogError::Integrity);
-                    }
-                    needs_verification = false;
                 }
                 let list = postings.entry(term).or_default();
                 // Documents arrive in ID order, so repeat occurrences already
                 // have this ID at the tail. Charge each term-document pair once.
-                if list.last() != Some(&document) {
+                if let Some(last) = list.last_mut().filter(|last| last.document == document) {
+                    last.frequency = last
+                        .frequency
+                        .checked_add(1)
+                        .ok_or(CatalogError::SizeLimit)?;
+                } else {
                     remaining = remaining.checked_sub(1).ok_or(CatalogError::SizeLimit)?;
-                    list.push(document);
+                    list.push(Posting {
+                        document,
+                        frequency: 1,
+                    });
                 }
             }
         }
+        // BM25 with k1=1.2, b=0.75, scoped to precisely these documents.
+        let total: usize = lengths.iter().sum();
+        let length_norms = lengths
+            .into_iter()
+            .map(|len| {
+                1.2 * (0.25 + 0.75 * len as f64 * documents.len() as f64 / total.max(1) as f64)
+            })
+            .collect();
         Ok(ActiveLexicalIndex {
+            length_norms,
             revision,
             documents,
             postings,
@@ -273,6 +337,7 @@ impl<'a> ActiveLexicalIndex<'a> {
         if max_matches == 0 || context_bytes == 0 {
             return Ok(RetrievalInspection {
                 query_weight: None,
+                indexed_query_weight: None,
                 matches: Vec::new(),
                 eligible_candidates: None,
                 candidates: Vec::new(),
@@ -289,37 +354,53 @@ impl<'a> ActiveLexicalIndex<'a> {
         // Unknown terms count against confidence. Weights use only documents in
         // the pinned, source-filtered selection and never a global vocabulary.
         let mut total_weight = 0;
+        let mut indexed_weight = 0;
         let mut visits = 0usize;
         let mut lists = Vec::with_capacity(query_terms.len());
         for term in &query_terms {
             let postings = self.postings.get(term).map_or(&[][..], Vec::as_slice);
             let weight = 1 + (1 + self.documents.len() / (1 + postings.len())).ilog2() as usize;
             total_weight += weight;
-            visits = visits.saturating_add(postings.len());
-            lists.push((postings, weight));
+            if !postings.is_empty() {
+                indexed_weight += weight;
+                visits = visits.saturating_add(postings.len());
+                let idf =
+                    ((self.documents.len() as f64 + 1.0) / (postings.len() as f64 + 0.5)).ln();
+                lists.push((postings, weight, idf));
+            }
         }
         let mut sufficient_evidence = false;
-        let collect = |(document, (weight, count)): (usize, (usize, usize))| {
-            // Both products are bounded by MAX_QUERY_BYTES and the u32 document limit.
-            if count == 0 || 4 * weight < total_weight {
+        let mut primary: Option<Candidate> = None;
+        let collect = |(document, score): (usize, Score)| {
+            if score.terms == 0 {
                 return None;
             }
-            sufficient_evidence = true;
-            (self.documents[document].payload().len() <= context_bytes).then_some((
-                weight,
-                self.preferences.get(document).copied().unwrap_or_default(),
-                Reverse(document),
-                count,
-            ))
+            let full_coverage = 4 * score.coverage >= total_weight;
+            sufficient_evidence |= full_coverage;
+            if self.documents[document].payload().len() > context_bytes
+                || !(full_coverage || (score.terms >= 2 && 4 * score.coverage >= indexed_weight))
+            {
+                return None;
+            }
+            let candidate = Candidate {
+                score_micros: (score.bm25 * 1_000_000.0).round() as u64,
+                preference: self.preferences.get(document).copied().unwrap_or_default(),
+                document: Reverse(document),
+                coverage: score.coverage,
+                terms: score.terms,
+            };
+            if full_coverage {
+                primary = Some(primary.map_or(candidate, |best| best.max(candidate)));
+            }
+            Some(candidate)
         };
-        let matches = if visits >= self.documents.len() && visits != 0 {
+        let mut matches = if visits >= self.documents.len() && visits != 0 {
             // Dense queries already traverse at least this many posting IDs.
-            let mut scores = vec![(0, 0); self.documents.len()];
-            for (postings, weight) in lists {
-                for &document in postings {
-                    let score = &mut scores[document as usize];
-                    score.0 += weight;
-                    score.1 += 1;
+            let mut scores = vec![Score::default(); self.documents.len()];
+            for (postings, weight, idf) in lists {
+                for posting in postings {
+                    let id = posting.document as usize;
+                    scores[id].add(posting, weight, idf, self.length_norms[id]);
                 }
             }
             scores
@@ -328,16 +409,22 @@ impl<'a> ActiveLexicalIndex<'a> {
                 .filter_map(collect)
                 .collect::<Vec<_>>()
         } else {
-            let mut scores = BTreeMap::<_, (usize, usize)>::new();
-            for (postings, weight) in lists {
-                for &document in postings {
-                    let score = scores.entry(document as usize).or_default();
-                    score.0 += weight;
-                    score.1 += 1;
+            let mut scores = BTreeMap::<_, Score>::new();
+            for (postings, weight, idf) in lists {
+                for posting in postings {
+                    let id = posting.document as usize;
+                    scores
+                        .entry(id)
+                        .or_default()
+                        .add(posting, weight, idf, self.length_norms[id]);
                 }
             }
             scores.into_iter().filter_map(collect).collect()
         };
+        // Additional results can never turn an abstention into an answer.
+        if primary.is_none() {
+            matches.clear();
+        }
         let eligible_candidates = matches.len();
         let abstention = if visits == 0 {
             Some("no_matching_terms")
@@ -357,21 +444,18 @@ impl<'a> ActiveLexicalIndex<'a> {
                 None => 0,
                 Some(id) => {
                     matches
-                        .binary_search_by(|(_, _, Reverse(doc), _)| {
-                            self.documents[*doc].digest().as_str().cmp(id)
+                        .binary_search_by(|candidate| {
+                            self.documents[candidate.document.0]
+                                .digest()
+                                .as_str()
+                                .cmp(id)
                         })
                         .map_err(|_| CatalogError::InvalidQuery)?
                         + 1
                 }
             };
             let end = start.saturating_add(limit).min(matches.len());
-            candidates.extend(matches[start..end].iter().map(
-                |&(matched_weight, _, Reverse(id), matched_terms)| AdvisoryMatch {
-                    evidence: self.documents[id],
-                    matched_terms,
-                    matched_weight,
-                },
-            ));
+            candidates.extend(matches[start..end].iter().map(|c| c.hit(&self.documents)));
             if end < matches.len() {
                 next_candidate_after = candidates.last().map(|hit| hit.evidence.digest());
             }
@@ -379,22 +463,25 @@ impl<'a> ActiveLexicalIndex<'a> {
         let mut ranked = BinaryHeap::from(matches);
         let mut remaining = context_bytes;
         let mut results = Vec::with_capacity(max_matches.min(ranked.len()));
-        while remaining > 0 && results.len() < max_matches {
-            let Some((matched_weight, _, Reverse(document), matched_terms)) = ranked.pop() else {
-                break;
-            };
-            let evidence = self.documents[document];
-            if let Some(after) = remaining.checked_sub(evidence.payload().len()) {
-                remaining = after;
-                results.push(AdvisoryMatch {
-                    evidence,
-                    matched_terms,
-                    matched_weight,
-                });
+        if let Some(first) = primary {
+            let hit = first.hit(&self.documents);
+            remaining -= hit.evidence.payload().len();
+            results.push(hit);
+            while remaining > 0 && results.len() < max_matches {
+                let Some(candidate) = ranked.pop() else { break };
+                if candidate.document == first.document {
+                    continue;
+                }
+                let hit = candidate.hit(&self.documents);
+                if let Some(after) = remaining.checked_sub(hit.evidence.payload().len()) {
+                    remaining = after;
+                    results.push(hit);
+                }
             }
         }
         Ok(RetrievalInspection {
             query_weight: Some(total_weight),
+            indexed_query_weight: Some(indexed_weight),
             matches: results,
             eligible_candidates: Some(eligible_candidates),
             candidates,

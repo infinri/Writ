@@ -353,6 +353,7 @@ impl<'a> WeightedIndex<'a> {
                         evidence: self.entries[index],
                         matched_terms,
                         matched_weight: coverage,
+                        score_micros: (score * 1_000_000.0).round() as u64,
                     },
                 ))
             })

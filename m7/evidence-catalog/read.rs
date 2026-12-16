@@ -23,6 +23,7 @@ fn write_matches(
         let mut fields =
             json::Map::from([("digest".into(), json::s(hit.evidence.digest().as_str()))]);
         if inspection.is_some() {
+            fields.insert("score_micros".into(), Value::Int(hit.score_micros as i64));
             fields.insert("matched_terms".into(), Value::Int(hit.matched_terms as i64));
             fields.insert(
                 "matched_weight".into(),
@@ -71,6 +72,12 @@ fn write_matches(
                 "query_weight".into(),
                 result
                     .query_weight
+                    .map_or(Value::Null, |n| Value::Int(n as i64)),
+            ),
+            (
+                "indexed_query_weight".into(),
+                result
+                    .indexed_query_weight
                     .map_or(Value::Null, |n| Value::Int(n as i64)),
             ),
             ("matches".into(), Value::Arr(records)),

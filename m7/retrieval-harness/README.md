@@ -50,7 +50,7 @@ cannot report completion. It reports per-set hit@5, mean
 reciprocal rank at 5, recall@10, nDCG@10, and negative abstention. A paired
 report compares per-case scores on the same workload.
 
-The default builds a query-specific index for the production weighted-coverage ranker. Use `--indexed-lexical` to exercise the reusable production index. The `--weighted-coverage` mode is the independent implementation of the same lexical weighting and admission rule. With no publisher-supplied source windows, the installed algorithm reproduced its ordered results and query-limit outcomes on all 265 golden, 12 original held-out and 11 expansion cases.
+The default builds a query-specific index for the production ranker. Use `--indexed-lexical` to exercise the reusable production index. The `--weighted-coverage` mode reproduces the prior production ranking at `336a302`. With no publisher-supplied source windows, that prior implementation reproduced the mode’s ordered results and query-limit outcomes on all 265 golden, 12 original held-out and 11 expansion cases.
 
 The following historical comparisons used the distinct-term-count scan or index as the plain lexical arm. To reproduce that baseline, build this adapter **and its evidence-catalog library** from revision `1d0bad6747b221e2af5b4edf830f53ad38a32d45` and supply the identical prepared input to each binary. The historical scan used no mode argument, and the historical index used `--indexed-lexical`. The installed weighted-coverage index abstained on 15/20 frozen negative queries compared to 0/20 for the historical scan. Golden direct methodology hit@5 rose from 10/15 to 13/15. Ambiguous rule hit@5 fell from 12/47 to 10/47, and symptom hit@5 fell from 11/14 to 9/14. The representative relevance study and authentic native V1 comparison remain open.
 
@@ -63,6 +63,29 @@ This projection and timing describe the lexical development candidate. The
 parity gate still needs the actual V1 reference arm on identical inputs and
 controlled measurements across representative sizes. The historical V1
 benchmark uses distinct ranking, routing, and document ingestion semantics.
+
+## Current confidence gate and BM25 ranking
+
+The production reader uses a full-query primary and a scoped BM25 ranking (`k1=1.2`, `b=0.75`). The highest-scoring primary must satisfy the prior 25% rarity-weighted coverage threshold and fit the supplied byte and count budgets. Remaining slots accept other primary candidates or documents matching at least two distinct query terms and 25% of the indexed vocabulary weight. Repetition contributes to BM25 and counts once toward coverage. Source windows, ranking and the two coverage denominators all use the same selected generation. Missing or out-of-budget primary evidence leaves the result empty.
+
+Three optimized Rust 1.99.1 replays per frozen input reproduced identical ordered IDs. All 288 per-query abstentions and query-limit dispositions matched the `336a302` indexed reader. The algorithm was fixed before replaying the 12 original held-out and 11 expansion queries. Those cohorts had been used in earlier work and remain small. No runtime input includes a case ID, label or expected target in the scoring path.
+
+| Measure | 336a302 | Current reader |
+|---|---:|---:|
+| Golden ambiguous rule hit@5 | 10/47 | 12/47 |
+| Golden symptom rule hit@5 | 9/14 | 11/14 |
+| Golden keyword hit@5 | 121/132 | 124/132 |
+| Golden document hit@5 | 8/12 | 11/12 |
+| Golden direct methodology hit@5 | 13/15 | 15/15 |
+| Golden rationalization hit@5 | 8/9 | 9/9 |
+| Golden negative abstention | 15/20 | 15/20 |
+| Original held-out ambiguous / symptom / documents hit@5 | 1/3, 1/3, 2/2 | 1/3, 1/3, 2/2 |
+| Expansion ambiguous / symptom hit@5 | 1/4, 1/4 | 1/4, 1/4 |
+| Original held-out / expansion negative abstention | 4/4, 3/3 | 4/4, 3/3 |
+
+Thirteen golden cases gained a top-five hit, with no top-five losses. Forbidden-methodology reciprocal rank@5 fell from 0.833 to 0.444 across three golden queries. Anti-pattern and red-flag reciprocal rank@5 also fell, from 1.000 to 0.833 and from 0.833 to 0.792. Held-out symptom recall@10 improved from 0.167 to 0.333. The original native V1 comparison, representative independent judgments and deployment performance qualification remain open.
+
+To reproduce, prepare the three inputs using the commands above and the held-out options below. Run `--indexed-lexical` and `--weighted-coverage` on each input. Pass the former run as `--candidate` and the latter as `--reference` to `score`, using the matching held-out option when applicable. A paired run of the prior `336a302` binary also supplies the reference. Compare each result's ordered IDs within repeated runs and its empty-result flag and status across versions.
 
 ## Weighted-coverage lexical candidate
 
@@ -689,8 +712,9 @@ Expansion ambiguous hit@5 stayed at 2/4 while nDCG@10 fell from 0.500 to
 The BM25 run matched the admitted-title arm's statuses on all 288 cases
 and its ordered results on 77. Fresh optimized Rust 1.99.1 runs also
 reproduced all 288 historical ordered results and statuses for each of the
-active lexical index and admitted-title arm. BM25 remains an offline
-experiment pending representative and independently judged retrieval gains.
+historical lexical index and admitted-title arm. The standalone `--bm25` arm uses
+its original admission rule. The production index uses the complete-query confidence
+threshold described above. Representative independent judgments remain outstanding.
 
 ## Native V1 replay
 

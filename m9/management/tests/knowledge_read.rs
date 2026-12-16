@@ -291,6 +291,8 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     assert_eq!(details["candidates"][0]["source"], "manual");
     assert_eq!(details["candidates"][0]["selected"], true);
     assert_eq!(details["eligible_candidates"], 2);
+    assert!(details["matches"][0]["score_micros"].as_u64().unwrap() > 0);
+    assert_eq!(details["indexed_query_weight"], details["query_weight"]);
     assert_eq!(
         details["matches"][0]["matched_weight"],
         details["query_weight"]
@@ -421,7 +423,7 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     );
     let inspect_html = String::from_utf8(inspect_html.stdout).unwrap();
     assert!(
-        inspect_html.contains("Weighted score")
+        inspect_html.contains("BM25 score (millionths)")
             && inspect_html.contains("Eligible candidates")
             && inspect_html.contains("external")
             && inspect_html.contains("Next candidate cursor")

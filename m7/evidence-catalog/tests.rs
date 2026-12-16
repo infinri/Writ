@@ -21,6 +21,54 @@ fn observe(reference: &str) -> Observation {
 }
 
 #[test]
+fn supplementary_hits_require_a_budgeted_full_query_match() {
+    let mut catalog = Catalog::new(1024);
+    let primary = "alpha beta gamma delta ".repeat(5);
+    let secondary = "alpha beta";
+    let weak = "gamma gamma gamma";
+    let ids = [primary.as_str(), secondary, weak].map(|payload| {
+        catalog
+            .record(SCOPE, payload.as_bytes().to_vec(), observe("source"))
+            .unwrap()
+    });
+    catalog
+        .refresh_generation(SCOPE, None, &ids.each_ref().map(Digest::as_str))
+        .unwrap();
+    let index = catalog.index_active(SCOPE, 7).unwrap();
+    let query = "alpha beta gamma delta novel1 novel2 novel3 novel4 novel5 novel6";
+    let full = index.inspect_page(query, 3, 256, Some((None, 3))).unwrap();
+    assert_eq!(full.abstention, None);
+    assert_eq!(
+        full.matches
+            .iter()
+            .map(|hit| hit.evidence.digest())
+            .collect::<Vec<_>>(),
+        [&ids[0], &ids[1]]
+    );
+    assert_eq!(full.candidates.len(), 2);
+    let full_weight = full.query_weight.unwrap();
+    let known_weight = full.indexed_query_weight.unwrap();
+    let first = &full.matches[0];
+    let extra = &full.matches[1];
+    assert!(first.matched_weight * 4 >= full_weight);
+    assert!(extra.matched_weight * 4 < full_weight);
+    assert!(extra.matched_weight * 4 >= known_weight);
+    assert_eq!(extra.matched_terms, 2);
+    assert!(first.score_micros > 0 && extra.score_micros > 0);
+    // A secondary result can fit by itself, but can never replace required evidence.
+    let limited = index.inspect(query, 3, secondary.len()).unwrap();
+    assert_eq!(limited.abstention, Some("no_payload_fits"));
+    assert_eq!(limited.eligible_candidates, Some(0));
+    assert!(limited.matches.is_empty());
+    let single = index.retrieve(query, 1, 256).unwrap();
+    assert_eq!(single[0].evidence.digest(), &ids[0]);
+    let no_anchor = format!("{query} novel7 novel8 novel9 novel10 novel11 novel12");
+    let empty = index.inspect(&no_anchor, 3, 256).unwrap();
+    assert_eq!(empty.abstention, Some("insufficient_evidence"));
+    assert!(empty.matches.is_empty());
+}
+
+#[test]
 fn rare_terms_outrank_common_terms_within_the_authorized_selection() {
     let mut catalog = Catalog::new(128);
     let mut members = Vec::new();

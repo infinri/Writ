@@ -395,7 +395,7 @@ impl KnowledgeReader {
                         let found = if let Some(page) = &page {
                             let stamp = selection_stamp(
                                 page.cursor.as_ref().map(|c| c.selection.as_str()),
-                                "writ-knowledge-inspection/2",
+                                "writ-knowledge-inspection/3",
                                 Some(query),
                             )?;
                             let after = page.cursor.as_ref().map(|c| c.after.as_str());
@@ -417,6 +417,7 @@ impl KnowledgeReader {
                         for hit in &found.matches {
                             let mut fields = json::Map::from([
                                 ("digest".into(), json::s(hit.evidence.digest().as_str())),
+                                ("score_micros".into(), Value::Int(hit.score_micros as i64)),
                                 ("matched_terms".into(), Value::Int(hit.matched_terms as i64)),
                                 (
                                     "matched_weight".into(),
@@ -442,6 +443,12 @@ impl KnowledgeReader {
                             }
                             matches.push(Value::Obj(fields));
                         }
+                        fields.insert(
+                            "indexed_query_weight".into(),
+                            found
+                                .indexed_query_weight
+                                .map_or(Value::Null, |n| Value::Int(n as i64)),
+                        );
                         fields.insert("matches".into(), Value::Arr(matches));
                         fields.insert(
                             "query_weight".into(),
@@ -462,6 +469,7 @@ impl KnowledgeReader {
                                     .ok_or(Error::Unavailable)?;
                                 candidates.push(json::obj([
                                     ("digest", json::s(hit.evidence.digest().as_str())),
+                                    ("score_micros", Value::Int(hit.score_micros as i64)),
                                     ("matched_terms", Value::Int(hit.matched_terms as i64)),
                                     ("matched_weight", Value::Int(hit.matched_weight as i64)),
                                     (
