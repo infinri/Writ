@@ -29,7 +29,6 @@ use super::*;
 const APPROVER_RESPONSE: &[u8] = b"ok:cred-waiver-reviewer";
 
 struct Policy {
-    acceptance_digest: String,
     revision: AtomicI64,
     unavailable: AtomicBool,
     max_seconds: u32,
@@ -47,7 +46,11 @@ impl WaiverPolicyGuard for Policy {
                 tenant_id: T.into(),
                 project_id: P.into(),
                 authorization_digest: sha('a'),
-                acceptance_digest: self.acceptance_digest.clone(),
+                acceptance_digest: self
+                    .requirements
+                    .policy
+                    .acceptance_policy_bundle_sha
+                    .clone(),
                 activation_revision: self.revision.load(Ordering::SeqCst),
                 publication_digest: sha('f'),
             },
@@ -62,7 +65,6 @@ impl WaiverPolicyGuard for Policy {
 
 fn policy() -> Policy {
     Policy {
-        acceptance_digest: sha('c'),
         revision: AtomicI64::new(1),
         unavailable: AtomicBool::new(false),
         max_seconds: 600,
@@ -315,13 +317,13 @@ fn governed_waiver_requires_managed_keyed_ingress_and_current_policy() {
             revocations: &w.ledger,
         },
     );
-    policy.acceptance_digest = sha('d');
+    policy.requirements.policy.acceptance_policy_bundle_sha = sha('d');
     let wrong = broker.with_waiver_authority(&policy, &w.snapshots);
     assert_eq!(
         wrong.request_waiver_guarded(&inv, Some(&managed)).unwrap(),
         Err(Refusal::PolicyDependencyMismatch)
     );
-    policy.acceptance_digest = sha('c');
+    policy.requirements.policy.acceptance_policy_bundle_sha = sha('c');
     let broker = Broker::with_permit_keys(
         &w.active,
         &w.clock,
