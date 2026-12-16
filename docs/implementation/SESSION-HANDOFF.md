@@ -4,6 +4,29 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+### M10 implementation after the December 16 continuation
+
+The fenced PostgreSQL coordinator supports human criterion signoff, ordinary
+and protected delegated transitions, M4 grant spending and high-stakes quorum.
+The loopback M4 listener serves scoped passkey reads, decisions, signoff and
+revocation. Governed reviews require the deployment's independently authenticated
+session source and current issuer head. The operator guide gives the incremental
+schema order, role assignments and source-provider interfaces.
+[PostgreSQL operator guide](../../m10/postgres/README.md)
+
+Historical migration can install evidence from 2–64 pinned SQLite ledgers.
+The separate accounting reconciliation compares issued permit ranges, quota,
+existing spends and controlled-effect observations against a pinned coordinator
+and quiesced destination sink. The report grants no authority to admit a
+writer, issue permits or cut over. D-066 retains custodian admission, deployment
+credentials, operational failover and independent multi-worker qualification.
+[Migration procedures](../../m10/postgres/README.md)
+
+The Software Engineer Package owner packet lists 213 advisory proposals, 20
+held evaluator bindings and 55 proposed exclusions with their receiving owners.
+The individual worksheets retain their pending review status.
+[Owner packet](../packs/software-engineering/owner-rule-review.md)
+
 ### ENT-02 and CC-M2 after the December 15 component review
 
 The 174-row inventory has 115 sufficient and 59 outstanding. Its two ordinary
