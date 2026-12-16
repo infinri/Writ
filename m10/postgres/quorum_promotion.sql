@@ -100,6 +100,9 @@ BEGIN
     END IF;
     IF jsonb_typeof(policy.requirements::jsonb->'criteria') IS DISTINCT FROM 'array'
         OR jsonb_array_length(policy.requirements::jsonb->'criteria')=0 THEN outcome:='policy'; RETURN NEXT; RETURN; END IF;
+    -- A concurrent owner pin can introduce a previously absent criterion.
+    -- Keep the full selection stable from the first lookup through commit.
+    LOCK TABLE writ_ledger.quorum_selection IN SHARE MODE;
     FOR criterion IN SELECT value FROM jsonb_array_elements(policy.requirements::jsonb->'criteria') LOOP
         SELECT item INTO evaluation FROM jsonb_array_elements(evidence->'evaluations') item WHERE item->>'criterion'=criterion->>'criterion_id';
         SELECT r.* INTO published FROM writ_ledger.evaluator_revision r WHERE

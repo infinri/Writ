@@ -35,8 +35,9 @@ revoke PUBLIC access. The protected service still owns role grants, source
 and staged inventory verification, authoritative caller binding, and
 cross-worker takeover. This migration is the database portion of the
 admission contract. The Rust adapter below calls these functions.
-Broker grant, reserve and dispatch transactions, effect reconciliation and
-governed tenant isolation qualification remain open.
+The sections below describe the broker grant, reserve, dispatch and effect
+reconciliation transactions layered on this admission. Governed deployment
+isolation still requires qualification.
 
 Run the conventional database checks against a fresh disposable deployment.
 
@@ -137,9 +138,9 @@ A write locks its admitted scope before checking the durable epoch and
 runtime login binding. Clock floors retain nanosecond precision and only
 advance. Audit events allocate sequence numbers under the same scope lock.
 The runtime database role binding supplements governed service
-authorization. The remaining enterprise ledger work includes grant
-consumption, broker reservation integration, effect dispatch and observation,
-pending receipt reconciliation, and SQLite migration conversion.
+authorization. The later migrations in this guide implement grant
+consumption, broker reservation, effect dispatch and observation, pending
+receipt reconciliation and historical SQLite conversion.
 The SQL migration fence does not fence an external effect that was already
 in flight.
 
