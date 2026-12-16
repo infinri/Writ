@@ -365,9 +365,12 @@ def main():
                 FROM writ_ledger.acceptance_policy_revision WHERE tenant='{T}' AND revision=1;
             INSERT INTO writ_ledger.m4_approver_role VALUES ('{T}','{P}','writ-local','promo-reviewer','human-signoff-role',
                 '2026-11-01T00:00:00Z',false,'signoff_authority',false);
+            INSERT INTO writ_ledger.m4_approver_role VALUES ('{T}','{P}','writ-local','promo-reviewer','human-revoker-role',
+                '2026-11-01T00:00:00Z',false,'revoker',false);
         """)
         path.write_bytes(canonical(data))
         run_quorum()
+        assert query("SELECT use_state FROM writ_ledger.m4_revocation WHERE kind='signoff' AND status='consumed'")=="consumed"
         assert query("SELECT count(*) FROM writ_ledger.signoff_use WHERE signoff='human-id' AND record_id='acc-human'")=="1"
         assert query(f"""BEGIN; DELETE FROM writ_ledger.signoff_use WHERE signoff='human-id';
             SET SESSION AUTHORIZATION fixture_worker;

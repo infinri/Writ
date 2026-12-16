@@ -539,6 +539,11 @@ impl PostgresLedger {
                         "POSTGRES_PROMOTION_GRANT_UNAVAILABLE",
                     ))
                 }
+                "signoff_expired" => {
+                    return Ok(Finish::Rollback(Err(Refusal::Approval(
+                        writ_broker::approval::ApprovalCode::SignoffExpired,
+                    ))))
+                }
                 "signoff" => {
                     return Ok(Finish::Rollback(Err(Refusal::Approval(
                         writ_broker::approval::ApprovalCode::SignoffMismatch,
@@ -597,6 +602,19 @@ impl PostgresLedger {
             if let Some(proof) = presenter {
                 if proof.authenticate(self, tx, now)? != *sealed {
                     return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
+                }
+            }
+            if !write.signoff_ids.is_empty() {
+                let row = tx
+                    .query_one(
+                        "SELECT writ_ledger.signoff_sources_fresh($1,$2,$3,$4,$5,$6,$7)",
+                        &[t, p, s, g, e, &write.signoff_ids, &now.to_string()],
+                    )
+                    .map_err(decode)?;
+                if !row.try_get::<_, bool>(0).map_err(decode)? {
+                    return Ok(Finish::Rollback(Err(Refusal::Approval(
+                        writ_broker::approval::ApprovalCode::SignoffExpired,
+                    ))));
                 }
             }
             if request.grant().is_some() {

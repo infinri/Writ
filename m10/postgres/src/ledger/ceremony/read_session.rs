@@ -305,15 +305,23 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             }
             match target {
                 ReadTarget::Signoff { signoff_id } => {
-                    return self.signoff_view(locked, subject, signoff_id, None).map(Finish::Rollback);
+                    return self
+                        .signoff_view(locked, subject, signoff_id, None)
+                        .map(Finish::Rollback);
                 }
                 ReadTarget::Ceremony(op) => match op.as_ref() {
                     CeremonyOp::Signoff { binding, .. } => {
-                        return self.signoff_view(locked, subject, &binding.signoff_id, Some(op)).map(Finish::Rollback);
+                        return self
+                            .signoff_view(locked, subject, &binding.signoff_id, Some(op))
+                            .map(Finish::Rollback);
                     }
                     CeremonyOp::Revoke { target, reason } => {
-                        let context = self.read_revocation_target(locked, subject, target, reason)?;
-                        return Ok(Finish::Rollback(RecordView::Ceremony { op: op.clone(), context }));
+                        let context =
+                            self.read_revocation_target(locked, subject, target, reason)?;
+                        return Ok(Finish::Rollback(RecordView::Ceremony {
+                            op: op.clone(),
+                            context,
+                        }));
                     }
                     _ => {}
                 },

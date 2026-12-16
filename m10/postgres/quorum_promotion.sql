@@ -64,7 +64,7 @@ DECLARE request jsonb:=body::jsonb; attrs jsonb:=request#>'{action,attributes}';
     head writ_ledger.workflow_revision; auth writ_ledger.authorization_revision;
     policy writ_ledger.acceptance_policy_revision; verified record; evidence jsonb:=proof::jsonb;
     grant_result record;
-    signed record; doc jsonb; checked_signoffs text[]:=ARRAY[]::text[]; eligible jsonb; quorum_ids text[]; quorum_seen boolean:=false;
+    floor_ns numeric; signed record; doc jsonb; checked_signoffs text[]:=ARRAY[]::text[]; eligible jsonb; quorum_ids text[]; quorum_seen boolean:=false;
     criterion jsonb; evaluation jsonb; published writ_ledger.evaluator_revision; att jsonb; collision text; required_ids text[]:=ARRAY[]::text[];
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'current promotion required'; END IF;
@@ -118,6 +118,12 @@ BEGIN
             SELECT * INTO signed FROM writ_ledger.promotion_signoff(t,p,s,g,e,evaluation->>'signoff');
             IF NOT FOUND OR signed.withdrawn OR signed.consumed THEN outcome:='signoff'; RETURN NEXT; RETURN; END IF;
             doc:=signed.displayed::jsonb;
+            SELECT f.floor_s::numeric*1000000000+f.floor_ns INTO STRICT floor_ns FROM writ_ledger.time_floor f
+                WHERE (f.tenant,f.project)=(t,p);
+            IF writ_ledger.approval_instant(issued_at)>floor_ns OR writ_ledger.approval_instant(signed.decided_at)>floor_ns
+                OR coalesce(writ_ledger.approval_instant(doc->>'expires_at')>floor_ns,false) IS FALSE
+                OR writ_ledger.approval_instant(doc->>'expires_at')>writ_ledger.approval_instant(signed.decided_at)+600000000000
+                THEN outcome:='signoff_expired'; RETURN NEXT; RETURN; END IF;
             IF (doc->>'tenant_id',doc->>'project_id',doc->>'task_id',doc->>'workflow_id',
                 doc->>'acceptance_record_id',doc->>'criterion_id',doc->>'signoff_id',doc->>'artifact_snapshot_id',doc->>'artifact_digest',
                 doc#>>'{transition,from_state}',doc#>>'{transition,to_state}',(doc->>'state_revision')::bigint,

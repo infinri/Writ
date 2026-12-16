@@ -325,6 +325,7 @@ GRANT EXECUTE ON FUNCTION writ_ledger.session_prefix(text,text,text,text,bigint)
 GRANT EXECUTE ON FUNCTION writ_ledger.read_promotion_receipt(text,text,text,text,bigint,text),
     writ_ledger.promotion_key_current(text,text,text,text,bigint,text,text),
     writ_ledger.record_signoff_source(text,text,text,text,bigint,text,text,text,text,text,text,text,bigint,text,text,text,text,text,text,text,text),
+    writ_ledger.signoff_sources_fresh(text,text,text,text,bigint,text[],text),
     writ_ledger.signoff_context(text,text,text,text,bigint,text),writ_ledger.promotion_signoff(text,text,text,text,bigint,text),
     writ_ledger.promotion_inputs(text,text,text,text,bigint,text,text[],text[]),
     writ_ledger.session_prefix(text,text,text,text,bigint),

@@ -31,6 +31,17 @@ CREATE TABLE writ_ledger.signoff_use (
     signed_sha bytea NOT NULL CHECK(octet_length(signed_sha)=32)
 );
 
+CREATE FUNCTION writ_ledger.keep_signoff_challenge() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE mutable text[]:=ARRAY['status','credential','response_digest','decided_at','audit_seq'];
+BEGIN
+    IF TG_OP='UPDATE' AND OLD.status='issued' AND NEW.status IN ('consumed','refused')
+        AND (to_jsonb(OLD)-mutable)=(to_jsonb(NEW)-mutable) THEN RETURN NEW; END IF;
+    RAISE EXCEPTION 'signoff challenge history is permanent';
+END $$;
+CREATE TRIGGER signoff_challenge_history BEFORE UPDATE OR DELETE ON writ_ledger.signoff_challenge
+    FOR EACH ROW EXECUTE FUNCTION writ_ledger.keep_signoff_challenge();
+REVOKE ALL ON FUNCTION writ_ledger.keep_signoff_challenge() FROM PUBLIC;
+
 CREATE FUNCTION writ_ledger.signoff_broker(t text,p text,s text,g text,e bigint) RETURNS boolean
 LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $$
     SELECT e IS NOT NULL AND current_setting('transaction_isolation')='read committed'
@@ -88,6 +99,18 @@ BEGIN
     RETURN NEXT;
 END $$;
 
+-- A later authenticated source may have shortened the deadline since the signer acted.
+CREATE FUNCTION writ_ledger.signoff_sources_fresh(t text,p text,s text,g text,e bigint,ids text[],at_time text)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    IF NOT writ_ledger.signoff_broker(t,p,s,g,e) THEN RAISE EXCEPTION 'signoff broker required'; END IF;
+    RETURN at_time IS NOT NULL AND NOT EXISTS(SELECT FROM unnest(ids) AS n(id) WHERE
+        NOT EXISTS(SELECT FROM writ_ledger.signoff_source x WHERE (x.tenant,x.project,x.signoff)=(t,p,n.id))
+        OR EXISTS(SELECT FROM writ_ledger.signoff_source x WHERE (x.tenant,x.project,x.signoff)=(t,p,n.id)
+            AND writ_ledger.approval_instant(x.deadline)<=writ_ledger.approval_instant(at_time)));
+END $$;
+REVOKE ALL ON FUNCTION writ_ledger.signoff_sources_fresh(text,text,text,text,bigint,text[],text) FROM PUBLIC;
+
 CREATE FUNCTION writ_ledger.signoff_issue(t text,p text,s text,g text,e bigint,ch text,id text,
     i text,h text,assn text,doc text,idem text,creds text[],st bytea,issued text,expires text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
@@ -107,7 +130,10 @@ CREATE FUNCTION writ_ledger.signoff_read(t text,p text,s text,g text,e bigint,ch
 RETURNS SETOF writ_ledger.signoff_challenge LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
     IF NOT writ_ledger.m4_guard(t,p,s,g,e) THEN RETURN; END IF;
-    RETURN QUERY SELECT c.* FROM writ_ledger.signoff_challenge c WHERE (c.tenant,c.project,c.id)=(t,p,ch);
+    RETURN QUERY SELECT c.* FROM writ_ledger.signoff_challenge c WHERE (c.tenant,c.project,c.id)=(t,p,ch)
+        AND (c.status<>'consumed' OR EXISTS(SELECT FROM writ_ledger.audit_event a
+            WHERE (a.tenant,a.project,a.sequence,a.epoch,a.event_class,a.operator_id,a.code,a.effective)=
+                (t,p,c.audit_seq,c.epoch,'approval',c.id,'signed_off',c.decided_at)));
 END $$;
 
 CREATE FUNCTION writ_ledger.signoff_refuse(t text,p text,s text,g text,e bigint,ch text,why text,at_time text)
@@ -162,7 +188,9 @@ BEGIN
         FROM writ_ledger.signoff_challenge c JOIN writ_ledger.m4_human h USING(tenant,project,issuer,subject)
         JOIN writ_ledger.m4_approver_role r USING(tenant,project,issuer,subject,assignment)
         JOIN writ_ledger.m4_passkey k USING(tenant,project,issuer,subject,credential)
-        JOIN writ_ledger.audit_event a ON (a.tenant,a.project,a.sequence,a.operator_id,a.code,a.effective)=(t,p,c.audit_seq,c.id,'signed_off',c.decided_at)
+        JOIN writ_ledger.m4_profile f ON (f.tenant,f.project,f.rp_id,f.origin,f.channel)=(t,p,c.rp_id,c.origin,c.channel)
+        JOIN writ_ledger.audit_event a ON (a.tenant,a.project,a.sequence,a.epoch,a.event_class,a.operator_id,a.code,a.effective)=
+            (t,p,c.audit_seq,c.epoch,'approval',c.id,'signed_off',c.decided_at)
         WHERE (c.tenant,c.project,c.signoff,c.status,r.permission)=(t,p,promotion_signoff.id,'consumed','signoff_authority')
         AND c.credential=ANY(c.allowed);
 END $$;
@@ -188,8 +216,8 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
         AND ARRAY(SELECT jsonb_array_elements_text(coalesce(receipt.evidence->'signed','[]')) ORDER BY 1)=
             ARRAY(SELECT u.signoff FROM writ_ledger.signoff_use u JOIN writ_ledger.signoff_challenge c
               ON (c.signoff,c.id,c.tenant,c.project,c.status)=(u.signoff,u.challenge,receipt.tenant,receipt.project,'consumed')
-              JOIN writ_ledger.audit_event a ON (a.sequence,a.tenant,a.project,a.code,a.effective,a.operator_id)=
-                  (c.audit_seq,c.tenant,c.project,'signed_off',c.decided_at,c.id)
+              JOIN writ_ledger.audit_event a ON (a.sequence,a.tenant,a.project,a.epoch,a.event_class,a.code,a.effective,a.operator_id)=
+                  (c.audit_seq,c.tenant,c.project,c.epoch,'approval','signed_off',c.decided_at,c.id)
               WHERE u.record_id=receipt.record_id AND c.displayed::jsonb->>'acceptance_record_id'=receipt.record_id
                 AND u.signed_sha=sha256(convert_to(to_jsonb(c)::text,'UTF8')) ORDER BY 1);
 $$;

@@ -497,6 +497,25 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
             })
         );
         assert!(finish().replayed);
+        let revoke = writ_broker::approval::RevocationTarget::Signoff("human-id".into());
+        let challenge = m4
+            .begin_revocation(&signer, &revoke, "withdraw signed criterion", "withdraw")
+            .unwrap()
+            .unwrap();
+        m4.finish_revocation(
+            &revoke,
+            "withdraw signed criterion",
+            &challenge.challenge_id,
+            "withdraw",
+            b"ok:promotion-passkey",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(
+            promote(),
+            Ok(PromotionOutcome::Replayed { revision: 1, .. })
+        ));
+
         return;
     }
     if quorum {

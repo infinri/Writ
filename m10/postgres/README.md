@@ -871,7 +871,7 @@ database. A fresh installation applies the same update after
 4. `ordinary_transition.sql` installs unprotected transition receipts, their
    readback checks and the separate broker entry point.
 5. Apply `human_signoff.sql` and `quorum_promotion.sql` in that order. Grant
-   `record_signoff_source`, `signoff_context` and `promotion_signoff` to the
+   `record_signoff_source`, `signoff_context`, `signoff_sources_fresh` and `promotion_signoff` to the
    seal-verifying broker. Grant `signoff_context`, `signoff_issue`,
    `signoff_read`, `signoff_commit` and `signoff_refuse` to the configured
    M4 process. Each role still requires its scoped admission.
