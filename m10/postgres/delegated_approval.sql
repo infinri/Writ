@@ -126,10 +126,14 @@ BEGIN
     IF EXISTS (SELECT FROM jsonb_array_elements(grant_row.lineage->'members') m,
         LATERAL (SELECT grant_row.issuer AS issuer,grant_row.subject AS subject UNION ALL
             SELECT * FROM unnest(grant_row.linked_issuers,grant_row.linked_subjects)) parties
-        WHERE parties.issuer=raw#>>'{principal,verified_by}' AND parties.subject IN (m->>'principal',m->>'agent'))
+        WHERE lower(parties.subject COLLATE pg_catalog."unicode") COLLATE "C" IN
+            (lower((m->>'principal') COLLATE pg_catalog."unicode") COLLATE "C",
+             lower((m->>'agent') COLLATE pg_catalog."unicode") COLLATE "C"))
         THEN outcome:='mismatch'; RETURN NEXT; RETURN; END IF;
     SELECT z.floor_s::numeric*1000000000+z.floor_ns INTO floor_ns FROM writ_ledger.time_floor z WHERE (z.tenant,z.project)=(t,p);
-    IF floor_ns IS NULL OR observed IS NULL OR writ_ledger.approval_instant(observed)>floor_ns THEN outcome:='authority'; RETURN NEXT; RETURN; END IF;
+    IF floor_ns IS NULL OR (writ_ledger.approval_instant(grant_row.decided_at)
+        <=writ_ledger.approval_instant(observed) AND writ_ledger.approval_instant(observed)<=floor_ns)
+        IS DISTINCT FROM true THEN outcome:='authority'; RETURN NEXT; RETURN; END IF;
     IF grant_row.grant_expires IS NULL OR writ_ledger.approval_instant(grant_row.grant_expires)<=floor_ns THEN outcome:='expired'; RETURN NEXT; RETURN; END IF;
     outcome:='valid'; grant_expires_at:=grant_row.grant_expires; RETURN NEXT;
 END;

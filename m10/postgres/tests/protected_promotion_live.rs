@@ -386,8 +386,7 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
         return;
     }
     if sources.input.get("session_case").is_some() {
-        let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
-            .with_m4_channel(m4_channel::test_channel().unwrap(), FixedClock::new(now));
+        let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"));
         delegated_promotion::exercise(
             &sources,
             &ledger,

@@ -436,6 +436,9 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         if start.challenge_digest != Digest::of_bytes(start.state.as_bytes()) {
             return Err(integrity());
         }
+        if let Some(proof) = review.proof {
+            self.final_review_time(locked, proof)?;
+        }
         let challenge = Challenge::issue(NewChallenge {
             challenge_id: id.clone(),
             challenge_digest: start.challenge_digest.clone(),
@@ -447,20 +450,6 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             target_expiry: request.expires_at(),
             idempotency_key: key.into(),
         })?;
-        if let Some(proof) = review.proof {
-            let now = self
-                .clock
-                .read()
-                .map_err(|_| integrity())?
-                .effective
-                .max(locked.now);
-            if now >= challenge.expires_at() {
-                return Err(ChallengeRefusal::Expired.into());
-            }
-            proof
-                .authenticate(&self.ledger, locked.tx, now)
-                .map_err(Failure::Storage)?;
-        }
         locked.one(
             ISSUE,
             &[
@@ -646,15 +635,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             return Err(ChallengeRefusal::BindingMismatch.into());
         }
         if let Some(proof) = review.proof {
-            locked.now = self
-                .clock
-                .read()
-                .map_err(|_| integrity())?
-                .effective
-                .max(locked.now);
-            proof
-                .authenticate(&self.ledger, locked.tx, locked.now)
-                .map_err(Failure::Storage)?;
+            self.final_review_time(locked, proof)?;
         }
         let accepted = assertion.check(&challenge, &binding, key, locked.now)?;
         let actor = Actor {

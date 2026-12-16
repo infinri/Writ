@@ -298,6 +298,23 @@ def delegated_case(directory, env):
     assert query(f"SELECT count(*) FROM writ_ledger.m4_grant_use u JOIN writ_ledger.promotion_receipt r ON (u.tenant,u.project,u.promotion_key)=(r.tenant,r.project,r.idempotency_key) WHERE r.idempotency_key='delegated-grant' AND r.audit ? 'delegation' AND u.is_promotion") == "1"
     assert audit["fingerprint"]==digest(canonical(env_doc)) and audit["delegation"]["history"]==heads[1]["history"]
     assert query(f"SELECT count(*) FROM writ_ledger.session_event WHERE tenant='{T}'")=="3"
+    # Probe the use-time checks against the committed evidence. The owner temporarily
+    # disables the immutable-enrollment trigger solely to simulate corruption.
+    check=f"""SELECT result.outcome FROM writ_ledger.promotion_receipt r
+        JOIN writ_ledger.m4_grant_use u ON (u.tenant,u.project,u.promotion_key)=(r.tenant,r.project,r.idempotency_key)
+        JOIN writ_ledger.m4_challenge c ON u.grant_label='approval/'||c.request_id AND c.status='consumed'
+        CROSS JOIN LATERAL writ_ledger.check_session_transition_grant(r.tenant,r.project,u.grant_label,
+            {literal(canonical(grant_raw).decode())}::jsonb,r.fingerprint,r.audit->>'authorization_policy',c.binding,
+            c.decided_at,r.audit->'delegation') result
+        WHERE r.idempotency_key='delegated-grant'"""
+    assert query(check)=="valid"
+    assert query(f"""BEGIN; ALTER TABLE writ_ledger.m4_human DISABLE TRIGGER m4_human_history;
+        UPDATE writ_ledger.m4_human SET linked_subjects=ARRAY['ROOT-AGENT'],
+        linked_issuers=ARRAY['different-realm'] WHERE subject='promo-reviewer'; {check}; ROLLBACK""")=="mismatch"
+    assert query(f"""BEGIN; UPDATE writ_ledger.time_floor SET floor_s=floor_s-1
+        WHERE tenant='{T}' AND project='{P}'; {check}; ROLLBACK""")=="authority"
+    earlier=check.replace("c.decided_at,r.audit", "'2026-11-07T10:59:59Z',r.audit")
+    assert query(earlier)=="authority"
 
 
 def main():

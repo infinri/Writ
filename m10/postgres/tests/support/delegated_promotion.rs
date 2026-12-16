@@ -93,7 +93,7 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
     keys: &MemoryKeySource,
     clock: &FixedClock,
     worker: PostgresWorker<'_, F>,
-    m4: writ_ledger_postgres::M4PostgresAuthority<FixedClock>,
+    m4: PostgresLedger,
 ) {
     let fixture = sources.input.get("session_case").unwrap();
     let heads = fixture.get("heads").unwrap().as_arr().unwrap();
@@ -211,11 +211,36 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
     );
     let subject = writ_broker::human::SubjectId::new("writ-local", "promo-reviewer");
     let op = writ_broker::approval::ChallengeOperation::Approve;
+    let now = Timestamp::parse_strict("2026-11-07T11:00:00Z").unwrap();
+    // Arm a regression between the opening observation and the post-assertion check.
+    struct ReviewClock<'a> {
+        now: Timestamp,
+        regress: &'a std::cell::Cell<u8>,
+    }
+    impl writ_broker::clock::EffectiveClock for ReviewClock<'_> {
+        fn read(&self) -> Result<writ_broker::clock::Reading, writ_broker::clock::ClockError> {
+            let tick = self.regress.get();
+            self.regress.set(tick.saturating_sub(1));
+            FixedClock::new(if tick == 1 {
+                self.now.plus_seconds(-1)
+            } else {
+                self.now
+            })
+            .read()
+        }
+    }
+    let regress = std::cell::Cell::new(0);
+    let m4 = m4.with_m4_channel(
+        m4_channel::test_channel().unwrap(),
+        ReviewClock {
+            now,
+            regress: &regress,
+        },
+    );
     assert!(m4
         .begin(&display, &subject, op, "no-session")
         .unwrap()
         .is_err());
-    let now = Timestamp::parse_strict("2026-11-07T11:00:00Z").unwrap();
     let mut review_keys = MemoryKeySource::new(0);
     for (label, byte) in [("lifecycle", 31), ("session-host", 33)] {
         assert!(review_keys.insert(
@@ -259,18 +284,17 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
         .is_err());
     let challenge = begin(&subject, "session-grant").unwrap().unwrap();
     let finish = || {
-        channel
-            .finish_displayed_decision(
-                display.request_id(),
-                op,
-                &challenge.challenge_id,
-                "session-grant",
-                b"ok:promotion-passkey",
-            )
-            .unwrap()
-            .unwrap()
+        channel.finish_displayed_decision(
+            display.request_id(),
+            op,
+            &challenge.challenge_id,
+            "session-grant",
+            b"ok:promotion-passkey",
+        )
     };
-    let outcome = finish();
+    regress.set(2);
+    assert!(finish().is_err(), "regressing clock accepted an assertion");
+    let outcome = finish().unwrap().unwrap();
     let writ_broker::approval_store::CeremonyResult::Approved { grant: label } = outcome.result
     else {
         panic!("expected grant")
@@ -310,7 +334,7 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
         .result
         .is_err());
     service.advanced.store(true, Ordering::SeqCst);
-    let retry = finish();
+    let retry = finish().unwrap().unwrap();
     assert!(retry.replayed);
     assert_eq!(retry.ledger_seq, outcome.ledger_seq);
     assert!(worker
