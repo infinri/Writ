@@ -90,4 +90,16 @@ For slowed blocks set `slow_args=(--slow-kernel "$SLOW_BIN")`. For each conditio
 
 ## Offline verification
 
+### Qualification handoff for automation revision b4c83cbf
+
+The controller and qualification suites passed 10 offline tests each, and the guest script passed Bash syntax validation. The approved design is ready for reference-host preparation. The production gate still uses its original procedure, including the recorded latency failure at ae010486.
+
+| Owner | Outstanding live evidence or decision |
+| --- | --- |
+| Reference-host operator and independent profile reviewer | Reserve the specified physical host and cores, verify power, IRQs, quotas and placement, and sign off the frozen host and guest profile. Prepare the pinned KVM base, overlay, seed, SSH identity, durable evidence mount and working host/guest telemetry collectors. |
+| Build and series operator | Freeze clean reference and candidate sources, toolchain, library and executable digests. Before each series register its seed, 120 UTC operating windows, plan and controller manifest digests independently. Retain each original attempt across fresh boots. |
+| Calibration reviewer and margin owner | Collect 120 idle/idle calibration blocks, independently review raw telemetry and functional evidence, then sign the measured numeric margin and calibration digest before controls. |
+| Control and candidate reviewers | Run separate 120-block known-good and deliberately slowed series. Require the known-good to clear all three bounds and the slowed control to exceed the loaded bound with functional identity. Bind both reviewed reports to the candidate plan. Collect and independently review its 120 blocks, including all functional checks and three timing bounds. Preserve incomplete series and original verdicts. |
+| Release owner | Review independent no-I/O p95 and p99, warm-adapter p95 and cold-start measurements against the strict thresholds in the approved specification. Review the signed evidence package and explicitly decide on gate activation. |
+
 Run `python3 -m unittest discover -s m9 -p test_qualify_control_independence.py -v` from the implementation checkout. The suite derives the ranks from exact binomial tails and checks the independent-calibration power calculations by combinatorial enumeration. Synthetic series exercise acceptance boundaries, control direction, historical timing rules, provenance, partial attempts and evidence integrity. These tests produce no qualification evidence.
