@@ -35,9 +35,12 @@ use writ_hostsys::deployment::{observe, static_facts_value};
 use writ_hostsys::sock::ListenEnv;
 use writ_hostsys::sock::{check_service_identity, process_identity, restrict_umask};
 use writ_service::config::ServiceConfig;
-use writ_service::{bootstrap::maintenance, daemon, shutdown, trial_readback, Service};
+use writ_service::{
+    bootstrap::{maintenance, BootstrapProfile},
+    daemon, shutdown, trial_readback, Service,
+};
 
-const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin | --bootstrap-status] --config <path>";
+const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin [--governed-waivers] | --bootstrap-status [--governed-waivers]] --config <path>";
 
 enum Mode {
     Serve,
@@ -49,13 +52,15 @@ enum Mode {
     BootstrapStatus,
 }
 
-fn args() -> Option<(Mode, PathBuf)> {
+fn args() -> Option<(Mode, PathBuf, BootstrapProfile)> {
     let mut mode = Mode::Serve;
     let mut config = None;
     let mut it = std::env::args_os().skip(1);
     let mut mode_set = false;
+    let mut governed_waivers = false;
     while let Some(a) = it.next() {
         match a.to_str()? {
+            "--governed-waivers" if !governed_waivers => governed_waivers = true,
             "--config" if config.is_none() => config = Some(PathBuf::from(it.next()?)),
             "--init" if !mode_set => {
                 mode = Mode::Init;
@@ -84,12 +89,17 @@ fn args() -> Option<(Mode, PathBuf)> {
             _ => return None,
         }
     }
-    Some((mode, config?))
+    let profile = match (governed_waivers, &mode) {
+        (false, _) => BootstrapProfile::Service,
+        (true, Mode::BootstrapAdmin | Mode::BootstrapStatus) => BootstrapProfile::GovernedWaivers,
+        _ => return None,
+    };
+    Some((mode, config?, profile))
 }
 
 fn main() -> ExitCode {
     restrict_umask();
-    let Some((mode, path)) = args() else {
+    let Some((mode, path, profile)) = args() else {
         eprintln!("writ-serviced: {USAGE}");
         return ExitCode::from(2);
     };
@@ -140,10 +150,15 @@ fn main() -> ExitCode {
         return readback(&config);
     }
     if let Mode::BootstrapAdmin = mode {
-        return bootstrap_admin(&config);
+        return bootstrap_admin(profile, &config);
     }
     if let Mode::BootstrapStatus = mode {
-        return match maintenance::status(&config, io::stdin().lock(), io::stdout().lock()) {
+        return match maintenance::status_for_profile(
+            profile,
+            &config,
+            io::stdin().lock(),
+            io::stdout().lock(),
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(maintenance::MaintenanceError::Input) => {
                 eprintln!("writ-serviced: bootstrap status input refused");
@@ -175,8 +190,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn bootstrap_admin(config: &ServiceConfig) -> ExitCode {
-    match maintenance::run(config, io::stdin().lock(), io::stdout().lock()) {
+fn bootstrap_admin(profile: BootstrapProfile, config: &ServiceConfig) -> ExitCode {
+    match maintenance::run_for_profile(profile, config, io::stdin().lock(), io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(maintenance::MaintenanceError::Input) => {
             eprintln!("writ-serviced: bootstrap input refused");

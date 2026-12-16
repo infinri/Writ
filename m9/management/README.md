@@ -1261,3 +1261,14 @@ For a live registry, configure `WRIT_POLICY_OWNER_SOCKET` and `WRIT_POLICY_OWNER
 The `waivers` command accepts the existing M6 waiver request, begin, finish, inspect, validate and recovery envelopes. Set `WRIT_WAIVER_OWNER_SOCKET` and `WRIT_WAIVER_OWNER_UID` for live operations. Historical inspection also supports read-only access to `WRIT_WAIVER_LEDGER` with the expected `WRIT_WAIVER_LEDGER_ID`. It checks the exact governed schema, ledger identity, request scope and audited receipt in one snapshot.
 
 The serving process uses `governed_owner::Owner::Publication` or `governed_owner::WaiverOwner::serve_connection` on an accepted Unix stream. It selects the management client UID, identity catalog and draft store. The handler checks the peer UID and catalog device/inode, bounds the credential and request, authenticates scoped management access again and dispatches to the owner. The owner provisions the governed ledger, current human approval channel, signer trust, workflow authorization, immutable artifact verifier and keyed ingress independently. The keyed adapter reads a bounded JSON envelope with exactly `request` and `seal` from its configured spool. The filename/transition reference is the 64-character lowercase SHA-256 of those file bytes. Its scoped principal must match the management requester. Protected deployment and standalone owner provisioning remain separate.
+
+
+The stopped governed waiver owner can enroll its first administrator using
+`writ-serviced --bootstrap-admin --governed-waivers --config PATH`.
+The service configuration selects the provisioned waiver ledger, approval
+channel, subject issuer and loopback RP origin. The operator uses the existing
+private maintenance channel and returns the WebAuthn registration response.
+For an interrupted acknowledgment, use `--bootstrap-status --governed-waivers`
+with the same configuration and subject to read the historical audit sequence.
+Both operations require exclusive ownership and the exact governed waiver
+schema. [Maintenance protocol](../../m5/authenticator-trials/README.md#first-administrator-on-the-stopped-ledger)

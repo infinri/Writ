@@ -914,6 +914,58 @@ fn real_ledger_bootstrap_preparation_uses_production_passkey_verification() {
 }
 
 #[test]
+fn waiver_maintenance_uses_only_the_stopped_governed_ledger() {
+    use writ_ledger_sqlite::SqliteLedger;
+    use writ_service::bootstrap::{maintenance, BootstrapProfile};
+    use writ_service::config::ApprovalConfig;
+
+    let env = Env::new("governed-bootstrap");
+    let mut config = env.config(OTHER_UID, me(), 2);
+    config.approval = Some(ApprovalConfig {
+        port: 8844,
+        channel: "waiver-approval".into(),
+        subject_issuer: "writ-local".into(),
+    });
+    let profile = BootstrapProfile::GovernedWaivers;
+    let status = b"{\"contract\":\"writ-bootstrap-status/1\",\"subject\":\"operator\"}\n";
+    let begin = b"{\"contract\":\"writ-bootstrap-begin/1\",\"subject\":\"operator\",\"linked_identities\":[]}\n";
+    let live = SqliteLedger::create_governed_waivers(&config.ledger).unwrap();
+    assert!(maintenance::status_for_profile(profile, &config, &status[..], Vec::new()).is_err());
+    assert!(maintenance::run_for_profile(profile, &config, &begin[..], Vec::new()).is_err());
+    drop(live);
+
+    let mut response = Vec::new();
+    maintenance::status_for_profile(profile, &config, &status[..], &mut response).unwrap();
+    assert_eq!(
+        json::parse(&response).unwrap().get("sequence"),
+        Some(&Value::Null)
+    );
+    assert!(maintenance::status(&config, &status[..], Vec::new()).is_err());
+    response.clear();
+    assert!(matches!(
+        maintenance::run_for_profile(profile, &config, &begin[..], &mut response),
+        Err(maintenance::MaintenanceError::Input)
+    ));
+    let browser = json::parse(&response).unwrap();
+    assert_eq!(
+        browser.get("contract"),
+        Some(&json::s("writ-bootstrap-browser/1"))
+    );
+    assert_eq!(
+        browser.get("origin"),
+        Some(&json::s("http://localhost:8844"))
+    );
+    assert!(SqliteLedger::open_governed_waivers(&config.ledger).is_ok());
+
+    config.ledger = env.dir.join("fixture.db");
+    drop(SqliteLedger::create_waiver_lab(&config.ledger).unwrap());
+    assert!(maintenance::status_for_profile(profile, &config, &status[..], Vec::new()).is_err());
+    let mut response = Vec::new();
+    assert!(maintenance::run_for_profile(profile, &config, &begin[..], &mut response).is_err());
+    assert!(response.is_empty());
+}
+
+#[test]
 fn trial_readback_requires_ledger_exclusivity_scope_and_displayed_context() {
     use writ_broker::approval::{ApprovalRequest, ApprovalStatus, NewApprovalRequest};
     use writ_broker::human::SubjectId;

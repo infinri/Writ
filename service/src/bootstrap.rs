@@ -22,6 +22,15 @@ use crate::{approval_channel, Clock};
 pub mod browser;
 pub mod maintenance;
 
+/// Select the exact pre-provisioned ledger used for stopped-owner maintenance.
+#[derive(Clone, Copy)]
+pub enum BootstrapProfile {
+    /// The ordinary service ledger.
+    Service,
+    /// The governed waiver owner ledger.
+    GovernedWaivers,
+}
+
 /// Failure before or during the bootstrap ceremony.
 #[derive(Debug)]
 pub enum BootstrapError {
@@ -65,17 +74,36 @@ impl PendingBootstrap {
         subject: &str,
         linked_identities: Vec<SubjectId>,
     ) -> Result<Self, BootstrapError> {
+        Self::begin_for_profile(
+            BootstrapProfile::Service,
+            config,
+            subject,
+            linked_identities,
+        )
+    }
+
+    fn begin_for_profile(
+        profile: BootstrapProfile,
+        config: &ServiceConfig,
+        subject: &str,
+        linked_identities: Vec<SubjectId>,
+    ) -> Result<Self, BootstrapError> {
         let approval = config
             .approval
             .as_ref()
             .ok_or(BootstrapError::ApprovalDisabled)?;
         let channel =
             approval_channel(approval).map_err(|_| BootstrapError::ApprovalConfiguration)?;
-        let session = BootstrapSession::open(&config.ledger)
-            .map_err(BootstrapError::Store)?
-            .map_err(BootstrapError::Refused)?
-            .with_approval_channel(channel)
-            .map_err(BootstrapError::Store)?;
+        let session = match profile {
+            BootstrapProfile::Service => BootstrapSession::open(&config.ledger),
+            BootstrapProfile::GovernedWaivers => {
+                BootstrapSession::open_governed_waivers(&config.ledger)
+            }
+        }
+        .map_err(BootstrapError::Store)?
+        .map_err(BootstrapError::Refused)?
+        .with_approval_channel(channel)
+        .map_err(BootstrapError::Store)?;
         let subject = SubjectId::new(&approval.subject_issuer, subject);
         let clock = session.start_host_clock().map_err(BootstrapError::Clock)?;
         let now = session.observe(&clock).map_err(BootstrapError::Clock)?;

@@ -3389,13 +3389,38 @@ impl SqliteLedger {
         path: &std::path::Path,
         subject: &SubjectId,
     ) -> Result<Option<i64>, StoreError> {
+        Self::read_bootstrap_sequence(path, subject, |conn| {
+            super::verify_production(conn).map(drop)
+        })
+    }
+
+    /// Reconcile a stopped, explicitly provisioned governed waiver ledger after
+    /// an interrupted first-administrator ceremony.
+    pub fn governed_waiver_bootstrap_sequence(
+        path: &std::path::Path,
+        subject: &SubjectId,
+    ) -> Result<Option<i64>, StoreError> {
+        Self::read_bootstrap_sequence(path, subject, |conn| {
+            super::verify(
+                conn,
+                &super::waiver_schema(super::SCHEMA)?,
+                super::GOVERNED_WAIVER_SCHEMA_VERSION,
+            )
+        })
+    }
+
+    fn read_bootstrap_sequence(
+        path: &std::path::Path,
+        subject: &SubjectId,
+        verify_profile: impl FnOnce(&rusqlite::Connection) -> Result<(), StoreError>,
+    ) -> Result<Option<i64>, StoreError> {
         if !subject.is_well_formed() {
             return Ok(None);
         }
         let canonical = existing_identity(path)?;
         let _lock = take_ownership(&canonical)?;
         let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        super::verify_production(&conn)?;
+        verify_profile(&conn)?;
         conn.query_row(
             "SELECT s.seq FROM ledger_sequence s JOIN approval_events e ON e.ledger_seq = s.seq
                  WHERE s.kind = 'bootstrap' AND e.kind = 'bootstrap'

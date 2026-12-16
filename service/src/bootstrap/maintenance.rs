@@ -7,7 +7,7 @@ use writ_broker::human::SubjectId;
 use writ_broker::writ_kernel::json::{self, Digest, Value};
 use writ_ledger_sqlite::SqliteLedger;
 
-use super::{browser, BootstrapError, PendingBootstrap};
+use super::{browser, BootstrapError, BootstrapProfile, PendingBootstrap};
 use crate::config::ServiceConfig;
 
 const MAX_BEGIN_BYTES: usize = 4096;
@@ -33,13 +33,23 @@ pub enum MaintenanceError {
 /// browser at the configured origin and return its registration response.
 pub fn run(
     config: &ServiceConfig,
+    input: impl BufRead,
+    output: impl Write,
+) -> Result<(), MaintenanceError> {
+    run_for_profile(BootstrapProfile::Service, config, input, output)
+}
+
+/// Perform the same stopped-owner operation on the selected ledger profile.
+pub fn run_for_profile(
+    profile: BootstrapProfile,
+    config: &ServiceConfig,
     mut input: impl BufRead,
     mut output: impl Write,
 ) -> Result<(), MaintenanceError> {
     let begin = record(&mut input, MAX_BEGIN_BYTES)?;
     let (subject, linked) = parse_begin(&begin).ok_or(MaintenanceError::Input)?;
-    let pending =
-        PendingBootstrap::begin(config, &subject, linked).map_err(MaintenanceError::Ceremony)?;
+    let pending = PendingBootstrap::begin_for_profile(profile, config, &subject, linked)
+        .map_err(MaintenanceError::Ceremony)?;
     let page = pending.browser_page().map_err(MaintenanceError::Ceremony)?;
     let headers = Value::Obj(
         browser::HEADERS
@@ -75,6 +85,16 @@ pub fn run(
 /// channel. The caller must first check the service identity.
 pub fn status(
     config: &ServiceConfig,
+    input: impl BufRead,
+    output: impl Write,
+) -> Result<(), MaintenanceError> {
+    status_for_profile(BootstrapProfile::Service, config, input, output)
+}
+
+/// Perform the same stopped-owner operation on the selected ledger profile.
+pub fn status_for_profile(
+    profile: BootstrapProfile,
+    config: &ServiceConfig,
     mut input: impl BufRead,
     mut output: impl Write,
 ) -> Result<(), MaintenanceError> {
@@ -86,8 +106,13 @@ pub fn status(
         .as_ref()
         .ok_or(MaintenanceError::Ceremony(BootstrapError::ApprovalDisabled))?;
     let subject = SubjectId::new(&approval.subject_issuer, subject);
-    let sequence = SqliteLedger::bootstrap_sequence(&config.ledger, &subject)
-        .map_err(|error| MaintenanceError::Ceremony(BootstrapError::Store(error)))?;
+    let sequence = match profile {
+        BootstrapProfile::Service => SqliteLedger::bootstrap_sequence(&config.ledger, &subject),
+        BootstrapProfile::GovernedWaivers => {
+            SqliteLedger::governed_waiver_bootstrap_sequence(&config.ledger, &subject)
+        }
+    }
+    .map_err(|error| MaintenanceError::Ceremony(BootstrapError::Store(error)))?;
     send(
         &mut output,
         &json::obj([
