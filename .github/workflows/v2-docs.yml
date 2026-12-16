@@ -107,6 +107,8 @@ jobs:
           WRIT_M10_TEST_BENCHMARK: '0'
         run: |
           unset PKG_CONFIG_LIBDIR
+          phase="schema assembly"
+          trap 'printf "::error title=PostgreSQL recovery::%s failed\n" "$phase"' ERR
           schema="$RUNNER_TEMP/writ-schema-products"
           mkdir -m 700 "$schema" "$schema/unpacked" "$schema/staged"
           python3 -B m12/migration-fixtures/assemble_postgres_schema.py --source-commit "$GITHUB_SHA" \
@@ -117,16 +119,33 @@ jobs:
           python3 -B m12/migration-fixtures/distribution_provenance.py --root "$schema/unpacked" --archive "$schema/schema.tar" \
             --files "$schema/files.json" --sha256 "$pin" --source-commit "$GITHUB_SHA" --profile enterprise --builder "$builder" \
             prepare > "$schema/statement.json"
+          phase="provenance verification"
           image="$(python3 -B m12/migration-fixtures/test_distribution_provenance.py --files "$schema/files.json" \
             --archive "$schema/schema.tar" --statement "$schema/statement.json" --stage-root "$schema/staged" \
             --source-commit "$GITHUB_SHA" --sha256 "$pin" --builder "$builder" --profile enterprise --target postgresql-17)"
           python3 -B m12/migration-fixtures/scan_profile_sources.py --root "$image" --files "$schema/files.json"
+          phase="approval listener build"
           cargo build --locked --manifest-path m10/approval-listener/Cargo.toml
+          phase="browser discovery"
           export WRIT_M10_TEST_APPROVAL_LISTENER="$CARGO_TARGET_DIR/debug/writ-postgres-approval-listener"
           WRIT_M10_TEST_CHROMIUM="$(command -v google-chrome)"
           test -x "$WRIT_M10_TEST_CHROMIUM"
           export WRIT_M10_TEST_CHROMIUM
-          WRIT_TEST_PG_SCHEMA_DIR="$image/m10/postgres" m10/postgres/tests/run-disposable.sh
+          phase="disposable TLS fixture"
+          # Drop the temporary log at step exit. Annotations contain source locations only.
+          log="$(mktemp "$RUNNER_TEMP/writ-postgres-recovery.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          if WRIT_TEST_PG_SCHEMA_DIR="$image/m10/postgres" m10/postgres/tests/run-disposable.sh > "$log" 2>&1; then
+            cat "$log"
+          else
+            status=$?
+            printf '::error title=PostgreSQL recovery::%s failed (exit %s)\n' "$phase" "$status"
+            sed -nE 's@^  File "[^"]*/((m10|m12|m5)/[A-Za-z0-9_./-]+\.py)", line ([0-9]+),.*$@::error title=PostgreSQL fixture traceback::\1:\3@p
+              s@^psql:([^: ]*/)?([A-Za-z0-9_-]+\.sql):([0-9]+): (ERROR|FATAL):.*$@::error title=PostgreSQL fixture SQL::\2:\3@p
+              s@^thread .[A-Za-z0-9_:.-]+.( \([0-9]+\))? panicked at ([A-Za-z0-9_./-]+:[0-9]+:[0-9]+):$@::error title=PostgreSQL fixture panic::\2@p
+              s@^test ([A-Za-z0-9_:.-]+) \.\.\. FAILED$@::error title=PostgreSQL fixture regression::\1@p' "$log" | tail -8
+            exit "$status"
+          fi
       - name: Check locked database adapter and local management packages against OSV
         env:
           PYTHONPATH: kernel/tools
