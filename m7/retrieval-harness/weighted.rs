@@ -346,14 +346,15 @@ impl<'a> WeightedIndex<'a> {
                         coverage * 4 >= total_weight || matched_terms >= 3
                     }
                 };
+                let title_score = deferred_title_scores.get(&index).copied().unwrap_or(0);
                 admitted.then_some((
                     score,
-                    deferred_title_scores.get(&index).copied().unwrap_or(0),
+                    title_score,
                     AdvisoryMatch {
                         evidence: self.entries[index],
                         matched_terms,
                         matched_weight: coverage,
-                        score_micros: (score * 1_000_000.0).round() as u64,
+                        score_micros: ((score + title_score as f64) * 1_000_000.0).round() as u64,
                     },
                 ))
             })
