@@ -1626,6 +1626,17 @@ where
 /// Workflow transaction owner that can authenticate the presenter and every
 /// governed source contributing to a human signoff.
 pub trait DelegatedWorkflowLedger: WorkflowLedger + crate::execute::DelegatedGrantLedger {
+    /// Read an existing receipt under the presenter's current issuer fence.
+    fn delegated_promotion_receipt(
+        &self,
+        _presenter: &Self::Proof<'_>,
+        verified: &VerifiedRequest,
+        tenant: &str,
+        key: &str,
+    ) -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError> {
+        self.verified_promotion_receipt(verified, tenant, key)
+    }
+
     /// The full set of current signoff source proofs supplied by trusted integration.
     type Sources<'a>: ?Sized;
     /// Store signed source fingerprints authenticated inside the owner transaction.
@@ -2011,9 +2022,14 @@ where
         grant: Option<&GrantLabel>,
     ) -> Promotion {
         let mut audit = PromotionAudit::default();
-        let result = self.promote_held(trust, verified, grant, &mut audit, |intent| {
-            self.grants().ledger.promote(intent)
-        });
+        let result = self.promote_held(
+            trust,
+            verified,
+            grant,
+            &mut audit,
+            |v, t, k| self.grants().ledger.verified_promotion_receipt(v, t, k),
+            |intent| self.grants().ledger.promote(intent),
+        );
         self.finish_promotion(result, audit)
     }
 
@@ -2033,11 +2049,22 @@ where
         let result = self
             .delegated_workflow_request(presenter)
             .and_then(|request| {
-                self.promote_held(trust, &request, grant, &mut audit, |intent| {
-                    self.grants()
-                        .ledger
-                        .promote_with_sources(intent, Some(presenter), sources)
-                })
+                self.promote_held(
+                    trust,
+                    &request,
+                    grant,
+                    &mut audit,
+                    |v, t, k| {
+                        self.grants()
+                            .ledger
+                            .delegated_promotion_receipt(presenter, v, t, k)
+                    },
+                    |intent| {
+                        self.grants()
+                            .ledger
+                            .promote_with_sources(intent, Some(presenter), sources)
+                    },
+                )
             });
         self.finish_promotion(result, audit)
     }
@@ -2054,11 +2081,18 @@ where
         L: DelegatedWorkflowLedger,
     {
         let mut audit = PromotionAudit::default();
-        let result = self.promote_held(trust, request, grant, &mut audit, |intent| {
-            self.grants()
-                .ledger
-                .promote_with_sources(intent, None, sources)
-        });
+        let result = self.promote_held(
+            trust,
+            request,
+            grant,
+            &mut audit,
+            |v, t, k| self.grants().ledger.verified_promotion_receipt(v, t, k),
+            |intent| {
+                self.grants()
+                    .ledger
+                    .promote_with_sources(intent, None, sources)
+            },
+        );
         self.finish_promotion(result, audit)
     }
 
@@ -2104,6 +2138,12 @@ where
         verified: &VerifiedRequest,
         grant: Option<&GrantLabel>,
         audit: &mut PromotionAudit,
+        receipt: impl FnOnce(
+            &VerifiedRequest,
+            &str,
+            &str,
+        )
+            -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError>,
         commit: impl FnOnce(
             &PromotionIntent<'_>,
         ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure>,
@@ -2147,11 +2187,8 @@ where
             .get("idempotency_key")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if let Some((fingerprint, outcome)) = self
-            .grants()
-            .ledger
-            .verified_promotion_receipt(verified, tenant, idempotency_key)
-            .map_err(Refusal::LedgerUnavailable)??
+        if let Some((fingerprint, outcome)) =
+            receipt(verified, tenant, idempotency_key).map_err(Refusal::LedgerUnavailable)??
         {
             return if fingerprint == verified.fingerprint().as_str() {
                 Ok(outcome)

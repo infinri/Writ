@@ -1,8 +1,13 @@
 //! Enterprise PostgreSQL storage for Writ.
 
+pub(crate) use writ_broker::writ_kernel;
+// Share M5b's exact chain encoding and replay rules with the M10 owner, as
+// the existing host-contract boundary does. No SQLite dependency is needed.
 mod accounting;
 mod ledger;
 mod migration;
+#[path = "../../../persistence/sqlite/src/delegation/mod.rs"]
+pub mod session_chain;
 mod sink;
 mod sink_adapter;
 
@@ -12,7 +17,8 @@ pub use sink_adapter::PostgresEffectAdapter;
 pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
 pub use ledger::enterprise;
 pub use ledger::{
-    ExecutionReceipt, M4PostgresAuthority, PostgresLedger, PostgresPromotionKeys, PostgresWorker,
+    CurrentSession, ExecutionReceipt, M4PostgresAuthority, PostgresLedger, PostgresPromotionKeys,
+    PostgresSessionIssuer, PostgresWorker, SessionSource,
 };
 
 pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, MigrationStore};

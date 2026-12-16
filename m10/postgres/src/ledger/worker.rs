@@ -94,6 +94,7 @@ pub struct PostgresWorker<'a, F> {
     keys: &'a (dyn KeySource + Sync),
     bindings: &'a IngressBindings,
     clock: &'a (dyn EffectiveClock + Sync),
+    sessions: Option<&'a dyn super::delegation::SessionSource>,
     promotion: Option<PromotionSources<'a>>,
 }
 
@@ -129,6 +130,7 @@ where
             bindings,
             clock,
             promotion: None,
+            sessions: None,
         })
     }
 
@@ -152,6 +154,46 @@ where
             snapshots,
         });
         self
+    }
+
+    /// Install the independent service connection and issuer-head owner.
+    pub fn with_session_source(mut self, source: &'a dyn super::delegation::SessionSource) -> Self {
+        self.sessions = Some(source);
+        self
+    }
+
+    /// Submit the host-sealed versioned envelope and the lifecycle issuer's
+    /// distinct request attestation. The service supplies the held current head.
+    pub fn promote_delegated(
+        &self,
+        envelope: &Value,
+        host_seal: &Value,
+        issuer_seal: &Value,
+        grant: Option<&GrantLabel>,
+    ) -> Result<Promotion, Refusal> {
+        let source = self.sessions.ok_or(Refusal::IngressUnauthenticated)?;
+        let sources = self
+            .promotion
+            .as_ref()
+            .ok_or(Refusal::AcceptancePolicyUnavailable)?;
+        let current = source.current(envelope)?;
+        let proof = super::delegation::SessionPresenter {
+            current: &*current,
+            envelope,
+            host_seal,
+            issuer_seal,
+            keys: self.keys,
+            clock: self.clock,
+        };
+        let keys = PostgresPromotionKeys::new(self.keys, self.clock);
+        let trust = Trust {
+            records: sources.records,
+            attestations: sources.attestations,
+            snapshots: sources.snapshots,
+            record_keys: &keys,
+            runner_keys: &keys,
+        };
+        Ok(self.broker.promote_delegated(&trust, &proof, &(), grant))
     }
 
     /// Submit an ordinary sealed transition to the configured promotion owner.

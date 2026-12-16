@@ -90,7 +90,7 @@ impl PostgresLedger {
         .map_err(StoreError::from)
     }
 
-    fn verified_receipt_locked(
+    pub(super) fn verified_receipt_locked(
         &self,
         tx: &mut Transaction<'_>,
         verified: &writ_broker::ingress::VerifiedRequest,
@@ -407,6 +407,14 @@ impl PostgresLedger {
         &self,
         intent: &PromotionIntent<'_>,
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
+        self.commit_presented_promotion(intent, None)
+    }
+
+    pub(super) fn commit_presented_promotion(
+        &self,
+        intent: &PromotionIntent<'_>,
+        presenter: Option<&super::delegation::SessionPresenter<'_>>,
+    ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
         let request = intent.request();
         let scope = intent.key();
         if (scope.tenant_id.as_str(), scope.project_id.as_str())
@@ -418,7 +426,14 @@ impl PostgresLedger {
         let e = Some(self.epoch);
         let [t, p, s, g, e] = self.binding.params(&e);
         write_transaction(&mut client, CATEGORY, |tx| {
-            match self.verified_receipt_locked(tx, request.verified(), request.idempotency_key())? {
+            let presented = presenter
+                .map(|proof| proof.authenticate(self, tx, intent.observed_at()))
+                .transpose()?;
+            let sealed = presented.as_ref().unwrap_or_else(|| request.verified());
+            if sealed.fingerprint().as_str() != request.fingerprint() {
+                return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
+            }
+            match self.verified_receipt_locked(tx, sealed, request.idempotency_key())? {
                 Ok(Some((previous, outcome))) => {
                     return Ok(Finish::Rollback(if previous == request.fingerprint() {
                         Ok(outcome)
@@ -433,7 +448,7 @@ impl PostgresLedger {
             let Some((seal, material)) = request.seal_key() else {
                 return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
             };
-            let body = json::canonical(request.verified().request()).map_err(|_| integrity())?;
+            let body = json::canonical(sealed.request()).map_err(|_| integrity())?;
             if json::Digest::of_bytes(body.as_bytes()).as_str() != request.fingerprint() {
                 return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
             }
@@ -448,7 +463,14 @@ impl PostgresLedger {
                 Ok(write) => write,
                 Err(reason) => return Ok(Finish::Rollback(Err(reason))),
             };
-            let audit = json::canonical(&intent.promotion_audit()).map_err(|_| integrity())?;
+            let mut audit = intent.promotion_audit();
+            if let Some(proof) = presenter {
+                let Value::Obj(fields) = &mut audit else {
+                    return Err(integrity());
+                };
+                fields.insert("delegation".into(), proof.audit()?);
+            }
+            let audit = json::canonical(&audit).map_err(|_| integrity())?;
             let row = if let Some(last) = &write.last_promotion {
                 let proof = json::canonical(&intent.promotion_evidence().ok_or_else(integrity)?)
                     .map_err(|_| integrity())?;
@@ -572,6 +594,11 @@ impl PostgresLedger {
                 Ok(now) => now,
                 Err(reason) => return Ok(Finish::Rollback(Err(reason))),
             };
+            if let Some(proof) = presenter {
+                if proof.authenticate(self, tx, now)? != *sealed {
+                    return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
+                }
+            }
             if request.grant().is_some() {
                 let expires = row.try_get::<_, &str>("grant_expires_at").map_err(decode)?;
                 let expires =

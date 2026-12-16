@@ -1,8 +1,10 @@
 mod ceremony;
 pub use ceremony::M4PostgresAuthority;
 mod acceptance;
+mod delegation;
 pub mod enterprise;
 mod keys;
+pub use delegation::{CurrentSession, PostgresSessionIssuer, SessionSource};
 mod promotion;
 mod reservation;
 mod worker;

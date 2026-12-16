@@ -6,6 +6,9 @@ mod m4_channel;
 #[path = "support/promotion_grant.rs"]
 mod promotion_grant;
 
+#[path = "support/delegated_promotion.rs"]
+mod delegated_promotion;
+
 #[path = "support/transport.rs"]
 mod transport;
 
@@ -322,6 +325,8 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     let mut keys = MemoryKeySource::new(0);
     for (purpose, id, byte) in [
         (KeyPurpose::Ingress, "promotion", 17),
+        (KeyPurpose::Ingress, "lifecycle", 31),
+        (KeyPurpose::Ingress, "session-host", 33),
         (KeyPurpose::Ingress, "withdrawn", 27),
         (KeyPurpose::AcceptanceRecord, "acc-key-1", 19),
         (KeyPurpose::RunnerAttestation, "runner-key-1", 23),
@@ -352,6 +357,10 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     let human = sources.input.get("human").is_some();
     let quorum = sources.input.get("second").is_some();
     selection.high_stakes.store(quorum, Ordering::SeqCst);
+    if sources.input.get("session_case").is_some() {
+        delegated_promotion::exercise(&sources, &ledger, &publisher_ledger, &keys, &clock, worker);
+        return;
+    }
     let promote = || worker.promote(request, &seal, None).unwrap().result;
     assert_eq!(
         promote().unwrap_err().code(),

@@ -74,6 +74,8 @@ BEGIN
     PERFORM FROM writ_ledger.promotion_broker b WHERE (b.tenant,b.project,b.login_role)=(t,p,session_user::regrole) FOR SHARE;
     IF NOT FOUND THEN RAISE EXCEPTION 'promotion broker required' USING ERRCODE='42501'; END IF;
     IF NOT verified.seal_current THEN outcome:='seal'; RETURN NEXT; RETURN; END IF;
+    request:=writ_ledger.session_transition_action(t,p,s,g,e,seal,material,request,audit,grant_label);
+    attrs:=request#>'{action,attributes}'; k:=request->>'idempotency_key'; rec:=attrs->>'acceptance_record_id';
     w:=writ_ledger.action_workflow(t,p,request);
     IF (request->>'tenant_id',request->>'project_id',request#>>'{action,kind}',request#>>'{action,resource,canonical_resource_id}')
         IS DISTINCT FROM (t,p,'workflow.transition'::text,'workflow:'||t||'/'||p||'/'||w) OR w IS NULL OR rec IS NULL

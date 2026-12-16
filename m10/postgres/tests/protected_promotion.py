@@ -45,6 +45,7 @@ def fixture(directory):
     attestation = json.loads((EXAMPLES / "runner-attestation.valid.json").read_text())
     bundle = json.loads((ROOT / "m1/fixtures/transition/m1-transition.bundle.json").read_text()
                         .replace("fixture-tenant", T).replace("fixture-project", P))
+    bundle["trusted_principal_issuers"].append("writ-host-adapter:delegated")
     # This fixture starts at verifying and tests the protected accepted destination.
     bundle["workflow_protection"]["protected_transitions"] = []
     for statement in bundle["statements"]:
@@ -222,6 +223,71 @@ def quorum_case(directory):
     return path
 
 
+def delegated_case(directory, env):
+    base=json.loads((directory / "input.json").read_bytes())
+    raw=base["reopen"]
+    raw.update(session_id="child", agent_id="child-agent", parent_session_id="root",
+               expected_state_revision=0, request_id="delegated", idempotency_key="delegated")
+    raw["action"]["resource"]["canonical_resource_id"]=f"workflow:{T}/{P}/wf-delegated"
+    raw["action"]["resource"]["uri"]="writ-workflow://wf-delegated"
+    raw["principal"]["verified_by"]="writ-host-adapter:delegated"
+    realm=raw["principal"]["verified_by"]
+    binding={"ledger":"fixture-ledger","issuer":"session-issuer","realm":realm,"tenant":T,"project":P,"generation":1}
+    empty=digest(canonical({"contract":"writ-session-history/1","binding":binding}))
+    sessions=[{"id":"root","generation":1},{"id":"child","generation":1}]
+    members=[{"session":sessions[0],"agent":"root-agent","principal":"alice","parent":None},
+             {"session":sessions[1],"agent":"child-agent","principal":raw["principal"]["id"],"parent":sessions[0]}]
+    chain=digest(canonical({"contract":"writ-delegation-chain/2","tenant":T,"project":P,"members":members}))
+    env_doc={"contract":"writ-delegated-action/2","authority":binding,"members":members,"session":sessions[1],
+             "principal":{"verified_by":realm},"action_request":raw}
+    events=[{"operation":"open","revision":i+1,"member":m} for i,m in enumerate(members)]
+    events.append({"operation":"close","revision":3,"member":sessions[0]})
+    heads=[]
+    history=empty
+    for event in events:
+        history=digest(canonical({"contract":"writ-session-event/1","binding":binding,"previous":history,"event":event}))
+        heads.append({"contract":"writ-session-head/1","binding":binding,"principal":{"verified_by":"session-issuer"},
+                      "revision":event["revision"],"history":history})
+    base["session_case"]={"empty":empty,"envelope":env_doc,"events":events,"heads":heads,
+        "attestation":{"contract":"writ-delegated-request/1","binding":binding,"principal":{"verified_by":"session-issuer"},
+                       "request":digest(canonical(env_doc)),"chain":chain}}
+    # The same service-bound presenter submits a separate protected transition.
+    record=base["record"]["record"]
+    record.update(workflow_id="wf-delegated",state_revision=1,acceptance_record_id="acc-delegated")
+    del record["record_digest"]
+    record["record_digest"]=digest(canonical(record))
+    base["record"]["evaluations"][0]["attestation_id"]="att-delegated"
+    sign(base["record"],19)
+    att=base["attestation"]
+    att.update(workflow_id="wf-delegated",state_revision=1,acceptance_record_id="acc-delegated",
+               canonical_target=f"workflow:{T}/{P}/wf-delegated",attestation_id="att-delegated")
+    sign(att,23)
+    protected=json.loads(json.dumps(base["request"]))
+    protected.update(session_id="child",agent_id="child-agent",parent_session_id="root",expected_state_revision=1,
+                     request_id="delegated-protected",idempotency_key="delegated-protected")
+    protected["principal"]["verified_by"]=realm
+    protected["action"]["resource"]=raw["action"]["resource"]
+    protected["action"]["attributes"]["acceptance_record_id"]="acc-delegated"
+    protected_env=dict(env_doc,action_request=protected)
+    base["session_case"]["protected"]=protected_env
+    base["session_case"]["protected_attestation"]=dict(base["session_case"]["attestation"],request=digest(canonical(protected_env)))
+    path=directory/"session.json"
+    path.write_bytes(canonical(base))
+    query(f"""INSERT INTO writ_ledger.key_registry(key_id,purpose,material_digest)
+        VALUES ('ingress/lifecycle','ingress','{digest(b"writ-key-material/1"+bytes([0])+bytes([31])*32)}'),
+               ('ingress/session-host','ingress','{digest(b"writ-key-material/1"+bytes([0])+bytes([33])*32)}');
+        INSERT INTO writ_ledger.session_authority VALUES ('{T}','{P}',{literal(canonical(binding).decode())},'fixture_takeover',
+            'ingress/lifecycle','ingress/session-host',0,'{empty}');
+        INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,'wf-delegated',0,task,'accepted',snapshot,digest,
+            authorization_revision,operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by FROM writ_ledger.workflow_revision
+            WHERE tenant='{T}' AND workflow='wf-1' AND revision=0""")
+    subprocess.run(["cargo","test","--locked","--manifest-path",str(PROJECT/"Cargo.toml"),"--test",
+                    "protected_promotion_live","--","--ignored","--nocapture"],check=True,env=dict(env,WRIT_PROMOTION_INPUT=str(path)))
+    audit=json.loads(query(f"SELECT audit FROM writ_ledger.promotion_receipt WHERE tenant='{T}' AND idempotency_key='delegated'"))
+    assert audit["fingerprint"]==digest(canonical(env_doc)) and audit["delegation"]["history"]==heads[1]["history"]
+    assert query(f"SELECT count(*) FROM writ_ledger.session_event WHERE tenant='{T}'")=="3"
+
+
 def main():
     with tempfile.TemporaryDirectory() as temp:
         fixture(Path(temp))
@@ -241,6 +307,7 @@ def main():
                      f"WHERE u.tenant='{T}' AND u.idempotency_key='ordinary-grant' AND r.record_id IS NULL "
                      f"AND r.audit->>'grant_sha256'='sha256:'||encode(sha256(convert_to(u.grant_label,'UTF8')),'hex')") == "1"
         downstream()
+        delegated_case(Path(temp),env)
         path = quorum_case(Path(temp))
         def run_quorum(**settings):
             subprocess.run(["cargo", "test", "--locked", "--manifest-path", str(PROJECT / "Cargo.toml"),
