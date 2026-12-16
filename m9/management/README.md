@@ -1263,6 +1263,11 @@ The `waivers` command accepts the existing M6 waiver request, begin, finish, ins
 The serving process uses `governed_owner::Owner::Publication` or `governed_owner::WaiverOwner::serve_connection` on an accepted Unix stream. It selects the management client UID, identity catalog and draft store. The handler checks the peer UID and catalog device/inode, bounds the credential and request, authenticates scoped management access again and dispatches to the owner. The owner provisions the governed ledger, current human approval channel, signer trust, workflow authorization, immutable artifact verifier and keyed ingress independently. The keyed adapter reads a bounded JSON envelope with exactly `request` and `seal` from its configured spool. The filename/transition reference is the 64-character lowercase SHA-256 of those file bytes. Its scoped principal must match the management requester. Protected deployment and standalone owner provisioning remain separate.
 
 
+To create a new, empty waiver ledger at the service configuration’s ledger path,
+run `writ-serviced --init --governed-waivers --config PATH` as the configured
+service identity. This creates only the ledger and refuses an existing file.
+The immutable artifact store and trusted channels are provisioned by their owners.
+
 The stopped governed waiver owner can enroll its first administrator using
 `writ-serviced --bootstrap-admin --governed-waivers --config PATH`.
 The service configuration selects the provisioned waiver ledger, approval

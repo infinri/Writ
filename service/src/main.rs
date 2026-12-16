@@ -40,7 +40,7 @@ use writ_service::{
     daemon, shutdown, trial_readback, Service,
 };
 
-const USAGE: &str = "usage: writ-serviced [--init | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin [--governed-waivers] | --bootstrap-status [--governed-waivers]] --config <path>";
+const USAGE: &str = "usage: writ-serviced [--init [--governed-waivers] | --init-runner <manifest> | --print-static-facts | --trial-readback | --bootstrap-admin [--governed-waivers] | --bootstrap-status [--governed-waivers]] --config <path>";
 
 enum Mode {
     Serve,
@@ -91,7 +91,9 @@ fn args() -> Option<(Mode, PathBuf, BootstrapProfile)> {
     }
     let profile = match (governed_waivers, &mode) {
         (false, _) => BootstrapProfile::Service,
-        (true, Mode::BootstrapAdmin | Mode::BootstrapStatus) => BootstrapProfile::GovernedWaivers,
+        (true, Mode::Init | Mode::BootstrapAdmin | Mode::BootstrapStatus) => {
+            BootstrapProfile::GovernedWaivers
+        }
         _ => return None,
     };
     Some((mode, config?, profile))
@@ -171,7 +173,14 @@ fn main() -> ExitCode {
         };
     }
     let initialized = match mode {
-        Mode::Init => Some(Service::initialize(&config)),
+        Mode::Init => Some(match profile {
+            BootstrapProfile::Service => Service::initialize(&config),
+            BootstrapProfile::GovernedWaivers => {
+                writ_ledger_sqlite::SqliteLedger::create_governed_waivers(&config.ledger)
+                    .map(drop)
+                    .map_err(writ_service::StartError::Ledger)
+            }
+        }),
         Mode::InitRunner(path) => Some(Service::initialize_runner(config.clone(), &path)),
         _ => None,
     };

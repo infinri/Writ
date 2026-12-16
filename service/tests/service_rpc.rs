@@ -821,6 +821,24 @@ fn the_binary_refuses_to_run_outside_the_exact_service_identity() {
     };
     assert_eq!(bootstrap.status.code(), Some(expected_bootstrap_status));
     assert!(bootstrap.stdout.is_empty());
+    let initialize_waivers = || {
+        std::process::Command::new(bin)
+            .args(["--init", "--governed-waivers", "--config"])
+            .arg(&config_path)
+            .output()
+            .unwrap()
+    };
+    if groups.iter().any(|g| *g != my_gid()) {
+        assert_eq!(initialize_waivers().status.code(), Some(3));
+        assert!(!env.dir.join("ledger.db").exists());
+    } else {
+        assert!(initialize_waivers().status.success());
+        let path = env.dir.join("ledger.db");
+        assert!(writ_ledger_sqlite::SqliteLedger::open_governed_waivers(&path).is_ok());
+        assert!(writ_ledger_sqlite::SqliteLedger::open(&path).is_err());
+        assert!(!initialize_waivers().status.success());
+        assert!(!env.dir.join("snapshots.db").exists());
+    }
     // Unknown arguments and a missing configuration refuse before anything is opened.
     for args in [
         vec!["--config"],
