@@ -1797,7 +1797,10 @@ fn begin<'a>(
     if actor.as_ref().is_some_and(|a| a != &subject) {
         return release(refused(StatusCode::FORBIDDEN, "refused"));
     }
-    let issued = match state.backend.begin(&op, &subject, &idempotency_key) {
+    let issued = match state
+        .backend
+        .begin_displayed(&op, &subject, &idempotency_key, &current)
+    {
         Ok(Ok(issued)) => issued,
         // L1: one generic refusal; the specific code is in the ledger's refusal audit.
         Ok(Err(_)) => return release(refused(StatusCode::FORBIDDEN, "refused")),

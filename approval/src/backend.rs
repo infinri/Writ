@@ -47,6 +47,18 @@ pub trait Backend: Send + Sync {
         idempotency_key: &str,
     ) -> Result<Result<IssuedChallenge, Refusal>, Unavailable>;
 
+    /// Begin a displayed operation. The page has re-read and compared this fingerprint.
+    /// Backends with mutable context must compare it again while issuing the challenge.
+    fn begin_displayed(
+        &self,
+        op: &CeremonyOp,
+        subject: &SubjectId,
+        idempotency_key: &str,
+        _fingerprint: &str,
+    ) -> Result<Result<IssuedChallenge, Refusal>, Unavailable> {
+        self.begin(op, subject, idempotency_key)
+    }
+
     /// Finish the challenge with the client's assertion (the ledger's `finish_ceremony`).
     fn finish(
         &self,

@@ -1,7 +1,9 @@
 //! Source-bound I-4 withdrawal under the same M4 process and fence as issuance.
 use super::*;
 use writ_broker::approval::{ChallengeBinding, OwnUnusedGrant, Revocation, RevocationTarget};
-use writ_broker::approval_store::{revocation_binding, GLOBAL_SCOPE};
+use writ_broker::approval_store::{
+    revocation_binding, revocation_context, CeremonyContext, GLOBAL_SCOPE,
+};
 use writ_broker::writ_kernel::json;
 
 const REFUSE: &str = "SELECT writ_ledger.m4_revoke_refuse($1,$2,$3,$4,$5,$6,$7,$8)";
@@ -19,6 +21,7 @@ fn target_key(target: &RevocationTarget) -> Checked<(&str, &str, &str)> {
 
 struct Target {
     binding: ChallengeBinding,
+    context: json::Value,
     owner: Option<SubjectId>,
     withdrawn: bool,
     new_id: String,
@@ -59,14 +62,10 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         } else {
             (GLOBAL_SCOPE, GLOBAL_SCOPE)
         };
-        let binding = revocation_binding(
-            target,
-            reason,
-            tenant,
-            project,
-            json::parse(record.as_bytes()).map_err(|_| integrity())?,
-        )
-        .map_err(|_| integrity())?;
+        let record = json::parse(record.as_bytes()).map_err(|_| integrity())?;
+        let context = revocation_context(target, reason, tenant, project, record.clone());
+        let binding =
+            revocation_binding(target, reason, tenant, project, record).map_err(|_| integrity())?;
         let owner = if kind == "grant" && row.try_get::<_, &str>("use_state")? == "unused" {
             Some(SubjectId::new(
                 row.try_get("owner_issuer")?,
@@ -77,9 +76,28 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         };
         Ok(Target {
             binding,
+            context,
             owner,
             withdrawn: row.try_get("withdrawn")?,
             new_id: row.try_get("new_id")?,
+        })
+    }
+
+    pub(super) fn read_revocation_target(
+        &self,
+        locked: &mut Locked<'_, '_>,
+        subject: &SubjectId,
+        target: &RevocationTarget,
+        reason: &str,
+    ) -> Checked<CeremonyContext> {
+        let facts = self.revoke_target(locked, target, reason)?;
+        self.revoking_actor(locked, subject, &facts)?;
+        if facts.withdrawn {
+            return Err(ChallengeRefusal::Consumed.into());
+        }
+        Ok(CeremonyContext {
+            context: facts.context,
+            binding: facts.binding,
         })
     }
 
@@ -137,11 +155,37 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         reason: &str,
         key: &str,
     ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
+        self.issue_revocation(subject, target, reason, key, None)
+    }
+
+    /// Begin a withdrawal only if the authoritative context matches the page display.
+    pub fn begin_displayed_revocation(
+        &self,
+        subject: &SubjectId,
+        target: &RevocationTarget,
+        reason: &str,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
+        self.issue_revocation(subject, target, reason, key, Some(fingerprint))
+    }
+
+    fn issue_revocation(
+        &self,
+        subject: &SubjectId,
+        target: &RevocationTarget,
+        reason: &str,
+        key: &str,
+        displayed: Option<&str>,
+    ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
         const ISSUE: &str = "SELECT writ_ledger.m4_revoke_issue(
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)";
         self.ceremony_with_refusal(None, REFUSE, |locked| {
             let (kind, target_id, target_issuer) = target_key(target)?;
             let facts = self.revoke_target(locked, target, reason)?;
+            if displayed.is_some_and(|pin| pin != facts.binding.context_fingerprint.as_str()) {
+                return Err(ChallengeRefusal::ContextMismatch.into());
+            }
             if facts.withdrawn {
                 return Err(ChallengeRefusal::Consumed.into());
             }
@@ -204,6 +248,19 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         key: &str,
         response: &[u8],
     ) -> Result<Result<(), ApprovalCode>, TxFailure> {
+        self.finish_displayed_revocation(target, reason, ch, key, response)
+            .map(|r| r.map(|_| ()))
+    }
+
+    /// Return the withdrawal's committed sequence and use state, including on recovery.
+    pub fn finish_displayed_revocation(
+        &self,
+        target: &RevocationTarget,
+        reason: &str,
+        ch: &str,
+        key: &str,
+        response: &[u8],
+    ) -> Result<Result<CeremonyOutcome, ApprovalCode>, TxFailure> {
         self.ceremony_with_refusal(Some(ch), REFUSE, |locked| {
             let stored = locked
                 .rows(
@@ -303,7 +360,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                 if accepted.credential_id() != stored.try_get::<_, &str>("credential")? {
                     return Err(ChallengeRefusal::BindingMismatch.into());
                 }
-                return Ok(Finish::Rollback(()));
+                return Ok(Finish::Rollback(revocation_outcome(&stored, true)?));
             }
             let material = accepted
                 .credential_update()
@@ -318,7 +375,29 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                     &material,
                 ],
             )?;
-            Ok(Finish::Commit(()))
+            let retained = locked.one(
+                "SELECT * FROM writ_ledger.m4_revoke_read($1,$2,$3,$4,$5,$6)",
+                &[&ch],
+            )?;
+            Ok(Finish::Commit(revocation_outcome(&retained, false)?))
         })
     }
+}
+
+fn revocation_outcome(row: &Row, replayed: bool) -> Checked<CeremonyOutcome> {
+    use writ_broker::approval_store::UseState;
+    let kind: &str = row.try_get("kind")?;
+    let use_state = match (kind, row.try_get::<_, &str>("use_state")?) {
+        ("grant" | "signoff", "unused") => UseState::Unused,
+        ("grant", "reserved") => UseState::Reserved,
+        ("grant", "after_dispatch") => UseState::Dispatched,
+        ("grant" | "signoff", "promoted" | "consumed") => UseState::Consumed,
+        ("subject" | "credential" | "role", "unused") => UseState::NotApplicable,
+        _ => return Err(integrity()),
+    };
+    Ok(CeremonyOutcome {
+        result: CeremonyResult::Revoked { use_state },
+        ledger_seq: row.try_get("audit_seq")?,
+        replayed,
+    })
 }

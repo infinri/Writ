@@ -305,17 +305,18 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             }
             match target {
                 ReadTarget::Signoff { signoff_id } => {
-                    return self
-                        .signoff_view(locked, subject, signoff_id, None)
-                        .map(Finish::Rollback);
+                    return self.signoff_view(locked, subject, signoff_id, None).map(Finish::Rollback);
                 }
-                ReadTarget::Ceremony(op) => {
-                    if let CeremonyOp::Signoff { binding, .. } = op.as_ref() {
-                        return self
-                            .signoff_view(locked, subject, &binding.signoff_id, Some(op))
-                            .map(Finish::Rollback);
+                ReadTarget::Ceremony(op) => match op.as_ref() {
+                    CeremonyOp::Signoff { binding, .. } => {
+                        return self.signoff_view(locked, subject, &binding.signoff_id, Some(op)).map(Finish::Rollback);
                     }
-                }
+                    CeremonyOp::Revoke { target, reason } => {
+                        let context = self.read_revocation_target(locked, subject, target, reason)?;
+                        return Ok(Finish::Rollback(RecordView::Ceremony { op: op.clone(), context }));
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
             let permission = match target {
@@ -330,13 +331,21 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                     &permission_text(permission),
                 ],
             )?;
-            locked.admitted_actor(
-                &roles,
-                subject,
-                self.ledger.binding.tenant(),
-                self.ledger.binding.project(),
-                permission,
-            )?;
+            let (roles, tenant, project) = if permission == Permission::Revoker && roles.is_empty()
+            {
+                let global = locked.rows(
+                    "SELECT * FROM writ_ledger.m4_permission_actor($1,$2,$3,$4,$5,$6,$7,$8)",
+                    &[&subject.issuer, &subject.subject, &"global_revoker"],
+                )?;
+                (global, "*", "*")
+            } else {
+                (
+                    roles,
+                    self.ledger.binding.tenant(),
+                    self.ledger.binding.project(),
+                )
+            };
+            locked.admitted_actor(&roles, subject, tenant, project, permission)?;
             let view = match target {
                 ReadTarget::Form { .. } => RecordView::Permitted,
                 ReadTarget::ApprovalRequest { request_id } => {

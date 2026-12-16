@@ -12,7 +12,9 @@ use writ_broker::approval::{
     decide, ApprovalCode, ApprovalRequest, ApprovalStatus, Challenge, ChallengeOperation,
     ChallengeRefusal, NewChallenge,
 };
-use writ_broker::approval_store::{approval_binding, IssuedChallenge, APPROVAL_GRANT_TTL_SECONDS};
+use writ_broker::approval_store::{
+    approval_binding, CeremonyOutcome, CeremonyResult, IssuedChallenge, APPROVAL_GRANT_TTL_SECONDS,
+};
 use writ_broker::clock::{observe, timestamp_from_parts, EffectiveClock};
 use writ_broker::grants::{approval_grant_label, GrantLabel, NewGrant};
 use writ_broker::human::{
@@ -325,64 +327,93 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         operation: ChallengeOperation,
         key: &str,
     ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
-        const ISSUE: &str = "SELECT writ_ledger.m4_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)";
         self.ceremony(None, |locked| {
-            operation
-                .approval_verdict()
-                .ok_or(ChallengeRefusal::OperationMismatch)?;
-            let (id, status) = locked.context(request, &self.channel)?;
-            if status == ApprovalStatus::Expired || locked.now >= request.expires_at() {
-                return Err(ApprovalCode::RequestExpired.into());
-            }
-            if status != ApprovalStatus::Pending {
-                return Err(ApprovalCode::RequestClosed.into());
-            }
-            if locked.now < request.fields().created_at {
-                return Err(ChallengeRefusal::Malformed.into());
-            }
-            let actor = locked.actor(request, subject)?;
-            let start = self
-                .channel
-                .begin(subject, &actor.credentials)
-                .map_err(ApprovalCode::AssertionInvalid)?;
-            if start.challenge_digest != Digest::of_bytes(start.state.as_bytes()) {
-                return Err(integrity());
-            }
-            let challenge = Challenge::issue(NewChallenge {
-                challenge_id: id.clone(),
-                challenge_digest: start.challenge_digest.clone(),
-                ceremony_state: start.state.clone(),
-                subject: subject.clone(),
-                allowed_credentials: actor.credentials.ids(),
-                binding: approval_binding(request, operation),
-                issued_at: locked.now,
-                target_expiry: request.expires_at(),
-                idempotency_key: key.into(),
-            })?;
-            locked.one(
-                ISSUE,
-                &[
-                    &id,
-                    &request.request_id(),
-                    &subject.issuer,
-                    &subject.subject,
-                    &actor.assignment.assignment_id,
-                    &operation.as_str(),
-                    &request.fingerprint().as_str(),
-                    &key,
-                    &actor.credentials.ids(),
-                    &start.state.as_bytes(),
-                    &start.challenge_digest.as_str(),
-                    &challenge.issued_at().to_string(),
-                    &challenge.expires_at().to_string(),
-                ],
-            )?;
-            Ok(Finish::Commit(IssuedChallenge {
-                challenge_id: id,
-                client_options: start.client_options,
-                expires_at: challenge.expires_at(),
-            }))
+            self.issue_decision(locked, request, subject, operation, key)
         })
+    }
+
+    /// Begin the decision for the fingerprint the authenticated page displayed.
+    pub fn begin_displayed_decision(
+        &self,
+        id: &str,
+        subject: &SubjectId,
+        operation: ChallengeOperation,
+        key: &str,
+        fingerprint: &str,
+    ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
+        self.ceremony(None, |locked| {
+            let (request, _) = self.stored_request(locked, id)?;
+            if request.fingerprint().as_str() != fingerprint {
+                return Err(ChallengeRefusal::ContextMismatch.into());
+            }
+            self.issue_decision(locked, &request, subject, operation, key)
+        })
+    }
+
+    fn issue_decision(
+        &self,
+        locked: &mut Locked<'_, '_>,
+        request: &ApprovalRequest,
+        subject: &SubjectId,
+        operation: ChallengeOperation,
+        key: &str,
+    ) -> Checked<Finish<IssuedChallenge>> {
+        const ISSUE: &str = "SELECT writ_ledger.m4_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)";
+        operation
+            .approval_verdict()
+            .ok_or(ChallengeRefusal::OperationMismatch)?;
+        let (id, status) = locked.context(request, &self.channel)?;
+        if status == ApprovalStatus::Expired || locked.now >= request.expires_at() {
+            return Err(ApprovalCode::RequestExpired.into());
+        }
+        if status != ApprovalStatus::Pending {
+            return Err(ApprovalCode::RequestClosed.into());
+        }
+        if locked.now < request.fields().created_at {
+            return Err(ChallengeRefusal::Malformed.into());
+        }
+        let actor = locked.actor(request, subject)?;
+        let start = self
+            .channel
+            .begin(subject, &actor.credentials)
+            .map_err(ApprovalCode::AssertionInvalid)?;
+        if start.challenge_digest != Digest::of_bytes(start.state.as_bytes()) {
+            return Err(integrity());
+        }
+        let challenge = Challenge::issue(NewChallenge {
+            challenge_id: id.clone(),
+            challenge_digest: start.challenge_digest.clone(),
+            ceremony_state: start.state.clone(),
+            subject: subject.clone(),
+            allowed_credentials: actor.credentials.ids(),
+            binding: approval_binding(request, operation),
+            issued_at: locked.now,
+            target_expiry: request.expires_at(),
+            idempotency_key: key.into(),
+        })?;
+        locked.one(
+            ISSUE,
+            &[
+                &id,
+                &request.request_id(),
+                &subject.issuer,
+                &subject.subject,
+                &actor.assignment.assignment_id,
+                &operation.as_str(),
+                &request.fingerprint().as_str(),
+                &key,
+                &actor.credentials.ids(),
+                &start.state.as_bytes(),
+                &start.challenge_digest.as_str(),
+                &challenge.issued_at().to_string(),
+                &challenge.expires_at().to_string(),
+            ],
+        )?;
+        Ok(Finish::Commit(IssuedChallenge {
+            challenge_id: id,
+            client_options: start.client_options,
+            expires_at: challenge.expires_at(),
+        }))
     }
 
     /// Finish or recover the exact previously committed ceremony. Returns the
@@ -396,117 +427,171 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         response: &[u8],
     ) -> Result<Result<Option<GrantLabel>, ApprovalCode>, TxFailure> {
         self.ceremony(Some(challenge_id), |locked| {
-            let stored = locked
-                .rows(
-                    "SELECT * FROM writ_ledger.m4_read_challenge($1,$2,$3,$4,$5,$6)",
-                    &[&challenge_id],
-                )?
-                .pop()
-                .ok_or(ChallengeRefusal::Unknown)?;
-            let state_status: &str = stored.try_get("status")?;
-            if state_status == "refused" {
-                return Err(ChallengeRefusal::Consumed.into());
-            }
-            let (_, request_status) = locked.context(request, &self.channel)?;
-            let op =
-                ChallengeOperation::parse(stored.try_get("operation")?).ok_or_else(integrity)?;
-            if op != operation
-                || stored.try_get::<_, &str>("request_id")? != request.request_id()
-                || stored.try_get::<_, &str>("context_digest")? != request.fingerprint().as_str()
-                || stored.try_get::<_, &str>("key")? != key
+            self.finish_decision(locked, request, operation, challenge_id, key, response)
+        })
+        .map(|result| {
+            result.map(|outcome| match outcome.result {
+                CeremonyResult::Approved { grant } => Some(grant),
+                _ => None,
+            })
+        })
+    }
+
+    /// Finish the decision using the stored request bound to this page challenge.
+    pub fn finish_displayed_decision(
+        &self,
+        id: &str,
+        operation: ChallengeOperation,
+        challenge_id: &str,
+        key: &str,
+        response: &[u8],
+    ) -> Result<Result<CeremonyOutcome, ApprovalCode>, TxFailure> {
+        self.ceremony(Some(challenge_id), |locked| {
+            let (request, _) = self.stored_request(locked, id)?;
+            self.finish_decision(locked, &request, operation, challenge_id, key, response)
+        })
+    }
+
+    fn finish_decision(
+        &self,
+        locked: &mut Locked<'_, '_>,
+        request: &ApprovalRequest,
+        operation: ChallengeOperation,
+        challenge_id: &str,
+        key: &str,
+        response: &[u8],
+    ) -> Checked<Finish<CeremonyOutcome>> {
+        let stored = locked
+            .rows(
+                "SELECT * FROM writ_ledger.m4_read_challenge($1,$2,$3,$4,$5,$6)",
+                &[&challenge_id],
+            )?
+            .pop()
+            .ok_or(ChallengeRefusal::Unknown)?;
+        let state_status: &str = stored.try_get("status")?;
+        if state_status == "refused" {
+            return Err(ChallengeRefusal::Consumed.into());
+        }
+        let (_, request_status) = locked.context(request, &self.channel)?;
+        let op = ChallengeOperation::parse(stored.try_get("operation")?).ok_or_else(integrity)?;
+        if op != operation
+            || stored.try_get::<_, &str>("request_id")? != request.request_id()
+            || stored.try_get::<_, &str>("context_digest")? != request.fingerprint().as_str()
+            || stored.try_get::<_, &str>("key")? != key
+        {
+            return Err(ChallengeRefusal::BindingMismatch.into());
+        }
+        if stored.try_get::<_, &str>("rp_id")? != self.channel.relying_party().rp_id
+            || stored.try_get::<_, &str>("origin")? != self.channel.relying_party().origin
+            || stored.try_get::<_, &str>("channel")? != self.channel.channel()
+        {
+            return Err(ChallengeRefusal::ChannelMismatch.into());
+        }
+        let subject = SubjectId::new(stored.try_get("issuer")?, stored.try_get("subject")?);
+        let actor = locked.actor(request, &subject)?;
+        if stored.try_get::<_, &str>("assignment")? != actor.assignment.assignment_id {
+            return Err(ApprovalCode::PermissionMissing.into());
+        }
+        let state = CeremonyState::from_bytes(stored.try_get("state")?);
+        let digest = Digest::of_bytes(state.as_bytes());
+        if digest.as_str() != stored.try_get::<_, &str>("state_digest")? {
+            return Err(integrity());
+        }
+        let binding = approval_binding(request, op);
+        let challenge = Challenge::issue(NewChallenge {
+            challenge_id: challenge_id.into(),
+            challenge_digest: digest,
+            ceremony_state: state,
+            subject: subject.clone(),
+            allowed_credentials: stored.try_get("allowed")?,
+            binding: binding.clone(),
+            issued_at: timestamp(stored.try_get("issued_at")?)?,
+            target_expiry: request.expires_at(),
+            idempotency_key: key.into(),
+        })?;
+        if challenge.expires_at() != timestamp(stored.try_get("expires_at")?)? {
+            return Err(integrity());
+        }
+        let assertion = challenge.finish(&self.channel, response, &actor.credentials)?;
+        // Re-verification on replay uses the recorded acceptance instant, as
+        // a challenge's expiry must not erase a committed decision.
+        if state_status == "consumed" {
+            let at = timestamp(stored.try_get("decided_at")?)?;
+            let prior = assertion.check(&challenge, &binding, key, at)?;
+            if prior.credential_id() != stored.try_get::<_, &str>("credential")?
+                || request_status.as_str() != op.verdict()
             {
                 return Err(ChallengeRefusal::BindingMismatch.into());
             }
-            if stored.try_get::<_, &str>("rp_id")? != self.channel.relying_party().rp_id
-                || stored.try_get::<_, &str>("origin")? != self.channel.relying_party().origin
-                || stored.try_get::<_, &str>("channel")? != self.channel.channel()
-            {
-                return Err(ChallengeRefusal::ChannelMismatch.into());
-            }
-            let subject = SubjectId::new(stored.try_get("issuer")?, stored.try_get("subject")?);
-            let actor = locked.actor(request, &subject)?;
-            if stored.try_get::<_, &str>("assignment")? != actor.assignment.assignment_id {
-                return Err(ApprovalCode::PermissionMissing.into());
-            }
-            let state = CeremonyState::from_bytes(stored.try_get("state")?);
-            let digest = Digest::of_bytes(state.as_bytes());
-            if digest.as_str() != stored.try_get::<_, &str>("state_digest")? {
-                return Err(integrity());
-            }
-            let binding = approval_binding(request, op);
-            let challenge = Challenge::issue(NewChallenge {
-                challenge_id: challenge_id.into(),
-                challenge_digest: digest,
-                ceremony_state: state,
-                subject: subject.clone(),
-                allowed_credentials: stored.try_get("allowed")?,
-                binding: binding.clone(),
-                issued_at: timestamp(stored.try_get("issued_at")?)?,
-                target_expiry: request.expires_at(),
-                idempotency_key: key.into(),
-            })?;
-            if challenge.expires_at() != timestamp(stored.try_get("expires_at")?)? {
-                return Err(integrity());
-            }
-            let assertion = challenge.finish(&self.channel, response, &actor.credentials)?;
-            // Re-verification on replay uses the recorded acceptance instant, as
-            // a challenge's expiry must not erase a committed decision.
-            if state_status == "consumed" {
-                let at = timestamp(stored.try_get("decided_at")?)?;
-                let prior = assertion.check(&challenge, &binding, key, at)?;
-                if prior.credential_id() != stored.try_get::<_, &str>("credential")?
-                    || request_status.as_str() != op.verdict()
-                {
-                    return Err(ChallengeRefusal::BindingMismatch.into());
-                }
-                let label = if op == ChallengeOperation::Approve {
-                    Some(approval_grant_label(request.request_id()).ok_or_else(integrity)?)
-                } else {
-                    None
-                };
-                return Ok(Finish::Rollback(label));
-            }
-            if state_status != "issued"
-                || stored.try_get::<_, i64>("issued_epoch")? != self.ledger.epoch
-            {
-                return Err(ChallengeRefusal::BindingMismatch.into());
-            }
-            let accepted = assertion.check(&challenge, &binding, key, locked.now)?;
-            let actor = Actor {
-                record: &actor.record,
-                enrollment: Some(&actor.enrollment),
-                assignments: std::slice::from_ref(&actor.assignment),
-            };
-            let (status, decision) = decide(
-                request,
-                request_status,
-                &accepted,
-                &actor,
-                self.channel.channel(),
-            )?;
-            let grant = if status == ApprovalStatus::Approved {
-                Some(
-                    NewGrant::for_decision(request, &decision, APPROVAL_GRANT_TTL_SECONDS)
-                        .ok_or_else(integrity)?,
-                )
+            let label = if op == ChallengeOperation::Approve {
+                Some(approval_grant_label(request.request_id()).ok_or_else(integrity)?)
             } else {
                 None
             };
-            let material = accepted
-                .credential_update()
-                .map(|u| u.public_material.as_slice());
-            locked.one(
-                "SELECT writ_ledger.m4_commit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
-                &[
-                    &challenge_id,
-                    &accepted.credential_id(),
-                    &locked.now.to_string(),
-                    &grant.as_ref().map(NewGrant::binding),
-                    &grant.as_ref().map(|g| g.expires_at().to_string()),
-                    &material,
-                ],
-            )?;
-            Ok(Finish::Commit(grant.map(|g| g.label().clone())))
-        })
+            return Ok(Finish::Rollback(decision_outcome(
+                label,
+                stored.try_get("audit_seq")?,
+                true,
+            )));
+        }
+        if state_status != "issued"
+            || stored.try_get::<_, i64>("issued_epoch")? != self.ledger.epoch
+        {
+            return Err(ChallengeRefusal::BindingMismatch.into());
+        }
+        let accepted = assertion.check(&challenge, &binding, key, locked.now)?;
+        let actor = Actor {
+            record: &actor.record,
+            enrollment: Some(&actor.enrollment),
+            assignments: std::slice::from_ref(&actor.assignment),
+        };
+        let (status, decision) = decide(
+            request,
+            request_status,
+            &accepted,
+            &actor,
+            self.channel.channel(),
+        )?;
+        let grant = if status == ApprovalStatus::Approved {
+            Some(
+                NewGrant::for_decision(request, &decision, APPROVAL_GRANT_TTL_SECONDS)
+                    .ok_or_else(integrity)?,
+            )
+        } else {
+            None
+        };
+        let material = accepted
+            .credential_update()
+            .map(|u| u.public_material.as_slice());
+        locked.one(
+            "SELECT writ_ledger.m4_commit($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+            &[
+                &challenge_id,
+                &accepted.credential_id(),
+                &locked.now.to_string(),
+                &grant.as_ref().map(NewGrant::binding),
+                &grant.as_ref().map(|g| g.expires_at().to_string()),
+                &material,
+            ],
+        )?;
+        let row = locked.one(
+            "SELECT audit_seq FROM writ_ledger.m4_read_challenge($1,$2,$3,$4,$5,$6)",
+            &[&challenge_id],
+        )?;
+        Ok(Finish::Commit(decision_outcome(
+            grant.map(|g| g.label().clone()),
+            row.try_get("audit_seq")?,
+            false,
+        )))
+    }
+}
+
+fn decision_outcome(label: Option<GrantLabel>, ledger_seq: i64, replayed: bool) -> CeremonyOutcome {
+    CeremonyOutcome {
+        result: label.map_or(CeremonyResult::Denied, |grant| CeremonyResult::Approved {
+            grant,
+        }),
+        ledger_seq,
+        replayed,
     }
 }
