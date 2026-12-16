@@ -20,11 +20,11 @@ impl HumanVerifier for TestVerifier {
         _subject: &SubjectId,
         _credentials: &ActiveCredentials,
     ) -> Result<CeremonyStart, VerifierError> {
-        // Integration binaries share one disposable database, but each starts
-        // its own counter. Include the test crate in the globally unique state.
+        // Separate test processes exercise several ceremonies in the same database.
         let state = format!(
-            "{}-nonce-{}",
+            "{}-{}-nonce-{}",
             module_path!(),
+            std::process::id(),
             NONCE.fetch_add(1, Ordering::SeqCst)
         )
         .into_bytes();
