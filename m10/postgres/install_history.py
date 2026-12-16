@@ -12,6 +12,7 @@ import tempfile
 from convert_receipts import (APPROVAL_PROJECTIONS, PROJECTIONS, REVOCATION_COLUMNS,
                               projection_types, unique_object)
 from load_sqlite_archive import digest, private_snapshot, require
+from merge_history import prepare_set
 
 
 # A bounded historical slice is materialized as a JSONB document on the server.
@@ -92,9 +93,8 @@ def run(args):
     with tempfile.TemporaryDirectory(prefix="writ-install-history-") as tmp:
         directory = Path(tmp)
         if args.source_directory is not None:
-            from merge_history import prepare_set
             source, stage, copy = prepare_set(args.archive, args.expected_archive, args.source_directory,
-                                              directory, args.tenant, args.project)
+                                              directory, args.tenant, args.project, prepare, LIMIT)
         else:
             with tempfile.TemporaryFile(dir=directory) as frozen:
                 private_snapshot(args.archive, frozen, args.expected_archive, max_bytes=LIMIT + 65536)

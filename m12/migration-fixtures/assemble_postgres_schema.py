@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 from assemble_distribution import read_members
 from assemble_profile import INVENTORY, add_product_bom, assemble_profile
-from python_operator_runtime import ENTERPRISE_COMMANDS, RECALL_FILES
+from python_operator_runtime import ENTERPRISE_COMMANDS, ENTERPRISE_MODULES, RECALL_FILES
 from release_evidence import sha256
 
 
@@ -37,7 +37,7 @@ def stage_enterprise_products(stage, repo, commit, created, shared):
         "migration-statements": [f"m10/postgres/{name}.sql" for name in STAGING],
         "effect-sink-schema": ["m10/postgres/effect_sink.sql"],
         "stopped-ledger-operators": [*sorted(stopped), *RECALL_FILES],
-        "enterprise-operators": ENTERPRISE_COMMANDS,
+        "enterprise-operators": ENTERPRISE_COMMANDS + ENTERPRISE_MODULES,
     }
     components = {}
     for owner, paths in groups.items():

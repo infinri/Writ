@@ -476,7 +476,7 @@ INSERT INTO writ_migration.writer_admission VALUES ('observe-contest','project',
 INSERT INTO writ_ledger.scope_role VALUES ('observe-contest','project','fixture_observer'::regrole);
 INSERT INTO writ_ledger.tenant_quota VALUES ('observe-contest',1,0);
 INSERT INTO writ_ledger.execution_receipt (tenant,project,idempotency_key,fingerprint,status,permit)
--- Observer permits stay outside the takeover workload's 10001..15000 range.
+-- Observer permits stay outside the takeover workload's 9001..14000 range.
 VALUES ('observe-contest','project','item','sha256:' || repeat('e',64),'dispatched',8787);
 INSERT INTO writ_migration.writer_admission VALUES ('reconcile-race','project',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES ('reconcile-race','project','fixture_observer'::regrole);
@@ -560,7 +560,7 @@ INSERT INTO writ_ledger.tenant_quota VALUES ('benchmark', 6000, 0);
 INSERT INTO writ_ledger.execution_receipt (tenant, project, idempotency_key, fingerprint, status, permit)
 SELECT 'benchmark', 'project-' || (n % 8), 'receipt-' || n, 'sha256:' || repeat('c', 64),
     (ARRAY['reserved', 'dispatched', 'observed_success', 'observed_failure'])[1 + (n % 4)],
-    CASE WHEN n % 4 <> 0 THEN 10000 + n END
+    CASE WHEN n % 4 <> 0 THEN 9000 + n END
 FROM generate_series(1, 5000) AS n;
 INSERT INTO writ_ledger.takeover_role
 SELECT tenant, project, 'fixture_takeover' FROM writ_migration.writer_admission WHERE tenant = 'benchmark';

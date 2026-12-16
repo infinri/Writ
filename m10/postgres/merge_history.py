@@ -9,9 +9,7 @@ from convert_receipts import unique_object
 from load_sqlite_archive import digest, json_bytes, private_snapshot, require, sql_check
 
 
-def prepare_set(plan_path, plan_pin, packages, directory, tenant, project):
-    from install_history import LIMIT, prepare
-
+def prepare_set(plan_path, plan_pin, packages, directory, tenant, project, prepare, limit):
     with tempfile.TemporaryFile(dir=directory) as frozen:
         private_snapshot(plan_path, frozen, plan_pin, max_bytes=65536)
         plan = json.load(frozen, object_pairs_hook=unique_object)
@@ -24,7 +22,7 @@ def prepare_set(plan_path, plan_pin, packages, directory, tenant, project):
     ledgers = set()
     sql = ["CREATE TEMP TABLE parts (ledger text COLLATE \"C\", name text, entries jsonb,"
            " PRIMARY KEY(ledger,name)) ON COMMIT DROP;"]
-    remaining = LIMIT + 65536
+    remaining = limit + 65536
     for index, source in enumerate(plan["sources"]):
         require(set(source) == {"ledger", "projection_sha256", "global_revocations"}, "unexpected source fields")
         ledger, pin, globals_ = source["ledger"], source["projection_sha256"], source["global_revocations"]
