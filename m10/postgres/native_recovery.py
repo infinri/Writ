@@ -156,6 +156,21 @@ def pg_commitment(service, role):
     return head.hexdigest()
 
 
+def pg_schema_commitment(service, role, snapshot=None):
+    """Hash the native schema, including routine definitions, owners and ACLs."""
+    require(PG_NAME.fullmatch(service), "invalid PostgreSQL service")
+    # Only the digest leaves this process. Fix pg_dump's random psql guard
+    # for reproducibility. The emitted script is never saved or executed.
+    args = ["pg_dump", "--schema-only", "--restrict-key=WritRecoverySchemaDigest2",
+            "-d", "service="+service, *["--schema="+name for name in SCHEMAS[role]]]
+    if snapshot is not None:
+        args.append("--snapshot="+snapshot)
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        commitment = hashlib.file_digest(proc.stdout, "sha256").hexdigest()
+        require(proc.wait() == 0, "PostgreSQL schema commitment unavailable")
+    return commitment
+
+
 def graph_identity(args, profile, work):
     name = profile["graph_name"]
     config = work/"neo4j.conf"
@@ -182,15 +197,20 @@ def profile_input(args):
     value=json.loads(raw, object_pairs_hook=unique_fields)
     fields={"contract","generation","recipient_sha256","max_bytes","ledger","sink","graph_name",
             "graph_store_sha256","graph_transaction","ledger_rows_sha256","sink_rows_sha256"}
+    include_oid = value["contract"] == "writ-native-pg-neo4j-recovery/2"
+    pins = ["graph_store_sha256","ledger_rows_sha256","sink_rows_sha256","recipient_sha256"]
+    if include_oid:
+        schema_pins = ["ledger_schema_sha256", "sink_schema_sha256"]
+        fields.update(schema_pins)
+        pins.extend(schema_pins)
     require(set(value)==fields and value["contract"] in ("writ-native-pg-neo4j-recovery/1","writ-native-pg-neo4j-recovery/2")
             and type(value["generation"]) is int and value["generation"]>0
             and type(value["max_bytes"]) is int and 0<value["max_bytes"]<2**63-65536
             and type(value["graph_transaction"]) is int and value["graph_transaction"]>=0
             and re.fullmatch(r"[a-z][a-z0-9.-]{0,62}",value["graph_name"]) and value["graph_name"] not in ("ledger","sink","system")
-            and all(re.fullmatch(r"[a-f0-9]{64}",value[key]) for key in ("graph_store_sha256","ledger_rows_sha256","sink_rows_sha256","recipient_sha256")),
+            and all(re.fullmatch(r"[a-f0-9]{64}",value[key]) for key in pins),
             "invalid native recovery profile")
     ledger,sink=value["ledger"],value["sink"]
-    include_oid = value["contract"] == "writ-native-pg-neo4j-recovery/2"
     require(type(ledger) is list and type(sink) is list and len(ledger)==len(sink)==(9 if include_oid else 8) and
             ledger[:2]!=sink[:2] and ledger[2:7]==sink[2:7]
             and all(type(x) is str and x for x in [*ledger[:6],*sink[:6],sink[7]])
@@ -210,6 +230,9 @@ def capture(args,p,work,cert):
         check_accounting(services)
         require(all(pg_commitment(services[k],k)==p[k+"_rows_sha256"] for k in SCHEMAS),
                 "native rows differ from independently retained commitments")
+        if "ledger_schema_sha256" in p:
+            require(all(pg_schema_commitment(services[k],k,snapshots[k])==p[k+"_schema_sha256"] for k in SCHEMAS),
+                    "native schema differs from independently retained commitment")
         for k,schemas in SCHEMAS.items():
             subprocess.run(["pg_dump","-d","service="+services[k],"--snapshot="+snapshots[k],"-Fc",
                             *["--schema="+name for name in schemas],"-f",work/(k+".dump")],check=True)
@@ -242,7 +265,7 @@ def verify_restored(args, profile, work):
     used_oids = {(profile[role][1], profile[role][8]) for role in SCHEMAS} if include_oid else set()
     with ExitStack() as fence:
         for role, service in services.items():
-            fence.enter_context(frozen_database(service, role))
+            snapshot = fence.enter_context(frozen_database(service, role))
             target = identity(service, role, include_oid=True)
             database = tuple(target[:2])
             object_id = (target[1], target[8])
@@ -251,6 +274,9 @@ def verify_restored(args, profile, work):
                     "expected an independent restored database with the original scope bindings")
             used_names.add(database)
             used_oids.add(object_id)
+            if include_oid:
+                require(pg_schema_commitment(service, role, snapshot) == profile[role+"_schema_sha256"],
+                        "restored PostgreSQL schema differs")
             require(pg_commitment(service, role) == profile[role+"_rows_sha256"],
                     "restored PostgreSQL data differs")
         check_accounting(services)

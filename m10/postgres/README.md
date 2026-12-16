@@ -1040,6 +1040,11 @@ verification checks the cluster identifier and OID of each source and target,
 including after a database rename. Existing version 1 profiles still bind
 the original databases by cluster identifier and name. Their source identity
 check requires the original names to be retained.
+Version 2 also pins `ledger_schema_sha256` and `sink_schema_sha256` from
+`pg_schema_commitment(service, role)`. Use the same reviewed PostgreSQL
+client and server versions for capture and verification. These pins cover
+the native schema dump, including schema owners, routines and object grants.
+Role memberships and deployment identity still require the restore owner.
 `ledger_rows_sha256` and `sink_rows_sha256` are the independent
 `pg_commitment(service, role)` results over their governed schema tables.
 `graph_name`, `graph_transaction` and `graph_store_sha256` bind the native

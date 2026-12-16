@@ -3,7 +3,7 @@ import os, sys, subprocess, tempfile, json, hashlib, contextlib, time
 from pathlib import Path
 product = Path(os.environ.get('WRIT_TEST_PG_SCHEMA_DIR', Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(product))
-from native_recovery import identity, pg_commitment, store_commitment
+from native_recovery import identity, pg_commitment, pg_schema_commitment, store_commitment
 pg=Path(os.environ['WRIT_M10_TEST_PGBIN'])
 admin=Path(os.environ["WRIT_TEST_NEO4J_ADMIN"]).resolve(strict=True)
 os.environ.update(PATH=str(pg)+':'+os.environ['PATH'],NEO4J_HOME=str(admin.parent.parent))
@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
     profile.write_text(json.dumps({'contract':'writ-native-pg-neo4j-recovery/2','generation':1,'max_bytes':50000000,
        'recipient_sha256':hashlib.sha256(cert.read_bytes()).hexdigest(),'ledger':identity('ledger','ledger',include_oid=True),'sink':identity('sink','sink',include_oid=True),
 
+       'ledger_schema_sha256':pg_schema_commitment('ledger','ledger'),'sink_schema_sha256':pg_schema_commitment('sink','sink'),
        'ledger_rows_sha256':pg_commitment('ledger','ledger'),'sink_rows_sha256':pg_commitment('sink','sink'),
        'graph_name':'neo4j','graph_store_sha256':store_commitment(data/'databases/neo4j'),
        'graph_transaction':int(info['lastCommittedTransaction'])}))
@@ -72,8 +73,8 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
     assert store_commitment(stage_data/'databases/neo4j')==json.loads(profile.read_text())['graph_store_sha256']
     for name in ('ledger','sink'):
         assert pg_commitment('restored_'+name,name)==json.loads(profile.read_text())[name+'_rows_sha256']
-    def verify(ledger, sink):
-        return prog+["verify-restored","--profile",profile,"--profile-sha256",hdr["profile_sha256"],
+    def verify(ledger, sink, pinned_profile=profile):
+        return prog+["verify-restored","--profile",pinned_profile,"--profile-sha256",hashlib.sha256(pinned_profile.read_bytes()).hexdigest(),
                      "--scratch",r,"--ledger-service",ledger,"--sink-service",sink,
                      "--neo4j-admin",admin,"--graph-data",stage_data,"--graph-transactions",stage_tx]
     cmd(verify("restored_ledger","restored_sink"))
@@ -84,6 +85,22 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
          "UPDATE writ_effect_sink.permit SET outcome='failed' WHERE permit=1"])
     mismatch=subprocess.run(verify("restored_ledger","restored_sink"),capture_output=True)
     assert mismatch.returncode != 0 and not mismatch.stdout
+    cmd(["psql","-Xq","-v","ON_ERROR_STOP=1","-d","restored_sink","-c",
+         "UPDATE writ_effect_sink.permit SET outcome='applied' WHERE permit=1"])
+    # An existing version 1 profile still verifies the independently restored rows.
+    old=json.loads(profile.read_text())
+    old["contract"]="writ-native-pg-neo4j-recovery/1"
+    for role in ("ledger","sink"):
+        old[role].pop()
+        del old[role+"_schema_sha256"]
+    legacy=r/"legacy-profile"
+    legacy.write_text(json.dumps(old))
+    cmd(verify("restored_ledger","restored_sink",legacy))
+    # Schema-only drift must refuse even when every original row still matches.
+    cmd(["psql","-Xq","-v","ON_ERROR_STOP=1","-d","restored_sink","-c",
+         "GRANT INSERT ON writ_effect_sink.permit TO adapter"])
+    acl_drift=subprocess.run(verify("restored_ledger","restored_sink"),capture_output=True)
+    assert acl_drift.returncode != 0 and not acl_drift.stdout
     cmd(['pg_restore','--exit-on-error','--single-transaction','-d','restored_ledger',members/'sink.dump'])
     co_located=subprocess.run(verify("restored_ledger","restored_ledger"),capture_output=True)
     assert co_located.returncode != 0 and not co_located.stdout
