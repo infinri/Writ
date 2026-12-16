@@ -952,6 +952,12 @@ deployment's failure and recovery conditions. OIDC assurance and archived
 SQLite grants retain their existing semantics. Neither can issue a positive
 grant through this route.
 
+### Authenticated approval reads
+
+Install `m4_read_session.sql` after `m4_revocation.sql` and before `human_signoff.sql`. The upgrade checks existing approval and revocation challenge IDs and verifier-state digests for collisions in one transaction. A collision aborts the upgrade for review. The installer grants no role. Give the private M4 login the read-session routines listed at the end of the migration alongside its existing M4 routines. Keep the internal trigger function and all direct table access private.
+
+A login binds the configured relying party and channel, a server-held page identity, an enrolled subject, allowed credentials and the current epoch. Finishing the passkey assertion consumes the challenge and records the read session in one transaction. An identical authenticated retry returns the original audit sequence and expiry. Each protected read checks that durable record, the live subject and credential, the absolute 15-minute lifetime and the permission for the requested target. The scoped inbox returns at most 50 pending requests per page. Decisions, signoffs and revocations each require their own displayed context and fresh assertion.
+
 ### Close and verify a scoped broker audit range
 
 Install `audit_segments.sql` after the failure and approval writers. The

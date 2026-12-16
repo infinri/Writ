@@ -84,6 +84,9 @@ BEGIN
     IF FOUND THEN
         INSERT INTO writ_ledger.audit_event(tenant,project,epoch,event_class,code,effective,operator_id)
             VALUES(t,p,e,'refusal',why,at_time,ch);
+        IF NOT FOUND THEN RAISE EXCEPTION 'M4 refusal audit missing'; END IF;
+    ELSIF EXISTS(SELECT FROM writ_ledger.m4_read_login WHERE (tenant,project,id,epoch,status)=(t,p,ch,e,'issued')) THEN
+        RAISE EXCEPTION 'M4 read challenge refusal missing';
     END IF;
 END $$;
 CREATE FUNCTION writ_ledger.m4_login_commit(t text,p text,s text,g text,e bigint,ch text,cred text,
