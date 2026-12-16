@@ -50,6 +50,10 @@ cannot report completion. It reports per-set hit@5, mean
 reciprocal rank at 5, recall@10, nDCG@10, and negative abstention. A paired
 report compares per-case scores on the same workload.
 
+The default builds a query-specific index for the production weighted-coverage ranker. Use `--indexed-lexical` to exercise the reusable production index. The `--weighted-coverage` mode is the independent implementation of the same lexical weighting and admission rule. With no publisher-supplied source windows, the installed algorithm reproduced its ordered results and query-limit outcomes on all 265 golden, 12 original held-out and 11 expansion cases.
+
+The following historical comparisons used the distinct-term-count scan or index as the plain lexical arm. To reproduce that baseline, build this adapter **and its evidence-catalog library** from revision `1d0bad6747b221e2af5b4edf830f53ad38a32d45` and supply the identical prepared input to each binary. The historical scan used no mode argument, and the historical index used `--indexed-lexical`. The installed weighted-coverage index abstained on 15/20 frozen negative queries compared to 0/20 for the historical scan. Golden direct methodology hit@5 rose from 10/15 to 13/15. Ambiguous rule hit@5 fell from 12/47 to 10/47, and symptom hit@5 fell from 11/14 to 9/14. The representative relevance study and authentic native V1 comparison remain open.
+
 The development run covered 265 cases across 864 scoped records with input
 digest `sha256:2662940b8b8217bab6d90c4a7d24e1feb99d143116efbb194de19f88819584be`.
 The optimized fixture recorded 34.9 ms p95 and 10.6 MiB peak RSS in one sandbox

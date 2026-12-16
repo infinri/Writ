@@ -49,6 +49,11 @@ fn memory(out: &mut String, row: &Value) -> Result<()> {
     }
     if row.get("record_kind").is_some() {
         item(out, "Record type", &value(row, "record_kind")?);
+        item(
+            out,
+            "Source-reported class",
+            &value(row, "knowledge_class")?,
+        );
         let capture = field(row, "capture")?;
         item(out, "Captured by", &value(capture, "actor")?);
         item(out, "Capture receipt", &value(capture, "operation_id")?);
@@ -352,6 +357,7 @@ fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
                 import_origin(out, field(hit, "import_origin")?)?;
             }
             item(out, "Matched terms", &value(hit, "matched_terms")?);
+            item(out, "Weighted score", &value(hit, "matched_weight")?);
             out.push_str("</dl></details></li>");
         }
         out.push_str("</ol>");
@@ -411,6 +417,7 @@ fn knowledge(out: &mut String, data: &Value, inspect: bool) -> Result<()> {
                 );
                 item(out, "Payload bytes", &value(candidate, "payload_bytes")?);
                 item(out, "Matched terms", &value(candidate, "matched_terms")?);
+                item(out, "Weighted score", &value(candidate, "matched_weight")?);
                 let selected = field(candidate, "selected")?
                     .as_bool()
                     .ok_or(Error::Unavailable)?;
@@ -466,6 +473,11 @@ fn steward_preview(out: &mut String, data: &Value, operation: &str) -> Result<&'
     );
     if operation == "memory.capture" {
         item(out, "Record type", &value(data, "record_kind")?);
+        item(
+            out,
+            "Source-reported class",
+            &value(data, "knowledge_class")?,
+        );
         item(
             out,
             "Source",

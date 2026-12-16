@@ -1,5 +1,5 @@
 //! Successor admission by the existing consent import owner, and separate steward consumption.
-use super::super::{valid_actor, Consent};
+use super::super::{valid_actor, Consent, RecordKind};
 use super::{
     eligible_head, load_receipt, Change, Image, ImportMemory, SqliteAuthorityWriter,
     SqliteOperationReceipt,
@@ -88,6 +88,8 @@ pub(super) fn parse_candidate_for(
         || !identifier(&c.consent_id)
         || !identifier(&c.subject_id)
         || !c.evidence.valid()
+        || !c.valid_class()
+        || (c.record_kind == Some(RecordKind::SessionNote) && m.retained_until > c.expires_at)
         || (if initial {
             c.revision != 1
         } else {
@@ -143,7 +145,11 @@ fn admit_head<'a>(
     let (current, end) = eligible_head(image, &next.consent.memory_id, true, at)?;
     let parent = predecessor(image, &next.consent)?;
     let c = &next.consent;
-    if current.consent != *parent
+    if (c.record_kind == Some(RecordKind::SessionNote)
+        && (c.expires_at > parent.expires_at
+            || next.retained_until > current.retained_until
+            || super::capture::note_session(current)? != super::capture::note_session(next)?))
+        || current.consent != *parent
         || image.deleted_consents.contains(&c.consent_id)
         || image
             .memories
@@ -226,6 +232,7 @@ impl SqliteAuthorityWriter {
             None,
             |_, binding, image| {
                 super::require_revision(binding, expected_revision)?;
+                self.check_session_retention(&next)?;
                 admit_head(image, &next, at)?;
                 Ok(Change::Retain(binding.revision))
             },
@@ -284,6 +291,7 @@ impl SqliteAuthorityWriter {
         at: i64,
     ) -> Result<Value, GraphError> {
         let next = parse_candidate(self, request)?;
+        self.check_session_retention(&next)?;
         self.authority
             .with_verified_state(&self.authority.scope, at, |db, index, raw, _| {
                 let image: Image =
@@ -345,6 +353,7 @@ impl SqliteAuthorityWriter {
             |tx, current, image| {
                 super::require_revision(current, binding.expected_revision)?;
                 let at = clock()?;
+                self.check_session_retention(&next)?;
                 let (parent, end) = admit_head(image, &next, at)?;
                 if binding.head_revision != parent.revision
                     || binding.evidence_sha256 != parent.evidence.evidence_sha256

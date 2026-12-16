@@ -1166,7 +1166,9 @@ where
         evidence: &mut Evidence,
         permit: &mut Option<Permit>,
     ) -> Result<Executed, Refusal> {
+        let timing = crate::diagnostics::start();
         let shared = self.grants.active.shared();
+        crate::diagnostics::finish("policy.bundle_resolved", timing, None);
         let observed = self.grants.observe()?;
         let (state_revision, held_workflow) = match revision {
             RevisionSource::Supplied(revision) => (revision, None),
@@ -1200,7 +1202,17 @@ where
                 // channel in its own transaction (not a lifecycle one); the
                 // agent's answer is `APPROVAL_REQUIRED` whatever it does.
                 if let Some(approval) = approval_request_for(&authorized, observed) {
-                    let _ = self.grants.ledger.record_approval_request(&approval);
+                    let timing = crate::diagnostics::start();
+                    let recorded = self.grants.ledger.record_approval_request(&approval);
+                    crate::diagnostics::finish(
+                        if recorded.is_ok() {
+                            "approval.requested"
+                        } else {
+                            "approval.record_failed"
+                        },
+                        timing,
+                        None,
+                    );
                 }
                 return Err(Refusal::ApprovalRequired);
             }
@@ -1225,10 +1237,24 @@ where
             .key_locks
             .lock(request.tenant_id(), request.idempotency_key());
         let ledger = self.grants.ledger;
+        let timing = crate::diagnostics::start();
         let reserve = match delegated {
             Some(using) => (using.reserve)(&request, observed),
             None => ledger.reserve(&request),
         };
+        if timing.is_some() {
+            let name = match &reserve {
+                Ok(Ok(ReserveOutcome::Reserved)) => "broker.intent_reserved",
+                Ok(Ok(ReserveOutcome::Resumed)) => "broker.intent_resumed",
+                Ok(Ok(ReserveOutcome::Replayed(_))) => "broker.receipt_replayed",
+                Ok(Err(Refusal::ReconciliationRequired)) => "broker.reconciliation_required",
+                _ => "broker.reserve_failed",
+            };
+            crate::diagnostics::finish(name, timing, None);
+            if matches!(reserve, Ok(Ok(ReserveOutcome::Reserved))) && request.grant().is_some() {
+                crate::diagnostics::finish("grant.consumed", timing, None);
+            }
+        }
         match reserve {
             Err(f) => return Err(evidence.failed(TxName::Reserve, &f)),
             Ok(Err(refusal)) => {
@@ -1244,10 +1270,20 @@ where
             }
         }
         let intent = DispatchIntent::new(&request);
+        let timing = crate::diagnostics::start();
         let dispatch = match delegated {
             Some(using) => (using.dispatch)(&intent, self.grants.observe()?),
             None => ledger.dispatch(&intent),
         };
+        crate::diagnostics::finish(
+            if matches!(dispatch, Ok(Ok(_))) {
+                "broker.dispatch_committed"
+            } else {
+                "broker.dispatch_failed"
+            },
+            timing,
+            None,
+        );
         let dispatched = match dispatch {
             Err(f) => return Err(evidence.failed(TxName::Dispatch, &f)),
             Ok(Err(refusal)) => {
@@ -1273,12 +1309,15 @@ where
                 }
             })?;
         *permit = Some(issued.clone());
-        let result = match self.adapt(
+        let timing = crate::diagnostics::start();
+        let applied = self.adapt(
             authorized.hold(),
             &issued,
             verified.request(),
             delegated.map_or(verified.request(), |using| using.envelope),
-        ) {
+        );
+        crate::diagnostics::finish("adapter.effect_dispatched", timing, None);
+        let result = match applied {
             Err(f) => return Err(evidence.failed(TxName::Adapter, &f)),
             Ok(Err(refusal)) => {
                 evidence.done(TxName::Adapter, false);
@@ -1289,13 +1328,22 @@ where
                 result
             }
         };
-        ledger
-            .observe_effect(&Observation::new(
-                &authorized,
-                dispatched.permit_number,
-                result,
-            ))
-            .map_err(|f| evidence.failed(TxName::Observe, &f))?;
+        let timing = crate::diagnostics::start();
+        let observation = ledger.observe_effect(&Observation::new(
+            &authorized,
+            dispatched.permit_number,
+            result,
+        ));
+        crate::diagnostics::finish(
+            if observation.is_ok() {
+                "broker.receipt_recorded"
+            } else {
+                "broker.observe_failed"
+            },
+            timing,
+            None,
+        );
+        observation.map_err(|f| evidence.failed(TxName::Observe, &f))?;
         evidence.done(TxName::Observe, true);
         Ok(match result {
             EffectResult::Applied => Executed::EffectCompleted,

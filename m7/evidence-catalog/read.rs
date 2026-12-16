@@ -20,23 +20,20 @@ fn write_matches(
     let result = reader.inspect(query).map_err(|_| "query refused")?;
     let mut records = Vec::with_capacity(result.matches.len());
     for hit in result.matches {
-        let detail = if inspection.is_some() {
-            ("matched_terms".into(), Value::Int(hit.matched_terms as i64))
+        let mut fields =
+            json::Map::from([("digest".into(), json::s(hit.evidence.digest().as_str()))]);
+        if inspection.is_some() {
+            fields.insert("matched_terms".into(), Value::Int(hit.matched_terms as i64));
+            fields.insert(
+                "matched_weight".into(),
+                Value::Int(hit.matched_weight as i64),
+            );
         } else {
             let payload =
                 std::str::from_utf8(hit.evidence.payload()).map_err(|_| "non-text result")?;
-            ("text".into(), Value::Str(payload.to_owned()))
-        };
-        records.push(Value::Obj(
-            [
-                (
-                    "digest".into(),
-                    Value::Str(hit.evidence.digest().as_str().to_owned()),
-                ),
-                detail,
-            ]
-            .into(),
-        ));
+            fields.insert("text".into(), json::s(payload));
+        }
+        records.push(Value::Obj(fields));
     }
     let document = if let Some((pin, limits)) = inspection {
         let mut fields = json::Map::from([
@@ -69,6 +66,12 @@ fn write_matches(
             (
                 "abstention".into(),
                 result.abstention.map_or(Value::Null, json::s),
+            ),
+            (
+                "query_weight".into(),
+                result
+                    .query_weight
+                    .map_or(Value::Null, |n| Value::Int(n as i64)),
             ),
             ("matches".into(), Value::Arr(records)),
         ]);

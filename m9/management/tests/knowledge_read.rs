@@ -291,6 +291,10 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     assert_eq!(details["candidates"][0]["source"], "manual");
     assert_eq!(details["candidates"][0]["selected"], true);
     assert_eq!(details["eligible_candidates"], 2);
+    assert_eq!(
+        details["matches"][0]["matched_weight"],
+        details["query_weight"]
+    );
     assert_eq!(details["matches"].as_array().unwrap().len(), 2);
     assert!(details["source_windows"][0]["authority_level"].is_null());
     let continue_inspection = |query| serde_json::json!({"query":query, "limit":1,"after":details["next_after"],"selection_digest":details["selection_digest"]});
@@ -382,6 +386,33 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
         "external"
     );
     assert_eq!(inspect_page(continue_inspection("needle"))["ok"], false);
+    db.execute_batch(include_str!("../src/knowledge_authority_ranks.sql"))
+        .unwrap();
+    db.execute(
+        "INSERT INTO knowledge_authority_ranks VALUES ('tenant','foreign',?,'external',255)",
+        [policy_digest.as_str()],
+    )
+    .unwrap();
+    assert!(
+        inspect_page(serde_json::json!({"query":"needle"}))["result"]["source_windows"][0]
+            ["authority_rank"]
+            .is_null()
+    );
+    db.execute(
+        "INSERT INTO knowledge_authority_ranks VALUES ('tenant','project',?,'external',10)",
+        [policy_digest.as_str()],
+    )
+    .unwrap();
+    let ranked = inspect_page(serde_json::json!({"query":"needle","limit":1}));
+    assert_eq!(ranked["result"]["source_windows"][0]["authority_rank"], 10);
+    assert_eq!(ranked["result"]["matches"][0]["digest"], ids[3].as_str());
+    let old_page = &class["result"];
+    assert_eq!(
+        inspect_page(
+            serde_json::json!({"query":"needle","limit":1,"after":old_page["next_after"],"selection_digest":old_page["selection_digest"]})
+        )["ok"],
+        false
+    );
     let inspect_html = invoke(
         "inspect",
         "project",
@@ -390,7 +421,8 @@ fn managed_search_and_inspection_use_current_scoped_policy_and_catalog() {
     );
     let inspect_html = String::from_utf8(inspect_html.stdout).unwrap();
     assert!(
-        inspect_html.contains("Eligible candidates")
+        inspect_html.contains("Weighted score")
+            && inspect_html.contains("Eligible candidates")
             && inspect_html.contains("external")
             && inspect_html.contains("Next candidate cursor")
     );

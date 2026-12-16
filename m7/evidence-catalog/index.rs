@@ -3,15 +3,33 @@ use super::{
     MAX_QUERY_BYTES,
 };
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Source references and inclusive observation times selected by the trusted
 /// retrieval launcher. An empty selection excludes every observation.
 #[derive(Debug, Default)]
-pub struct SourceWindows(BTreeMap<String, (u64, u64)>);
+pub struct SourceWindows(BTreeMap<String, SourceWindow>);
+
+#[derive(Debug)]
+struct SourceWindow {
+    first: u64,
+    last: u64,
+    authority_rank: u8,
+}
 
 impl SourceWindows {
     pub fn insert(&mut self, source: &str, first: u64, last: u64) -> Result<(), CatalogError> {
+        self.insert_ranked(source, first, last, 0)
+    }
+
+    /// Relative rank explicitly assigned by the trusted source-policy publisher.
+    pub fn insert_ranked(
+        &mut self,
+        source: &str,
+        first: u64,
+        last: u64,
+        authority_rank: u8,
+    ) -> Result<(), CatalogError> {
         if source.trim().is_empty()
             || source.len() > super::MAX_SOURCE_REF_BYTES
             || first > last
@@ -19,27 +37,46 @@ impl SourceWindows {
         {
             return Err(CatalogError::InvalidObservation);
         }
-        self.0.insert(source.to_owned(), (first, last));
+        self.0.insert(
+            source.to_owned(),
+            SourceWindow {
+                first,
+                last,
+                authority_rank,
+            },
+        );
         Ok(())
     }
 
     pub fn entries(&self) -> impl Iterator<Item = (&str, u64, u64)> {
         self.0
             .iter()
-            .map(|(source, &(first, last))| (source.as_str(), first, last))
+            .map(|(source, window)| (source.as_str(), window.first, window.last))
     }
 
     /// Whether the authenticated source/time selection admits this particular observation.
     pub fn admits(&self, observation: &super::Observation) -> bool {
-        self.0
-            .get(&observation.source_ref)
-            .is_some_and(|&(first, last)| {
-                (first..=last).contains(&observation.observed_at_unix_secs)
-            })
+        self.preference(observation).is_some()
     }
 
-    fn includes(&self, evidence: &Evidence) -> bool {
-        evidence.observations().iter().any(|obs| self.admits(obs))
+    fn preference(&self, obs: &super::Observation) -> Option<(u8, u64)> {
+        let window = self.0.get(&obs.source_ref)?;
+        (window.first..=window.last)
+            .contains(&obs.observed_at_unix_secs)
+            .then_some((window.authority_rank, obs.observed_at_unix_secs))
+    }
+
+    /// Return the admitted observation used for ranking and inspection.
+    pub fn preferred_observation<'a>(
+        &self,
+        evidence: &'a Evidence,
+    ) -> Option<&'a super::Observation> {
+        evidence
+            .observations()
+            .iter()
+            .filter_map(|obs| Some((self.preference(obs)?, obs)))
+            .max_by_key(|(preference, _)| *preference)
+            .map(|(_, obs)| obs)
     }
 }
 
@@ -50,13 +87,16 @@ pub struct ActiveLexicalIndex<'a> {
     revision: u64,
     documents: Vec<&'a Evidence>,
     postings: BTreeMap<String, Vec<u32>>,
+    preferences: Vec<(u8, u64)>,
 }
 
 /// Ranked hits and the selection decisions made by the scoped lexical index.
 #[derive(Debug)]
 pub struct RetrievalInspection<'a> {
+    /// Total weight of distinct query content terms, including unknown terms.
+    pub query_weight: Option<usize>,
     pub matches: Vec<AdvisoryMatch<'a>>,
-    /// Candidates with a matching term whose individual payload fits the context cap.
+    /// Candidates meeting weighted query coverage whose payload fits the context cap.
     /// No candidates are evaluated when either output budget is zero.
     pub eligible_candidates: Option<usize>,
     /// Requested portion of the eligible candidates in digest order.
@@ -84,8 +124,39 @@ impl Catalog {
     ) -> Result<ActiveLexicalIndex<'_>, GenerationError> {
         let (revision, mut documents) = self.active_evidence(scope)?;
         if let Some(windows) = windows {
-            documents.retain(|evidence| windows.includes(evidence));
+            documents.retain(|evidence| {
+                evidence
+                    .observations()
+                    .iter()
+                    .any(|obs| windows.admits(obs))
+            });
         }
+        let mut index = ActiveLexicalIndex::build(revision, documents, max_postings, None)?;
+        if let Some(windows) = windows {
+            index.preferences = index
+                .documents
+                .iter()
+                .map(|evidence| {
+                    evidence
+                        .observations()
+                        .iter()
+                        .filter_map(|obs| windows.preference(obs))
+                        .max()
+                        .ok_or(CatalogError::Unavailable)
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        Ok(index)
+    }
+}
+
+impl<'a> ActiveLexicalIndex<'a> {
+    pub(super) fn build(
+        revision: u64,
+        mut documents: Vec<&'a Evidence>,
+        max_postings: usize,
+        query_terms: Option<&BTreeSet<String>>,
+    ) -> Result<Self, CatalogError> {
         // Lower document IDs win score ties, in the same digest order as the scan.
         documents.sort_unstable_by(|first, second| first.digest.cmp(&second.digest));
         let mut postings = BTreeMap::<String, Vec<u32>>::new();
@@ -95,7 +166,17 @@ impl Catalog {
                 continue;
             };
             let document = u32::try_from(index).map_err(|_| CatalogError::SizeLimit)?;
+            let mut needs_verification = query_terms.is_some();
             for term in lexical_tokens(text) {
+                if query_terms.is_some_and(|terms| !terms.contains(&term)) {
+                    continue;
+                }
+                if needs_verification {
+                    if !evidence.has_valid_payload() {
+                        return Err(CatalogError::Integrity);
+                    }
+                    needs_verification = false;
+                }
                 let list = postings.entry(term).or_default();
                 // Documents arrive in ID order, so repeat occurrences already
                 // have this ID at the tail. Charge each term-document pair once.
@@ -109,11 +190,10 @@ impl Catalog {
             revision,
             documents,
             postings,
+            preferences: Vec::new(),
         })
     }
-}
 
-impl<'a> ActiveLexicalIndex<'a> {
     pub fn size(&self) -> (usize, usize) {
         (
             self.documents.len(),
@@ -156,8 +236,8 @@ impl<'a> ActiveLexicalIndex<'a> {
         Ok((&self.documents[start..end], end < self.documents.len()))
     }
 
-    /// Rank candidates in the pinned generation using the baseline lexical
-    /// score and apply the same count and original-payload byte budgets.
+    /// Rank candidates in the pinned generation using weighted vocabulary coverage
+    /// and apply the count and original-payload byte budgets.
     pub fn retrieve(
         &self,
         query: &str,
@@ -192,6 +272,7 @@ impl<'a> ActiveLexicalIndex<'a> {
         }
         if max_matches == 0 || context_bytes == 0 {
             return Ok(RetrievalInspection {
+                query_weight: None,
                 matches: Vec::new(),
                 eligible_candidates: None,
                 candidates: Vec::new(),
@@ -205,22 +286,41 @@ impl<'a> ActiveLexicalIndex<'a> {
         }
 
         let query_terms = terms(query);
-        let lists = || {
-            query_terms
-                .iter()
-                .filter_map(|term| self.postings.get(term))
-        };
-        let visits = lists().fold(0_usize, |visits, list| visits.saturating_add(list.len()));
-        let collect = |(document, matched_terms): (usize, usize)| {
-            (matched_terms != 0 && self.documents[document].payload().len() <= context_bytes)
-                .then_some((matched_terms, Reverse(document)))
+        // Unknown terms count against confidence. Weights use only documents in
+        // the pinned, source-filtered selection and never a global vocabulary.
+        let mut total_weight = 0;
+        let mut visits = 0usize;
+        let mut lists = Vec::with_capacity(query_terms.len());
+        for term in &query_terms {
+            let postings = self.postings.get(term).map_or(&[][..], Vec::as_slice);
+            let weight = 1 + (1 + self.documents.len() / (1 + postings.len())).ilog2() as usize;
+            total_weight += weight;
+            visits = visits.saturating_add(postings.len());
+            lists.push((postings, weight));
+        }
+        let mut sufficient_evidence = false;
+        let collect = |(document, (weight, count)): (usize, (usize, usize))| {
+            // Both products are bounded by MAX_QUERY_BYTES and the u32 document limit.
+            if count == 0 || 4 * weight < total_weight {
+                return None;
+            }
+            sufficient_evidence = true;
+            (self.documents[document].payload().len() <= context_bytes).then_some((
+                weight,
+                self.preferences.get(document).copied().unwrap_or_default(),
+                Reverse(document),
+                count,
+            ))
         };
         let matches = if visits >= self.documents.len() && visits != 0 {
             // Dense queries already traverse at least this many posting IDs.
-            // An indexed counter avoids a tree lookup for each visit.
-            let mut scores = vec![0_usize; self.documents.len()];
-            for &document in lists().flatten() {
-                scores[document as usize] += 1;
+            let mut scores = vec![(0, 0); self.documents.len()];
+            for (postings, weight) in lists {
+                for &document in postings {
+                    let score = &mut scores[document as usize];
+                    score.0 += weight;
+                    score.1 += 1;
+                }
             }
             scores
                 .into_iter()
@@ -228,10 +328,12 @@ impl<'a> ActiveLexicalIndex<'a> {
                 .filter_map(collect)
                 .collect::<Vec<_>>()
         } else {
-            let mut scores = BTreeMap::new();
-            for &document in lists().flatten() {
-                if self.documents[document as usize].payload().len() <= context_bytes {
-                    *scores.entry(document as usize).or_default() += 1;
+            let mut scores = BTreeMap::<_, (usize, usize)>::new();
+            for (postings, weight) in lists {
+                for &document in postings {
+                    let score = scores.entry(document as usize).or_default();
+                    score.0 += weight;
+                    score.1 += 1;
                 }
             }
             scores.into_iter().filter_map(collect).collect()
@@ -239,6 +341,8 @@ impl<'a> ActiveLexicalIndex<'a> {
         let eligible_candidates = matches.len();
         let abstention = if visits == 0 {
             Some("no_matching_terms")
+        } else if !sufficient_evidence {
+            Some("insufficient_evidence")
         } else if matches.is_empty() {
             Some("no_payload_fits")
         } else {
@@ -253,7 +357,7 @@ impl<'a> ActiveLexicalIndex<'a> {
                 None => 0,
                 Some(id) => {
                     matches
-                        .binary_search_by(|(_, Reverse(doc))| {
+                        .binary_search_by(|(_, _, Reverse(doc), _)| {
                             self.documents[*doc].digest().as_str().cmp(id)
                         })
                         .map_err(|_| CatalogError::InvalidQuery)?
@@ -261,14 +365,13 @@ impl<'a> ActiveLexicalIndex<'a> {
                 }
             };
             let end = start.saturating_add(limit).min(matches.len());
-            candidates.extend(
-                matches[start..end]
-                    .iter()
-                    .map(|&(matched_terms, Reverse(id))| AdvisoryMatch {
-                        evidence: self.documents[id],
-                        matched_terms,
-                    }),
-            );
+            candidates.extend(matches[start..end].iter().map(
+                |&(matched_weight, _, Reverse(id), matched_terms)| AdvisoryMatch {
+                    evidence: self.documents[id],
+                    matched_terms,
+                    matched_weight,
+                },
+            ));
             if end < matches.len() {
                 next_candidate_after = candidates.last().map(|hit| hit.evidence.digest());
             }
@@ -277,7 +380,7 @@ impl<'a> ActiveLexicalIndex<'a> {
         let mut remaining = context_bytes;
         let mut results = Vec::with_capacity(max_matches.min(ranked.len()));
         while remaining > 0 && results.len() < max_matches {
-            let Some((matched_terms, Reverse(document))) = ranked.pop() else {
+            let Some((matched_weight, _, Reverse(document), matched_terms)) = ranked.pop() else {
                 break;
             };
             let evidence = self.documents[document];
@@ -286,10 +389,12 @@ impl<'a> ActiveLexicalIndex<'a> {
                 results.push(AdvisoryMatch {
                     evidence,
                     matched_terms,
+                    matched_weight,
                 });
             }
         }
         Ok(RetrievalInspection {
+            query_weight: Some(total_weight),
             matches: results,
             eligible_candidates: Some(eligible_candidates),
             candidates,

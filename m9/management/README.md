@@ -127,7 +127,9 @@ the retained checkpoint before publishing this projection.
 {"version":"/manage/v1","scope":{"tenant":"team","project":"docs"},"operation":"knowledge.search","query":"recovery"}
 ```
 
-Search returns ranked advisory text, digests and matched-term counts.
+The policy publisher can install [the additive authority rank table](src/knowledge_authority_ranks.sql) on existing knowledge policy databases. It can assign a rank from 0 to 255 to each admitted authority label for the exact tenant, project and policy digest. Sources without a published rank have priority zero. The reader uses rank and admitted observation time to break lexical relevance ties. A change to an applicable rank invalidates paged inspection cursors. Existing databases can continue with equal source priority.
+
+Search returns ranked advisory text, digests, matched-term counts and weighted scores.
 Use `knowledge.inspect` with the same envelope to read the applied
 windows, acknowledged authority levels, eligible candidates, final ordered
 scores and abstention reason. The inspector lists candidate digests in
@@ -148,7 +150,7 @@ The entire page shares the configured retrieval text budget. The API orders
 browsing by digest. Continue with the response's `next_after` as `after` and
 its `selection_digest`. A change to scope, catalog, generation, policy or
 actual source windows invalidates the cursor. Search remains ranked by the
-same scoped retrieval engine; its advanced detail shows matched-term scores.
+same scoped retrieval engine. Advanced detail shows the weighted score and matched-term count.
 
 ### Import a document or repository
 

@@ -1,5 +1,6 @@
 //! Local /manage/v1 knowledge and Recall operations. The launcher selects stores.
 mod bootstrap_management;
+mod otlp_metrics;
 mod recovery_catalog;
 mod source_graph;
 
@@ -147,6 +148,9 @@ fn run() -> Result<(Vec<u8>, bool)> {
     }
     let (command, store, credential, html, open_page) = match arguments.as_slice() {
         [cmd, db, token] => (cmd, db, token, false, false),
+        [cmd, db, token, format] if cmd == "operations" && format == "--otlp" => {
+            (cmd, db, token, false, false)
+        }
         [cmd, db, token, format] if format == "--html" => (cmd, db, token, true, false),
         [cmd, db, token, flag] if cmd == "approvals" && flag == "--open" => {
             (cmd, db, token, false, true)
@@ -256,7 +260,17 @@ fn run() -> Result<(Vec<u8>, bool)> {
         output(service.with_approval_channel(&owner), &token, request, html)?
     } else if command == "operations" {
         let owner = observer()?;
-        output(service.with_operations(&owner), &token, request, html)?
+        if arguments.get(3).is_some_and(|flag| flag == "--otlp") {
+            let (scope, op) = request.advisory_view().ok_or(Error::InvalidRequest)?;
+            if op != "control.metrics" {
+                return Err(Error::InvalidRequest);
+            }
+            let scope = scope.clone();
+            let bytes = output(service.with_operations(&owner), &token, request, false)?;
+            otlp_metrics::encode(&bytes, &scope)?
+        } else {
+            output(service.with_operations(&owner), &token, request, html)?
+        }
     } else if command == "search" {
         let audit = audit_owner(&store).ok();
         let memory = recall_reader().ok();
@@ -451,8 +465,18 @@ fn run() -> Result<(Vec<u8>, bool)> {
             } else {
                 None
             };
+            let session_note_limit = env::var_os("WRIT_RECALL_SESSION_NOTE_LIMIT_SECONDS")
+                .map(|value| {
+                    value
+                        .to_str()
+                        .ok_or(Error::Unavailable)?
+                        .parse()
+                        .map_err(|_| Error::Unavailable)
+                })
+                .transpose()?;
             let writer = RecallLifecycle {
                 evidence,
+                session_note_limit,
                 database: reader.database.clone(),
                 scope: reader.scope.clone(),
                 generation: reader.generation.clone(),

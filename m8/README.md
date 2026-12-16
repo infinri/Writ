@@ -613,18 +613,42 @@ superseded content stays excluded. The inner image uses `correction_records`
 once a correction commits so incompatible readers refuse. The deployed
 consent importer still needs its independently admitted issuer.
 
-### Capture a scoped decision or experience
+### Capture typed scoped memory
 
 The consent import owner uses `SqliteAuthorityWriter::admit_capture` for an
 independently consented first revision. The candidate contains the exact source
-document as `text`, an ordinary content-bound consent with `record_kind` set
-to `decision` or `experience`, and the retention deadline. The document's
+document as `text`, a content-bound consent that names its `record_kind`, and the retention deadline. The document's
 SHA-256 must match both the consented content and its published M7 evidence.
 A decision supplies `kind`, `rationale`, `affected_artifacts`,
 `reported_approval` and `evidence`. An experience supplies `kind`,
 `observation`, `outcome`, `reported_by` and `evidence`. Each cites one to
 32 distinct published evidence digests. Approval and observation labels
 describe the source report and carry advisory authority only.
+
+Five additional kinds use the same consent admission, evidence and steward transaction.
+
+| Record kind | Fields in the cited source document, in addition to `kind` and `evidence` |
+|---|---|
+| `preference` | `preference` and `subject_id` matching the independently admitted consent |
+| `tool_outcome` | `tool` and `outcome` |
+| `evidence_observation` | `observation` and `reported_by` (`tool`, `user` or `independent_observer`) |
+| `architecture_constraint` | `constraint`, `owner` and `version` |
+| `session_note` | `session_id` and `note` |
+
+For these five kinds the admitted consent must name the source-reported
+`knowledge_class` (`fact`, `claim` or `low_confidence_inference`). An
+inference also requires a source-reported `confidence_basis_points`.
+Existing decision and experience documents without a class display as claims.
+The inspection and graph APIs report the class as advisory metadata.
+
+The consent importer configures its session-note lifetime in seconds with
+`SqliteAuthorityWriter::with_session_note_limit`. New session-note admission
+requires a configured limit and an expiry within that interval from the
+source observation. The installed management service checks its own
+`WRIT_RECALL_SESSION_NOTE_LIMIT_SECONDS` setting on preview and commit. A
+missing setting disables new session-note writes. Retention ends at or before consent expiry. A correction
+preserves the session identifier and cannot extend those deadlines. An exact
+previously admitted receipt remains replayable under a changed admission limit.
 
 The scoped Memory steward calls `memory.capture` with `memory_id`,
 `admission_id`, `record` and `preview: true`. Commit uses the same record,

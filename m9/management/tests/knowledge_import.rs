@@ -786,3 +786,151 @@ fn visibility_rebuild_and_refresh_use_scoped_owners_and_preserve_independent_adm
         0
     );
 }
+
+#[test]
+fn m12_v1_operator_stages_provenance_once_through_real_curator() {
+    let lab = Lab::new();
+    let path = lab.root.join("export.cypher");
+    // The neighbor requires two chunks even though the source fits in one.
+    let data = format!("CREATE (:Rule {{_dump_id: 'R1', rule_id: 'RULE-A', project: 'project', statement: 'operator guidance', mandatory: true}});\n\
+        CREATE (:Rule {{_dump_id: 'R2', rule_id: 'RULE-B', project: 'project', statement: '{}'}});\n\
+        MATCH (a {{_dump_id: 'R1'}}), (b {{_dump_id: 'R2'}}) CREATE (a)-[:TEACHES]->(b);\n", "related ".repeat(200));
+    fs::write(&path, &data).unwrap();
+    let hash = Digest::of_bytes(data.as_bytes());
+    let invoke = |action: &str, pin: Option<&str>| {
+        let mut cmd = Command::new("python3");
+        lab.configure(&mut cmd, &lab.baseline);
+        cmd.arg("-B")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../m12/migration-fixtures/import_v1.py"
+            ))
+            .arg(action)
+            .arg(&path)
+            .args([
+                "--source-commit",
+                &"b".repeat(40),
+                "--export-sha256",
+                &hash.as_str()[7..],
+                "--tenant",
+                "tenant",
+                "--project",
+                "project",
+            ]);
+        if let Some(pin) = pin {
+            cmd.args([
+                "--review-sha256",
+                pin,
+                "--management",
+                env!("CARGO_BIN_EXE_writ-manage-local"),
+                "--management-db",
+            ])
+            .arg(lab.root.join("management.db"))
+            .arg("--credential")
+            .arg(lab.root.join("token"));
+        }
+        cmd.output().unwrap()
+    };
+    let review = invoke("preview", None);
+    assert!(
+        review.status.success(),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    let review: Value = serde_json::from_slice(&review.stdout).unwrap();
+    let pin = review["review_sha256"].as_str().unwrap();
+    assert!(!invoke("stage", Some(pin)).status.success());
+    lab.owner
+        .execute(
+            "INSERT INTO knowledge_curators VALUES ('person','tenant','project')",
+            [],
+        )
+        .unwrap();
+    let stage = invoke("stage", Some(pin));
+    assert!(
+        stage.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stage.stderr)
+    );
+    let replay = invoke("stage", Some(pin));
+    assert!(replay.status.success());
+    assert_eq!(stage.stdout, replay.stdout);
+    let report: Value = serde_json::from_slice(&stage.stdout).unwrap();
+    assert_eq!(report["knowledge_receipt"]["job"]["state"], "indexed");
+    let result = &report["knowledge_receipt"]["job"]["result"];
+    assert_eq!(result["admitted"], false);
+    let lookup =
+        json!({"job":report["knowledge_receipt"]["job"]["job"],"legacy_id":"R1","limit":5});
+    assert_eq!(
+        lab.api(&lab.baseline, "knowledge.doctrine.edges", lookup.clone())["ok"],
+        false
+    );
+    let selected = lab.stages.join(result["slot"].as_str().unwrap());
+    assert_eq!(
+        lab.api(
+            &lab.baseline,
+            "knowledge.search",
+            json!({"query":"guidance"})
+        )["result"]["matches"],
+        json!([])
+    );
+    lab.policy.execute(
+        "UPDATE knowledge_publications SET checkpoint_revision=?,checkpoint_digest=?,generation=?",
+        params![result["checkpoint_revision"].as_str(), result["checkpoint_digest"].as_str(), result["generation"].as_str()],
+    ).unwrap();
+    lab.policy
+        .execute(
+            "INSERT INTO knowledge_sources VALUES ('tenant','project',?,?,?)",
+            params![
+                result["source_ref"].as_str(),
+                result["observed_at"].as_i64(),
+                result["observed_at"].as_i64()
+            ],
+        )
+        .unwrap();
+    let wrong_scope = lab.request(
+        &selected,
+        "other",
+        "knowledge.doctrine.edges",
+        lookup.clone(),
+        false,
+    );
+    assert!(!wrong_scope.status.success());
+    let visible = lab.api(&selected, "knowledge.doctrine.edges", lookup.clone());
+    assert_eq!(
+        visible["result"]["doctrine"]["relationships"][0]["type"], "TEACHES",
+        "{visible}"
+    );
+    assert_eq!(
+        visible["result"]["doctrine"]["relationships"][0]["target"],
+        "R2"
+    );
+    assert_eq!(visible["result"]["doctrine"]["truncated"], false);
+    let hit = lab.api(&selected, "knowledge.search", json!({"query":"guidance"}));
+    assert_eq!(
+        hit["result"]["matches"].as_array().unwrap().len(),
+        1,
+        "{hit}"
+    );
+    let imported: Value =
+        serde_json::from_str(hit["result"]["matches"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(imported["public_identity"]["rule_id"], "RULE-A");
+    assert_eq!(imported["content"]["statement"], "operator guidance");
+    assert_eq!(imported["legacy_id"], "R1");
+    assert_eq!(imported["quarantined_claims"], json!(["mandatory"]));
+    assert_eq!(imported["scope"]["project"], "project");
+    lab.policy
+        .execute(
+            "DELETE FROM knowledge_sources WHERE source_ref=?",
+            [result["source_ref"].as_str()],
+        )
+        .unwrap();
+    assert_eq!(
+        lab.api(&selected, "knowledge.doctrine.edges", lookup)["ok"],
+        false
+    );
+    lab.owner
+        .execute("DELETE FROM knowledge_curators", [])
+        .unwrap();
+    assert!(!invoke("stage", Some(pin)).status.success());
+}

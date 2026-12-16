@@ -686,3 +686,84 @@ PostgreSQL broker/effect path, Neo4j service, identity and key providers.
 The release dependency gate applies to both profiles.
 [Deployment profiles](../../docs/operations/deployment.md) ·
 [Release gates](../../docs/implementation/Writ-V2-sequencing-amendment.md)
+
+## Import a V1 corpus into the V2 knowledge catalog
+
+Use the installed `import_v1.py` with a read-only clone containing the
+approved V1 commit and an independently retained SHA-256 of its data export.
+The operator reads the committed `writ-corpus.cypher` blob without executing
+Cypher. With a private operator directory and the scoped curator credential:
+
+```sh
+python3 import_v1.py export --repo "$V1_REPO" --source-commit "$V1_COMMIT" \
+  --export-sha256 "$V1_SHA256" > corpus.cypher
+python3 import_v1.py preview corpus.cypher --source-commit "$V1_COMMIT" \
+  --export-sha256 "$V1_SHA256" --tenant "$TENANT" --project "$PROJECT"
+python3 import_v1.py stage corpus.cypher --source-commit "$V1_COMMIT" \
+  --export-sha256 "$V1_SHA256" --tenant "$TENANT" --project "$PROJECT" \
+  --review-sha256 "$APPROVED_REVIEW_SHA256" --management-db "$MANAGEMENT_DB" \
+  --credential "$CURATOR_CREDENTIAL"
+```
+
+The preview binds scope, exact export and a manifest of all transformed records.
+The V1 freeze has project labels and lacks tenant labels. Assign its tenant
+during review. Foreign tenant or project labels, duplicate IDs, unresolved
+edges and unrecognized node classes refuse the entire transform before upload.
+The record for each node contains scoped outgoing typed edges, V1 identity,
+source commit, original property digest and advisory content. Enforcement
+claims remain quarantined. Prior decisions and approval records retain lineage
+and review commitments. Their text requires separate authority for disclosure
+or Recall capture. Never import V1 authorization from a source record.
+
+The curator uploads through the existing versioned local management service.
+The receipt identifies the staged M7 catalog generation. An exact retry
+recovers the original job after interruption. A cancelled job can be retried
+with a new positive `--attempt`. Use `--predecessor` with the published source
+reference for an authorized refresh. The existing independent M7 publisher
+determines whether to select the staged generation. Until selection the prior
+generation and retrieval state stay active. Relationships here are scoped
+catalog provenance documents. Publishing a Neo4j projection or a separately
+consented Recall record requires its own admitted owner. The importer keeps
+source staleness/validation metadata and separately records each supplied
+per-kind public ID. Source lifetime, consent and visibility policies that
+the catalog cannot enforce cause the import to refuse before upload.
+
+Read active doctrine relationships through the scoped Viewer operation:
+
+```json
+{"version":"/manage/v1","scope":{"tenant":"team","project":"writ"},"operation":"knowledge.doctrine.edges","job":"sha256:<import-job>","legacy_id":"<V1 dump ID>","limit":20}
+```
+
+Pass the envelope on stdin to `writ-manage-local knowledge MANAGEMENT_DB
+CREDENTIAL`. The reader assembles both source and target from the active
+catalog's content-addressed chunks, checks scope, job, source observation and
+exact file digests, and returns the original V1 relation names. Archived and
+review-held endpoints stay excluded. Up to 50 edges can be returned from
+one node. The entire read uses at most 128 record lookups, 256 chunks and
+512 KiB of content and refuses if the work exceeds those bounds. Source
+withdrawal, unpublished generations and foreign jobs cannot return the graph.
+
+## Compare a V1 observation with a V2 shadow decision
+
+Capture the final V1 host verdict through an independently observed channel.
+Bind the capture to the normalized V2 request at collection time. The
+installed offline compiler runs the pure V2 kernel without a broker,
+permit, grant, host call or effect adapter:
+
+```sh
+writ-policy-compile --shadow-decision "$CAPTURE_SHA256" - < capture.json
+```
+
+`CAPTURE_SHA256` is the independently retained `sha256:<hex>` of the exact
+file. The closed capture object has `contract: "writ-shadow-decision/1"`,
+`v2_input` (the normal kernel `request`, `bundle`, `state_revision`, and
+`now`), and a `v1_observation` object. The latter contains the V1
+`source_commit`, `tenant`, `project`, D-006 canonical `request_sha256`,
+`evidence_sha256` of the retained host evidence and the normalized final
+`outcome` (`allow`, `deny`, `require_approval` or `unobserved`). The
+collector owns truthful attribution of the historical evidence. A missing
+verdict or silent hook yields `unobserved`. Do not synthesize a host grant.
+A match exits 0. A divergence or inconclusive disposition exits 1.
+Malformed, mismatched, or oversized captures exit 2. Each completed comparison
+includes the V2 decision, capture digest and V1 evidence reference; production
+cutover and rollback decisions stay with the deployment owner.

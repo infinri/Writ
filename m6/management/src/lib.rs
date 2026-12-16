@@ -913,6 +913,17 @@ impl<'a> Service<'a> {
                         .browse(&scope, request)?,
                 )
             }
+            Operation::DoctrineEdges(job, node, limit) => {
+                let guard = _identity_guard.ok_or(Error::Unauthorized)?;
+                let result = self
+                    .knowledge
+                    .ok_or(Error::Unavailable)?
+                    .doctrine_edges(&scope, &job, &node, limit)?;
+                if !guard.still_valid() {
+                    return Err(Error::Unauthorized);
+                }
+                ResponseV1::Metadata(result)
+            }
             Operation::KnowledgeProvenance(page) => {
                 _identity_guard.ok_or(Error::Unauthorized)?;
                 ResponseV1::Metadata(
@@ -1182,7 +1193,8 @@ fn authorize_resource(
                 Err(Error::NotFound)
             }
         }
-        Operation::KnowledgeProvenance(_)
+        Operation::DoctrineEdges(..)
+        | Operation::KnowledgeProvenance(_)
         | Operation::KnowledgeSearch(_)
         | Operation::KnowledgeInspect(..)
         | Operation::KnowledgeBrowse(_)

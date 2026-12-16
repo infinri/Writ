@@ -452,7 +452,21 @@ fn state_and_ordered_receipts_match_the_existing_authority() {
 
 #[test]
 fn consistent_outer_digest_cannot_substitute_for_valid_authority_facts() {
-    for operation in ["invalid-cleanup", "invalid-content", "invalid-edge"] {
+    for operation in ["note-valid-tombstone", "note-valid-successor"] {
+        let store = Store::new();
+        store.write(operation);
+        store
+            .reader()
+            .read_view(&store.scope, 3)
+            .expect("valid session note image");
+    }
+    for operation in [
+        "invalid-cleanup",
+        "invalid-content",
+        "invalid-edge",
+        "note-invalid-tombstone",
+        "note-invalid-extension",
+    ] {
         let store = Store::new();
         let reader = store.reader();
         reader

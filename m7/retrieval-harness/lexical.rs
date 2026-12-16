@@ -68,8 +68,8 @@ enum Candidate {
 impl Candidate {
     fn name(&self) -> &'static str {
         match self {
-            Self::Lexical => "v2-lexical-fixture",
-            Self::IndexedLexical => "v2-active-index-lexical/1",
+            Self::Lexical => "v2-weighted-coverage-scan/1",
+            Self::IndexedLexical => "v2-active-index-weighted-coverage/1",
             Self::Weighted(weighted::Mode::Bm25) => "v2-bm25/1",
             Self::Weighted(weighted::Mode::Coverage) => "v2-weighted-coverage/1",
             Self::Weighted(weighted::Mode::NoCutoff) => "v2-weighted-coverage-no-cutoff/1",

@@ -55,6 +55,33 @@ enum SourceRecord {
         _approval: ApprovalStatus,
         evidence: Vec<String>,
     },
+    Preference {
+        subject_id: String,
+        preference: String,
+        evidence: Vec<String>,
+    },
+    ToolOutcome {
+        tool: String,
+        outcome: String,
+        evidence: Vec<String>,
+    },
+    EvidenceObservation {
+        observation: String,
+        #[serde(rename = "reported_by")]
+        _observer: Reporter,
+        evidence: Vec<String>,
+    },
+    ArchitectureConstraint {
+        constraint: String,
+        owner: String,
+        version: String,
+        evidence: Vec<String>,
+    },
+    SessionNote {
+        session_id: String,
+        note: String,
+        evidence: Vec<String>,
+    },
     Experience {
         observation: String,
         outcome: String,
@@ -142,6 +169,47 @@ pub(in crate::sqlite_authority) fn record_references(
             }
             evidence
         }
+        (
+            RecordKind::Preference,
+            SourceRecord::Preference {
+                subject_id,
+                preference,
+                evidence,
+            },
+        ) if subject_id == c.subject_id && text(&preference, 8192) => evidence,
+        (
+            RecordKind::ToolOutcome,
+            SourceRecord::ToolOutcome {
+                tool,
+                outcome,
+                evidence,
+            },
+        ) if text(&tool, 256) && text(&outcome, 8192) => evidence,
+        (
+            RecordKind::EvidenceObservation,
+            SourceRecord::EvidenceObservation {
+                observation,
+                evidence,
+                ..
+            },
+        ) if text(&observation, 8192) => evidence,
+        (
+            RecordKind::ArchitectureConstraint,
+            SourceRecord::ArchitectureConstraint {
+                constraint,
+                owner,
+                version,
+                evidence,
+            },
+        ) if text(&constraint, 8192) && text(&owner, 256) && text(&version, 128) => evidence,
+        (
+            RecordKind::SessionNote,
+            SourceRecord::SessionNote {
+                session_id,
+                note,
+                evidence,
+            },
+        ) if crate::graph::identifier(&session_id) && text(&note, 8192) => evidence,
         _ => return Err(GraphError::Contract),
     };
     if links.is_empty()
@@ -155,6 +223,13 @@ pub(in crate::sqlite_authority) fn record_references(
         return Err(GraphError::Contract);
     }
     Ok(links)
+}
+
+pub(super) fn note_session(memory: &ImportMemory) -> Result<String, GraphError> {
+    match serde_json::from_str(&memory.text).map_err(|_| GraphError::Contract)? {
+        SourceRecord::SessionNote { session_id, .. } => Ok(session_id),
+        _ => Err(GraphError::Contract),
+    }
 }
 
 fn payload(record: &ImportMemory) -> Value {
@@ -254,6 +329,7 @@ impl SqliteAuthorityWriter {
             None,
             |_, binding, image| {
                 super::require_revision(binding, revision)?;
+                self.check_session_retention(&record)?;
                 new_head(image, &record)?;
                 Ok(Change::Retain(binding.revision))
             },
@@ -310,13 +386,14 @@ impl SqliteAuthorityWriter {
         at: i64,
     ) -> Result<Value, GraphError> {
         let record = self.initial_record(request)?;
+        self.check_session_retention(&record)?;
         let c = &record.consent;
         self.authority.with_verified_state(&self.authority.scope, at, |db,index,raw,_| {
             let image: Image = serde_json::from_str(raw).map_err(|_| GraphError::Unavailable)?;
             window(&record, at)?;
             new_head(&image,&record)?;
             check_admission(db, &index.binding, request.admission_id, &record)?;
-            Ok(json!({"memory_id":c.memory_id,"record_kind":c.record_kind, "expected_revision":index.binding.revision,
+            Ok(json!({"memory_id":c.memory_id,"record_kind":c.record_kind, "knowledge_class":c.reported_class(), "expected_revision":index.binding.revision,
                 "head_revision":0, "evidence_sha256":c.evidence.evidence_sha256,"provenance":c.evidence,
                 "consent_id":c.consent_id, "retained_until":record.retained_until, "admission_id":request.admission_id,
                 "evidence_links":references(&record)?}))
@@ -360,6 +437,7 @@ impl SqliteAuthorityWriter {
             |tx, binding, image| {
                 super::require_revision(binding, expected.expected_revision)?;
                 verify()?;
+                self.check_session_retention(&record)?;
                 new_head(image, &record)?;
                 check_admission(tx, binding, request.admission_id, &record)?;
                 image.capture_history.push(CaptureEvent {

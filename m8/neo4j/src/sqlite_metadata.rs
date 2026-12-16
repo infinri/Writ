@@ -7,6 +7,7 @@ use std::path::Path;
 pub(super) struct ManagementMetadata {
     pub(super) provenance: Evidence,
     pub(super) needs_review: bool,
+    pub(super) knowledge_class: Option<super::KnowledgeClass>,
     pub(super) record_kind: Option<super::RecordKind>,
     pub(super) capture: Option<Value>,
     pub(super) confidence: Option<u16>,
@@ -69,6 +70,7 @@ impl AuthorityView for MetadataView {
             value["review_status"] = json!("needs_review");
         }
         if let Some(kind) = m.record_kind {
+            value["knowledge_class"] = json!(m.knowledge_class);
             value["record_kind"] = json!(kind);
             value["capture"] = m.capture.clone().ok_or(GraphError::Unavailable)?;
         }

@@ -102,6 +102,8 @@ pub struct SourceMember {
 pub struct AdvisoryMatch<'a> {
     pub evidence: &'a Evidence,
     pub matched_terms: usize,
+    /// Sum of the matched distinct content terms’ scope-local weights.
+    pub matched_weight: usize,
 }
 
 type ProjectCatalog = BTreeMap<String, Evidence>;
@@ -322,57 +324,83 @@ fn rank<'a>(
     if query_terms.is_empty() {
         return Ok(Vec::new());
     }
-    let mut matches = Vec::new();
-    for evidence in entries
-        .into_iter()
-        .filter(|entry| entry.payload.len() <= context_bytes)
-    {
-        let Ok(text) = std::str::from_utf8(&evidence.payload) else {
-            continue;
-        };
-        let count = query_terms.intersection(&terms(text)).count();
-        if count != 0 {
-            if !evidence.has_valid_payload() {
-                return Err(CatalogError::Integrity);
-            }
-            matches.push(AdvisoryMatch {
-                evidence,
-                matched_terms: count,
-            });
-        }
-    }
-    Ok(rank_within_budget(matches, max_matches, context_bytes))
+    // A one-shot scan only retains postings for these bounded query terms.
+    let index = ActiveLexicalIndex::build(
+        0,
+        entries.into_iter().collect(),
+        usize::MAX,
+        Some(&query_terms),
+    )?;
+    index.retrieve(query, max_matches, context_bytes)
 }
 
-fn rank_within_budget(
-    mut matches: Vec<AdvisoryMatch<'_>>,
-    max_matches: usize,
-    context_bytes: usize,
-) -> Vec<AdvisoryMatch<'_>> {
-    matches.sort_unstable_by(|first, second| {
-        second
-            .matched_terms
-            .cmp(&first.matched_terms)
-            .then_with(|| first.evidence.digest.cmp(&second.evidence.digest))
-    });
-    let mut remaining = context_bytes;
-    matches
-        .into_iter()
-        .filter(|candidate| {
-            let Some(after) = remaining.checked_sub(candidate.evidence.payload.len()) else {
-                return false;
-            };
-            remaining = after;
-            true
-        })
-        .take(max_matches)
-        .collect()
-}
-
-fn lexical_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
+/// Content vocabulary shared by the installed ranker and offline comparisons.
+pub fn lexical_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
         .filter(|part| !part.is_empty())
         .map(str::to_lowercase)
+        .filter(|term| {
+            !matches!(
+                term.as_str(),
+                "a" | "an"
+                    | "and"
+                    | "are"
+                    | "as"
+                    | "at"
+                    | "be"
+                    | "by"
+                    | "can"
+                    | "could"
+                    | "did"
+                    | "do"
+                    | "does"
+                    | "for"
+                    | "from"
+                    | "had"
+                    | "has"
+                    | "have"
+                    | "how"
+                    | "i"
+                    | "in"
+                    | "into"
+                    | "is"
+                    | "it"
+                    | "its"
+                    | "may"
+                    | "of"
+                    | "on"
+                    | "or"
+                    | "our"
+                    | "should"
+                    | "so"
+                    | "than"
+                    | "that"
+                    | "the"
+                    | "their"
+                    | "them"
+                    | "then"
+                    | "there"
+                    | "these"
+                    | "they"
+                    | "this"
+                    | "to"
+                    | "too"
+                    | "use"
+                    | "was"
+                    | "we"
+                    | "were"
+                    | "what"
+                    | "when"
+                    | "where"
+                    | "which"
+                    | "who"
+                    | "will"
+                    | "with"
+                    | "would"
+                    | "you"
+                    | "your"
+            )
+        })
 }
 
 fn terms(text: &str) -> BTreeSet<String> {

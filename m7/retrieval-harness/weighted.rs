@@ -352,6 +352,7 @@ impl<'a> WeightedIndex<'a> {
                     AdvisoryMatch {
                         evidence: self.entries[index],
                         matched_terms,
+                        matched_weight: coverage,
                     },
                 ))
             })
@@ -399,90 +400,25 @@ fn terms(text: &str, mode: Mode) -> impl Iterator<Item = String> + '_ {
             | Mode::FrequencyAdmittedDocumentTitle
     );
     let normalize_verbs = matches!(mode, Mode::FrequencyInflection);
-    text.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .map(str::to_lowercase)
-        .filter(|term| {
-            !matches!(
-                term.as_str(),
-                "a" | "an"
-                    | "and"
-                    | "are"
-                    | "as"
-                    | "at"
-                    | "be"
-                    | "by"
-                    | "can"
-                    | "could"
-                    | "did"
-                    | "do"
-                    | "does"
-                    | "for"
-                    | "from"
-                    | "had"
-                    | "has"
-                    | "have"
-                    | "how"
-                    | "i"
-                    | "in"
-                    | "into"
-                    | "is"
-                    | "it"
-                    | "its"
-                    | "may"
-                    | "of"
-                    | "on"
-                    | "or"
-                    | "our"
-                    | "should"
-                    | "so"
-                    | "than"
-                    | "that"
-                    | "the"
-                    | "their"
-                    | "them"
-                    | "then"
-                    | "there"
-                    | "these"
-                    | "they"
-                    | "this"
-                    | "to"
-                    | "too"
-                    | "use"
-                    | "was"
-                    | "we"
-                    | "were"
-                    | "what"
-                    | "when"
-                    | "where"
-                    | "which"
-                    | "who"
-                    | "will"
-                    | "with"
-                    | "would"
-                    | "you"
-                    | "your"
-            )
-        })
-        .map(move |mut term| {
-            if normalize_plurals && term.is_ascii() {
-                if term.len() > 5 && term.ends_with("ies") {
-                    term.truncate(term.len() - 3);
-                    term.push('y');
-                } else if term.len() > 4
-                    && term.ends_with('s')
-                    && !["ss", "us", "is"]
-                        .iter()
-                        .any(|suffix| term.ends_with(suffix))
-                {
-                    term.pop();
-                }
+    evidence_catalog::lexical_tokens(text).map(move |mut term| {
+        if normalize_plurals && term.is_ascii() {
+            if term.len() > 5 && term.ends_with("ies") {
+                term.truncate(term.len() - 3);
+                term.push('y');
+            } else if term.len() > 4
+                && term.ends_with('s')
+                && !["ss", "us", "is"]
+                    .iter()
+                    .any(|suffix| term.ends_with(suffix))
+            {
+                term.pop();
             }
-            if normalize_verbs {
-                term.truncate(verb_stem(&term).len());
-            }
-            term
-        })
+        }
+        if normalize_verbs {
+            term.truncate(verb_stem(&term).len());
+        }
+        term
+    })
 }
 
 fn verb_stem(term: &str) -> &str {

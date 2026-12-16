@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlencode
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import browser_presentation as presentation
 import browser_upload
+import browser_telemetry
 COOKIE = "__Host-writ-session"
 FAMILIES = {"packs", "keys", "integrations", "administration", "approvals", "audit", "knowledge", "curate", "memory", "settings", "identity", "policy", "contracts","search","operations"}
 ADMIN_READS = {"restore-drill":("admin.recovery.inspect",(),"Inspect verified restore drill"),
@@ -400,10 +401,24 @@ class Management(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def owner_call(self, family, operation, scope, *args, **kwargs):
+        exporter = self.server.telemetry
+        if exporter is None:
+            return subprocess.run(*args, **kwargs)
+        started = time.time_ns()
+        monotonic = time.monotonic_ns()
+        ok = False
+        try:
+            result = subprocess.run(*args, **kwargs)
+            ok = result.returncode == 0
+            return result
+        finally:
+            exporter.record(family, operation, scope, started, time.monotonic_ns() - monotonic, ok)
+
     def health_summary(self, config, scope, fingerprint, expires):
         request = {"version":"/manage/v1", "scope":scope, "operation":"control.health"}
         try:
-            response = subprocess.run(
+            response = self.owner_call("operations", "control.health", scope,
                 [config.management, "operations", config.management_db, config.credentials / fingerprint[7:]],
                 input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db),
@@ -444,7 +459,7 @@ class Management(BaseHTTPRequestHandler):
                                 ensure_ascii=False,separators=(",",":")).encode()
                 require(len(body)<=MAX_REQUEST)
                 env=os.environ|{"WRIT_MANAGEMENT_IDENTITY_DB":str(config.identity_db),"WRIT_BROWSER_CREDENTIAL_DIGEST":fp}
-                cmd=subprocess.run([config.management,"curate",config.management_db,config.credentials/fp[7:]],
+                cmd=self.owner_call("curate",operation,scope,[config.management,"curate",config.management_db,config.credentials/fp[7:]],
                                    input=body,capture_output=True,env=env,timeout=max(0.01,min(30,until-time.time())))
                 require(time.time()<until)
                 result=json.loads(cmd.stdout,object_pairs_hook=unique)
@@ -567,7 +582,7 @@ class Management(BaseHTTPRequestHandler):
             args=[config.management,family,config.management_db,config.credentials / fingerprint[7:]]
             if as_html:
                 args.append("--html")
-            cmd=subprocess.run(args,input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,
+            cmd=self.owner_call(family,body.get("operation"),scope,args,input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env,
                                timeout=max(0.01, min(30,expires-time.time())),check=False)
             require(time.time()<expires)
             if name in CHANGES:
@@ -602,6 +617,13 @@ class Management(BaseHTTPRequestHandler):
     do_POST=do_GET
 
 class Server(HTTPServer):
+    telemetry = None
+
+    def server_close(self):
+        if self.telemetry is not None:
+            self.telemetry.close()
+        super().server_close()
+
     def get_request(self):
         connection, address=super().get_request()
         connection.settimeout(5)
@@ -621,6 +643,10 @@ def server(args):
     http.config=args
     http.authority=f"127.0.0.1:{http.server_port}"
     http.tls=tls
+    allowed = {(family, operation) for family, operation, _, _ in FORMS.values()}
+    allowed.update(("curate", f"knowledge.{kind}.{action}")
+                   for kind in ("import", "refresh") for action in ("start", "upload", "finish"))
+    http.telemetry = browser_telemetry.Exporter.configured(allowed)
     return http
 
 if __name__=="__main__":

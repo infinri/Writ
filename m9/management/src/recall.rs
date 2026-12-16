@@ -11,6 +11,7 @@ pub struct RecallLifecycle {
     pub scope: Scope,
     pub generation: String,
     pub max_state_bytes: usize,
+    pub session_note_limit: Option<std::num::NonZeroU32>,
     pub evidence: Option<evidence_catalog::PromotionCatalog>,
 }
 
@@ -35,6 +36,10 @@ impl RecallLifecycle {
             self.max_state_bytes,
         )
         .map(|writer| {
+            let writer = match self.session_note_limit {
+                Some(limit) => writer.with_session_note_limit(limit),
+                None => writer,
+            };
             if receipt_only {
                 writer.matching_receipts_only()
             } else {

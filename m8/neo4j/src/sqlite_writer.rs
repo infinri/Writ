@@ -92,6 +92,7 @@ fn load_receipt(
 pub struct SqliteAuthorityWriter {
     authority: SqliteAuthority,
     receipt_only: bool,
+    session_note_limit_seconds: Option<i64>,
 }
 
 /// Immutable preview for a specific authority scope, generation and revision.
@@ -157,7 +158,28 @@ impl SqliteAuthorityWriter {
         Ok(Self {
             authority: SqliteAuthority::new(path, scope, store_id, max_state_bytes)?,
             receipt_only: false,
+            session_note_limit_seconds: None,
         })
+    }
+
+    /// Configure the maximum lifetime that the consent importer may admit for session notes.
+    /// Omit this setting to refuse new notes while preserving reads, withdrawals and erasure.
+    pub fn with_session_note_limit(mut self, seconds: std::num::NonZeroU32) -> Self {
+        self.session_note_limit_seconds = Some(i64::from(seconds.get()));
+        self
+    }
+
+    fn check_session_retention(&self, record: &ImportMemory) -> Result<(), GraphError> {
+        let consent = &record.consent;
+        if consent.record_kind == Some(super::RecordKind::SessionNote) {
+            let limit = self
+                .session_note_limit_seconds
+                .ok_or(GraphError::Contract)?;
+            if consent.expires_at > consent.evidence.observed_at.saturating_add(limit) {
+                return Err(GraphError::Contract);
+            }
+        }
+        Ok(())
     }
 
     /// Restrict steward requests to their original actor-bound operation receipt.

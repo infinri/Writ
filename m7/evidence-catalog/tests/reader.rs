@@ -113,6 +113,18 @@ fn cli_uses_only_the_pinned_generation_and_bounds_query_input() {
     for (query, cap, reason, eligible) in [
         ("one", "1", "no_payload_fits", json::Value::Int(0)),
         ("absent", "16", "no_matching_terms", json::Value::Int(0)),
+        (
+            "one unknown unusual unrelated",
+            "16",
+            "insufficient_evidence",
+            json::Value::Int(0),
+        ),
+        (
+            "the and how",
+            "16",
+            "no_matching_terms",
+            json::Value::Int(0),
+        ),
         ("one", "0", "context_budget_zero", json::Value::Null),
     ] {
         let output = read(

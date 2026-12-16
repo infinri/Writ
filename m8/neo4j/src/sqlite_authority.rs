@@ -606,6 +606,34 @@ struct Consent {
     confidence_basis_points: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     record_kind: Option<RecordKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    knowledge_class: Option<KnowledgeClass>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum KnowledgeClass {
+    Fact,
+    Claim,
+    LowConfidenceInference,
+}
+
+impl Consent {
+    fn valid_class(&self) -> bool {
+        let class_bound = match self.record_kind {
+            None => self.knowledge_class.is_none(),
+            Some(RecordKind::Decision | RecordKind::Experience) => true,
+            Some(_) => self.knowledge_class.is_some(),
+        };
+        class_bound
+            && (self.knowledge_class != Some(KnowledgeClass::LowConfidenceInference)
+                || self.confidence_basis_points.is_some())
+    }
+
+    fn reported_class(&self) -> Option<KnowledgeClass> {
+        self.record_kind
+            .map(|_| self.knowledge_class.unwrap_or(KnowledgeClass::Claim))
+    }
 }
 
 /// Advisory project knowledge with an independently consented source document.
@@ -614,6 +642,11 @@ struct Consent {
 enum RecordKind {
     Decision,
     Experience,
+    Preference,
+    ToolOutcome,
+    EvidenceObservation,
+    ArchitectureConstraint,
+    SessionNote,
 }
 
 #[derive(Deserialize)]
@@ -989,6 +1022,9 @@ impl State<'_> {
                 return Err(invalid);
             }
             if c.scope != binding.scope
+                || !c.valid_class()
+                || (c.record_kind == Some(RecordKind::SessionNote)
+                    && item.retained_until > c.expires_at)
                 || !c.evidence.valid()
                 || c.confidence_basis_points
                     .is_some_and(|score| score > 10_000)
@@ -1046,6 +1082,9 @@ impl State<'_> {
                     right.revision - 1 != left.revision
                         || right.subject_id != left.subject_id
                         || right.record_kind != left.record_kind
+                        || (right.record_kind == Some(RecordKind::SessionNote)
+                            && (right.expires_at > left.expires_at
+                                || pair[1].retained_until > pair[0].retained_until))
                         || right.evidence.observed_at < left.evidence.observed_at
                 })
             {
@@ -1069,6 +1108,7 @@ impl State<'_> {
                     if retain_metadata {
                         metadata.push(ManagementMetadata {
                             needs_review: marks.contains(&(id.as_str(), c.revision)),
+                            knowledge_class: c.reported_class(),
                             provenance: c.evidence,
                             confidence: c.confidence_basis_points,
                             record_kind: c.record_kind,

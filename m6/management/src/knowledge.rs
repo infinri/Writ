@@ -80,6 +80,16 @@ pub struct ProvenancePage {
 }
 
 pub trait KnowledgeBoundary {
+    fn doctrine_edges(
+        &self,
+        _scope: &Scope,
+        _job: &str,
+        _node: &str,
+        _limit: usize,
+    ) -> Result<Value> {
+        Err(Error::Unavailable)
+    }
+
     fn search_sources(&self, _scope: &Scope, _term: &str, _limit: usize) -> Result<Vec<Value>> {
         Err(Error::Unavailable)
     }

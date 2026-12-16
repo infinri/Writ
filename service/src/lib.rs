@@ -66,6 +66,7 @@ mod launcher_runner;
 mod runner_daemon;
 mod runner_inputs;
 mod runner_provision;
+mod telemetry;
 pub mod trial_readback;
 pub use launcher_runner::LauncherBrokerConfig;
 pub mod seal;
@@ -1101,6 +1102,7 @@ impl TimedRead for Peer<'_> {
 
 /// What a handled request does to its connection.
 enum Next {
+    Effect(Value, Option<telemetry::Trace>),
     Continue(Option<Value>),
     Close(Value),
 }
@@ -1174,6 +1176,16 @@ fn serve_connection(conn: &mut Conn<'_>, stream: UnixStream, endpoint: Endpoint)
             },
         };
         match next {
+            Next::Effect(reply, trace) => {
+                let start = trace.as_ref().map(|_| std::time::Instant::now());
+                let result = write_control(&mut writer, &reply);
+                if let (Some(trace), Some(start)) = (trace, start) {
+                    trace.response(start, result.is_ok());
+                }
+                if result.is_err() {
+                    return;
+                }
+            }
             Next::Continue(None) => {}
             Next::Continue(Some(reply)) => {
                 if write_control(&mut writer, &reply).is_err() {
@@ -1226,12 +1238,15 @@ impl Conn<'_> {
                 let Some(identity) = &self.runner_identity else {
                     return Next::Close(generic());
                 };
-                Next::Continue(Some(dispatch.request(
+                let trace = dispatch.trace(identity, proposal);
+                let reply = dispatch.request(
                     self.lifecycle,
                     identity,
                     proposal.clone(),
                     Duration::from_secs(self.service.config.limits.request_seconds),
-                )))
+                    trace.clone(),
+                );
+                Next::Effect(reply, trace)
             }
             Some("snapshot.ingest.begin") => {
                 if op_members(v, &[]).is_none() || self.ingest.is_some() {

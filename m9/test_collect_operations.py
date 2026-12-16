@@ -102,13 +102,20 @@ class Reports(unittest.TestCase):
         env = os.environ | {"WRIT_MANAGEMENT_IDENTITY_DB":str(self.root/"identity"),
                             "WRIT_OPERATIONS_DB":str(self.root/"observer"),
                             "WRIT_OPERATIONS_OWNER":"owner","WRIT_OPERATIONS_GENERATION":"generation"}
-        def run(op, project="project", html=False, **fields):
+        def run(op, project="project", html=False, otlp=False, **fields):
             args = [env["WRIT_TEST_MANAGEMENT"],"operations",str(self.root/"management"),str(self.root/"credential")]
             body = {"version":"/manage/v1","scope":{"tenant":"tenant","project":project},"operation":op,**fields}
+            if otlp:
+                args.append("--otlp")
             if html:
                 args.append("--html")
             call = subprocess.run(args, input=json.dumps(body), text=True, capture_output=True, env=env)
             return call.stdout if html else json.loads(call.stdout)
+        export = run("control.metrics", otlp=True, window="1h")["resourceMetrics"][0]
+        metrics = {m["name"]: m["gauge"]["dataPoints"] for m in export["scopeMetrics"][0]["metrics"]}
+        self.assertEqual(metrics["writ.decision_p95_us"][0]["asInt"], "19")
+        self.assertEqual(len(metrics["writ.peak_rss_bytes"]), 1)
+        self.assertFalse(run("control.metrics", project="other", otlp=True, window="1h")["ok"])
         for window in ("1h","24h","7d"):
             data = run("control.metrics", window=window)["result"]
             comps = {r["component"]:r for r in data["components"]}

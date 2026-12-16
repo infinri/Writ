@@ -58,6 +58,43 @@ elif action == "reformat":
         raw = json.dumps(json.loads(raw), sort_keys=False, indent=2, ensure_ascii=False)
         sql.execute("UPDATE recall_state SET state=?,state_sha256=?",
                     (raw, _state_digest(ViewBinding(scope, store_id, revision), raw)))
+elif action.startswith("note-"):
+    with sqlite3.connect(path) as sql:
+        revision, raw = sql.execute("SELECT revision,state FROM recall_state").fetchone()
+        state = json.loads(raw)
+        first = state.pop("memories")[0]
+        state["edges"] = []
+        source = json.dumps({"kind": "session_note", "session_id": "active", "note": "private",
+                             "evidence": ["sha256:" + "b" * 64]})
+        fingerprint = sha256(source.encode()).hexdigest()
+        consent = first["consent"]
+        consent.update(record_kind="session_note", knowledge_class="claim", content_sha256=fingerprint,
+                       granted_at=1, expires_at=8)
+        consent["evidence"].update(evidence_sha256="sha256:" + fingerprint, observed_at=1)
+        state["capture_history"] = [{"memory_id": consent["memory_id"], "kind": "session_note",
+                                    "evidence": "sha256:" + fingerprint, "actor": "steward", "at": 1,
+                                    "admission_id": "consent", "operation_id": "note", "committed_revision": 1}]
+        state["capture_records"] = []
+        state["expired"] = [[consent, 6]]
+        state["purged_through"] = 6
+        if action == "note-invalid-tombstone":
+            consent["expires_at"] = 5
+        if action in ("note-invalid-extension", "note-valid-successor"):
+            successor = {**consent, "revision": 2, "consent_id": "next"}
+            state["capture_records"].append({"text": source, "retained_until": 7, "consent": successor})
+            state["purged_through"] = 0
+            state["expired"] = []
+            state["capture_records"].insert(0, {"text": source, "retained_until": 6, "consent": consent})
+            state["capture_records"][1]["retained_until"] = 6 if action == "note-valid-successor" else 7
+        raw = json.dumps(state, sort_keys=True, separators=(",", ":"))
+        sql.execute("UPDATE recall_state SET state=?,state_sha256=?",
+                    (raw, _state_digest(ViewBinding(scope, store_id, revision), raw)))
+    try:
+        store.read_view(scope, 3)
+    except GraphUnavailable:
+        assert action.startswith("note-invalid")
+    else:
+        assert action.startswith("note-valid")
 elif action in ("invalid-cleanup", "invalid-content", "invalid-edge"):
     with sqlite3.connect(path) as sql:
         revision, raw = sql.execute("SELECT revision,state FROM recall_state").fetchone()

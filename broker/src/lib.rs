@@ -62,6 +62,7 @@ pub mod approval_store;
 pub mod authorize;
 pub mod clock;
 pub mod contracts;
+pub mod diagnostics;
 pub mod effects;
 pub mod evaluator_publication;
 pub mod evaluator_rubric;

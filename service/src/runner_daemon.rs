@@ -165,6 +165,7 @@ impl EffectAdapter for RunnerOnly {
 }
 
 struct Work {
+    trace: Option<crate::telemetry::Trace>,
     identity: ConnectionIdentity,
     proposal: Value,
     reply: SyncSender<Value>,
@@ -173,21 +174,31 @@ struct Work {
 }
 
 #[derive(Clone)]
-pub(super) struct Dispatch(SyncSender<Work>);
+pub(super) struct Dispatch(SyncSender<Work>, Option<crate::telemetry::Exporter>);
 
 impl Dispatch {
+    pub(super) fn trace(
+        &self,
+        identity: &ConnectionIdentity,
+        proposal: &Value,
+    ) -> Option<crate::telemetry::Trace> {
+        crate::telemetry::Trace::begin(self.1.as_ref()?, identity, proposal)
+    }
+
     pub(super) fn request(
         &self,
         lifecycle: &Arc<Lifecycle>,
         identity: &ConnectionIdentity,
         proposal: Value,
         timeout: Duration,
+        trace: Option<crate::telemetry::Trace>,
     ) -> Value {
         let Some(in_flight) = lifecycle.enter() else {
             return refused(SERVICE_STOPPING);
         };
         let (reply, response) = mpsc::sync_channel(1);
         let work = Work {
+            trace,
             identity: identity.clone(),
             proposal,
             reply,
@@ -235,7 +246,22 @@ pub(super) fn start(
                     let reply = if jobs.load(Ordering::Acquire) {
                         refused(SERVICE_STOPPING)
                     } else if state.available(&service) && Instant::now() < request.deadline {
-                        execute(&service, broker, &request.identity, &request.proposal)
+                        let call = || {
+                            execute(
+                                &service,
+                                broker,
+                                &request.identity,
+                                &request.proposal,
+                                request.trace.as_ref(),
+                            )
+                        };
+                        if let Some(trace) = &request.trace {
+                            let (reply, stages) = writ_broker::diagnostics::collect(call);
+                            trace.stages(stages);
+                            reply
+                        } else {
+                            call()
+                        }
                     } else {
                         generic()
                     };
@@ -248,7 +274,10 @@ pub(super) fn start(
         })
         .map_err(|_| StartError::RunnerOwned)?;
     match startup.recv() {
-        Ok(Ok(())) => Ok((Dispatch(dispatch), worker)),
+        Ok(Ok(())) => Ok((
+            Dispatch(dispatch, crate::telemetry::Exporter::configured()),
+            worker,
+        )),
         error => {
             let _ = worker.join();
             Err(error
@@ -264,7 +293,9 @@ fn execute(
     broker: &crate::launcher_runner::LauncherBroker<'_>,
     identity: &ConnectionIdentity,
     proposal: &Value,
+    trace: Option<&crate::telemetry::Trace>,
 ) -> Value {
+    let normalizing = trace.map(|_| Instant::now());
     if !runner_proposal(identity, proposal) {
         return generic();
     }
@@ -281,6 +312,14 @@ fn execute(
         Ok(sealed) => sealed.verified,
         Err(error) => return refused(error.external_code()),
     };
+    if let (Some(trace), Some(start)) = (trace, normalizing) {
+        trace.stages(vec![writ_broker::diagnostics::Stage {
+            name: "adapter.normalized",
+            start,
+            end: Instant::now(),
+            decision: None,
+        }]);
+    }
     let (result, replayed) = match broker.execute_from_ledger(&verified, None).result {
         Ok(Executed::EffectCompleted) => ("effect_completed", false),
         Ok(Executed::EffectFailed) => ("effect_failed", false),
@@ -406,13 +445,13 @@ mod tests {
     fn an_expired_rpc_keeps_the_runner_work_in_the_shutdown_drain() {
         let lifecycle = Arc::new(Lifecycle::default());
         let (send, queue) = mpsc::sync_channel(1);
-        let dispatch = Dispatch(send);
-        let response = dispatch.request(&lifecycle, &identity(), Value::Null, Duration::ZERO);
+        let dispatch = Dispatch(send, None);
+        let response = dispatch.request(&lifecycle, &identity(), Value::Null, Duration::ZERO, None);
         assert_eq!(response, generic());
         assert_eq!(lifecycle.in_flight(), 1);
 
         lifecycle.stop();
-        let response = dispatch.request(&lifecycle, &identity(), Value::Null, Duration::ZERO);
+        let response = dispatch.request(&lifecycle, &identity(), Value::Null, Duration::ZERO, None);
         assert_eq!(response, refused(SERVICE_STOPPING));
         let work = queue.try_recv().expect("original work still accounted for");
         assert!(Instant::now() >= work.deadline);

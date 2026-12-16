@@ -21,6 +21,97 @@ fn observe(reference: &str) -> Observation {
 }
 
 #[test]
+fn rare_terms_outrank_common_terms_within_the_authorized_selection() {
+    let mut catalog = Catalog::new(128);
+    let mut members = Vec::new();
+    for payload in [
+        "map one",
+        "map two",
+        "map three",
+        "map four",
+        "map five",
+        "map six",
+        "map seven",
+        "ledger",
+    ] {
+        members.push(
+            catalog
+                .record(SCOPE, payload.as_bytes().to_vec(), observe("allowed"))
+                .unwrap(),
+        );
+    }
+    for i in 0..12 {
+        members.push(
+            catalog
+                .record(
+                    SCOPE,
+                    format!("ledger hidden {i}").into_bytes(),
+                    observe("hidden"),
+                )
+                .unwrap(),
+        );
+    }
+    let manifest: Vec<_> = members.iter().map(Digest::as_str).collect();
+    catalog.refresh_generation(SCOPE, None, &manifest).unwrap();
+    let mut windows = SourceWindows::default();
+    windows.insert("allowed", 123, 123).unwrap();
+    let selected = catalog.index_selected(SCOPE, 32, Some(&windows)).unwrap();
+    let answer = selected.inspect("ledger map", 5, 128).unwrap();
+    assert_eq!(answer.matches[0].evidence.payload(), b"ledger");
+    assert_eq!(answer.matches[0].matched_terms, 1);
+    assert_eq!(answer.eligible_candidates, Some(8));
+    let weak = selected
+        .inspect("map uncommon absent missing", 5, 128)
+        .unwrap();
+    assert_eq!(weak.abstention, Some("insufficient_evidence"));
+    assert_eq!(weak.eligible_candidates, Some(0));
+    assert!(weak.matches.is_empty());
+}
+
+#[test]
+fn only_admitted_observations_break_relevance_ties() {
+    let mut catalog = Catalog::new(128);
+    let mut record = |text: &str, source: &str, at| {
+        catalog
+            .record(
+                SCOPE,
+                text.as_bytes().to_vec(),
+                Observation {
+                    source_ref: source.into(),
+                    observed_at_unix_secs: at,
+                },
+            )
+            .unwrap()
+    };
+    let preferred = record("needle old", "manual", 1);
+    let newer = record("needle new", "manual", 3);
+    let low = record("needle newer", "other", 9);
+    record("needle newer", "manual", 24); // outside the publisher's admitted window
+    let strongest = record("needle known", "other", 9);
+    let ids = [&preferred, &newer, &low, &strongest].map(Digest::as_str);
+    catalog.refresh_generation(SCOPE, None, &ids).unwrap();
+    let mut windows = SourceWindows::default();
+    windows.insert_ranked("manual", 0, 10, 2).unwrap();
+    windows.insert_ranked("other", 0, 10, 1).unwrap();
+    let index = catalog.index_selected(SCOPE, 32, Some(&windows)).unwrap();
+    let answer = index.retrieve("needle known", 4, 100).unwrap();
+    assert_eq!(
+        answer
+            .iter()
+            .map(|hit| hit.evidence.digest())
+            .collect::<Vec<_>>(),
+        [&strongest, &newer, &preferred, &low]
+    );
+    assert_eq!(
+        windows
+            .preferred_observation(answer[3].evidence)
+            .unwrap()
+            .source_ref,
+        "other"
+    );
+}
+
+#[test]
 fn active_index_matches_scan_for_one_verified_generation() {
     let mut catalog = Catalog::new(100);
     let members = [

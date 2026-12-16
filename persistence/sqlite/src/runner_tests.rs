@@ -636,11 +636,23 @@ fn ledger_execution_checks_the_exact_stored_workflow_revision() {
         ));
         assert!(unavailable.permit.is_none());
         assert_eq!(w.fake.runs.load(Ordering::SeqCst), 0);
-        assert_eq!(execute(&current).result, Ok(Executed::EffectCompleted));
-        assert!(matches!(
-            execute(&current).result,
-            Ok(Executed::Replayed(_))
-        ));
+        let (completed, stages) = writ_broker::diagnostics::collect(|| execute(&current));
+        assert_eq!(completed.result, Ok(Executed::EffectCompleted));
+        assert_eq!(
+            stages.iter().map(|s| s.name).collect::<Vec<_>>(),
+            [
+                "policy.bundle_resolved",
+                "kernel.decision",
+                "broker.intent_reserved",
+                "broker.dispatch_committed",
+                "adapter.effect_dispatched",
+                "broker.receipt_recorded",
+            ]
+        );
+        assert_eq!(stages[1].decision.as_ref().unwrap().status, "allow");
+        let (replayed, stages) = writ_broker::diagnostics::collect(|| execute(&current));
+        assert!(matches!(replayed.result, Ok(Executed::Replayed(_))));
+        assert_eq!(stages.last().unwrap().name, "broker.receipt_replayed");
     });
     assert_eq!(w.fake.runs.load(Ordering::SeqCst), 1);
 }

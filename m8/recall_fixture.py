@@ -49,6 +49,10 @@ class Provenance:
             raise ValueError("expected a canonical catalog evidence digest")
 
 
+CAPTURE_KINDS = frozenset(("decision", "experience", "preference", "tool_outcome",
+                           "evidence_observation", "architecture_constraint", "session_note"))
+
+
 @dataclass(frozen=True)
 class Consent:
     scope: Scope
@@ -62,6 +66,7 @@ class Consent:
     expires_at: int
     confidence_basis_points: int | None = None
     record_kind: str | None = None
+    knowledge_class: str | None = None
 
     def __post_init__(self):
         for value in (self.consent_id, self.subject_id, self.memory_id):
@@ -70,7 +75,15 @@ class Consent:
         timestamp(self.granted_at)
         timestamp(self.expires_at)
         digest(self.content_sha256)
-        if self.record_kind not in (None, "decision", "experience"):
+        if self.knowledge_class not in (None, "fact", "claim", "low_confidence_inference"):
+            raise ValueError("unknown source-reported knowledge class")
+        if self.knowledge_class is None and self.record_kind not in (None, "decision", "experience"):
+            raise ValueError("typed knowledge must declare its source-reported class")
+        if self.knowledge_class is not None and self.record_kind is None:
+            raise ValueError("untyped memory cannot declare a knowledge class")
+        if self.knowledge_class == "low_confidence_inference" and self.confidence_basis_points is None:
+            raise ValueError("inference requires source-reported confidence")
+        if self.record_kind is not None and self.record_kind not in CAPTURE_KINDS:
             raise ValueError("unknown Recall record kind")
         if self.confidence_basis_points is not None and (type(self.confidence_basis_points) is not int
                 or not 0 <= self.confidence_basis_points <= 10_000):

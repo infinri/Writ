@@ -71,6 +71,7 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
         )
         .unwrap();
     };
+    let session_limit = std::cell::Cell::new("3600");
     let authenticated = |credential: &Path,
                          tenant: &str,
                          project: &str,
@@ -116,6 +117,10 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             .env("WRIT_RECALL_PROJECT", "project")
             .env("WRIT_RECALL_GENERATION", "generation")
             .env("WRIT_RECALL_MAX_STATE_BYTES", "65536")
+            .env(
+                "WRIT_RECALL_SESSION_NOTE_LIMIT_SECONDS",
+                session_limit.get(),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -422,7 +427,8 @@ SQLiteRecall.create(sys.argv[2], scope, 'generation').reconcile(0, [Memory(conse
             "generation".into(),
             65536,
         )
-        .unwrap();
+        .unwrap()
+        .with_session_note_limit(std::num::NonZeroU32::new(3600).unwrap());
         assert_eq!(
             call("project", &preview).get("ok"),
             Some(&Value::Bool(false))
@@ -591,6 +597,22 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             "kind":"experience", "observation":"The test completed", "outcome":"The inspected check passed",
             "reported_by":"tool", "evidence":[evidence.as_str()]
         }).to_string();
+        let preference = serde_json::json!({"kind":"preference","subject_id":"subject","preference":"Prefer a short status update","evidence":[evidence.as_str()]}).to_string();
+        let tool = serde_json::json!({"kind":"tool_outcome","tool":"build","outcome":"completed","evidence":[evidence.as_str()]}).to_string();
+        let observation = serde_json::json!({"kind":"evidence_observation","observation":"May be incomplete","reported_by":"user","evidence":[evidence.as_str()]}).to_string();
+        let constraint = serde_json::json!({"kind":"architecture_constraint","owner":"maintainer","version":"1","constraint":"Use the reviewed interface","evidence":[evidence.as_str()]}).to_string();
+        let note = serde_json::json!({"kind":"session_note","session_id":"active-session","note":"Follow up during this session","evidence":[evidence.as_str()]}).to_string();
+        let note_observed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let observed = |kind: &str| {
+            if kind == "session_note" {
+                note_observed
+            } else {
+                20
+            }
+        };
         let missing = serde_json::json!({
             "kind":"experience", "observation":"Unpublished reference", "outcome":"Reported without source",
             "reported_by":"user", "evidence":[format!("sha256:{}", "f".repeat(64))]
@@ -606,17 +628,22 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
         let documents = [
             ("design-choice", "decision", &decision),
             ("check-result", "experience", &experience),
+            ("user-preference", "preference", &preference),
+            ("tool-result", "tool_outcome", &tool),
+            ("evidence-note", "evidence_observation", &observation),
+            ("design-constraint", "architecture_constraint", &constraint),
+            ("session-summary", "session_note", &note),
             ("missing-citation", "experience", &missing),
         ];
         let mut entries = Vec::new();
         let mut manifest = vec![evidence.to_string()];
-        for (id, _, body) in documents {
+        for (id, kind, body) in documents {
             manifest.push(Digest::of_bytes(body.as_bytes()).to_string());
             entries.push((
                 body.as_bytes().to_vec(),
                 evidence_catalog::Observation {
                     source_ref: origin(id),
-                    observed_at_unix_secs: 20,
+                    observed_at_unix_secs: observed(kind) as u64,
                 },
             ));
         }
@@ -657,12 +684,58 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
         for (id, kind, body) in documents {
             let digest = Digest::of_bytes(body.as_bytes());
             let admission = format!("consent-admit-{id}");
-            let record = serde_json::json!({
+            let at = observed(kind);
+            let expires = if kind == "session_note" {
+                at + 3600
+            } else {
+                4102444800
+            };
+            let mut record = serde_json::json!({
                 "consent":{"scope":{"tenant":"tenant","project":"project"},"consent_id":format!("consent-{id}"),
-                "subject_id":"subject","memory_id":id,"revision":1,"evidence":{"source_id":origin(id),"evidence_sha256":digest.to_string(),"observed_at":20},
-                "content_sha256":digest.hex(),"granted_at":20,"expires_at":4102444800_i64,"record_kind":kind},
-                "retained_until":4102444800_i64,"text":body
+                "subject_id":"subject","memory_id":id,"revision":1,"evidence":{"source_id":origin(id),"evidence_sha256":digest.to_string(),"observed_at":at},
+                "content_sha256":digest.hex(),"granted_at":at,"expires_at":expires,"record_kind":kind},
+                "retained_until":expires,"text":body
             });
+            let class = match kind {
+                "evidence_observation" => "low_confidence_inference",
+                "tool_outcome" => "fact",
+                _ => "claim",
+            };
+            if !matches!(kind, "decision" | "experience") {
+                let assert_refused = |invalid: &serde_json::Value| {
+                    let input = writ_neo4j::ConsentedMemory {
+                        memory_id: id,
+                        admission_id: &admission,
+                        candidate: &invalid.to_string(),
+                    };
+                    assert!(importer.capture_evidence(&input).is_err(), "{invalid:?}");
+                };
+                assert_refused(&record);
+                record["consent"]["knowledge_class"] = serde_json::json!(class);
+                if kind == "evidence_observation" {
+                    assert_refused(&record);
+                    record["consent"]["confidence_basis_points"] = serde_json::json!(1000);
+                }
+                if kind == "session_note" {
+                    let mut too_long = record.clone();
+                    too_long["consent"]["expires_at"] = serde_json::json!(at + 3601);
+                    let input = writ_neo4j::ConsentedMemory {
+                        memory_id: id,
+                        admission_id: &admission,
+                        candidate: &too_long.to_string(),
+                    };
+                    let revision = reader.restore_checkpoint().unwrap().binding.revision;
+                    assert!(importer.admit_capture(revision, &input, at).is_err());
+                    let mut retained = record.clone();
+                    retained["retained_until"] = serde_json::json!(expires + 1);
+                    assert_refused(&retained);
+                }
+                if kind == "preference" {
+                    let mut other_user = record.clone();
+                    other_user["consent"]["subject_id"] = serde_json::json!("other-user");
+                    assert_refused(&other_user);
+                }
+            }
             let candidate = record.to_string();
             let input = writ_neo4j::ConsentedMemory {
                 memory_id: id,
@@ -677,7 +750,7 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
                 call("project", &preview).get("ok"),
                 Some(&Value::Bool(false))
             );
-            importer.admit_capture(revision, &input, 20).unwrap();
+            importer.admit_capture(revision, &input, at).unwrap();
             if kind == "decision" {
                 assert_eq!(
                     call("project", &preview).get("ok"),
@@ -728,6 +801,14 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
                 );
                 assert_eq!(reader.restore_checkpoint().unwrap(), checkpoint);
             }
+            if kind == "session_note" {
+                session_limit.set("3599");
+                assert_eq!(
+                    call("project", &preview).get("ok"),
+                    Some(&Value::Bool(false))
+                );
+                session_limit.set("3600");
+            }
             let reviewed = call("project", &preview);
             assert_eq!(
                 reviewed.get("result").and_then(|v| v.get("record_kind")),
@@ -767,6 +848,7 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             let detail = call("project", &inspect);
             let metadata = detail.get("result").unwrap().get("memory").unwrap();
             assert_eq!(metadata.get("record_kind"), Some(&json::s(kind)));
+            assert_eq!(metadata.get("knowledge_class"), Some(&json::s(class)));
             let provenance = metadata.get("capture").unwrap();
             assert_eq!(provenance.get("actor"), Some(&json::s("alice")));
             assert_eq!(
@@ -786,7 +868,40 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
             )
             .unwrap();
             use writ_neo4j::{AuthorityReadPort, AuthorityView};
-            let view = graph.read_view(&capture_scope, 21).unwrap();
+            if kind == "session_note" {
+                let mut successor = record.clone();
+                successor["consent"]["revision"] = serde_json::json!(2);
+                successor["consent"]["consent_id"] = serde_json::json!("session-note-revision");
+                successor["consent"]["evidence"]["observed_at"] = serde_json::json!(at + 1);
+                successor["consent"]["expires_at"] = serde_json::json!(expires + 1);
+                let try_admit = |candidate: &serde_json::Value| {
+                    let input = writ_neo4j::ConsentedMemory {
+                        memory_id: id,
+                        admission_id: "session-correction",
+                        candidate: &candidate.to_string(),
+                    };
+                    importer.admit_correction(revision + 1, &input, at + 1)
+                };
+                assert!(try_admit(&successor).is_err());
+                successor["consent"]["expires_at"] = serde_json::json!(expires);
+                let mut other_session = successor.clone();
+                let changed = body.replace("active-session", "different-session");
+                let changed_digest = Digest::of_bytes(changed.as_bytes());
+                other_session["text"] = serde_json::json!(changed);
+                other_session["consent"]["content_sha256"] =
+                    serde_json::json!(changed_digest.hex());
+                other_session["consent"]["evidence"]["evidence_sha256"] =
+                    serde_json::json!(changed_digest.as_str());
+                assert!(try_admit(&other_session).is_err());
+                assert!(try_admit(&successor).is_ok());
+                let expired = graph.read_view(&capture_scope, expires).unwrap();
+                assert!(expired.visible_memory(id).unwrap().is_none());
+            }
+            let view = graph.read_view(&capture_scope, at + 1).unwrap();
+            assert_eq!(
+                view.visible_memory(id).unwrap().unwrap().value["knowledge_class"],
+                class
+            );
             assert_eq!(
                 view.visible_memory(id).unwrap().unwrap().value["record_kind"],
                 kind
@@ -883,7 +998,7 @@ SQLiteRecall(sys.argv[2],scope,'generation').reconcile(6, [Memory(consent, 'othe
         assert!(!image_text.contains("The inspected check passed"));
         let image = json::parse(image_text.as_bytes()).unwrap();
         let audit = image.get("capture_history").unwrap().as_arr().unwrap();
-        assert_eq!(audit.len(), 2);
+        assert_eq!(audit.len(), 7);
         assert_eq!(audit[1].get("actor"), Some(&json::s("alice")));
         assert_eq!(
             audit[1].get("evidence"),

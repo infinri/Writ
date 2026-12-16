@@ -19,7 +19,7 @@ import time
 from types import SimpleNamespace
 import unittest
 from urllib.parse import urlencode
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SOURCE=Path(__file__).resolve().parents[1]
 DELIVERY=Path(os.environ.get("WRIT_TEST_NATIVE_DELIVERY", SOURCE))
@@ -505,6 +505,14 @@ SQLiteRecall.create(sys.argv[2],scope,"generation").reconcile(0,[Memory(consent,
                     self.assertEqual(code,200,response)
                     self.assertEqual(json.loads(response)["result"]["subject"],"reader")
                     self.assertNotIn(token,response)
+                    with patch.object(server, "telemetry", Mock()) as spans:
+                        self.assertEqual(request("POST", route, json.dumps(body),
+                                                 **(headers | {"X-Writ-CSRF": "invalid"}))[0], 403)
+                        spans.record.assert_not_called()
+                        self.assertEqual(request("POST", route, json.dumps(body), **headers)[0], 200)
+                        event = spans.record.call_args.args
+                        self.assertEqual(event[:3], ("identity", "identity.credential", body["scope"]))
+                        self.assertTrue(event[-1])
                     form_headers={"Origin":"https://"+server.authority,"Content-Type":"application/x-www-form-urlencoded"}
                     def submit(path,values):
                         return request("POST",path,urlencode({"csrf":csrf,**values}),**form_headers)

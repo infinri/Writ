@@ -44,6 +44,7 @@ pub(crate) enum Operation {
     KnowledgeLifecycle(crate::knowledge::SourceRequest),
     InstallationLogging(crate::settings::LoggingRequest),
     KnowledgeHealth(crate::knowledge::SourceRequest),
+    DoctrineEdges(String, String, usize),
     KnowledgeProvenance(crate::knowledge::ProvenancePage),
     KnowledgeImport(crate::knowledge::ImportRequest),
     KnowledgeMetadata(crate::knowledge::MetadataRequest),
@@ -328,6 +329,7 @@ impl RequestV1 {
             {
                 "knowledge.metadata.edit"
             }
+            Operation::DoctrineEdges(..) => "knowledge.doctrine.edges",
             Operation::KnowledgeProvenance(_) => "knowledge.provenance",
             Operation::KnowledgeBrowse(_) => "knowledge.browse",
             Operation::KnowledgeInspect(..) => "knowledge.inspect",
@@ -378,7 +380,8 @@ impl RequestV1 {
     pub fn reads_knowledge(&self) -> bool {
         matches!(
             self.operation,
-            Operation::KnowledgeProvenance(_)
+            Operation::DoctrineEdges(..)
+                | Operation::KnowledgeProvenance(_)
                 | Operation::KnowledgeSearch(_)
                 | Operation::KnowledgeInspect(..)
                 | Operation::KnowledgeBrowse(_)
@@ -1038,6 +1041,26 @@ impl RequestV1 {
                         preview,
                     },
                 ))
+            }
+            "knowledge.doctrine.edges" => {
+                let job = take(&mut fields, "job", "/job")?;
+                let job = job
+                    .as_str()
+                    .filter(|s| is_digest(s))
+                    .ok_or_else(|| invalid("/job"))?;
+                let node = take(&mut fields, "legacy_id", "/legacy_id")?;
+                let node = node
+                    .as_str()
+                    .filter(|id| {
+                        !id.is_empty()
+                            && id.len() <= 128
+                            && id
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+                    })
+                    .ok_or_else(|| invalid("/legacy_id"))?;
+                let limit = integer(&mut fields, "limit", "/limit", 1, 50)? as usize;
+                Operation::DoctrineEdges(job.into(), node.into(), limit)
             }
             "knowledge.provenance" => {
                 let take_digest = |fields: &mut Map, name, pointer| {

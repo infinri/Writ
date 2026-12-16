@@ -24,7 +24,9 @@ pub const POLICY_SCHEMA: &str = concat!(
     "\n",
     include_str!("source_deletion.sql"),
     "\n",
-    include_str!("source_purge.sql")
+    include_str!("source_purge.sql"),
+    "\n",
+    include_str!("knowledge_authority_ranks.sql")
 );
 
 pub struct KnowledgeReader {
@@ -33,6 +35,7 @@ pub struct KnowledgeReader {
 }
 
 enum Selection<'a> {
+    Doctrine(&'a str, &'a str, usize),
     SourceNames(&'a str, usize),
     Search {
         query: &'a str,
@@ -43,6 +46,9 @@ enum Selection<'a> {
 }
 
 impl KnowledgeBoundary for KnowledgeReader {
+    fn doctrine_edges(&self, scope: &Scope, job: &str, node: &str, limit: usize) -> Result<Value> {
+        self.selected(scope, Selection::Doctrine(job, node, limit))
+    }
     fn search_sources(&self, scope: &Scope, term: &str, limit: usize) -> Result<Vec<Value>> {
         let value = self.selected(scope, Selection::SourceNames(term, limit))?;
         value
@@ -116,9 +122,14 @@ impl KnowledgeReader {
         if !ids::is_digest(&policy) || !ids::is_digest(&digest) {
             return Err(Error::Unavailable);
         }
+        let has_ranks: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='knowledge_authority_ranks')",
+            [], |row| row.get(0),
+        ).map_err(|_| Error::Unavailable)?;
         let mut windows = SourceWindows::default();
         let mut filter = Vec::new();
         let mut metadata_by_source = json::Map::new();
+        let mut ranks_by_source = json::Map::new();
         {
             let select = if metadata.1 >= 2 {
                 "SELECT s.source_ref,s.observed_from,s.observed_through,r.revision,r.metadata
@@ -188,20 +199,30 @@ impl KnowledgeReader {
                 if filter.len() == 128 {
                     return Err(Error::LimitExceeded);
                 }
-                windows
-                    .insert(&name, unsigned(first)?, unsigned(last)?)
-                    .map_err(|_| Error::Unavailable)?;
+                let mut rank: Option<u8> = None;
                 if let (Some(version), Some(metadata)) = (version, metadata) {
+                    let fields =
+                        json::parse(metadata.as_bytes()).map_err(|_| Error::Unavailable)?;
+                    if let Some(level) = fields
+                        .get("authority_level")
+                        .and_then(Value::as_str)
+                        .filter(|_| has_ranks)
+                    {
+                        rank = tx.query_row(
+                            "SELECT authority_rank FROM knowledge_authority_ranks WHERE tenant=?1 AND project=?2 AND policy_digest=?3 AND authority_level=?4",
+                            (&scope.tenant, &scope.project, &policy, level), |row| row.get(0),
+                        ).optional().map_err(|_| Error::Unavailable)?;
+                    }
                     metadata_by_source.insert(
                         name.clone(),
-                        json::obj([
-                            ("revision", Value::Int(version)),
-                            (
-                                "fields",
-                                json::parse(metadata.as_bytes()).map_err(|_| Error::Unavailable)?,
-                            ),
-                        ]),
+                        json::obj([("revision", Value::Int(version)), ("fields", fields)]),
                     );
+                }
+                windows
+                    .insert_ranked(&name, unsigned(first)?, unsigned(last)?, rank.unwrap_or(0))
+                    .map_err(|_| Error::Unavailable)?;
+                if let Some(rank) = rank {
+                    ranks_by_source.insert(name.clone(), Value::Int(rank.into()));
                 }
                 filter.push(json::obj([
                     ("source", json::s(&name)),
@@ -253,6 +274,10 @@ impl KnowledgeReader {
                     );
                     if let Some(query) = query {
                         selection.insert("query".into(), json::s(query));
+                        selection.insert(
+                            "authority_ranks".into(),
+                            Value::Obj(ranks_by_source.clone()),
+                        );
                     }
                     let stamp =
                         json::Digest::of_bytes(Value::Obj(selection).to_json_text().as_bytes());
@@ -281,6 +306,12 @@ impl KnowledgeReader {
                             .take(limit)
                             .collect();
                         fields.insert("sources".into(), Value::Arr(found));
+                    }
+                    Selection::Doctrine(job, node, limit) => {
+                        fields.insert(
+                            "doctrine".into(),
+                            crate::doctrine::neighbors(&tx, scope, &reader, job, node, limit)?,
+                        );
                     }
                     Selection::Provenance(page) => {
                         let stamp = selection_stamp(
@@ -364,7 +395,7 @@ impl KnowledgeReader {
                         let found = if let Some(page) = &page {
                             let stamp = selection_stamp(
                                 page.cursor.as_ref().map(|c| c.selection.as_str()),
-                                "writ-knowledge-inspection/1",
+                                "writ-knowledge-inspection/2",
                                 Some(query),
                             )?;
                             let after = page.cursor.as_ref().map(|c| c.after.as_str());
@@ -387,6 +418,10 @@ impl KnowledgeReader {
                             let mut fields = json::Map::from([
                                 ("digest".into(), json::s(hit.evidence.digest().as_str())),
                                 ("matched_terms".into(), Value::Int(hit.matched_terms as i64)),
+                                (
+                                    "matched_weight".into(),
+                                    Value::Int(hit.matched_weight as i64),
+                                ),
                             ]);
                             if !inspect {
                                 let text = std::str::from_utf8(hit.evidence.payload())
@@ -408,6 +443,12 @@ impl KnowledgeReader {
                             matches.push(Value::Obj(fields));
                         }
                         fields.insert("matches".into(), Value::Arr(matches));
+                        fields.insert(
+                            "query_weight".into(),
+                            found
+                                .query_weight
+                                .map_or(Value::Null, |n| Value::Int(n as i64)),
+                        );
                         if inspect {
                             let selected: std::collections::BTreeSet<_> = found
                                 .matches
@@ -416,15 +457,13 @@ impl KnowledgeReader {
                                 .collect();
                             let mut candidates = Vec::with_capacity(found.candidates.len());
                             for hit in found.candidates {
-                                let observation = hit
-                                    .evidence
-                                    .observations()
-                                    .iter()
-                                    .find(|observation| windows.admits(observation))
+                                let observation = windows
+                                    .preferred_observation(hit.evidence)
                                     .ok_or(Error::Unavailable)?;
                                 candidates.push(json::obj([
                                     ("digest", json::s(hit.evidence.digest().as_str())),
                                     ("matched_terms", Value::Int(hit.matched_terms as i64)),
+                                    ("matched_weight", Value::Int(hit.matched_weight as i64)),
                                     (
                                         "payload_bytes",
                                         Value::Int(hit.evidence.payload().len() as i64),
@@ -458,7 +497,10 @@ impl KnowledgeReader {
                                     .and_then(|v| v.get("authority_level"))
                                     .cloned()
                                     .unwrap_or(Value::Null);
+                                let rank =
+                                    ranks_by_source.get(source).cloned().unwrap_or(Value::Null);
                                 window.insert("authority_level".into(), level);
+                                window.insert("authority_rank".into(), rank);
                                 applied.push(Value::Obj(window));
                             }
                             fields.insert("source_windows".into(), Value::Arr(applied));

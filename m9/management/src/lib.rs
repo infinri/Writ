@@ -1,5 +1,6 @@
 pub mod administration_client;
 pub mod approval_channel;
+mod doctrine;
 pub mod graph;
 pub mod health;
 pub mod imports;

@@ -250,6 +250,27 @@ impl<'a> ScopedReader<'a> {
         self.index.size()
     }
 
+    /// Return checked bytes only for this source occurrence in the selected
+    /// generation and admission window. Also enforce the reader's byte budget.
+    pub fn selected_payload(
+        &self,
+        digest: &str,
+        source: &str,
+        at: u64,
+    ) -> Result<&'a [u8], CatalogError> {
+        if !self
+            .selected_observations(digest)?
+            .any(|o| o.source_ref == source && o.observed_at_unix_secs == at)
+        {
+            return Err(CatalogError::Unavailable);
+        }
+        let payload = self.index.selected_document(digest)?.payload();
+        if payload.len() > self.limits.context_bytes {
+            return Err(CatalogError::SizeLimit);
+        }
+        Ok(payload)
+    }
+
     pub fn selected_observations(
         &self,
         digest: &str,

@@ -20,7 +20,7 @@ from management_fixture import (
 from projection_fixture import ViewBinding
 from projection_snapshot import ProjectionLimitExceeded, ProjectionNode, ProjectionSnapshot
 from recall_fixture import (
-    Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier,
+    CAPTURE_KINDS, Consent, Edge, GraphUnavailable, Memory, Provenance, RetentionReport, digest, identifier,
     timestamp, validate_walk, visible_interval,
 )
 
@@ -115,6 +115,8 @@ def _consent_record(consent):
         del record["confidence_basis_points"]
     if consent.record_kind is None:
         del record["record_kind"]
+    if consent.knowledge_class is None:
+        del record["knowledge_class"]
     return record
 
 
@@ -245,7 +247,7 @@ def _decode(binding, raw):
                 raise ValueError("invalid capture fields")
             for name in ("memory_id", "admission_id", "operation_id"):
                 identifier(event[name])
-            if (event["kind"] not in ("decision", "experience")
+            if (event["kind"] not in CAPTURE_KINDS
                     or not isinstance(event["evidence"], str)
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", event["evidence"])
                     or not isinstance(event["actor"], str)
@@ -315,13 +317,20 @@ def _decode(binding, raw):
         consent = _consent(scope, row["consent"])
         memory = Memory(consent, row["text"], row["retained_until"])
         graph._memories[memory.key] = memory
-    consents = [memory.consent for memory in graph._memories.values()]
+    records_with_deadlines = [(memory.consent, memory.retained_until) for memory in graph._memories.values()]
     for row, until in state["expired"]:
         timestamp(until)
         consent = _consent(scope, row)
         graph._expired_revisions[scope, consent.memory_id, consent.revision] = consent, until
-        consents.append(consent)
-    for consent in sorted(consents, key=lambda value: value.revision):
+        records_with_deadlines.append((consent, until))
+    last_note = {}
+    for consent, deadline in sorted(records_with_deadlines, key=lambda pair: pair[0].revision):
+        if consent.record_kind == "session_note":
+            prior = last_note.get(consent.memory_id)
+            if deadline > consent.expires_at or (prior is not None and
+                    (consent.expires_at > prior[0] or deadline > prior[1])):
+                raise ValueError("session note extends its admitted lifetime")
+            last_note[consent.memory_id] = (consent.expires_at, deadline)
         capture = captures.get(consent.memory_id)
         if ((capture["kind"] if capture else None) != consent.record_kind or
                 (capture and consent.revision == 1 and capture["evidence"] != consent.evidence.evidence_sha256)):
@@ -700,6 +709,7 @@ class SQLiteRecall:
             metadata["review_status"] = "needs_review"
         if consent.record_kind is not None:
             metadata["record_kind"] = consent.record_kind
+            metadata["knowledge_class"] = consent.knowledge_class or "claim"
             capture = captures[consent.memory_id]
             metadata["capture"] = {name: capture[name] for name in
                                    ("actor", "at", "operation_id", "committed_revision", "evidence")}
