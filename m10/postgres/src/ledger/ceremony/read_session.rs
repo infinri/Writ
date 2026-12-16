@@ -15,12 +15,22 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
     pub fn m4_credential_id_lengths(&self) -> Result<Vec<usize>, TxFailure> {
         let mut client = self.ledger.client.begin_session(CATEGORY)?;
         let epoch = Some(self.ledger.epoch);
-        let scope = self.ledger.binding.params(&epoch);
+        let [tenant, project, source, stage, epoch] = self.ledger.binding.params(&epoch);
+        let rp = self.channel.relying_party();
         write_transaction(&mut client, CATEGORY, |tx| {
             let rows = tx
                 .query(
-                    "SELECT bytes FROM writ_ledger.m4_credential_lengths($1,$2,$3,$4,$5)",
-                    &scope,
+                    "SELECT bytes FROM writ_ledger.m4_credential_lengths($1,$2,$3,$4,$5,$6,$7,$8)",
+                    &[
+                        tenant,
+                        project,
+                        source,
+                        stage,
+                        epoch,
+                        &rp.rp_id,
+                        &rp.origin,
+                        &self.channel.channel(),
+                    ],
                 )
                 .map_err(|e| driver_error(CATEGORY, &e))?;
             let sizes = rows

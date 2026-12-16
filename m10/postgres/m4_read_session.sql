@@ -125,17 +125,19 @@ BEGIN
             a.request_id,t,p,a.created_at,a.expires_at,v.request_fingerprint,v.policy_bundle_sha)
         ORDER BY a.request_id LIMIT 51;
 END $$;
-CREATE FUNCTION writ_ledger.m4_credential_lengths(t text,p text,s text,g text,e bigint)
+CREATE FUNCTION writ_ledger.m4_credential_lengths(t text,p text,s text,g text,e bigint,rp text,expected_origin text,expected_channel text)
 RETURNS TABLE(bytes integer) LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
-    IF NOT writ_ledger.m4_guard(t,p,s,g,e) THEN RAISE EXCEPTION 'M4 login unavailable'; END IF;
+    IF NOT writ_ledger.m4_guard(t,p,s,g,e) OR NOT EXISTS (
+        SELECT FROM writ_ledger.m4_profile f
+        WHERE (f.tenant,f.project,f.rp_id,f.origin,f.channel)=(t,p,rp,expected_origin,expected_channel)) THEN RAISE EXCEPTION 'M4 login unavailable'; END IF;
     RETURN QUERY SELECT DISTINCT length(k.credential)/2 FROM writ_ledger.m4_passkey k
         JOIN writ_ledger.m4_human h USING(tenant,project,issuer,subject)
         WHERE (k.tenant,k.project)=(t,p) AND NOT (h.withdrawn OR k.withdrawn)
         AND NOT writ_ledger.m4_identity_revoked('subject',h.subject,h.issuer)
         AND NOT writ_ledger.m4_identity_revoked('credential',k.credential,'') ORDER BY 1;
 END $$;
-REVOKE ALL ON FUNCTION writ_ledger.m4_credential_lengths(text,text,text,text,bigint), writ_ledger.m4_inbox_ids(text,text,text,text,bigint,text), writ_ledger.m4_read_actor(text,text,text,text,bigint,text,text),
+REVOKE ALL ON FUNCTION writ_ledger.m4_credential_lengths(text,text,text,text,bigint,text,text,text), writ_ledger.m4_inbox_ids(text,text,text,text,bigint,text), writ_ledger.m4_read_actor(text,text,text,text,bigint,text,text),
     writ_ledger.m4_login_issue(text,text,text,text,bigint,text,text,text,text,text[],bytea,text,text,text),
     writ_ledger.m4_login_row(text,text,text,text,bigint,text),
     writ_ledger.m4_login_refuse(text,text,text,text,bigint,text,text,text),

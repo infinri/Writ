@@ -1,5 +1,9 @@
 //! Loopback WebAuthn listener over the scoped PostgreSQL M4 authority.
 mod backend;
+#[allow(
+    dead_code,
+    reason = "the shared signal module also defines the configurable drain maximum"
+)]
 #[path = "../../../approval-server/src/shutdown.rs"]
 mod shutdown;
 

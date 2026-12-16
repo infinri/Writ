@@ -958,6 +958,62 @@ Install `m4_read_session.sql` after `m4_revocation.sql` and before `human_signof
 
 A login binds the configured relying party and channel, a server-held page identity, an enrolled subject, allowed credentials and the current epoch. Finishing the passkey assertion consumes the challenge and records the read session in one transaction. An identical authenticated retry returns the original audit sequence and expiry. Each protected read checks that durable record, the live subject and credential, the absolute 15-minute lifetime and the permission for the requested target. The scoped inbox returns at most 50 pending requests per page. Decisions, signoffs and revocations each require their own displayed context and fresh assertion.
 
+### Serve the PostgreSQL approval channel
+
+Build the isolated listener with
+`cargo build --locked --release --manifest-path m10/approval-listener/Cargo.toml`.
+It links the existing WebAuthn verifier and loopback HTTP approval page to the
+PostgreSQL M4 authority. Its separate lock uses registry packages from the
+root and PostgreSQL locks, including the root's reviewed `serde_with` patch.
+Native TLS inventory, the combined graph's release review and deployment
+custody remain deployment prerequisites.
+
+The service manager starts `writ-postgres-approval-listener` with a private
+UTF-8 JSON object on standard input and closes the input stream. Keep the
+profile and the runtime login in the M4 service's credential realm. All 15
+fields are required. The exact tenant, project, source, stage and epoch select
+the scope. Database host, port, database name, dedicated SQL login, password
+and CA certificate select its verified TLS/SCRAM connection.
+
+```json
+{
+  "contract": "writ-postgres-approval-channel/1",
+  "listener_port": 8443,
+  "subject_issuer": "writ-local",
+  "channel": "approval-listener",
+  "tenant": "<admitted tenant>",
+  "project": "<admitted project>",
+  "source": "<source rows SHA-256>",
+  "stage": "<staged inventory SHA-256>",
+  "epoch": 1,
+  "database_host": "<PostgreSQL TLS hostname>",
+  "database_port": 5432,
+  "database": "<database>",
+  "login": "<designated M4 login>",
+  "password": "<service credential>",
+  "ca_pem": "<PEM certificate, including its newlines>"
+}
+```
+
+The process verifies the fence, the trusted clock and the database channel
+profile before binding `127.0.0.1:<listener_port>`. The profile fixes RP id
+`localhost` and origin `http://localhost:<listener_port>`. SIGTERM and SIGINT
+stop new work and drain in-flight requests using the J-8 deadline. The M4
+login needs the scoped floor and M4 entry points, including
+`m4_read_session.sql` and the criterion signoff routines where supported.
+Use the explicit grant list in `tests/run-disposable.sh` when provisioning
+the corresponding reviewed profile. The listener's supported page operations
+are sign-in, inbox, approve, deny, criterion signoff and revocation. Identity
+provisioning stays with the admitted custodian.
+
+For disposable browser verification, set `WRIT_M10_TEST_APPROVAL_LISTENER`
+to the built executable and `WRIT_M10_TEST_CHROMIUM` to a headless-capable
+Chromium executable before running the PostgreSQL harness. The fixture
+provisions an isolated scope, a virtual authenticator and a pending request,
+then exercises the installed listener and reads back the committed PostgreSQL
+challenge, audit, grant and withdrawal. Virtual UV is engineering evidence.
+Designated host and real-authenticator qualification retain their own gates.
+
 ### Close and verify a scoped broker audit range
 
 Install `audit_segments.sql` after the failure and approval writers. The

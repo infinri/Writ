@@ -263,7 +263,7 @@ INSERT INTO writ_ledger.m4_approver_role VALUES ('fixture-tenant','identity-peer
 INSERT INTO writ_ledger.m4_passkey VALUES ('fixture-tenant','identity-peer','writ-local','alice',
     'peer-alice-key','other-fixture-credential',false);
 GRANT EXECUTE ON FUNCTION
-    writ_ledger.m4_credential_lengths(text,text,text,text,bigint),
+    writ_ledger.m4_credential_lengths(text,text,text,text,bigint,text,text,text),
     writ_ledger.m4_inbox_ids(text,text,text,text,bigint,text),
     writ_ledger.m4_read_actor(text,text,text,text,bigint,text,text),
     writ_ledger.m4_login_issue(text,text,text,text,bigint,text,text,text,text,text[],bytea,text,text,text),
@@ -482,6 +482,10 @@ export WRIT_M10_TEST_POSTGRES_WORKER_DSN="host=localhost port=$port dbname=postg
 export WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN="host=localhost port=$port dbname=postgres user=fixture_takeover password=$takeover_password"
 export WRIT_M10_TEST_POSTGRES_OBSERVER_DSN="host=localhost port=$port dbname=postgres user=fixture_observer password=$observer_password"
 export WRIT_M10_TEST_POSTGRES_READONLY_DSN="host=localhost port=$port dbname=postgres user=fixture_readonly password=$readonly_password"
+if [ -n "${WRIT_M10_TEST_APPROVAL_LISTENER:-}" ] || [ -n "${WRIT_M10_TEST_CHROMIUM:-}" ]; then
+    PATH="$pgbin:$PATH" python3 -B "$project/../approval-listener/tests/browser.py" \
+        "${WRIT_M10_TEST_APPROVAL_LISTENER:?missing built listener}" "${WRIT_M10_TEST_CHROMIUM:?missing Chromium executable}"
+fi
 owner_sql <<'SQL'
 INSERT INTO writ_migration.writer_admission VALUES ('observe-contest','project',repeat('a',64),repeat('b',64),1,1);
 INSERT INTO writ_ledger.scope_role VALUES ('observe-contest','project','fixture_observer'::regrole);
