@@ -28,20 +28,20 @@ use writ_broker::approval::context_fingerprint;
 use writ_broker::approval::{
     challenge_expiry, decide, signoff_expiry, ApprovalCode, ApprovalRequest, ApprovalStatus,
     Challenge, ChallengeBinding, ChallengeOperation, ChallengeRefusal, ChallengeStatus,
-    NewApprovalRequest, NewChallenge, NewSignoff, OwnUnusedGrant, RevocationTarget, Signoff,
-    SignoffExclusions, SignoffFields, StoredChallenge, CHALLENGE_TTL_SECONDS, PROVENANCE_VERSION_2,
+    NewChallenge, NewSignoff, OwnUnusedGrant, RevocationTarget, Signoff, SignoffExclusions,
+    SignoffFields, StoredChallenge, CHALLENGE_TTL_SECONDS, PROVENANCE_VERSION_2,
 };
 use writ_broker::approval_store::{
     approval_binding, kind_text, parse_kind, parse_permission, permission_text,
     read_session_binding, read_session_context, read_session_target, registration_start_binding,
-    registration_start_context, revocation_binding, revocation_context, role_change_binding,
-    role_change_context, signoff_binding, ApprovalLedger, BootstrapEnrollment, CeremonyBegin,
-    CeremonyContext, CeremonyFinish, CeremonyOp, CeremonyOutcome, CeremonyResult, Expired,
-    IssuedChallenge, IssuedRegistration, NewEnrollment, OperatorSession, ReadRefused, ReadSession,
-    ReadTarget, RecordRead, RecordView, RegistrationBegin, RegistrationFinish, RegistrationLedger,
-    RequestRecorded, RoleChange, SignoffState, UseState, APPROVAL_GRANT_TTL_SECONDS,
-    BOOTSTRAP_ISSUER, BOOTSTRAP_SUBJECT, GLOBAL_SCOPE, READ_SESSION_MAX_SECONDS,
-    REGISTRATION_TTL_SECONDS,
+    registration_start_context, request_from_context, revocation_binding, revocation_context,
+    role_change_binding, role_change_context, signoff_binding, ApprovalLedger, BootstrapEnrollment,
+    CeremonyBegin, CeremonyContext, CeremonyFinish, CeremonyOp, CeremonyOutcome, CeremonyResult,
+    Expired, IssuedChallenge, IssuedRegistration, NewEnrollment, OperatorSession, ReadRefused,
+    ReadSession, ReadTarget, RecordRead, RecordView, RegistrationBegin, RegistrationFinish,
+    RegistrationLedger, RequestRecorded, RoleChange, SignoffState, UseState,
+    APPROVAL_GRANT_TTL_SECONDS, BOOTSTRAP_ISSUER, BOOTSTRAP_SUBJECT, GLOBAL_SCOPE,
+    READ_SESSION_MAX_SECONDS, REGISTRATION_TTL_SECONDS,
 };
 use writ_broker::clock::ObservedTime;
 use writ_broker::grants::{ApprovalLink, GrantBinding, GrantLabel, NewGrant, Verdict};
@@ -672,8 +672,6 @@ pub(super) fn insert_pending(
     )?;
     Ok(())
 }
-
-use writ_broker::approval_store::request_from_context;
 
 /// Resolve the pinned stopped-source refusal for a freshly evaluated request.
 fn review_successor(
