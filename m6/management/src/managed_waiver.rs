@@ -1,10 +1,12 @@
 use writ_broker::{
     approval::ApprovalCode,
     approval_store::CeremonyResult,
+    clock::EffectiveClock,
     effects::EffectAdapter,
     execute::Broker,
     human::SubjectId,
-    ingress::WaiverTransition,
+    ingress::{verify_ingress_keyed, IngressBindings, WaiverTransition},
+    keys::KeySource,
     refusal::Refusal,
     store::TxFailure,
     waiver::{WaiverBinding, WaiverRequest},
@@ -31,6 +33,118 @@ pub trait WaiverTransitions {
         transition_ref: &str,
         management_requester: Option<&str>,
     ) -> Result<WaiverTransition>;
+}
+
+/// Resolve a content-addressed seal/2 envelope from the owning adapter's spool.
+/// The configured adapter and management realm share the same stable subject IDs.
+/// The owner supplies the clock, current key source, and permitted adapter-key bindings.
+pub struct KeyedWaiverTransitions<'a> {
+    pub directory: &'a std::path::Path,
+    pub adapter_id: &'a str,
+    pub keys: &'a dyn KeySource,
+    pub bindings: &'a IngressBindings,
+    pub clock: &'a dyn EffectiveClock,
+}
+
+impl WaiverTransitions for KeyedWaiverTransitions<'_> {
+    fn resolve(
+        &self,
+        scope: &Scope,
+        transition_ref: &str,
+        management_requester: Option<&str>,
+    ) -> Result<WaiverTransition> {
+        use rustix::fs::{open, Mode, OFlags};
+        use std::{fs::File, io::Read};
+
+        if !self.directory.is_absolute() || !ids::is_digest(&format!("sha256:{transition_ref}")) {
+            return Err(Error::InvalidRequest);
+        }
+        let path = self.directory.join(transition_ref);
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = File::from(open(path, flags, Mode::empty()).map_err(|_| Error::NotFound)?);
+        if !file.metadata().map_err(|_| Error::Unavailable)?.is_file() {
+            return Err(Error::Unavailable);
+        }
+        let mut raw = Vec::new();
+        file.take(crate::MAX_REQUEST as u64 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| Error::Unavailable)?;
+        if raw.len() > crate::MAX_REQUEST {
+            return Err(Error::LimitExceeded);
+        }
+        if Digest::of_bytes(&raw).hex() != transition_ref {
+            return Err(Error::Unauthorized);
+        }
+        let envelope = json::parse(&raw).map_err(|_| Error::InvalidRequest)?;
+        if envelope.as_obj().map(|m| m.len()) != Some(2) {
+            return Err(Error::InvalidRequest);
+        }
+        let raw_request = envelope.get("request").ok_or(Error::InvalidRequest)?;
+        let now = self.clock.read().map_err(|_| Error::Unavailable)?.effective;
+        let verified = verify_ingress_keyed(
+            raw_request,
+            envelope.get("seal"),
+            self.keys,
+            self.bindings,
+            now,
+        )
+        .map_err(|_| Error::Unauthorized)?;
+        let request = writ_kernel::contracts::ActionRequest::from_value(raw_request)
+            .map_err(|_| Error::InvalidRequest)?;
+        if request.tenant_id != scope.tenant || request.project_id != scope.project {
+            return Err(Error::NotFound);
+        }
+        if verified.adapter_id() != self.adapter_id
+            || request.action.kind != "workflow.transition"
+            || management_requester.is_some_and(|subject| subject != request.principal.id)
+        {
+            return Err(Error::Unauthorized);
+        }
+        Ok(WaiverTransition::from_verified(verified))
+    }
+}
+
+/// Historical inspection from the exact configured governed owner without taking the writer lock.
+pub struct GovernedWaiverInspection {
+    pub path: std::path::PathBuf,
+    pub ledger_id: writ_ledger_sqlite::LedgerId,
+}
+
+impl WaiverBoundary for GovernedWaiverInspection {
+    fn execute(
+        &self,
+        call: &LifecycleCall<'_>,
+        operation: WaiverOperation,
+        fields: Map,
+    ) -> Result<Value> {
+        if operation != WaiverOperation::Inspect {
+            return Err(Error::Unavailable);
+        }
+        let id = one_field(&fields, "waiver_id", ids::is_digest)?;
+        (call.reauthorize)()?;
+        let (request, receipt) = SqliteLedger::inspect_governed_waiver(
+            &self.path,
+            &self.ledger_id,
+            &call.scope.tenant,
+            &call.scope.project,
+            id,
+        )
+        .map_err(|_| Error::Unavailable)?
+        .ok_or(Error::NotFound)?;
+        (call.reauthorize)()?;
+        Ok(inspection_value(id, request, receipt))
+    }
+}
+
+fn inspection_value(id: &str, request: WaiverBinding, receipt: Option<WaiverReceipt>) -> Value {
+    json::obj([
+        ("waiver_id", json::s(id)),
+        ("context", request.value()),
+        (
+            "historical_receipt",
+            receipt.map_or(Value::Null, receipt_value),
+        ),
+    ])
 }
 
 pub struct ManagedWaiver<'a, A: EffectAdapter + ?Sized> {
@@ -238,14 +352,7 @@ pub(crate) fn execute_history(
             let receipt = ledger
                 .waiver_receipt_in_scope(&call.scope.tenant, &call.scope.project, waiver_id, None)
                 .map_err(|_| Error::Unavailable)?;
-            Ok(json::obj([
-                ("waiver_id", json::s(waiver_id)),
-                ("context", request.value()),
-                (
-                    "historical_receipt",
-                    receipt.map_or(Value::Null, receipt_value),
-                ),
-            ]))
+            Ok(inspection_value(waiver_id, request, receipt))
         })()),
         WaiverOperation::Recover => Some((|| {
             let key = one_field(fields, "dispatch_key", valid_label)?;

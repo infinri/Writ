@@ -1249,3 +1249,15 @@ Its exit status includes missing positive result pages for registered tasks.
 The JSON records incomplete accessibility rules for human examination.
 Independent keyboard and screen-reader walkthroughs and the moderated study
 remain separate acceptance requirements.
+
+## Signed policy and waiver owners
+
+The `policy` command accepts signed publication history, lifecycle inspection and draft comparison with the selected publication. For a stopped registry, set `WRIT_POLICY_PUBLICATION_DB` and `WRIT_POLICY_INSPECTION_TRUST` to absolute paths and `WRIT_POLICY_INSPECTION_TRUST_DIGEST` to the SHA-256 digest of the exact trust-file bytes (including the `sha256:` prefix). The bounded inspection handle acquires the registry ownership lock. Recorded comparisons also require the existing `WRIT_MANAGEMENT_TRANSITIONS` capture.
+
+The trust document carries `version: writ-policy-inspection-trust/1`, the exact tenant/project `scope`, and a `keys` array. Each public key record has `key_id`, `purpose` (`authorization` or `acceptance`), `public_key_hex` (32 bytes), UTC `not_before` and `expires_at`, and boolean `revoked`. Update the trusted digest together with the records on key changes. Simulation verifies the signed pair and compiler proof. Enforcement labels require separate evidence from an admitted owner.
+
+For a live registry, configure `WRIT_POLICY_OWNER_SOCKET` and `WRIT_POLICY_OWNER_UID` on the management launcher. The CLI forwards policy lifecycle operations as JSON to that owner after credential and operation preflight. The configured owner handles previews, publication, rollback and retirement using its existing management-source fence, current publisher ceremony and signed registry. A missing or failed owner refuses the operation.
+
+The `waivers` command accepts the existing M6 waiver request, begin, finish, inspect, validate and recovery envelopes. Set `WRIT_WAIVER_OWNER_SOCKET` and `WRIT_WAIVER_OWNER_UID` for live operations. Historical inspection also supports read-only access to `WRIT_WAIVER_LEDGER` with the expected `WRIT_WAIVER_LEDGER_ID`. It checks the exact governed schema, ledger identity, request scope and audited receipt in one snapshot.
+
+The serving process uses `governed_owner::Owner::Publication` or `governed_owner::WaiverOwner::serve_connection` on an accepted Unix stream. It selects the management client UID, identity catalog and draft store. The handler checks the peer UID and catalog device/inode, bounds the credential and request, authenticates scoped management access again and dispatches to the owner. The owner provisions the governed ledger, current human approval channel, signer trust, workflow authorization, immutable artifact verifier and keyed ingress independently. The keyed adapter reads a bounded JSON envelope with exactly `request` and `seal` from its configured spool. The filename/transition reference is the 64-character lowercase SHA-256 of those file bytes. Its scoped principal must match the management requester. Protected deployment and standalone owner provisioning remain separate.

@@ -14,6 +14,9 @@ name = "writ-manage-local"
 path = "src/main.rs"
 
 [dependencies]
+writ-ledger-sqlite = { path = "../../persistence/sqlite" }
+writ-broker = { path = "../../broker" }
+writ-policy-publication-lab = { path = "../../m6/publication" }
 writ-policy-management-lab = { path = "../../m6/management" }
 writ-evidence-catalog = { path = "../../m7/evidence-catalog", features = ["promotion"] }
 writ-neo4j = { path = "../../m8/neo4j", features = ["sqlite-authority"] }

@@ -67,14 +67,7 @@ impl<T: TrustAuthority> PublicationBoundary for Registry<T> {
     }
 
     fn selected_publication(&self) -> Result<(i64, i64, Publication), Error> {
-        self.with_selection(|selection| {
-            selection.recheck()?;
-            Ok((
-                selection.revision(),
-                selection.publication_version(),
-                selection.publication().clone(),
-            ))
-        })
+        self.simulation_copy()
     }
 
     fn enforcement_labels(

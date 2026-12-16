@@ -126,6 +126,28 @@ fn invalid(pointer: &'static str) -> Diagnostic {
 }
 
 impl RequestV1 {
+    /// Scope of a read-only signed registry operation.
+    pub fn publication_inspection_scope(&self) -> Option<&Scope> {
+        (self.reads_policy_lifecycle()
+            || self.compares_publication()
+            || matches!(
+                self.operation,
+                Operation::Publication(PublicationRequest::History { .. })
+            ))
+        .then_some(&self.scope)
+    }
+
+    pub fn uses_publication_owner(&self) -> bool {
+        matches!(self.operation, Operation::Publication(..)) || self.compares_publication()
+    }
+
+    pub fn waiver_operation(&self) -> Option<WaiverOperation> {
+        match self.operation {
+            Operation::Waiver(op, _) => Some(op),
+            _ => None,
+        }
+    }
+
     pub fn reads_policy_lifecycle(&self) -> bool {
         matches!(
             self.operation,

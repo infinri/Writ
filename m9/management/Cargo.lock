@@ -888,10 +888,13 @@ dependencies = [
  "rustix",
  "serde_json",
  "tokio",
+ "writ-broker",
  "writ-evidence-catalog",
  "writ-kernel",
+ "writ-ledger-sqlite",
  "writ-neo4j",
  "writ-policy-management-lab",
+ "writ-policy-publication-lab",
 ]
 
 [[package]]

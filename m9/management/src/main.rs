@@ -1,6 +1,7 @@
 //! Local /manage/v1 knowledge and Recall operations. The launcher selects stores.
 mod bootstrap_management;
 mod otlp_metrics;
+mod policy_inspection;
 mod recovery_catalog;
 mod source_graph;
 
@@ -166,6 +167,7 @@ fn run() -> Result<(Vec<u8>, bool)> {
         && command != "contracts"
         && command != "operations"
         && command != "search"
+        && command != "waivers"
         && command != "policy"
         && command != "settings"
         && command != "memory"
@@ -196,10 +198,44 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Ok(req) => req,
         Err(report) => return Ok((report, false)),
     };
-    if !(command == "approvals"
-        && request
-            .advisory_view()
-            .is_some_and(|(_, op)| op == "approval.channel")
+    if command == "policy"
+        && request.uses_publication_owner()
+        && (request.publication_inspection_scope().is_none()
+            || env::var_os("WRIT_POLICY_OWNER_SOCKET").is_some())
+    {
+        if html {
+            return Err(Error::InvalidRequest);
+        }
+        return writ_local_management::administration_client::invoke(
+            "policy",
+            &identity.0,
+            &token,
+            &bytes,
+            false,
+        );
+    }
+    if command == "waivers" {
+        let op = request.waiver_operation().ok_or(Error::InvalidRequest)?;
+        if html {
+            return Err(Error::InvalidRequest);
+        }
+        if op != writ_policy_management_lab::WaiverOperation::Inspect
+            || env::var_os("WRIT_WAIVER_OWNER_SOCKET").is_some()
+        {
+            return writ_local_management::administration_client::invoke(
+                "waivers",
+                &identity.0,
+                &token,
+                &bytes,
+                false,
+            );
+        }
+    }
+    if !(command == "waivers"
+        || command == "approvals"
+            && request
+                .advisory_view()
+                .is_some_and(|(_, op)| op == "approval.channel")
         || command == "identity" && request.reads_credential_metadata()
         || command == "packs"
             && request
@@ -222,7 +258,8 @@ fn run() -> Result<(Vec<u8>, bool)> {
             && request
                 .advisory_view()
                 .is_some_and(|(_, op)| op == "control.search")
-        || command == "policy" && request.manages_local_drafts()
+        || command == "policy"
+            && (request.manages_local_drafts() || request.publication_inspection_scope().is_some())
         || command == "settings" && request.manages_installation_logging()
         || command == "knowledge" && request.reads_knowledge()
         || command == "curate"
@@ -251,7 +288,27 @@ fn run() -> Result<(Vec<u8>, bool)> {
             generation: env::var("WRIT_OPERATIONS_GENERATION").map_err(|_| Error::Unavailable)?,
         })
     };
-    let response = if command == "approvals" {
+    let response = if command == "waivers" {
+        let owner = writ_policy_management_lab::managed_waiver::GovernedWaiverInspection {
+            path: configured_path("WRIT_WAIVER_LEDGER")?,
+            ledger_id: env::var("WRIT_WAIVER_LEDGER_ID")
+                .ok()
+                .and_then(|id| writ_ledger_sqlite::LedgerId::parse(&id))
+                .ok_or(Error::Unavailable)?,
+        };
+        output(service.with_waiver(&owner), &token, request, false)?
+    } else if let Some(scope) = request.publication_inspection_scope() {
+        let registry = policy_inspection::open(scope)?;
+        let mut service = service.with_publication(&registry);
+        let captures;
+        if request.compares_recorded() {
+            captures = writ_policy_management_lab::comparison::RecordedTransitions::open(
+                &configured_path("WRIT_MANAGEMENT_TRANSITIONS")?,
+            )?;
+            service = service.with_recorded_transitions(&captures);
+        }
+        output(service, &token, request, html)?
+    } else if command == "approvals" {
         let owner = writ_local_management::approval_channel::LocalApproval {
             observer: observer()?,
             config: configured_path("WRIT_APPROVAL_SERVICE_CONFIG")?,

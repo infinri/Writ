@@ -1,0 +1,256 @@
+#![allow(clippy::unwrap_used)]
+mod common;
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
+};
+use writ_broker::clock::{ClockError, TrustedClock};
+use writ_kernel::{
+    json::{self, Digest, Value},
+    time::Timestamp,
+};
+use writ_local_management::governed_owner::Owner;
+use writ_policy_management_lab::{
+    identity::{CatalogAuthority, CATALOG_SCHEMA},
+    Store,
+};
+use writ_policy_publication_lab::{
+    Approval, CurrentTrust, Error, Intent, Registry, Scope, TrustAuthority, VerificationKey,
+    VerificationSource,
+};
+
+struct Unprovisioned;
+impl TrustAuthority for Unprovisioned {
+    fn current(&self) -> Result<impl CurrentTrust + '_, Error> {
+        Ok(self)
+    }
+}
+impl VerificationSource for &Unprovisioned {
+    fn resolve(&self, _: &str) -> Result<VerificationKey, Error> {
+        Err(Error::Trust)
+    }
+}
+impl TrustedClock for &Unprovisioned {
+    fn now(&self) -> Result<Timestamp, ClockError> {
+        Err(ClockError::Source)
+    }
+}
+impl CurrentTrust for &Unprovisioned {
+    fn approve(&self, _: &Intent, _: &[u8], _: Timestamp) -> Result<Approval, Error> {
+        Err(Error::Authority)
+    }
+}
+
+fn accept(listener: &std::os::unix::net::UnixListener) -> std::os::unix::net::UnixStream {
+    use std::time::{Duration, Instant};
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(true).unwrap();
+                return stream;
+            }
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(error) => panic!("no accepted management peer: {error}"),
+        }
+    }
+}
+
+#[test]
+fn installed_policy_reader_uses_live_owner_and_stopped_registry() {
+    let root = std::env::temp_dir().join(format!("writ-gov-policy-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let secret = root.join("credential");
+    let token = b"a-scoped-management-credential-for-policy";
+    common::credential(&secret, token).unwrap();
+    let identity = CatalogAuthority(root.join("identity.sqlite"));
+    let db = rusqlite::Connection::open(&identity.0).unwrap();
+    db.execute_batch(CATALOG_SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO principals VALUES ('reader','management',1); INSERT INTO scoped_grants VALUES ('reader','tenant','project','viewer')").unwrap();
+    db.execute(
+        "INSERT INTO credentials VALUES (?,'reader',0,4102444800,0)",
+        [Digest::of_bytes(token).as_str()],
+    )
+    .unwrap();
+    let drafts = root.join("drafts.sqlite");
+    let store = Store::create(&drafts).unwrap();
+    let path = root.join("registry.sqlite");
+    let registry = Registry::create(
+        &path,
+        Scope::new("tenant", "project").unwrap(),
+        Unprovisioned,
+    )
+    .unwrap();
+    let socket = root.join("p.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let trust = root.join("trust.json");
+    let raw=br#"{"version":"writ-policy-inspection-trust/1","scope":{"tenant":"tenant","project":"project"},"keys":[]}"#;
+    fs::write(&trust, raw).unwrap();
+    let invoke = |project: &str, socket: Option<&Path>, pin: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
+        cmd.arg("policy")
+            .arg(&drafts)
+            .arg(&secret)
+            .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity.0)
+            .env("WRIT_POLICY_PUBLICATION_DB", &path)
+            .env("WRIT_POLICY_INSPECTION_TRUST", &trust)
+            .env("WRIT_POLICY_INSPECTION_TRUST_DIGEST", pin)
+            .env_remove("WRIT_POLICY_OWNER_SOCKET");
+        if let Some(channel) = socket {
+            cmd.env("WRIT_POLICY_OWNER_SOCKET", channel)
+                .env("WRIT_POLICY_OWNER_UID", uid.to_string());
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(),r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"{project}"}},"operation":"publication_history","after":0,"limit":5}}"#).unwrap();
+        let out = child.wait_with_output().unwrap();
+        json::parse(&out.stdout).unwrap()
+    };
+    std::thread::scope(|threads| {
+        let reading = threads.spawn(|| invoke("project", Some(&socket), "unused"));
+        let stream = accept(&listener);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let peer = tokio::net::UnixStream::from_std(stream).unwrap();
+        Owner::Publication {
+            registry: &registry,
+            captures: None,
+        }
+        .serve_connection(peer, uid, &identity, &store)
+        .unwrap();
+        assert_eq!(
+            reading.join().unwrap().get("result").unwrap().get("events"),
+            Some(&Value::Arr(vec![]))
+        );
+    });
+    drop(registry);
+    let pin = Digest::of_bytes(raw);
+    assert_eq!(
+        invoke("project", None, pin.as_str()).get("ok"),
+        Some(&Value::Bool(true))
+    );
+    assert_eq!(
+        invoke("other", None, pin.as_str()).get("ok"),
+        Some(&Value::Bool(false))
+    );
+    assert_eq!(
+        invoke("project", None, "wrong").get("ok"),
+        Some(&Value::Bool(false))
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn installed_waiver_request_refuses_unsealed_transition_at_live_owner() {
+    use writ_broker::{
+        clock::FixedClock,
+        execute::{Broker, PermitKeys},
+        ingress::IngressBindings,
+        keys::MemoryKeySource,
+        policy::{ActivePolicy, PolicyState},
+    };
+    use writ_ledger_sqlite::{SqliteEffectStore, SqliteLedger};
+    use writ_policy_management_lab::managed_waiver::KeyedWaiverTransitions;
+    let root = std::env::temp_dir().join(format!("writ-gov-waiver-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let token = b"an-authenticated-waiver-operator-credential";
+    let secret = root.join("credential");
+    common::credential(&secret, token).unwrap();
+    let identity = CatalogAuthority(root.join("identity.sqlite"));
+    let db = rusqlite::Connection::open(&identity.0).unwrap();
+    db.execute_batch(CATALOG_SCHEMA).unwrap();
+    db.execute_batch("INSERT INTO principals VALUES ('operator','management',1); INSERT INTO scoped_grants VALUES ('operator','tenant','project','waiver-operator')").unwrap();
+    db.execute(
+        "INSERT INTO credentials VALUES (?,'operator',0,4102444800,0)",
+        [Digest::of_bytes(token).as_str()],
+    )
+    .unwrap();
+    let drafts = root.join("drafts.sqlite");
+    let store = Store::create(&drafts).unwrap();
+    let ledger = SqliteLedger::create_governed_waivers(&root.join("ledger")).unwrap();
+    let effects = SqliteEffectStore::create(&root.join("effects"), ledger.ledger_id()).unwrap();
+    let clock = FixedClock::new(Timestamp::parse_strict("2026-12-01T00:00:00Z").unwrap());
+    let keys = MemoryKeySource::new(60);
+    let bindings = IngressBindings::new();
+    let active = ActivePolicy::new(PolicyState::Absent);
+    let broker = Broker::with_permit_keys(
+        &active,
+        &clock,
+        &ledger,
+        &effects,
+        PermitKeys::Keyed {
+            source: &keys,
+            revocations: &ledger,
+        },
+    );
+    let owner = writ_local_management::governed_owner::WaiverOwner {
+        ledger: &ledger,
+        broker: &broker,
+        ingress: KeyedWaiverTransitions {
+            directory: &root,
+            adapter_id: "adapter",
+            keys: &keys,
+            bindings: &bindings,
+            clock: &clock,
+        },
+    };
+    let path = root.join("w.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let raw = b"{\"request\":{},\"seal\":null}";
+    let digest = Digest::of_bytes(raw);
+    fs::write(root.join(digest.hex()), raw).unwrap();
+    std::thread::scope(|threads| {
+        let client=threads.spawn(||{
+            let mut cmd=Command::new(env!("CARGO_BIN_EXE_writ-manage-local")).arg("waivers").arg(&drafts).arg(&secret)
+                .env("WRIT_MANAGEMENT_IDENTITY_DB",&identity.0).env("WRIT_WAIVER_OWNER_SOCKET",&path)
+                .env("WRIT_WAIVER_OWNER_UID",uid.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            write!(cmd.stdin.take().unwrap(),r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"project"}},"operation":"waiver_request","transition_ref":"{}","workflow_id":"w","from_state":"verifying","to_state":"accepted","expected_revision":0,"criterion_id":"review","reason":"Inspect owner checks"}}"#,digest.hex()).unwrap();
+            cmd.wait_with_output().unwrap()
+        });
+        let stream = accept(&listener);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        owner
+            .serve_connection(
+                tokio::net::UnixStream::from_std(stream).unwrap(),
+                uid,
+                &identity,
+                &store,
+            )
+            .unwrap();
+        let out = client.join().unwrap();
+        assert!(!out.status.success());
+        let refusal = json::parse(&out.stdout).unwrap();
+        assert_eq!(
+            refusal.get("error").unwrap().get("code"),
+            Some(&json::s("UNAUTHORIZED"))
+        );
+    });
+    let db = rusqlite::Connection::open(root.join("ledger")).unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM waiver_requests", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    fs::remove_dir_all(root).unwrap();
+}
