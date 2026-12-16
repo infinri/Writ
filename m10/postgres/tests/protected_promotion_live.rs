@@ -87,7 +87,60 @@ impl writ_broker::quorum_policy::QuorumPolicyGuard for FixtureSelection {
         })
     }
 }
+struct Attempt {
+    envelope: json::Digest,
+    members: std::collections::BTreeMap<String, json::Digest>,
+}
+impl CurrentAttempt for Attempt {
+    fn record_id(&self) -> &str {
+        "acc-quorum"
+    }
+    fn attempt_id(&self) -> &str {
+        "attempt-quorum"
+    }
+    fn record_digest(&self) -> &json::Digest {
+        &self.envelope
+    }
+    fn members(&self) -> &std::collections::BTreeMap<String, json::Digest> {
+        &self.members
+    }
+}
 impl AcceptanceRecordSource for Sources {
+    fn current_attempt(
+        &self,
+        scope: &AttemptScope<'_>,
+    ) -> Result<Option<Box<dyn CurrentAttempt + '_>>, SourceUnavailable> {
+        if (
+            scope.workflow.tenant_id.as_str(),
+            scope.workflow.project_id.as_str(),
+            scope.workflow.workflow_id.as_str(),
+            scope.task_id,
+            scope.revision,
+            scope.from_state,
+            scope.to_state,
+        ) != (T, P, "wf-quorum", "task-1", 0, "verifying", "accepted")
+        {
+            return Err(SourceUnavailable);
+        }
+        let members = ["attestation", "second"]
+            .into_iter()
+            .map(|k| {
+                let v = self.input.get(k).unwrap();
+                (
+                    v.get("attestation_id")
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    json::digest(v).unwrap(),
+                )
+            })
+            .collect();
+        Ok(Some(Box::new(Attempt {
+            envelope: json::digest(self.input.get("record").unwrap()).unwrap(),
+            members,
+        })))
+    }
     fn record(&self, t: &str, p: &str, id: &str) -> Result<Option<Value>, SourceUnavailable> {
         let envelope = self.input.get("record").unwrap();
         let expected = envelope
@@ -101,7 +154,13 @@ impl AcceptanceRecordSource for Sources {
 }
 impl AttestationSource for Sources {
     fn attestation(&self, t: &str, p: &str, id: &str) -> Result<Option<Value>, SourceUnavailable> {
-        let attestation = self.input.get("attestation").unwrap();
+        let Some(attestation) = ["attestation", "second"]
+            .into_iter()
+            .filter_map(|k| self.input.get(k))
+            .find(|a| a.get("attestation_id").and_then(Value::as_str) == Some(id))
+        else {
+            return Ok(None);
+        };
         Ok(
             ((t, p) == (T, P) && Some(id) == attestation.get("attestation_id").unwrap().as_str())
                 .then(|| attestation.clone()),
@@ -173,15 +232,20 @@ impl EvaluatorImplementations for Sources {
         version: &str,
     ) -> Result<Option<EvaluatorImplementation>, SourceUnavailable> {
         Ok(
-            ((t, p, id, version) == (T, P, "ci-runner", "1.4.0")).then(|| {
-                EvaluatorImplementation {
+            ((t, p, version) == (T, P, "1.4.0") && matches!(id, "ci-runner" | "ci-two")).then(
+                || EvaluatorImplementation {
                     class: CriterionClass::Mechanical,
                     command: Some(("cargo-test".into(), command().digest().unwrap())),
                     implementation_digest: format!("sha256:{}", "1".repeat(64)),
                     environment_digest: format!("sha256:{}", "2".repeat(64)),
-                    attestation_key_id: "runner-key-1".into(),
-                }
-            }),
+                    attestation_key_id: if id == "ci-two" {
+                        "runner-key-2"
+                    } else {
+                        "runner-key-1"
+                    }
+                    .into(),
+                },
+            ),
         )
     }
 }
@@ -208,7 +272,7 @@ impl CurrentEvaluatorPublisher for &Publisher<'_> {
                 channel: "publisher".into(),
                 evidence_ref: "test-human".into(),
             },
-            ceremony: "promotion-publisher-test".into(),
+            ceremony: format!("promotion-publisher-test-{}", &self.0[7..20]),
             issued_at: self.1,
             expires_at: self.1.plus_seconds(60),
         })
@@ -258,6 +322,7 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
         (KeyPurpose::Ingress, "withdrawn", 27),
         (KeyPurpose::AcceptanceRecord, "acc-key-1", 19),
         (KeyPurpose::RunnerAttestation, "runner-key-1", 23),
+        (KeyPurpose::RunnerAttestation, "runner-key-2", 29),
     ] {
         assert!(keys.insert(
             KeyId::parse(&format!("{}/{id}", purpose.as_str())).unwrap(),
@@ -281,15 +346,20 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     let worker = PostgresWorker::new(&ledger, &target, &active, &clock, &keys, &bindings)
         .unwrap()
         .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+    let quorum = sources.input.get("second").is_some();
+    selection.high_stakes.store(quorum, Ordering::SeqCst);
     let promote = || worker.promote(request, &seal, None).unwrap().result;
     assert_eq!(
         promote().unwrap_err().code(),
         "ACCEPTANCE_EVIDENCE_UNAVAILABLE"
     );
     sources.admitted.store(true, Ordering::SeqCst);
-    assert_eq!(promote().unwrap_err().code(), "EVALUATOR_UNREGISTERED");
+    let publish = !quorum || std::env::var_os("WRIT_QUORUM_PUBLISH").is_some();
+    if publish {
+        assert_eq!(promote().unwrap_err().code(), "EVALUATOR_UNREGISTERED");
+    }
     let intent = EvaluatorIntent::new(
-        0,
+        if quorum { 1 } else { 0 },
         AdminRequest::RegisterEvaluator {
             entry: sources.input.get("entry").unwrap().clone(),
         },
@@ -317,10 +387,31 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
             revocations: &publisher_ledger,
         },
     );
-    custody
-        .publish_evaluator(&publisher, &presentation, &dependencies, &intent)
-        .unwrap()
-        .unwrap();
+    if publish {
+        custody
+            .publish_evaluator(&publisher, &presentation, &dependencies, &intent)
+            .unwrap()
+            .unwrap();
+    }
+    if quorum {
+        if let Ok(reason) = std::env::var("WRIT_QUORUM_REFUSAL") {
+            assert_eq!(promote().unwrap_err().code(), reason);
+            return;
+        }
+        assert!(matches!(
+            promote(),
+            Ok(PromotionOutcome::Committed { revision: 1, .. })
+        ));
+        let reopened = connect(&worker_config);
+        let retry = PostgresWorker::new(&reopened, &target, &active, &clock, &keys, &bindings)
+            .unwrap()
+            .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+        assert!(matches!(
+            retry.promote(request, &seal, None).unwrap().result,
+            Ok(PromotionOutcome::Replayed { revision: 1, .. })
+        ));
+        return;
+    }
     selection.high_stakes.store(true, Ordering::SeqCst);
     assert_eq!(promote().unwrap_err().code(), "ACCEPTANCE_INCOMPLETE");
     selection.high_stakes.store(false, Ordering::SeqCst);

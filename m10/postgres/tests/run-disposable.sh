@@ -120,7 +120,7 @@ promotion_baseline=$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enter
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")
 test -n "$promotion_baseline"
 owner_sql -f "$schema/protected_promotion.sql" -f "$schema/m4_grant_lineage.sql" \
-    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/m4_grant_use.sql"
+    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/quorum_promotion.sql" -f "$schema/m4_grant_use.sql"
 test "$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enterprise_fact(a.audit_seq)),'hex')
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")" = "$promotion_baseline"
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.m4_grant_use u

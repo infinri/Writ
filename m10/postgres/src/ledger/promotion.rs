@@ -339,7 +339,10 @@ impl PostgresLedger {
                         AcceptanceCode::AttestationUnauthenticated,
                     )));
                 }
-                if let Err(refusal) = intent.check_evaluator_key(key, &digest) {
+                if let Err(refusal) = intent
+                    .check_evaluator_key(key, &digest)
+                    .and_then(|()| intent.check_contribution_key(evaluator, key, &digest))
+                {
                     return Ok(Err(refusal));
                 }
             }
@@ -424,9 +427,6 @@ impl PostgresLedger {
                 return Ok(Finish::Rollback(Err(Refusal::Acceptance(
                     AcceptanceCode::HumanUnavailable,
                 ))));
-            }
-            if intent.quorum_attempt().is_some() {
-                return Ok(Finish::Rollback(Err(Refusal::AcceptancePolicyUnavailable)));
             }
             let Some((seal, material)) = request.seal_key() else {
                 return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));

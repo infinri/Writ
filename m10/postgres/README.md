@@ -1130,6 +1130,17 @@ serialization of the individual accepted operations. Mutations weakening
 request identity, single-use claims, unresolved-drain handling, epoch login
 isolation or terminal outcomes each failed its associated property.
 
+Install `quorum_promotion.sql` once after the ordinary transition upgrade.
+It retains the existing promotion broker ACL. Its empty `quorum_selection`
+table admits no high-stakes policy on installation. Each row pins the closed
+eligible evaluator to independence-group map of one criterion under its
+verified policy digest and scope. The trusted policy guard and the complete
+attempt source remain required. The receipt records the signed envelope
+digest and every contributor's identity, digest and verdict under the
+existing owner audit. PostgreSQL checks current signed evaluator publications,
+key material, threshold and the exact pass set in the promotion transaction.
+D-061's live trust, independence review and deployment gates remain open.
+
 ### Coordinated native recovery of a dedicated PostgreSQL and Neo4j cohort
 
 `native_recovery.py` uses a dedicated single-scope PostgreSQL ledger,

@@ -735,14 +735,47 @@ impl<'a> PromotionIntent<'a> {
                 ]))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(json::obj([
+        let mut evidence = json::obj([
             ("record_key", json::s(record.key_id())),
             ("record_material", json::s(record.key_digest().as_str())),
             ("record_sha", json::s(&record.record().record_digest)),
             ("issuer", json::s(record.issuer())),
             ("evaluations", Value::Arr(evaluations)),
             ("attestations", Value::Arr(attestations)),
-        ]))
+        ]);
+        if let Some((attempt, ids)) = self.quorum_attempt() {
+            let (record_sha, digests) = self.quorum_manifest()?;
+            let mut members = Vec::with_capacity(ids.len());
+            for id in ids {
+                let member = protected
+                    .attestations
+                    .iter()
+                    .find(|a| a.attestation_id() == id)?;
+                let doc = member.as_value();
+                members.push(json::obj([
+                    ("id", json::s(id)),
+                    ("sha", json::s(digests.get(id)?.as_str())),
+                    ("criterion", doc.get("criterion_id")?.clone()),
+                    ("evaluator", doc.get("evaluator_id")?.clone()),
+                    ("revision", doc.get("registry_revision")?.clone()),
+                    ("verdict", doc.get("verdict")?.clone()),
+                    ("key", json::s(member.key_id())),
+                    ("material", json::s(member.key_digest().as_str())),
+                ]));
+            }
+            let Value::Obj(fields) = &mut evidence else {
+                return None;
+            };
+            fields.insert(
+                "quorum".into(),
+                json::obj([
+                    ("attempt", json::s(attempt)),
+                    ("envelope_sha", json::s(record_sha.as_str())),
+                    ("members", Value::Arr(members)),
+                ]),
+            );
+        }
+        Some(evidence)
     }
 
     /// Finalized quorum attempt and exact evidence identities, in envelope order.

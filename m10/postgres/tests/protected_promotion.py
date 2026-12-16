@@ -180,6 +180,48 @@ def downstream():
     assert action("dispatch", "promotion:wf-1:1", "stale") == "revision"
 
 
+def quorum_case(directory):
+    values = json.loads((directory / "input.json").read_text().replace("wf-1", "wf-quorum")
+                        .replace("acc-1", "acc-quorum").replace("att-1", "vote-one"))
+    envelope = values["record"]
+    record = envelope["record"]
+    del record["record_digest"]
+    record["record_digest"] = digest(canonical(record))
+    envelope.update(contract_version="authenticated-acceptance-record/3", attempt_id="attempt-quorum",
+                    contributions=[{"criterion_id":"build", "evaluator_id":name, "attestation_id":vote}
+                                   for name, vote in (("ci-runner","vote-one"), ("ci-two","vote-two"))])
+    envelope["evaluations"][0]["signoff_id"] = None
+    sign(envelope, 19)
+    for slot, name, vote, revision, key, byte in (
+        ("attestation","ci-runner","vote-one",1,"runner-key-1",23),
+        ("second","ci-two","vote-two",2,"runner-key-2",29),
+    ):
+        att = json.loads(json.dumps(values["attestation"]))
+        att.update(contract_version="runner-attestation/2", attempt_id="attempt-quorum", verdict="pass",
+                   attestation_id=vote, evaluator_id=name, registry_revision=revision,
+                   evidence_digests=[digest(b"resolved")])
+        att["auth"]["key_id"] = key
+        sign(att, byte)
+        values[slot] = att
+    entry = values["entry"]
+    entry.update(evaluator_id="ci-two", registry_revision=2)
+    entry["attestation"]["key_id"] = "runner-key-2"
+    values["request"].update(idempotency_key="quorum", request_id="quorum")
+    path = directory / "quorum.json"
+    path.write_bytes(canonical(values))
+    material = digest(b"writ-key-material/1\0" + bytes([29])*32)
+    policy = record["acceptance_policy_bundle_sha"]
+    query(f"""INSERT INTO writ_ledger.quorum_selection VALUES ('{T}','{P}','{policy}','build',
+            '{{"ci-runner":"group-one","ci-two":"group-two"}}');
+        INSERT INTO writ_ledger.key_registry(key_id,purpose,material_digest)
+            VALUES ('runner-attestation/runner-key-2','runner-attestation','{material}');
+        INSERT INTO writ_ledger.workflow_revision
+            SELECT tenant,project,'wf-quorum',revision,task,state,snapshot,digest,authorization_revision,
+                operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by
+            FROM writ_ledger.workflow_revision WHERE tenant='{T}' AND workflow='wf-1' AND revision=0""")
+    return path
+
+
 def main():
     with tempfile.TemporaryDirectory() as temp:
         fixture(Path(temp))
@@ -199,6 +241,31 @@ def main():
                      f"WHERE u.tenant='{T}' AND u.idempotency_key='ordinary-grant' AND r.record_id IS NULL "
                      f"AND r.audit->>'grant_sha256'='sha256:'||encode(sha256(convert_to(u.grant_label,'UTF8')),'hex')") == "1"
         downstream()
+        path = quorum_case(Path(temp))
+        def run_quorum(**settings):
+            subprocess.run(["cargo", "test", "--locked", "--manifest-path", str(PROJECT / "Cargo.toml"),
+                            "--test", "protected_promotion_live", "--", "--ignored", "--nocapture"], check=True,
+                           env=dict(env, WRIT_PROMOTION_INPUT=str(path), **settings))
+        scoped = f"tenant='{T}' AND project='{P}' AND criterion='build'"
+        query(f"UPDATE writ_ledger.quorum_selection SET eligible=jsonb_set(eligible,'{{ci-two}}','\"group-one\"') WHERE {scoped}")
+        run_quorum(WRIT_QUORUM_PUBLISH="1", WRIT_QUORUM_REFUSAL="EVALUATOR_BINDING_MISMATCH")
+        query(f"UPDATE writ_ledger.quorum_selection SET eligible=jsonb_set(eligible,'{{ci-two}}','\"group-two\"') WHERE {scoped}")
+        assert query("SELECT count(*) FROM writ_ledger.promotion_attestation WHERE record_id='acc-quorum'") == "0"
+        docs = json.loads(path.read_bytes())
+        original = path.read_bytes()
+        docs["second"]["verdict"] = "fail"
+        docs["second"]["exit_status"] = 1
+        sign(docs["second"],29)
+        path.write_bytes(canonical(docs))
+        run_quorum(WRIT_QUORUM_REFUSAL="ACCEPTANCE_INCOMPLETE")
+        assert query("SELECT count(*) FROM writ_ledger.workflow_revision WHERE workflow='wf-quorum' AND revision>0") == "0"
+        path.write_bytes(original)
+        run_quorum()
+        manifest = json.loads(query(f"SELECT evidence->'quorum' FROM writ_ledger.promotion_receipt WHERE tenant='{T}' AND idempotency_key='quorum'"))
+        docs = json.loads(path.read_bytes())
+        assert manifest["attempt"] == "attempt-quorum" and manifest["envelope_sha"] == digest(canonical(docs["record"]))
+        assert [member["sha"] for member in manifest["members"]] == [digest(canonical(docs[key])) for key in ("attestation","second")]
+        assert query("SELECT count(*) FROM writ_ledger.promotion_attestation WHERE record_id='acc-quorum'") == "2"
 
 
 if __name__ == "__main__":

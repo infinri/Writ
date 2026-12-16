@@ -76,6 +76,10 @@ impl ExecutionStateLedger for PostgresLedger {
 }
 
 impl WorkflowLedger for PostgresLedger {
+    fn allows_quorum(&self) -> bool {
+        true
+    }
+
     fn workflow(&self, key: &WorkflowKey) -> Result<Option<StoredWorkflow>, StoreError> {
         let mut client = self.client.session(CATEGORY)?;
         write_transaction(&mut client, CATEGORY, |tx| {
