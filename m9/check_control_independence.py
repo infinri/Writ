@@ -10,13 +10,12 @@ import os
 from pathlib import Path
 import platform
 import signal
-import ssl
 import statistics
 import subprocess
 import sys
 import tempfile
 import threading
-from types import SimpleNamespace
+from control_independence_config import gateway_config
 
 import browser_management
 
@@ -198,32 +197,25 @@ def main():
         evidence = Path(tempfile.mkdtemp(prefix="writ-cc-sec-01-"))
     print(f"CC-SEC-01 raw evidence: {evidence}", file=sys.stderr)
     golden = parity.load_cases(ROOT / "m1/fixtures/sets/golden-decisions.jsonl")
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        config = SimpleNamespace(port=0, cert=root/"cert", key=root/"key", issuer="cc-sec-01",
-                                 generation="trial", identity_db=root/"identity", issuer_db=root/"issuer",
-                                 management_db=root/"management", management=root/"unused",
-                                 credentials=root, assets=ROOT/"m9/ui_assets")
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
-                        "-out", config.cert, "-keyout", config.key],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-        tls = ssl.create_default_context(cafile=config.cert)
+    with gateway_config(ROOT) as (config, tls):
         phases = {name: phase(name, config, tls, args, golden, evidence)
                   for name in ("idle", "stopped", "crashed", "loaded")}
     idle = phases["idle"]
     # An improvement is allowed. The observed worst idle p95 bounds the median of
     # the five repeated p95 values under each condition; retain all raw samples.
-    ceiling = max(idle["p95_ns"])
+    second_highest, ceiling = sorted(idle["p95_ns"])[-2:]
+    medians = {name: statistics.median(result["p95_ns"]) for name, result in phases.items()}
     equivalent = all(result["decisions"] == idle["decisions"]
              and result["fixed_order_broker_outputs"] == idle["fixed_order_broker_outputs"]
              and result["kernel_parity"] == idle["kernel_parity"] for result in phases.values())
-    latency_ok = all(statistics.median(result["p95_ns"]) <= ceiling for result in phases.values())
+    latency_ok = all(value <= ceiling for value in medians.values())
     print(json.dumps({"cc_sec_01": equivalent and latency_ok, "equivalent": equivalent,
                       "latency_within_baseline": latency_ok, "source": parity.git_head(ROOT),
                       "executables": {key: parity.executable_digest(str(path)) for key, path in vars(args).items() if key != "evidence"},
                       "platform": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
                       "phases": phases,
+                      "phase_median_p95_ns": medians,
+                      "idle_max_minus_second_highest_ns": ceiling - second_highest,
                       "idle_p95_upper_ns": ceiling}, indent=2))
     if not equivalent:
         return 1
