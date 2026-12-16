@@ -700,6 +700,51 @@ impl<'a> PromotionIntent<'a> {
         ])
     }
 
+    /// Authenticated record and evaluator identities for the PostgreSQL owner's
+    /// in-transaction checks against live registry revisions and signing material.
+    pub fn promotion_evidence(&self) -> Option<Value> {
+        let protected = self.protected.as_ref()?;
+        let record = protected.record;
+        let evaluations = record
+            .evaluations()
+            .iter()
+            .map(|item| {
+                json::obj([
+                    ("criterion", json::s(&item.criterion_id)),
+                    ("evaluator", json::s(&item.evaluator_id)),
+                    ("revision", Value::Int(item.registry_revision)),
+                    ("version", json::s(&item.evaluator_version)),
+                    ("implementation", json::s(&item.implementation_digest)),
+                    ("environment", json::s(&item.environment_digest)),
+                    (
+                        "attestation",
+                        item.attestation_id.as_deref().map_or(Value::Null, json::s),
+                    ),
+                ])
+            })
+            .collect();
+        let attestations = protected
+            .attestations
+            .iter()
+            .map(|item| {
+                Some(json::obj([
+                    ("id", json::s(item.attestation_id())),
+                    ("key", json::s(item.key_id())),
+                    ("material", json::s(item.key_digest().as_str())),
+                    ("sha", json::s(json::digest(item.as_value()).ok()?.as_str())),
+                ]))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(json::obj([
+            ("record_key", json::s(record.key_id())),
+            ("record_material", json::s(record.key_digest().as_str())),
+            ("record_sha", json::s(&record.record().record_digest)),
+            ("issuer", json::s(record.issuer())),
+            ("evaluations", Value::Arr(evaluations)),
+            ("attestations", Value::Arr(attestations)),
+        ]))
+    }
+
     /// Finalized quorum attempt and exact evidence identities, in envelope order.
     pub fn quorum_attempt(&self) -> Option<(&str, Vec<&str>)> {
         let record = self.protected.as_ref()?.record;
@@ -1571,6 +1616,17 @@ pub trait WorkflowLedger: Sync {
         idempotency_key: &str,
     ) -> Result<Option<(String, PromotionOutcome)>, StoreError>;
 
+    /// Read replay under the verified ingress identity. A multi-worker ledger
+    /// can fence the current seal and receipt together even on a terminal retry.
+    fn verified_promotion_receipt(
+        &self,
+        _verified: &VerifiedRequest,
+        tenant: &str,
+        key: &str,
+    ) -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError> {
+        self.promotion_receipt(tenant, key).map(Ok)
+    }
+
     /// One fenced administrative transaction plus its `admin_events` row.
     /// Store-level refusals: `WORKFLOW_EXISTS`, `WORKFLOW_UNKNOWN`,
     /// `REGISTRY_REVISION_STALE`, `EVALUATOR_UNREGISTERED`.
@@ -2048,8 +2104,8 @@ where
         if let Some((fingerprint, outcome)) = self
             .grants()
             .ledger
-            .promotion_receipt(tenant, idempotency_key)
-            .map_err(Refusal::LedgerUnavailable)?
+            .verified_promotion_receipt(verified, tenant, idempotency_key)
+            .map_err(Refusal::LedgerUnavailable)??
         {
             return if fingerprint == verified.fingerprint().as_str() {
                 Ok(outcome)
@@ -2105,7 +2161,23 @@ where
         };
         let transition = check_transition(authorized.request(), resource, protection.as_ref())
             .map_err(|code| Refusal::Kernel(code.as_str()))?;
-        let reserve = ReserveRequest::new(&authorized, observed, grant)?;
+        let reserve = match ReserveRequest::new(&authorized, observed, grant) {
+            Err(Refusal::ApprovalRequired) => {
+                // A delegated projection needs its own lineage-aware pending writer.
+                if verified.seal_key().is_some()
+                    && json::digest(verified.request())
+                        .is_ok_and(|digest| digest.as_str() == verified.fingerprint().as_str())
+                {
+                    if let Some(approval) =
+                        crate::approval_store::approval_request_for(&authorized, observed)
+                    {
+                        let _ = ledger.record_approval_request(&approval);
+                    }
+                }
+                return Err(Refusal::ApprovalRequired);
+            }
+            other => other?,
+        };
         let (record, attestations) = match &transition.binding {
             None => (None, Vec::new()),
             Some(binding) => {

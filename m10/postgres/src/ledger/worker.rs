@@ -7,12 +7,83 @@ use writ_broker::{
     execute::{Broker, Execution, PermitKeys},
     grants::GrantLabel,
     ingress::{verify_ingress_keyed, IngressBindings},
-    keys::KeySource,
+    keys::{
+        AcceptanceKeyRing, AcceptanceRecordKey, KeyId, KeyPurpose, KeySource, KeyStatus,
+        KeysUnavailable, Material, RunnerAttestationKey, RunnerKeyRing,
+    },
     policy::ActivePolicy,
     refusal::Refusal,
     store::{LedgerStore, StoreError},
+    workflow::{
+        AcceptanceRecordSource, AttestationSource, EvidenceCatalog, Promotion, SnapshotStore, Trust,
+    },
     writ_kernel::json::Value,
 };
+
+/// Purpose-separated envelope labels backed by the worker's J-3 key source.
+pub struct PostgresPromotionKeys<'a> {
+    keys: &'a dyn KeySource,
+    clock: &'a (dyn EffectiveClock + Sync),
+}
+
+impl<'a> PostgresPromotionKeys<'a> {
+    /// Use an independent clock and key source. PostgreSQL checks durable
+    /// revocation and registered material in the transaction using these keys.
+    pub fn new(keys: &'a dyn KeySource, clock: &'a (dyn EffectiveClock + Sync)) -> Self {
+        Self { keys, clock }
+    }
+
+    fn lookup<K>(
+        &self,
+        purpose: KeyPurpose,
+        label: &str,
+        pick: fn(&Material) -> Option<&K>,
+    ) -> Result<KeyStatus<'_, K>, KeysUnavailable> {
+        let Some(id) = KeyId::parse(&format!("{}/{label}", purpose.as_str())) else {
+            return Ok(KeyStatus::Unknown);
+        };
+        let now = self.clock.read().map_err(|_| KeysUnavailable)?.effective;
+        Ok(match self.keys.key(purpose, &id, now)? {
+            KeyStatus::Active(material) => {
+                KeyStatus::Active(pick(material).ok_or(KeysUnavailable)?)
+            }
+            KeyStatus::Unknown => KeyStatus::Unknown,
+            KeyStatus::Revoked => KeyStatus::Revoked,
+            KeyStatus::Expired => KeyStatus::Expired,
+            KeyStatus::NotYetValid => KeyStatus::NotYetValid,
+        })
+    }
+}
+impl AcceptanceKeyRing for PostgresPromotionKeys<'_> {
+    fn record_key(
+        &self,
+        label: &str,
+    ) -> Result<KeyStatus<'_, AcceptanceRecordKey>, KeysUnavailable> {
+        self.lookup(
+            KeyPurpose::AcceptanceRecord,
+            label,
+            Material::acceptance_record,
+        )
+    }
+}
+impl RunnerKeyRing for PostgresPromotionKeys<'_> {
+    fn runner_key(
+        &self,
+        label: &str,
+    ) -> Result<KeyStatus<'_, RunnerAttestationKey>, KeysUnavailable> {
+        self.lookup(
+            KeyPurpose::RunnerAttestation,
+            label,
+            Material::runner_attestation,
+        )
+    }
+}
+
+struct PromotionSources<'a> {
+    records: &'a dyn AcceptanceRecordSource,
+    attestations: &'a dyn AttestationSource,
+    snapshots: &'a dyn SnapshotStore,
+}
 
 /// A long-lived controlled-effect worker. The installation supplies the admitted
 /// ledger, target, ingress bindings, keys, policy and trusted clock at startup.
@@ -22,6 +93,8 @@ pub struct PostgresWorker<'a, F> {
     ledger: &'a PostgresLedger,
     keys: &'a (dyn KeySource + Sync),
     bindings: &'a IngressBindings,
+    clock: &'a (dyn EffectiveClock + Sync),
+    promotion: Option<PromotionSources<'a>>,
 }
 
 impl<'a, F> PostgresWorker<'a, F>
@@ -54,7 +127,54 @@ where
             ledger,
             keys,
             bindings,
+            clock,
+            promotion: None,
         })
+    }
+
+    /// Install the owned evidence, immutable snapshot and catalog sources once
+    /// in the broker process admitted to commit protected workflow transitions.
+    pub fn with_promotion_sources(
+        mut self,
+        records: &'a dyn AcceptanceRecordSource,
+        attestations: &'a dyn AttestationSource,
+        snapshots: &'a dyn SnapshotStore,
+        catalog: &'a dyn EvidenceCatalog,
+        selection: &'a dyn writ_broker::quorum_policy::QuorumPolicyGuard,
+    ) -> Self {
+        self.broker = self
+            .broker
+            .with_evidence_catalog(catalog)
+            .with_quorum_policy(selection);
+        self.promotion = Some(PromotionSources {
+            records,
+            attestations,
+            snapshots,
+        });
+        self
+    }
+
+    /// Submit an ordinary sealed transition to the configured promotion owner.
+    pub fn promote(
+        &self,
+        request: &Value,
+        seal: &Value,
+        grant: Option<&GrantLabel>,
+    ) -> Result<Promotion, Refusal> {
+        let verified = self.verify(request, seal)?;
+        let sources = self
+            .promotion
+            .as_ref()
+            .ok_or(Refusal::AcceptancePolicyUnavailable)?;
+        let keys = PostgresPromotionKeys::new(self.keys, self.clock);
+        let trust = Trust {
+            records: sources.records,
+            attestations: sources.attestations,
+            snapshots: sources.snapshots,
+            record_keys: &keys,
+            runner_keys: &keys,
+        };
+        Ok(self.broker.promote(&trust, &verified, grant))
     }
 
     /// Verify ingress at trusted time and execute under the ledger's workflow
@@ -65,8 +185,15 @@ where
         seal: &Value,
         grant: Option<&GrantLabel>,
     ) -> Result<Execution, Refusal> {
-        let verified = self
-            .broker
+        let verified = self.verify(request, seal)?;
+        Ok(self.broker.execute_from_ledger(&verified, grant))
+    }
+    fn verify(
+        &self,
+        request: &Value,
+        seal: &Value,
+    ) -> Result<writ_broker::ingress::VerifiedRequest, Refusal> {
+        self.broker
             .grants()
             .observe()
             .and_then(|now| {
@@ -75,7 +202,6 @@ where
             .inspect_err(|error| {
                 let mut ledger = self.ledger;
                 let _ = ledger.record_refusal(error.code());
-            })?;
-        Ok(self.broker.execute_from_ledger(&verified, grant))
+            })
     }
 }

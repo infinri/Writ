@@ -3,10 +3,11 @@ pub use ceremony::M4PostgresAuthority;
 mod acceptance;
 pub mod enterprise;
 mod keys;
+mod promotion;
 mod reservation;
 mod worker;
 mod workflow;
-pub use worker::PostgresWorker;
+pub use worker::{PostgresPromotionKeys, PostgresWorker};
 
 use std::sync::Mutex;
 

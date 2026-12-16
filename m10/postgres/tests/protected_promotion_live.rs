@@ -1,0 +1,421 @@
+//! Ordinary protected transitions through the sealed worker and D-052 publisher.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "support/m4_channel.rs"]
+mod m4_channel;
+#[path = "support/promotion_grant.rs"]
+mod promotion_grant;
+
+use postgres::Config;
+use std::sync::atomic::{AtomicBool, Ordering};
+use writ_broker::{
+    clock::FixedClock,
+    evaluator_publication::*,
+    execute::{Broker, PermitKeys},
+    ingress::{IngressBindings, Seal},
+    keys::{IngressKey, KeyId, KeyPurpose, KeyValidity, Material, MemoryKeySource},
+    policy::{ActivePolicy, PolicyState},
+    runner::{CommandRegistry, RegisteredCommand},
+    store::Timestamp,
+    workflow::*,
+    writ_kernel::{
+        contracts::CriterionClass,
+        json::{self, Value},
+        policy::load_bundle,
+    },
+};
+use writ_ledger_postgres::{
+    MigrationBinding, PostgresEffectAdapter, PostgresLedger, PostgresPromotionKeys, PostgresWorker,
+};
+
+const T: &str = "promotion-test";
+const P: &str = "project";
+
+struct Sources {
+    input: Value,
+    admitted: AtomicBool,
+}
+// The disposable guard supplies the same two selections a signed policy owner
+// would pin; actual signing and deployment admission have their own gates.
+struct FixtureSelection {
+    ordinary: writ_broker::quorum_policy::QuorumRequirements,
+    strict: writ_broker::quorum_policy::QuorumRequirements,
+    high_stakes: AtomicBool,
+}
+impl FixtureSelection {
+    fn new(sources: &Sources) -> Self {
+        use std::collections::BTreeMap;
+        use writ_broker::{
+            quorum_policy::QuorumRequirements, writ_kernel::contracts::AcceptanceRequirements,
+        };
+        let requirements =
+            AcceptanceRequirements::from_value(sources.input.get("requirements").unwrap()).unwrap();
+        Self {
+            ordinary: QuorumRequirements::new(requirements.clone(), BTreeMap::new()),
+            strict: QuorumRequirements::new(
+                requirements,
+                BTreeMap::from([(
+                    "build".into(),
+                    BTreeMap::from([
+                        ("ci-runner".into(), "group-one".into()),
+                        ("ci-two".into(), "group-two".into()),
+                    ]),
+                )]),
+            ),
+            high_stakes: AtomicBool::new(false),
+        }
+    }
+}
+impl writ_broker::quorum_policy::QuorumPolicyGuard for FixtureSelection {
+    fn current(
+        &self,
+        t: &str,
+        p: &str,
+        _at: Timestamp,
+    ) -> Result<&writ_broker::quorum_policy::QuorumRequirements, writ_broker::refusal::Refusal>
+    {
+        if (t, p) != (T, P) {
+            return Err(writ_broker::refusal::Refusal::AcceptancePolicyUnavailable);
+        }
+        Ok(if self.high_stakes.load(Ordering::SeqCst) {
+            &self.strict
+        } else {
+            &self.ordinary
+        })
+    }
+}
+impl AcceptanceRecordSource for Sources {
+    fn record(&self, t: &str, p: &str, id: &str) -> Result<Option<Value>, SourceUnavailable> {
+        let envelope = self.input.get("record").unwrap();
+        let expected = envelope
+            .get("record")
+            .unwrap()
+            .get("acceptance_record_id")
+            .unwrap()
+            .as_str();
+        Ok(((t, p) == (T, P) && Some(id) == expected).then(|| envelope.clone()))
+    }
+}
+impl AttestationSource for Sources {
+    fn attestation(&self, t: &str, p: &str, id: &str) -> Result<Option<Value>, SourceUnavailable> {
+        let attestation = self.input.get("attestation").unwrap();
+        Ok(
+            ((t, p) == (T, P) && Some(id) == attestation.get("attestation_id").unwrap().as_str())
+                .then(|| attestation.clone()),
+        )
+    }
+}
+impl SnapshotStore for Sources {
+    fn check(
+        &self,
+        t: &str,
+        p: &str,
+        id: &str,
+        digest: &str,
+    ) -> Result<SnapshotCheck, SourceUnavailable> {
+        Ok(
+            if (t, p, id) == (T, P, "snap-1")
+                && digest == json::Digest::of_bytes(b"immutable fixture").as_str()
+            {
+                SnapshotCheck::Matches
+            } else {
+                SnapshotCheck::Differs
+            },
+        )
+    }
+}
+struct Fence;
+impl EvidenceFence for Fence {}
+impl EvidenceCatalog for Sources {
+    fn resolve<'a>(
+        &'a self,
+        t: &str,
+        p: &str,
+        d: &[&str],
+    ) -> Result<Box<dyn EvidenceFence + 'a>, SourceUnavailable> {
+        if (t, p) == (T, P)
+            && d == [json::Digest::of_bytes(b"resolved").as_str()]
+            && self.admitted.load(Ordering::SeqCst)
+        {
+            Ok(Box::new(Fence))
+        } else {
+            Err(SourceUnavailable)
+        }
+    }
+}
+fn command() -> RegisteredCommand {
+    RegisteredCommand {
+        command_id: "cargo-test".into(),
+        program: b"fixture".to_vec(),
+        args: vec![],
+        env: vec![],
+    }
+}
+impl CommandRegistry for Sources {
+    fn command(
+        &self,
+        t: &str,
+        p: &str,
+        id: &str,
+    ) -> Result<Option<RegisteredCommand>, SourceUnavailable> {
+        Ok(((t, p, id) == (T, P, "cargo-test")).then(command))
+    }
+}
+impl EvaluatorImplementations for Sources {
+    fn get(
+        &self,
+        t: &str,
+        p: &str,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<EvaluatorImplementation>, SourceUnavailable> {
+        Ok(
+            ((t, p, id, version) == (T, P, "ci-runner", "1.4.0")).then(|| {
+                EvaluatorImplementation {
+                    class: CriterionClass::Mechanical,
+                    command: Some(("cargo-test".into(), command().digest().unwrap())),
+                    implementation_digest: format!("sha256:{}", "1".repeat(64)),
+                    environment_digest: format!("sha256:{}", "2".repeat(64)),
+                    attestation_key_id: "runner-key-1".into(),
+                }
+            }),
+        )
+    }
+}
+struct Publisher<'a>(&'a str, Timestamp);
+impl EvaluatorPublisher for Publisher<'_> {
+    fn current(&self) -> Result<impl CurrentEvaluatorPublisher + '_, AdminRefusal> {
+        Ok(self)
+    }
+}
+impl CurrentEvaluatorPublisher for &Publisher<'_> {
+    fn approve(
+        &self,
+        intent: &EvaluatorIntent,
+        presentation: &AdminPresentation<'_>,
+        _: Timestamp,
+    ) -> Result<PublisherApproval, AdminRefusal> {
+        if self.0 != intent.fingerprint() || presentation.credential != b"disposable-human" {
+            return Err(AdminRefusal::Unauthorized);
+        }
+        Ok(PublisherApproval {
+            operator: AuthorizedOperator {
+                id: "alice".into(),
+                issuer: "fixture".into(),
+                channel: "publisher".into(),
+                evidence_ref: "test-human".into(),
+            },
+            ceremony: "promotion-publisher-test".into(),
+            issued_at: self.1,
+            expires_at: self.1.plus_seconds(60),
+        })
+    }
+}
+
+#[test]
+#[ignore = "requires a fresh PostgreSQL TLS promotion fixture"]
+fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
+    let input =
+        json::parse(&std::fs::read(std::env::var("WRIT_PROMOTION_INPUT").unwrap()).unwrap())
+            .unwrap();
+    let sources = Sources {
+        input,
+        admitted: AtomicBool::new(false),
+    };
+    let ca = std::fs::read(std::env::var("WRIT_M10_TEST_POSTGRES_CA").unwrap()).unwrap();
+    let config = |var: &str| std::env::var(var).unwrap().parse::<Config>().unwrap();
+    let worker_config = config("WRIT_M10_TEST_POSTGRES_WORKER_DSN");
+    let publisher_config = config("WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN");
+    let scope = MigrationBinding::new(T.into(), P.into(), "a".repeat(64), "b".repeat(64)).unwrap();
+    let connect = |cfg| PostgresLedger::connect_tls(cfg, &ca, scope.clone(), 1).unwrap();
+    let ledger = connect(&worker_config);
+    let publisher_ledger = connect(&publisher_config);
+    let mut target_cfg = worker_config.clone();
+    target_cfg.dbname("fixture_effect");
+    let target = PostgresEffectAdapter::connect_tls(
+        &target_cfg,
+        &ca,
+        scope.clone(),
+        1,
+        "promotion-sink".into(),
+        |_, _| panic!("promotion called sink"),
+    )
+    .unwrap();
+    let now = Timestamp::parse_strict("2026-11-07T11:00:00Z").unwrap();
+    let clock = FixedClock::new(now);
+    let active = ActivePolicy::new(PolicyState::loaded(
+        load_bundle(sources.input.get("bundle").unwrap()).unwrap(),
+    ));
+    let mut keys = MemoryKeySource::new(0);
+    for (purpose, id, byte) in [
+        (KeyPurpose::Ingress, "promotion", 17),
+        (KeyPurpose::Ingress, "withdrawn", 27),
+        (KeyPurpose::AcceptanceRecord, "acc-key-1", 19),
+        (KeyPurpose::RunnerAttestation, "runner-key-1", 23),
+    ] {
+        assert!(keys.insert(
+            KeyId::parse(&format!("{}/{id}", purpose.as_str())).unwrap(),
+            Material::new(purpose, vec![byte; 32]).unwrap(),
+            KeyValidity::new(now, now.plus_seconds(600)).unwrap()
+        ));
+    }
+    let id = KeyId::parse("ingress/promotion").unwrap();
+    let mut bindings = IngressBindings::new();
+    assert!(bindings.bind("writ-host-adapter:fixture", id.clone()));
+    let request = sources.input.get("request").unwrap();
+    let seal = Seal::create_keyed(
+        request,
+        "writ-host-adapter:fixture",
+        &id,
+        &IngressKey::from_bytes(vec![17; 32]).unwrap(),
+    )
+    .unwrap()
+    .to_value();
+    let selection = FixtureSelection::new(&sources);
+    let worker = PostgresWorker::new(&ledger, &target, &active, &clock, &keys, &bindings)
+        .unwrap()
+        .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+    let promote = || worker.promote(request, &seal, None).unwrap().result;
+    assert_eq!(
+        promote().unwrap_err().code(),
+        "ACCEPTANCE_EVIDENCE_UNAVAILABLE"
+    );
+    sources.admitted.store(true, Ordering::SeqCst);
+    assert_eq!(promote().unwrap_err().code(), "EVALUATOR_UNREGISTERED");
+    let intent = EvaluatorIntent::new(
+        0,
+        AdminRequest::RegisterEvaluator {
+            entry: sources.input.get("entry").unwrap().clone(),
+        },
+    )
+    .unwrap();
+    let publisher = Publisher(intent.fingerprint(), now);
+    let presentation = AdminPresentation {
+        operator: "alice",
+        channel: "publisher",
+        credential: b"disposable-human",
+    };
+    let signing = PostgresPromotionKeys::new(&keys, &clock);
+    let dependencies = EvaluatorDependencies {
+        implementations: &sources,
+        commands: &sources,
+        runner_keys: &signing,
+    };
+    let custody = Broker::with_permit_keys(
+        &active,
+        &clock,
+        &publisher_ledger,
+        &target,
+        PermitKeys::Keyed {
+            source: &keys,
+            revocations: &publisher_ledger,
+        },
+    );
+    custody
+        .publish_evaluator(&publisher, &presentation, &dependencies, &intent)
+        .unwrap()
+        .unwrap();
+    selection.high_stakes.store(true, Ordering::SeqCst);
+    assert_eq!(promote().unwrap_err().code(), "ACCEPTANCE_INCOMPLETE");
+    selection.high_stakes.store(false, Ordering::SeqCst);
+    assert_eq!(
+        promote(),
+        Ok(PromotionOutcome::Committed {
+            revision: 1,
+            receipt_id: "promotion:wf-1:1".into()
+        })
+    );
+    let reopened = connect(&worker_config);
+    let after = PostgresWorker::new(&reopened, &target, &active, &clock, &keys, &bindings)
+        .unwrap()
+        .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+    sources.admitted.store(false, Ordering::SeqCst);
+    assert_eq!(
+        after.promote(request, &seal, None).unwrap().result,
+        Ok(PromotionOutcome::Replayed {
+            revision: 1,
+            receipt_id: "promotion:wf-1:1".into()
+        })
+    );
+    let withdrawn = KeyId::parse("ingress/withdrawn").unwrap();
+    let mut old_binding = IngressBindings::new();
+    assert!(old_binding.bind("writ-host-adapter:fixture", withdrawn.clone()));
+    let old_worker = PostgresWorker::new(&reopened, &target, &active, &clock, &keys, &old_binding)
+        .unwrap()
+        .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+    let old_seal = Seal::create_keyed(
+        request,
+        "writ-host-adapter:fixture",
+        &withdrawn,
+        &IngressKey::from_bytes(vec![27; 32]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        old_worker
+            .promote(request, &old_seal.to_value(), None)
+            .unwrap()
+            .result
+            .unwrap_err()
+            .code(),
+        "INGRESS_UNAUTHENTICATED"
+    );
+    assert_eq!(
+        connect(&publisher_config)
+            .evaluator_publication_revision(&intent)
+            .unwrap(),
+        Some(1)
+    );
+    let check_effect = |effect: &Value| {
+        let wire = Seal::create_keyed(
+            effect,
+            "writ-host-adapter:fixture",
+            &id,
+            &IngressKey::from_bytes(vec![17; 32]).unwrap(),
+        )
+        .unwrap();
+        let verified = writ_broker::ingress::verify_ingress_keyed(
+            effect,
+            Some(&wire.to_value()),
+            &keys,
+            &bindings,
+            now,
+        )
+        .unwrap();
+        writ_broker::grants::GrantService::new(&active, &clock, &reopened).reserve(
+            &verified,
+            writ_broker::writ_kernel::contracts::StateRevision::new(1).unwrap(),
+            None,
+        )
+    };
+    let effect = sources.input.get("effect").unwrap();
+    let wrong = json::parse(
+        json::canonical(effect)
+            .unwrap()
+            .replace("promotion:wf-1:1", "promotion:wf-1:0")
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        check_effect(&wrong).unwrap_err().code(),
+        "PROMOTION_RECEIPT_INVALID"
+    );
+    assert_eq!(
+        check_effect(effect),
+        Ok(writ_broker::grants::ReserveOutcome::Reserved)
+    );
+    let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
+        .with_m4_channel(m4_channel::test_channel().unwrap(), FixedClock::new(now));
+    promotion_grant::exercise(
+        &ledger, &target, &active, &clock, &keys, &bindings, &m4, now,
+    );
+    let stored = reopened
+        .workflow(&WorkflowKey {
+            tenant_id: T.into(),
+            project_id: P.into(),
+            workflow_id: "wf-1".into(),
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.state, "accepted");
+    assert_eq!(stored.last_promotion.unwrap().record_id, "acc-1");
+}

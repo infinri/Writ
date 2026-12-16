@@ -4,8 +4,8 @@ use writ_broker::policy::SharedPolicy;
 use writ_broker::refusal::Refusal;
 use writ_broker::store::{ExecutionStateLedger, StoreError, TxFailure, TxStage};
 use writ_broker::workflow::{
-    AdminChange, AdminRequest, PromotionIntent, PromotionOutcome, StoredWorkflow, WorkflowKey,
-    WorkflowLedger,
+    AdminChange, AdminRequest, LastPromotion, PromotionIntent, PromotionOutcome, StoredWorkflow,
+    WorkflowKey, WorkflowLedger,
 };
 
 const CATEGORY: &str = "transaction workflow";
@@ -33,7 +33,7 @@ impl PostgresLedger {
         let decode = |error| driver_error(CATEGORY, &error);
         let row = tx
             .query_one(
-                "SELECT * FROM writ_ledger.read_workflow($1,$2,$3,$4,$5,$6)",
+                "SELECT * FROM writ_ledger.read_promoted_workflow($1,$2,$3,$4,$5,$6)",
                 &[tenant, project, source, staged, epoch, &key.workflow_id],
             )
             .map_err(decode)?;
@@ -47,7 +47,20 @@ impl PostgresLedger {
             state: row.try_get("state").map_err(decode)?,
             artifact_snapshot_id: row.try_get("snapshot").map_err(decode)?,
             artifact_digest: row.try_get("digest").map_err(decode)?,
-            last_promotion: None,
+            last_promotion: match row
+                .try_get::<_, Option<i64>>("promoted_revision")
+                .map_err(decode)?
+            {
+                Some(revision) => Some(LastPromotion {
+                    receipt_id: format!("promotion:{}:{revision}", key.workflow_id),
+                    record_id: row.try_get("record_id").map_err(decode)?,
+                    artifact_snapshot_id: row.try_get("promoted_snapshot").map_err(decode)?,
+                    artifact_digest: row.try_get("promoted_digest").map_err(decode)?,
+                    acceptance_policy_bundle_sha: row.try_get("acceptance_sha").map_err(decode)?,
+                    authorization_bundle_sha: row.try_get("authorization_sha").map_err(decode)?,
+                }),
+                None => None,
+            },
         }))
     }
 }
@@ -126,16 +139,32 @@ impl WorkflowLedger for PostgresLedger {
 
     fn promotion_receipt(
         &self,
-        _tenant: &str,
-        _key: &str,
+        tenant: &str,
+        key: &str,
     ) -> Result<Option<(String, PromotionOutcome)>, StoreError> {
-        Err(Self::workflow_failure().into())
+        self.read_promotion(tenant, key)
+    }
+
+    fn verified_promotion_receipt(
+        &self,
+        verified: &writ_broker::ingress::VerifiedRequest,
+        tenant: &str,
+        key: &str,
+    ) -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError> {
+        self.read_verified_promotion(verified, tenant, key)
     }
 
     fn promote(
         &self,
-        _intent: &PromotionIntent<'_>,
+        intent: &PromotionIntent<'_>,
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
-        Err(Self::workflow_failure())
+        self.commit_promotion(intent)
+    }
+
+    fn publish_evaluator(
+        &self,
+        change: &AdminChange<'_>,
+    ) -> Result<Result<(), Refusal>, TxFailure> {
+        self.commit_evaluator(change)
     }
 }
