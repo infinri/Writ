@@ -267,6 +267,45 @@ def main():
         assert [member["sha"] for member in manifest["members"]] == [digest(canonical(docs[key])) for key in ("attestation","second")]
         assert query("SELECT count(*) FROM writ_ledger.promotion_attestation WHERE record_id='acc-quorum'") == "2"
 
+        data=json.loads((Path(temp) / "input.json").read_bytes())
+        data["human"]=True
+        r=data["record"]["record"]
+        r.update(workflow_id="wf-human",acceptance_record_id="acc-human",acceptance_policy_bundle_sha="sha256:"+"a"*64)
+        r["criteria"][0].update(criterion_id="review",evaluator_id="approval-service",evaluator_trust="H",required_class="human")
+        del r["record_digest"]
+        r["record_digest"]=digest(canonical(r))
+        data["record"]["contract_version"]="authenticated-acceptance-record/2"
+        data["record"]["evaluations"][0].update(criterion_id="review",evaluator_id="approval-service",
+            attestation_id=None,signoff_id="human-id",registry_revision=3)
+        sign(data["record"],19)
+        req=data["request"];req.update(idempotency_key="human",request_id="human")
+        req["action"]["attributes"]["acceptance_record_id"]="acc-human"
+        req["action"]["resource"].update(uri="writ-workflow://wf-human",canonical_resource_id=f"workflow:{T}/{P}/wf-human")
+        data["entry"].update(evaluator_id="approval-service",criteria=["review"],registry_revision=3,trust="H",**{"class":"human"})
+        del data["entry"]["command"]
+        policy=data["requirements"]
+        policy.update(criteria=[{"criterion_id":"review","required_class":"human"}],acceptance_policy_bundle_sha=r["acceptance_policy_bundle_sha"])
+        data["bundle"]["workflow_protection"]["acceptance_policy_bundle_sha"]=r["acceptance_policy_bundle_sha"]
+        authorization=digest(canonical({k:v for k,v in data["bundle"].items() if k!="publisher_signature"}))
+        query(f"""
+            INSERT INTO writ_ledger.authorization_revision VALUES ('{T}','{P}',2,{literal(authorization)},1,'fixture_takeover');
+            INSERT INTO writ_ledger.workflow_protection VALUES ('{T}','{P}',2,ARRAY['accepted','deployed'],'[]');
+            INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,'wf-human',revision,task,state,snapshot,digest,
+                authorization_revision,operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by
+                FROM writ_ledger.workflow_revision WHERE workflow='wf-1' AND revision=0;
+            INSERT INTO writ_ledger.acceptance_policy_revision SELECT tenant,project,2,{literal(canonical(policy).decode())},
+                prerequisites,issued_at,operator_id,issuer,channel,evidence_ref,epoch,recorded_by
+                FROM writ_ledger.acceptance_policy_revision WHERE tenant='{T}' AND revision=1;
+            INSERT INTO writ_ledger.m4_approver_role VALUES ('{T}','{P}','writ-local','promo-reviewer','human-signoff-role',
+                '2026-11-01T00:00:00Z',false,'signoff_authority',false);
+        """)
+        path.write_bytes(canonical(data))
+        run_quorum()
+        assert query("SELECT count(*) FROM writ_ledger.signoff_use WHERE signoff='human-id' AND record_id='acc-human'")=="1"
+        assert query(f"""BEGIN; DELETE FROM writ_ledger.signoff_use WHERE signoff='human-id';
+            SET SESSION AUTHORIZATION fixture_worker;
+            SELECT promoted_revision IS NULL FROM writ_ledger.read_promoted_workflow({SCOPE},'wf-human'); ROLLBACK""")=="t"
+
 
 if __name__ == "__main__":
     main()

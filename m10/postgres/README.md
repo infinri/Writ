@@ -844,8 +844,13 @@ receipt for the current artifact, state and policies.
 
 Provisioning assigns the promotion writer only to the existing seal-verifying
 broker, and evaluator publication and its recovery read only to the admitted
-D-052 publisher. Human signoff, delegated transitions and high-stakes quorum
-require their own current PostgreSQL authorities and remain fail-closed.
+D-052 publisher. For an ordinary human criterion, the worker's `request_signoff`
+stores the parties and deadline of the verified source request. The M4 channel
+binds the displayed workflow, record, criterion, artifact, policy, expiry and
+exclusions to a fresh passkey challenge. The scoped `signoff_authority`
+assignment, current credential, enrollment and separation checks govern
+signing. Promotion rechecks them under the fence, consumes the signed criterion
+with its receipt, and retains the signing ceremony and audit reference for replay.
 The scoped integration exercise uses disposable evidence. Governed deployment,
 independent multi-worker qualification, and M5 and release gates remain open.
 
@@ -865,7 +870,12 @@ database. A fresh installation applies the same update after
    preserved. A promotion or publication without its audit anchor rolls back.
 4. `ordinary_transition.sql` installs unprotected transition receipts, their
    readback checks and the separate broker entry point.
-5. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
+5. Apply `human_signoff.sql` and `quorum_promotion.sql` in that order. Grant
+   `record_signoff_source`, `signoff_context` and `promotion_signoff` to the
+   seal-verifying broker. Grant `signoff_context`, `signoff_issue`,
+   `signoff_read`, `signoff_commit` and `signoff_refuse` to the configured
+   M4 process. Each role still requires its scoped admission.
+6. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
 
 From the `bc8fbab` schema, reapply the current `promotion_bindings.sql` and
 then apply `ordinary_transition.sql` once. The schema update preserves the

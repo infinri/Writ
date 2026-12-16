@@ -120,7 +120,7 @@ promotion_baseline=$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enter
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")
 test -n "$promotion_baseline"
 owner_sql -f "$schema/protected_promotion.sql" -f "$schema/m4_grant_lineage.sql" \
-    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/quorum_promotion.sql" -f "$schema/m4_grant_use.sql"
+    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/human_signoff.sql" -f "$schema/quorum_promotion.sql" -f "$schema/m4_grant_use.sql"
 test "$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enterprise_fact(a.audit_seq)),'hex')
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")" = "$promotion_baseline"
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.m4_grant_use u
@@ -277,6 +277,10 @@ GRANT EXECUTE ON FUNCTION
     writ_ledger.m4_refuse(text,text,text,text,bigint,text,text,text),
     writ_ledger.m4_commit(text,text,text,text,bigint,text,text,text,text,text,bytea),
     writ_ledger.m4_permission_actor(text,text,text,text,bigint,text,text,text),
+    writ_ledger.signoff_context(text,text,text,text,bigint,text),
+    writ_ledger.signoff_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text[],bytea,text,text),
+    writ_ledger.signoff_read(text,text,text,text,bigint,text),writ_ledger.signoff_refuse(text,text,text,text,bigint,text,text,text),
+    writ_ledger.signoff_commit(text,text,text,text,bigint,text,text,text,text,bytea),
     writ_ledger.m4_revoke_target(text,text,text,text,bigint,text,text,text),
     writ_ledger.m4_revoke_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text,text,text[],bytea,text,text,text),
     writ_ledger.m4_revoke_read(text,text,text,text,bigint,text),
@@ -317,6 +321,8 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_promoted_workflow(text,text,text,text
     writ_ledger.reserve_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.read_promotion_receipt(text,text,text,text,bigint,text),
     writ_ledger.promotion_key_current(text,text,text,text,bigint,text,text),
+    writ_ledger.record_signoff_source(text,text,text,text,bigint,text,text,text,text,text,text,text,bigint,text,text,text,text,text,text,text,text),
+    writ_ledger.signoff_context(text,text,text,text,bigint,text),writ_ledger.promotion_signoff(text,text,text,text,bigint,text),
     writ_ledger.promotion_inputs(text,text,text,text,bigint,text,text[],text[]),
     writ_ledger.commit_protected_promotion(text,text,text,text,bigint,text,text,text,text,text,text[],text,text,text,text,text),
     writ_ledger.commit_ordinary_transition(text,text,text,text,bigint,text,text,text,text,text,text,text,text) TO fixture_worker;

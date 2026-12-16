@@ -392,7 +392,14 @@ impl PostgresLedger {
                 .into_iter()
                 .collect(),
             registry,
-            signoffs: Vec::new(),
+            signoffs: match self.promotion_signoffs(
+                tx,
+                &intent.signoff_ids(),
+                intent.observed_at(),
+            )? {
+                Ok(uses) => uses,
+                Err(reason) => return Ok(Err(reason)),
+            },
         }))
     }
 
@@ -423,11 +430,6 @@ impl PostgresLedger {
                 Ok(None) => (),
             }
             let record = intent.record_id();
-            if !intent.signoff_ids().is_empty() {
-                return Ok(Finish::Rollback(Err(Refusal::Acceptance(
-                    AcceptanceCode::HumanUnavailable,
-                ))));
-            }
             let Some((seal, material)) = request.seal_key() else {
                 return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
             };
@@ -514,6 +516,11 @@ impl PostgresLedger {
                         CATEGORY,
                         "POSTGRES_PROMOTION_GRANT_UNAVAILABLE",
                     ))
+                }
+                "signoff" => {
+                    return Ok(Finish::Rollback(Err(Refusal::Approval(
+                        writ_broker::approval::ApprovalCode::SignoffMismatch,
+                    ))))
                 }
                 "record" => {
                     return Ok(Finish::Rollback(Err(Refusal::Acceptance(

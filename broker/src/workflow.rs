@@ -711,6 +711,10 @@ impl<'a> PromotionIntent<'a> {
             .map(|item| {
                 json::obj([
                     ("criterion", json::s(&item.criterion_id)),
+                    (
+                        "signoff",
+                        item.signoff_id.as_deref().map_or(Value::Null, json::s),
+                    ),
                     ("evaluator", json::s(&item.evaluator_id)),
                     ("revision", Value::Int(item.registry_revision)),
                     ("version", json::s(&item.evaluator_version)),
@@ -1101,9 +1105,16 @@ pub struct SignoffRequest {
     request_fingerprint: String,
     created_at: Timestamp,
     deadline_at: Timestamp,
+    seal_key: Option<(String, MaterialDigest)>,
+    record_key: (String, MaterialDigest),
 }
 
 impl SignoffRequest {
+    /// Exact signing keys used for source authentication. Legacy unkeyed ingress has no seal key.
+    pub fn source_keys(&self) -> (Option<&(String, MaterialDigest)>, &(String, MaterialDigest)) {
+        (self.seal_key.as_ref(), &self.record_key)
+    }
+
     /// The signoff id (from the verified record).
     pub fn signoff_id(&self) -> &str {
         &self.signoff_id
@@ -2531,6 +2542,10 @@ where
                 request_fingerprint: verified.fingerprint().as_str().to_string(),
                 created_at: observed.at(),
                 deadline_at: deadline(criterion),
+                seal_key: verified
+                    .seal_key()
+                    .map(|(id, material)| (id.as_str().to_owned(), material.clone())),
+                record_key: (record.key_id().to_owned(), record.key_digest().clone()),
             })
             .collect();
         persist(&requests, observed).map_err(|f| Refusal::LedgerUnavailable(f.error))??;

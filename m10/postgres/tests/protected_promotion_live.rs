@@ -231,22 +231,25 @@ impl EvaluatorImplementations for Sources {
         id: &str,
         version: &str,
     ) -> Result<Option<EvaluatorImplementation>, SourceUnavailable> {
-        Ok(
-            ((t, p, version) == (T, P, "1.4.0") && matches!(id, "ci-runner" | "ci-two")).then(
-                || EvaluatorImplementation {
-                    class: CriterionClass::Mechanical,
-                    command: Some(("cargo-test".into(), command().digest().unwrap())),
-                    implementation_digest: format!("sha256:{}", "1".repeat(64)),
-                    environment_digest: format!("sha256:{}", "2".repeat(64)),
-                    attestation_key_id: if id == "ci-two" {
-                        "runner-key-2"
-                    } else {
-                        "runner-key-1"
-                    }
-                    .into(),
-                },
-            ),
-        )
+        Ok(((t, p, version) == (T, P, "1.4.0")
+            && matches!(id, "ci-runner" | "ci-two" | "approval-service"))
+        .then(|| EvaluatorImplementation {
+            class: if id == "approval-service" {
+                CriterionClass::Human
+            } else {
+                CriterionClass::Mechanical
+            },
+            command: (id != "approval-service")
+                .then(|| ("cargo-test".into(), command().digest().unwrap())),
+            implementation_digest: format!("sha256:{}", "1".repeat(64)),
+            environment_digest: format!("sha256:{}", "2".repeat(64)),
+            attestation_key_id: if id == "ci-two" {
+                "runner-key-2"
+            } else {
+                "runner-key-1"
+            }
+            .into(),
+        }))
     }
 }
 struct Publisher<'a>(&'a str, Timestamp);
@@ -346,6 +349,7 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     let worker = PostgresWorker::new(&ledger, &target, &active, &clock, &keys, &bindings)
         .unwrap()
         .with_promotion_sources(&sources, &sources, &sources, &sources, &selection);
+    let human = sources.input.get("human").is_some();
     let quorum = sources.input.get("second").is_some();
     selection.high_stakes.store(quorum, Ordering::SeqCst);
     let promote = || worker.promote(request, &seal, None).unwrap().result;
@@ -359,7 +363,13 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
         assert_eq!(promote().unwrap_err().code(), "EVALUATOR_UNREGISTERED");
     }
     let intent = EvaluatorIntent::new(
-        if quorum { 1 } else { 0 },
+        if human {
+            2
+        } else if quorum {
+            1
+        } else {
+            0
+        },
         AdminRequest::RegisterEvaluator {
             entry: sources.input.get("entry").unwrap().clone(),
         },
@@ -392,6 +402,93 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
             .publish_evaluator(&publisher, &presentation, &dependencies, &intent)
             .unwrap()
             .unwrap();
+    }
+    if human {
+        use writ_broker::approval::{NewSignoff, SignoffExclusions};
+        use writ_broker::approval_store::{signoff_binding, CeremonyOp};
+        use writ_broker::human::SubjectId;
+        assert_eq!(promote().unwrap_err().code(), "SIGNOFF_UNKNOWN");
+        assert_eq!(
+            worker.request_signoff(request, &seal).unwrap(),
+            vec!["human-id"]
+        );
+        let binding = NewSignoff {
+            signoff_id: "human-id".into(),
+            tenant_id: T.into(),
+            project_id: P.into(),
+            task_id: "task-1".into(),
+            workflow_id: "wf-human".into(),
+            from_state: "verifying".into(),
+            to_state: "accepted".into(),
+            acceptance_record_id: "acc-human".into(),
+            criterion_id: "review".into(),
+            artifact_snapshot_id: "snap-1".into(),
+            artifact_digest: json::Digest::of_bytes(b"immutable fixture").as_str().into(),
+            acceptance_policy_id: "accept-code-review".into(),
+            acceptance_policy_version: "3".into(),
+            acceptance_policy_bundle_sha: format!("sha256:{}", "a".repeat(64)),
+            state_revision: 0,
+        };
+        let requested = now.plus_seconds(60);
+        let exclusions = SignoffExclusions {
+            requesters: vec![SubjectId::new(
+                "writ-host-adapter:fixture",
+                "agent:session-1",
+            )],
+            artifact_changers: vec![SubjectId::new("fixture", "alice")],
+            policy_changers: vec![SubjectId::new("fixture", "alice")],
+            ..Default::default()
+        };
+        let digest = signoff_binding(&binding, &exclusions, requested)
+            .unwrap()
+            .context_fingerprint;
+        let op = CeremonyOp::Signoff {
+            binding: Box::new(binding),
+            parties: Default::default(),
+            requested_expires_at: Some(requested),
+        };
+        let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
+            .with_m4_channel(m4_channel::test_channel().unwrap(), FixedClock::new(now));
+        let signer = SubjectId::new("writ-local", "promo-reviewer");
+        assert!(m4
+            .begin_signoff(&op, &signer, "stale", "wrong-display")
+            .unwrap()
+            .is_err());
+        let issued = m4
+            .begin_signoff(&op, &signer, "sign", digest.as_str())
+            .unwrap()
+            .unwrap();
+        let finish = || {
+            m4.finish_signoff(
+                "human-id",
+                &issued.challenge_id,
+                "sign",
+                b"ok:promotion-passkey",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let signed = finish();
+        let recovered = finish();
+        assert!(
+            !signed.replayed && recovered.replayed && signed.ledger_seq == recovered.ledger_seq
+        );
+        assert_eq!(
+            promote(),
+            Ok(PromotionOutcome::Committed {
+                revision: 1,
+                receipt_id: "promotion:wf-human:1".into()
+            })
+        );
+        assert_eq!(
+            promote(),
+            Ok(PromotionOutcome::Replayed {
+                revision: 1,
+                receipt_id: "promotion:wf-human:1".into()
+            })
+        );
+        assert!(finish().replayed);
+        return;
     }
     if quorum {
         if let Ok(reason) = std::env::var("WRIT_QUORUM_REFUSAL") {

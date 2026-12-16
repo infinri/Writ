@@ -63,7 +63,8 @@ DECLARE request jsonb:=body::jsonb; attrs jsonb:=request#>'{action,attributes}';
     fp text:='sha256:'||encode(sha256(convert_to(body,'UTF8')),'hex');
     head writ_ledger.workflow_revision; auth writ_ledger.authorization_revision;
     policy writ_ledger.acceptance_policy_revision; verified record; evidence jsonb:=proof::jsonb;
-    grant_result record; eligible jsonb; quorum_ids text[]; quorum_seen boolean:=false;
+    grant_result record;
+    signed record; doc jsonb; checked_signoffs text[]:=ARRAY[]::text[]; eligible jsonb; quorum_ids text[]; quorum_seen boolean:=false;
     criterion jsonb; evaluation jsonb; published writ_ledger.evaluator_revision; att jsonb; collision text; required_ids text[]:=ARRAY[]::text[];
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'current promotion required'; END IF;
@@ -110,7 +111,20 @@ BEGIN
             evaluation->>'version',evaluation->>'implementation',evaluation->>'environment')
             OR NOT (published.entry::jsonb->'criteria') ? (criterion->>'criterion_id')
             OR NOT EXISTS (SELECT FROM writ_ledger.promotion_key_current(t,p,s,g,e,'runner-attestation/'||published.runner_key,published.runner_material) key WHERE key.active)
-            OR criterion->>'required_class'='human' THEN outcome:='registry'; RETURN NEXT; RETURN; END IF;
+            THEN outcome:='registry'; RETURN NEXT; RETURN; END IF;
+        IF criterion->>'required_class'='human' THEN
+            SELECT * INTO signed FROM writ_ledger.promotion_signoff(t,p,s,g,e,evaluation->>'signoff');
+            IF NOT FOUND OR signed.withdrawn OR signed.consumed THEN outcome:='signoff'; RETURN NEXT; RETURN; END IF;
+            doc:=signed.displayed::jsonb;
+            IF (doc->>'tenant_id',doc->>'project_id',doc->>'task_id',doc->>'workflow_id',
+                doc->>'acceptance_record_id',doc->>'criterion_id',doc->>'signoff_id',doc->>'artifact_snapshot_id',doc->>'artifact_digest',
+                doc#>>'{transition,from_state}',doc#>>'{transition,to_state}',(doc->>'state_revision')::bigint,
+                doc->>'acceptance_policy_id',doc->>'acceptance_policy_version',doc->>'acceptance_policy_bundle_sha') IS DISTINCT FROM
+                (t,p,head.task,w,rec,criterion->>'criterion_id',evaluation->>'signoff',head.snapshot,head.digest,head.state,attrs->>'to_state',
+                head.revision,policy.requirements::jsonb->>'acceptance_policy_id',policy.requirements::jsonb->>'acceptance_policy_version',policy_sha)
+                THEN outcome:='signoff'; RETURN NEXT; RETURN; END IF;
+            checked_signoffs:=array_append(checked_signoffs,evaluation->>'signoff');
+        END IF;
         SELECT q.eligible INTO eligible FROM writ_ledger.quorum_selection q WHERE
             (q.tenant,q.project,q.policy_sha,q.criterion)=(t,p,commit_protected_promotion.policy_sha,promotion.criterion->>'criterion_id') FOR SHARE;
         IF FOUND THEN
@@ -154,8 +168,13 @@ BEGIN
     INSERT INTO writ_ledger.workflow_revision VALUES(t,p,w,head.revision+1,head.task,attrs->>'to_state',head.snapshot,head.digest,
         auth.revision,request#>>'{principal,id}','broker','sealed-promotion',fp,issued_at,e,session_user);
     IF NOT FOUND THEN RAISE EXCEPTION 'workflow advance failed'; END IF;
-    INSERT INTO writ_ledger.promotion_receipt VALUES(t,p,k,w,head.revision+1,fp,rec,policy.revision,audit,evidence||jsonb_build_object('consumed',ids),seal,material,e,session_user);
+    INSERT INTO writ_ledger.promotion_receipt VALUES(t,p,k,w,head.revision+1,fp,rec,policy.revision,audit,evidence||jsonb_build_object('consumed',ids,'signed',checked_signoffs),seal,material,e,session_user);
     IF NOT FOUND THEN RAISE EXCEPTION 'receipt missing'; END IF;
+    INSERT INTO writ_ledger.signoff_use SELECT c.signoff,c.id,rec,sha256(convert_to(to_jsonb(c)::text,'UTF8'))
+        FROM writ_ledger.signoff_challenge c
+        WHERE (c.tenant,c.project,c.status)=(t,p,'consumed') AND c.signoff=ANY(checked_signoffs);
+    IF (SELECT count(*) FROM writ_ledger.signoff_use u WHERE u.record_id=rec)<>cardinality(checked_signoffs)
+        THEN RAISE EXCEPTION 'signoff consumption incomplete'; END IF;
     INSERT INTO writ_ledger.promotion_attestation SELECT id,rec FROM unnest(ids) id;
     IF (SELECT count(*) FROM writ_ledger.promotion_attestation a WHERE a.record_id=rec) IS DISTINCT FROM cardinality(ids)::bigint
         THEN RAISE EXCEPTION 'attestation consumption incomplete'; END IF;

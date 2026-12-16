@@ -4,6 +4,7 @@
 
 mod read_session;
 mod revocation;
+pub(super) mod signoff;
 
 use postgres::types::ToSql;
 use postgres::{Row, Transaction};

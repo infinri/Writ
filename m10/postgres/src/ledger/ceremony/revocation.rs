@@ -8,6 +8,7 @@ const REFUSE: &str = "SELECT writ_ledger.m4_revoke_refuse($1,$2,$3,$4,$5,$6,$7,$
 
 fn target_key(target: &RevocationTarget) -> Checked<(&str, &str, &str)> {
     Ok(match target {
+        RevocationTarget::Signoff(id) => ("signoff", id, ""),
         RevocationTarget::Grant(id) => ("grant", id, ""),
         RevocationTarget::Credential(id) => ("credential", id, ""),
         RevocationTarget::Role(id) => ("role", id, ""),
@@ -53,7 +54,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             .ok_or_else(integrity)?,
         );
         let record = row.try_get::<_, &str>("record")?;
-        let (tenant, project) = if kind == "grant" {
+        let (tenant, project) = if matches!(kind, "grant" | "signoff") {
             (self.ledger.binding.tenant(), self.ledger.binding.project())
         } else {
             (GLOBAL_SCOPE, GLOBAL_SCOPE)

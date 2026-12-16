@@ -162,6 +162,19 @@ where
         grant: Option<&GrantLabel>,
     ) -> Result<Promotion, Refusal> {
         let verified = self.verify(request, seal)?;
+        self.with_trust(|trust| Ok(self.broker.promote(trust, &verified, grant)))
+    }
+
+    /// Persist requester and agent exclusions from a sealed transition and verified record.
+    pub fn request_signoff(&self, request: &Value, seal: &Value) -> Result<Vec<String>, Refusal> {
+        let verified = self.verify(request, seal)?;
+        self.with_trust(|trust| self.broker.request_signoff(trust, &verified))
+    }
+
+    fn with_trust<R>(
+        &self,
+        operation: impl FnOnce(&Trust<'_>) -> Result<R, Refusal>,
+    ) -> Result<R, Refusal> {
         let sources = self
             .promotion
             .as_ref()
@@ -174,7 +187,7 @@ where
             record_keys: &keys,
             runner_keys: &keys,
         };
-        Ok(self.broker.promote(&trust, &verified, grant))
+        operation(&trust)
     }
 
     /// Verify ingress at trusted time and execute under the ledger's workflow
