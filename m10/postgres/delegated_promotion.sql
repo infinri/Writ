@@ -37,6 +37,23 @@ BEGIN
 END;
 $$;
 
+-- A ceremony process may inspect only the two scoped lifecycle signing keys.
+CREATE FUNCTION writ_ledger.session_signing_key(t text,p text,s text,g text,e bigint,id text,material text)
+RETURNS TABLE(epoch bigint,seal_current boolean)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+    epoch:=writ_ledger.current_epoch(t,p,s,g,true);
+    IF epoch IS NULL OR epoch IS DISTINCT FROM e THEN RETURN NEXT; RETURN; END IF;
+    IF NOT EXISTS(SELECT FROM writ_ledger.session_authority a WHERE (a.tenant,a.project)=(t,p)
+        AND id IN (a.writer_key,a.host_key) AND (a.writer=session_user::regrole OR writ_ledger.m4_guard(t,p,s,g,e)
+            OR EXISTS(SELECT FROM writ_ledger.promotion_broker b WHERE (b.tenant,b.project,b.login_role)=(t,p,session_user::regrole)))
+        FOR SHARE OF a) THEN RAISE EXCEPTION 'scoped session key unavailable'; END IF;
+    SELECT k.seal_current INTO STRICT seal_current FROM writ_ledger.read_sealed_receipt(t,p,s,g,e,id,material,NULL,NULL,NULL) k
+        WHERE k.epoch=e;
+    RETURN NEXT;
+END $$;
+REVOKE ALL ON FUNCTION writ_ledger.session_signing_key(text,text,text,text,bigint,text,text) FROM PUBLIC;
+
 -- Only the admitted verifier for the separately signing lifecycle owner can advance
 -- this journal. Session events grant no approval, signoff, or execution authority.
 CREATE FUNCTION writ_ledger.append_session_head(t text,p text,s text,g text,e bigint,previous text,

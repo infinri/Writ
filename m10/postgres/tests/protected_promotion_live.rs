@@ -3,6 +3,8 @@
 
 #[path = "support/m4_channel.rs"]
 mod m4_channel;
+#[path = "support/mixed_signoff.rs"]
+mod mixed_signoff;
 #[path = "support/promotion_grant.rs"]
 mod promotion_grant;
 
@@ -285,6 +287,18 @@ impl CurrentEvaluatorPublisher for &Publisher<'_> {
     }
 }
 
+fn keys_for_lineage(now: Timestamp) -> MemoryKeySource {
+    let mut keys = MemoryKeySource::new(0);
+    for (label, byte) in [("ingress/lifecycle", 31), ("ingress/session-host", 33)] {
+        assert!(keys.insert(
+            KeyId::parse(label).unwrap(),
+            Material::new(KeyPurpose::Ingress, vec![byte; 32]).unwrap(),
+            KeyValidity::new(now, now.plus_seconds(600)).unwrap()
+        ));
+    }
+    keys
+}
+
 #[test]
 #[ignore = "requires a fresh PostgreSQL TLS promotion fixture"]
 fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
@@ -357,6 +371,20 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     let human = sources.input.get("human").is_some();
     let quorum = sources.input.get("second").is_some();
     selection.high_stakes.store(quorum, Ordering::SeqCst);
+    if let Some(fixture) = sources.input.get("mixed") {
+        sources.admitted.store(true, Ordering::SeqCst);
+        let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
+            .with_m4_channel(m4_channel::test_channel().unwrap(), clock.clone());
+        mixed_signoff::exercise(
+            fixture,
+            worker,
+            &publisher_ledger,
+            m4,
+            keys_for_lineage(now),
+            &clock,
+        );
+        return;
+    }
     if sources.input.get("session_case").is_some() {
         delegated_promotion::exercise(&sources, &ledger, &publisher_ledger, &keys, &clock, worker);
         return;

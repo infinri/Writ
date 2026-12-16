@@ -294,6 +294,22 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         session: &ReadSession,
         target: &ReadTarget,
     ) -> Result<Result<RecordView, ReadRefused>, TxFailure> {
+        let signoff = match target {
+            ReadTarget::Signoff { signoff_id } => Some(signoff_id),
+            ReadTarget::Ceremony(op) => match op.as_ref() {
+                CeremonyOp::Signoff { binding, .. } => Some(&binding.signoff_id),
+                _ => None,
+            },
+            _ => None,
+        };
+        let witnesses = if let Some(id) = signoff {
+            match self.signoff_witnesses(&[id]) {
+                Ok(group) => group,
+                Err(_) => return Ok(Err(ReadRefused)),
+            }
+        } else {
+            Vec::new()
+        };
         self.authority_transaction(None, |locked| {
             let row = locked
                 .rows(ROW, &[&session.session_id()])?
@@ -316,13 +332,19 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             match target {
                 ReadTarget::Signoff { signoff_id } => {
                     return self
-                        .signoff_view(locked, subject, signoff_id, None)
+                        .signoff_view(locked, subject, signoff_id, None, &witnesses)
                         .map(Finish::Rollback);
                 }
                 ReadTarget::Ceremony(op) => match op.as_ref() {
                     CeremonyOp::Signoff { binding, .. } => {
                         return self
-                            .signoff_view(locked, subject, &binding.signoff_id, Some(op))
+                            .signoff_view(
+                                locked,
+                                subject,
+                                &binding.signoff_id,
+                                Some(op),
+                                &witnesses,
+                            )
                             .map(Finish::Rollback);
                     }
                     CeremonyOp::Revoke { target, reason } => {

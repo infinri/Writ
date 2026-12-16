@@ -266,6 +266,8 @@ impl PostgresLedger {
         &self,
         tx: &mut Transaction<'_>,
         intent: &PromotionIntent<'_>,
+        witnesses: &[super::delegation::SignoffWitness<'_>],
+        presenter: Option<&super::delegation::SessionPresenter<'_>>,
     ) -> Result<Result<PromotionView, Refusal>, StoreError> {
         let workflow = self.read_workflow_locked(tx, intent.key())?;
         let Some(record) = intent.record_id() else {
@@ -396,6 +398,8 @@ impl PostgresLedger {
                 tx,
                 &intent.signoff_ids(),
                 intent.observed_at(),
+                witnesses,
+                presenter,
             )? {
                 Ok(uses) => uses,
                 Err(reason) => return Ok(Err(reason)),
@@ -407,13 +411,14 @@ impl PostgresLedger {
         &self,
         intent: &PromotionIntent<'_>,
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
-        self.commit_presented_promotion(intent, None)
+        self.commit_presented_promotion(intent, None, &[])
     }
 
     pub(super) fn commit_presented_promotion(
         &self,
         intent: &PromotionIntent<'_>,
         presenter: Option<&super::delegation::SessionPresenter<'_>>,
+        witnesses: &[super::delegation::SignoffWitness<'_>],
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
         let request = intent.request();
         let scope = intent.key();
@@ -452,7 +457,7 @@ impl PostgresLedger {
             if json::Digest::of_bytes(body.as_bytes()).as_str() != request.fingerprint() {
                 return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
             }
-            let view = match self.promotion_view(tx, intent)? {
+            let view = match self.promotion_view(tx, intent, witnesses, presenter)? {
                 Ok(view) => view,
                 Err(reason) => return Ok(Finish::Rollback(Err(reason))),
             };
@@ -602,6 +607,24 @@ impl PostgresLedger {
             if let Some(proof) = presenter {
                 if proof.authenticate(self, tx, now)? != *sealed {
                     return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
+                }
+            }
+            // Reauthenticate all held issuer heads, key material and signatures
+            // at final trusted time, under the same database locks as consumption.
+            for u in &view.signoffs {
+                let binding = &u.signoff.fields().binding;
+                let current = super::delegation::signoff::source_documents(
+                    self,
+                    tx,
+                    &binding.signoff_id,
+                    witnesses,
+                    now,
+                    false,
+                )?;
+                if current != u.signoff.fields().exclusions.delegations {
+                    return Ok(Finish::Rollback(Err(Refusal::Approval(
+                        writ_broker::approval::ApprovalCode::SeparationViolated,
+                    ))));
                 }
             }
             if !write.signoff_ids.is_empty() {

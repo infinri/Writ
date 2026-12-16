@@ -4,7 +4,7 @@ mod acceptance;
 mod delegation;
 pub mod enterprise;
 mod keys;
-pub use delegation::{CurrentSession, PostgresSessionIssuer, SessionSource};
+pub use delegation::{CurrentSession, PostgresSessionIssuer, SessionSource, SignoffWitness};
 mod promotion;
 mod reservation;
 mod worker;

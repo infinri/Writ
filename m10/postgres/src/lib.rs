@@ -18,7 +18,7 @@ pub use accounting::{AccountedTakeover, TakeoverDiscovery, TakeoverStore};
 pub use ledger::enterprise;
 pub use ledger::{
     CurrentSession, ExecutionReceipt, M4PostgresAuthority, PostgresLedger, PostgresPromotionKeys,
-    PostgresSessionIssuer, PostgresWorker, SessionSource,
+    PostgresSessionIssuer, PostgresWorker, SessionSource, SignoffWitness,
 };
 
 pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, MigrationStore};

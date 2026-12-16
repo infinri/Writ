@@ -852,6 +852,22 @@ exclusions to a fresh passkey challenge. The scoped `signoff_authority`
 assignment, current credential, enrollment and separation checks govern
 signing. Promotion rechecks them under the fence, consumes the signed criterion
 with its receipt, and retains the signing ceremony and audit reference for replay.
+For a governed source, submit both original signatures and the complete host
+envelope through `request_delegated_signoff`. Configure the broker with
+`with_session_source` and the M4 process with `with_signoff_sources`. Its
+deployment-owned `SessionSource::signoff_witnesses` implementation returns
+every source envelope and its original signatures for each requested signoff,
+and holds each authenticated service connection and current issuer head through
+the transaction. The signer sees the complete ordered lineages and excluded
+requesters and agents. The ledger checks the exact source set at display,
+challenge issuance, signature verification and promotion. Scope the M4 login's
+EXECUTE privileges to `session_prefix` and `session_signing_key` for these
+checks. An exact retry of a committed signing assertion can use historical
+source envelopes and signatures after their service connections close.
+The standalone approval listener has no deployment-specific source
+provider. Governed-source signoffs require a channel instance configured with
+the service integration.
+
 The scoped integration exercise uses disposable evidence. Governed deployment,
 independent multi-worker qualification, and M5 and release gates remain open.
 

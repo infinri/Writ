@@ -1,4 +1,5 @@
 //! The independently admitted lifecycle verifier owns only the issuer journal.
+pub(super) mod signoff;
 use super::PostgresLedger;
 use crate::session_chain::{
     lifecycle::{Row, Snapshot, Transition},
@@ -6,6 +7,7 @@ use crate::session_chain::{
 };
 use crate::{driver_error, unavailable, write_transaction, Finish};
 use postgres::Transaction;
+pub use signoff::SignoffWitness;
 use writ_broker::{
     clock::{observe, EffectiveClock},
     ingress::{verify_ingress_keyed, IngressBindings, VerifiedRequest},
@@ -304,6 +306,12 @@ pub trait CurrentSession: Sync {
 /// The service, configured once on the worker, locates its authenticated
 /// connection and pins the issuer before handing the request to the broker.
 pub trait SessionSource: Sync {
+    /// Pin every source connection for the specified signoffs together. An
+    /// absent, extra or duplicate governed source refuses use. Ordinary
+    /// signoffs have an empty proof set.
+    fn signoff_witnesses(&self, _ids: &[&str]) -> Result<Vec<SignoffWitness<'_>>, Refusal> {
+        Ok(Vec::new())
+    }
     /// Hold the authenticated leaf and current issuer head until dropped.
     fn current(
         &self,
@@ -322,8 +330,11 @@ pub struct SessionPresenter<'a> {
 impl SessionPresenter<'_> {
     /// Exact displayed lineage for the envelope verified under the current owner fence.
     pub(super) fn lineage(&self) -> Result<Value, StoreError> {
-        let authority = field(self.envelope, "authority")?;
-        let members = field(self.envelope, "members")?;
+        Self::envelope_lineage(self.envelope)
+    }
+    fn envelope_lineage(envelope: &Value) -> Result<Value, StoreError> {
+        let authority = field(envelope, "authority")?;
+        let members = field(envelope, "members")?;
         let chain = digest(&obj([
             ("contract", s("writ-delegation-chain/2")),
             ("tenant", field(authority, "tenant")?.clone()),
@@ -466,7 +477,7 @@ impl SessionPresenter<'_> {
         let [t, p, s, g, e] = ledger.binding.params(&epoch);
         for verified in [&host, &issuer] {
             let (key, material) = verified.seal_key().ok_or_else(invalid)?;
-            let row=tx.query_one("SELECT epoch,seal_current FROM writ_ledger.read_sealed_receipt($1,$2,$3,$4,$5,$6,$7,NULL,NULL,NULL)",&[t,p,s,g,e,&key.as_str(),&material.as_str()]).map_err(decode)?;
+            let row=tx.query_one("SELECT epoch,seal_current FROM writ_ledger.session_signing_key($1,$2,$3,$4,$5,$6,$7)",&[t,p,s,g,e,&key.as_str(),&material.as_str()]).map_err(decode)?;
             ledger.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
             if !row.try_get::<_, bool>("seal_current").map_err(decode)? {
                 return Err(invalid());
@@ -516,7 +527,7 @@ impl DelegatedGrantLedger for PostgresLedger {
     }
 }
 impl DelegatedWorkflowLedger for PostgresLedger {
-    type Sources<'a> = ();
+    type Sources<'a> = Option<&'a dyn SessionSource>;
     fn delegated_promotion_receipt(
         &self,
         proof: &SessionPresenter<'_>,
@@ -541,31 +552,59 @@ impl DelegatedWorkflowLedger for PostgresLedger {
     }
     fn record_delegated_sources(
         &self,
-        _: &[SignoffRequest],
-        _: &SessionPresenter<'_>,
-        _: ObservedTime,
+        rows: &[SignoffRequest],
+        proof: &SessionPresenter<'_>,
+        observed: ObservedTime,
     ) -> Result<Result<(), Refusal>, TxFailure> {
-        Ok(Err(Refusal::Acceptance(
-            writ_broker::acceptance::AcceptanceCode::HumanUnavailable,
-        )))
+        let mut client = self.client.begin_session(CATEGORY)?;
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let verified = proof.authenticate(self, tx, observed.at())?;
+            let leaf = proof.current.connection();
+            let realm = text(field(proof.envelope, "authority")?, "realm")?;
+            if rows.is_empty()
+                || rows.iter().any(|r| {
+                    r.request_fingerprint() != verified.fingerprint().as_str()
+                        || (r.tenant_id(), r.project_id())
+                            != (leaf.scope.tenant, leaf.scope.project)
+                        || (
+                            r.requester().issuer.as_str(),
+                            r.requester().subject.as_str(),
+                        ) != (realm, leaf.principal)
+                        || r.agent().map(|a| (a.issuer.as_str(), a.subject.as_str()))
+                            != Some((realm, leaf.agent))
+                })
+            {
+                return Ok(Finish::Rollback(Err(Refusal::IngressUnauthenticated)));
+            }
+            let body = json::canonical(proof.envelope).map_err(|_| invalid())?;
+            let evidence = json::canonical(&obj([
+                ("envelope", s(&body)),
+                ("delegation", proof.audit()?),
+                ("source", proof.signoff_document()?),
+            ]))
+            .map_err(|_| invalid())?;
+            self.record_signoff_rows(tx, rows, Some(&evidence))?;
+            let now = proof.clock.read().map_err(|_| invalid())?.effective;
+            if now < observed.at() || proof.authenticate(self, tx, now)? != verified {
+                return Err(invalid());
+            }
+            Ok(Finish::Commit(Ok(())))
+        })
     }
+
     fn promote_with_sources(
         &self,
         intent: &PromotionIntent<'_>,
         presenter: Option<&SessionPresenter<'_>>,
-        _: &(),
+        sources: &Option<&dyn SessionSource>,
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
-        let Some(proof) = presenter else {
-            return Ok(Err(Refusal::IngressUnauthenticated));
-        };
-        if intent.request().grant().is_some() {
+        if presenter.is_some() && intent.request().grant().is_some() {
             return Ok(Err(Refusal::GrantMismatch));
         }
-        if !intent.signoff_ids().is_empty() {
-            return Ok(Err(Refusal::Acceptance(
-                writ_broker::acceptance::AcceptanceCode::HumanUnavailable,
-            )));
-        }
-        self.commit_presented_promotion(intent, Some(proof))
+        let group = match signoff::witnesses(*sources, &intent.signoff_ids()) {
+            Ok(g) => g,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        self.commit_presented_promotion(intent, presenter, &group)
     }
 }

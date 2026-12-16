@@ -376,6 +376,51 @@ def main():
             SET SESSION AUTHORIZATION fixture_worker;
             SELECT promoted_revision IS NULL FROM writ_ledger.read_promoted_workflow({SCOPE},'wf-human'); ROLLBACK""")=="t"
 
+        # A second workflow uses two governed source requests on a fresh leaf.
+        # The independently signed current prefix extends the earlier closed root.
+        data=json.loads(canonical(data).decode().replace("wf-human","wf-mixed").replace("acc-human","acc-mixed").replace("human-id","mixed-id"))
+        r=data["record"]["record"]
+        del r["record_digest"]
+        r["record_digest"]=digest(canonical(r))
+        sign(data["record"],19)
+        data["request"].update(request_id="mixed",idempotency_key="mixed")
+        prev=json.loads((Path(temp)/"session.json").read_bytes())["session_case"]
+        authority=prev["envelope"]["authority"]
+        history=prev["heads"][-1]["history"]
+        owner=authority["issuer"]
+        realm=authority["realm"]
+        stages=[]
+        members=[]
+        for seq,principal,agent_id,session in ((4,"ancestor","mixed-parent-agent","mixed-root"),
+                                               (5,"agent:session-1","mixed-leaf-agent","mixed-child")):
+            m={"session":{"id":session,"generation":1},"principal":principal,"agent":agent_id,
+               "parent":members[-1]["session"] if members else None}
+            members.append(m)
+            event={"operation":"open","revision":seq,"member":m}
+            successor=digest(canonical({"contract":"writ-session-event/1","binding":authority,"previous":history,"event":event}))
+            head={"contract":"writ-session-head/1","binding":authority,"principal":{"verified_by":owner},"revision":seq,"history":successor}
+            stages.append({"previous":history,"event":event,"head":head})
+            history=successor
+        chain=digest(canonical({"contract":"writ-delegation-chain/2","tenant":T,"project":P,"members":members}))
+        actions=[]
+        for idem in ["mixed-one","mixed-two"]:
+            raw=json.loads(canonical(data["request"]))
+            raw.update(session_id="mixed-child",agent_id="mixed-leaf-agent",parent_session_id="mixed-root",request_id=idem,idempotency_key=idem)
+            raw["principal"]["verified_by"]=realm
+            env_doc={"contract":"writ-delegated-action/2","authority":authority,"members":members,"session":members[-1]["session"],
+                     "principal":{"verified_by":realm},"action_request":raw}
+            issuer_doc={"contract":"writ-delegated-request/1","binding":authority,"principal":{"verified_by":owner},
+                        "request":digest(canonical(env_doc)),"chain":chain}
+            actions.append({"envelope":env_doc,"attestation":issuer_doc})
+        data["mixed"]={"stages":stages,"actions":actions}
+        query(f"""INSERT INTO writ_ledger.workflow_revision SELECT tenant,project,'wf-mixed',0,task,'verifying',snapshot,digest,
+            authorization_revision,operator_id,issuer,channel,evidence_ref,issued_at,epoch,recorded_by FROM writ_ledger.workflow_revision
+            WHERE tenant='{T}' AND workflow='wf-human' AND revision=0""")
+        path.write_bytes(canonical(data))
+        run_quorum()
+        assert query("SELECT count(*) FROM writ_ledger.signoff_source WHERE signoff='mixed-id' AND source_doc IS NOT NULL")=="2"
+        assert query("SELECT count(*) FROM writ_ledger.signoff_use WHERE signoff='mixed-id' AND record_id='acc-mixed'")=="1"
+
 
 if __name__ == "__main__":
     main()

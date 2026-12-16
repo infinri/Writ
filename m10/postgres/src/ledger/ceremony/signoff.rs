@@ -1,6 +1,10 @@
-//! Ordinary human criterion signoff. The broker supplies sealed source contexts.
+//! Human criterion signoff. The broker supplies sealed source contexts.
 //! The M4 verifier owns the ceremony and the broker rechecks the signer at use.
 use super::*;
+use crate::ledger::delegation::{
+    signoff::{add_lineage, source_documents, witnesses},
+    SessionSource, SignoffWitness,
+};
 use writ_broker::{
     acceptance::SignoffUse,
     approval::{
@@ -39,6 +43,14 @@ fn parties(doc: &Value) -> Checked<Vec<SubjectId>> {
             Ok(SubjectId::new(element(pair, 0)?, element(pair, 1)?))
         })
         .collect()
+}
+
+fn source_failure(error: StoreError) -> Failure {
+    if error.code() == "POSTGRES_SESSION_AUTHORITY" {
+        ApprovalCode::SeparationViolated.into()
+    } else {
+        Failure::Storage(error)
+    }
 }
 
 struct Context {
@@ -130,6 +142,23 @@ impl Context {
             {
                 return Err(ApprovalCode::SignoffMismatch.into());
             }
+            let source = item.get("source_doc").ok_or_else(integrity)?;
+            if source != &Value::Null {
+                let doc = source;
+                if field(doc, "contract")? != "writ-signoff-source/1" {
+                    return Err(integrity());
+                }
+
+                let lineage = doc.get("lineage").ok_or_else(integrity)?;
+                add_lineage(&mut exclusions, lineage).map_err(Failure::Storage)?;
+                if exclusions
+                    .delegations
+                    .insert(field(item, "fingerprint")?.into(), doc.clone())
+                    .is_some()
+                {
+                    return Err(integrity());
+                }
+            }
             let issuer = field(item, "issuer")?;
             exclusions
                 .requesters
@@ -172,11 +201,33 @@ impl Context {
 }
 
 impl<C: EffectiveClock> M4PostgresAuthority<C> {
+    /// Bind the independent service connection and source-signature owner at startup.
+    pub fn with_signoff_sources(
+        mut self,
+        source: std::sync::Arc<dyn SessionSource + Send>,
+    ) -> Self {
+        self.signoff_sources = Some(source);
+        self
+    }
+
+    pub(super) fn signoff_witnesses(
+        &self,
+        ids: &[&str],
+    ) -> Result<Vec<SignoffWitness<'_>>, Refusal> {
+        witnesses(
+            self.signoff_sources
+                .as_deref()
+                .map(|s| s as &dyn SessionSource),
+            ids,
+        )
+    }
+
     fn signoff_context(
         &self,
         locked: &mut Locked<'_, '_>,
         id: &str,
         committed: Option<&Value>,
+        witnesses: &[SignoffWitness<'_>],
     ) -> Checked<(Context, String)> {
         let row = locked
             .rows(CONTEXT, &[&id])?
@@ -201,7 +252,56 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             None if !row.try_get::<_, bool>("signed")? => Context::read(&row)?,
             _ => return Err(ApprovalCode::SignoffConsumed.into()),
         };
+        let current = source_documents(
+            &self.ledger,
+            locked.tx,
+            id,
+            witnesses,
+            locked.now,
+            committed.is_some(),
+        )
+        .map_err(source_failure)?;
+        if ctx.exclusions.delegations != current {
+            return Err(ApprovalCode::SeparationViolated.into());
+        }
         Ok((ctx, row.try_get("new_id")?))
+    }
+    fn final_signoff_time(
+        &self,
+        locked: &mut Locked<'_, '_>,
+        id: &str,
+        ctx: &Context,
+        group: &[SignoffWitness<'_>],
+    ) -> Checked<Timestamp> {
+        let now = self
+            .clock
+            .read()
+            .map_err(|_| Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")))?
+            .effective;
+        if now < locked.now {
+            return Err(Failure::Storage(unavailable(CATEGORY, "TIME_UNAVAILABLE")));
+        }
+        let current = source_documents(&self.ledger, locked.tx, id, group, now, false)
+            .map_err(source_failure)?;
+        if current != ctx.exclusions.delegations {
+            return Err(ApprovalCode::SeparationViolated.into());
+        }
+        let ns = now.subsec_nanos() as i32;
+        let raised = locked.one(
+            "SELECT epoch,floor_s,floor_ns FROM writ_ledger.raise_floor($1,$2,$3,$4,$5,$6,$7)",
+            &[&now.unix_seconds(), &ns],
+        )?;
+        self.ledger
+            .verify_epoch(raised.try_get("epoch")?)
+            .map_err(Failure::Storage)?;
+        if (
+            raised.try_get::<_, i64>("floor_s")?,
+            raised.try_get::<_, i32>("floor_ns")?,
+        ) != (now.unix_seconds(), ns)
+        {
+            return Err(integrity());
+        }
+        Ok(now)
     }
     fn signoff_actor(
         &self,
@@ -229,8 +329,9 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         subject: &SubjectId,
         id: &str,
         op: Option<&CeremonyOp>,
+        witnesses: &[SignoffWitness<'_>],
     ) -> Checked<RecordView> {
-        let (mut ctx, _) = self.signoff_context(locked, id, None)?;
+        let (mut ctx, _) = self.signoff_context(locked, id, None, witnesses)?;
         let requested = match op {
             None => None,
             Some(CeremonyOp::Signoff {
@@ -271,7 +372,14 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
     ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
         const ISSUE: &str = "SELECT writ_ledger.signoff_issue(
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)";
+        let CeremonyOp::Signoff { binding, .. } = op else {
+            return Ok(Err(ApprovalCode::ChallengeInvalid(
+                ChallengeRefusal::OperationMismatch,
+            )));
+        };
+        let witnesses = self.signoff_witnesses(&[&binding.signoff_id]);
         self.ceremony_with_refusal(None, REFUSE, |locked| {
+            let witnesses = witnesses.map_err(|_| ApprovalCode::SeparationViolated)?;
             let CeremonyOp::Signoff {
                 binding: expected,
                 parties,
@@ -281,7 +389,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                 return Err(ChallengeRefusal::OperationMismatch.into());
             };
             let id = expected.signoff_id.as_str();
-            let (mut ctx, ch) = self.signoff_context(locked, id, None)?;
+            let (mut ctx, ch) = self.signoff_context(locked, id, None, &witnesses)?;
             if ctx.binding != **expected {
                 return Err(ChallengeRefusal::BindingMismatch.into());
             }
@@ -301,6 +409,10 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                 .map_err(ApprovalCode::AssertionInvalid)?;
             if start.challenge_digest != Digest::of_bytes(start.state.as_bytes()) {
                 return Err(integrity());
+            }
+            locked.now = self.final_signoff_time(locked, id, &ctx, &witnesses)?;
+            if expires <= locked.now {
+                return Err(ApprovalCode::SignoffExpired.into());
             }
             let challenge = Challenge::issue(NewChallenge {
                 challenge_id: ch.clone(),
@@ -345,7 +457,9 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         key: &str,
         response: &[u8],
     ) -> Result<Result<CeremonyOutcome, ApprovalCode>, TxFailure> {
+        let witnesses = self.signoff_witnesses(&[id]);
         self.ceremony_with_refusal(Some(ch), REFUSE, |locked| {
+            let witnesses = witnesses.map_err(|_| ApprovalCode::SeparationViolated)?;
             let row = locked
                 .rows(
                     "SELECT * FROM writ_ledger.signoff_read($1,$2,$3,$4,$5,$6)",
@@ -374,7 +488,8 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                 return Err(ChallengeRefusal::ChannelMismatch.into());
             }
             let displayed = parse(&row, "displayed")?;
-            let (mut ctx, _) = self.signoff_context(locked, id, replay.then_some(&displayed))?;
+            let (mut ctx, _) =
+                self.signoff_context(locked, id, replay.then_some(&displayed), &witnesses)?;
             ctx.exclusions.added = displayed
                 .get("excluded")
                 .and_then(SignoffExclusions::from_context)
@@ -418,14 +533,13 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             if challenge.expires_at() != timestamp(row.try_get("expires_at")?)? {
                 return Err(integrity());
             }
+            let verified = challenge.finish(&self.channel, response, &actor.credentials)?;
             let now = if replay {
                 timestamp(row.try_get("decided_at")?)?
             } else {
-                locked.now
+                self.final_signoff_time(locked, id, &ctx, &witnesses)?
             };
-            let accepted = challenge
-                .finish(&self.channel, response, &actor.credentials)?
-                .check(&challenge, &binding, key, now)?;
+            let accepted = verified.check(&challenge, &binding, key, now)?;
             let signer = Actor {
                 record: &actor.record,
                 enrollment: Some(&actor.enrollment),
@@ -468,7 +582,13 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
     }
 }
 
-fn read_for_promotion(locked: &mut Locked<'_, '_>, id: &str) -> Checked<Option<SignoffUse>> {
+fn read_for_promotion(
+    ledger: &PostgresLedger,
+    locked: &mut Locked<'_, '_>,
+    id: &str,
+    witnesses: &[SignoffWitness<'_>],
+    presenter: Option<&crate::ledger::delegation::SessionPresenter<'_>>,
+) -> Checked<Option<SignoffUse>> {
     let Some(row) = locked
         .rows(
             "SELECT * FROM writ_ledger.promotion_signoff($1,$2,$3,$4,$5,$6)",
@@ -482,14 +602,26 @@ fn read_for_promotion(locked: &mut Locked<'_, '_>, id: &str) -> Checked<Option<S
         .rows(CONTEXT, &[&id])?
         .pop()
         .ok_or(ApprovalCode::SignoffMismatch)?;
-    let ctx = Context::read(&context)?;
+    let mut ctx = Context::read(&context)?;
+    let docs = source_documents(ledger, locked.tx, id, witnesses, locked.now, false)
+        .map_err(Failure::Storage)?;
+    if docs != ctx.exclusions.delegations {
+        return Err(ApprovalCode::SeparationViolated.into());
+    }
+    if let Some(proof) = presenter {
+        add_lineage(
+            &mut ctx.exclusions,
+            &proof.lineage().map_err(Failure::Storage)?,
+        )
+        .map_err(Failure::Storage)?;
+    }
     let displayed = parse(&row, "displayed")?;
     let expires = timestamp(field(&displayed, "expires_at")?)?;
     let original = displayed
         .get("excluded")
         .and_then(SignoffExclusions::from_context)
         .ok_or_else(integrity)?;
-    if ctx.binding.context_with(&original, expires) != displayed {
+    if original.delegations != docs || ctx.binding.context_with(&original, expires) != displayed {
         return Err(ApprovalCode::SignoffMismatch.into());
     }
     // Later sealed contexts can shorten the deadline for the current use.
@@ -566,6 +698,8 @@ impl PostgresLedger {
         tx: &mut Transaction<'_>,
         ids: &[&str],
         now: Timestamp,
+        witnesses: &[SignoffWitness<'_>],
+        presenter: Option<&crate::ledger::delegation::SessionPresenter<'_>>,
     ) -> Result<Result<Vec<SignoffUse>, Refusal>, StoreError> {
         let epoch = Some(self.epoch);
         let mut locked = Locked {
@@ -575,7 +709,7 @@ impl PostgresLedger {
         };
         let mut uses = Vec::new();
         for id in ids {
-            match read_for_promotion(&mut locked, id) {
+            match read_for_promotion(self, &mut locked, id, witnesses, presenter) {
                 Ok(Some(u)) => uses.push(u),
                 Ok(None) => (),
                 Err(Failure::Storage(e)) => return Err(e),

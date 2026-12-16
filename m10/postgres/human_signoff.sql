@@ -5,7 +5,7 @@ CREATE TABLE writ_ledger.signoff_source (
     tenant text NOT NULL, project text NOT NULL, signoff text NOT NULL, fingerprint text NOT NULL,
     workflow text NOT NULL, record_id text NOT NULL, criterion text NOT NULL, from_state text NOT NULL,
     to_state text NOT NULL, revision bigint NOT NULL, issuer text NOT NULL, requester text NOT NULL,
-    agent text, deadline text NOT NULL,
+    agent text, deadline text NOT NULL, source_doc jsonb,
     PRIMARY KEY(tenant,project,signoff,fingerprint),
     FOREIGN KEY(tenant,project,workflow,revision) REFERENCES writ_ledger.workflow_revision
 );
@@ -50,20 +50,36 @@ LANGUAGE sql VOLATILE SET search_path=pg_catalog AS $$
 $$;
 
 CREATE FUNCTION writ_ledger.record_signoff_source(t text,p text,s text,g text,e bigint,id text,fp text,
-    w text,rec text,c text,src text,dst text,rev bigint,i text,req text,a text,until_at text,seal text,seal_material text,rec_key text,rec_material text) RETURNS void
+    w text,rec text,c text,src text,dst text,rev bigint,i text,req text,a text,until_at text,seal text,seal_material text,rec_key text,rec_material text,governed text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE proof jsonb:=governed::jsonb; doc jsonb:=proof->'source'; raw jsonb; body text:=proof->>'envelope';
 BEGIN
-    IF NOT writ_ledger.signoff_broker(t,p,s,g,e) OR NOT EXISTS(SELECT FROM writ_ledger.m4_profile f
-        WHERE (f.tenant,f.project,f.ordinary_realm)=(t,p,i)) THEN RAISE EXCEPTION 'ordinary signoff broker required'; END IF;
+    IF NOT writ_ledger.signoff_broker(t,p,s,g,e) THEN RAISE EXCEPTION 'signoff broker required'; END IF;
+    IF governed IS NULL THEN
+        IF NOT EXISTS(SELECT FROM writ_ledger.m4_profile f WHERE (f.tenant,f.project,f.ordinary_realm)=(t,p,i))
+            OR EXISTS(SELECT FROM writ_ledger.session_authority sa WHERE (sa.tenant,sa.project,sa.binding->>'realm')=(t,p,i))
+            THEN RAISE EXCEPTION 'ordinary signoff realm required'; END IF;
+    ELSE
+        raw:=writ_ledger.session_transition_action(t,p,s,g,e,seal,seal_material,body::jsonb,proof,NULL);
+        IF doc->>'contract' IS DISTINCT FROM 'writ-signoff-source/1'
+            OR body::jsonb->>'contract' IS DISTINCT FROM 'writ-delegated-action/2'
+            OR (doc->>'signatures' ~ '^sha256:[0-9a-f]{64}$') IS DISTINCT FROM true
+            OR (doc#>'{lineage,binding}',doc#>'{lineage,members}') IS DISTINCT FROM (body::jsonb->'authority',body::jsonb->'members')
+            OR fp IS DISTINCT FROM 'sha256:'||encode(sha256(convert_to(body,'UTF8')),'hex')
+            OR (raw#>>'{principal,verified_by}',raw#>>'{principal,id}',raw->>'agent_id',raw#>>'{action,attributes,acceptance_record_id}',
+                raw#>>'{action,attributes,from_state}',raw#>>'{action,attributes,to_state}',writ_ledger.action_workflow(t,p,raw))
+                IS DISTINCT FROM (i,req,a,rec,src,dst,w)
+            THEN RAISE EXCEPTION 'signoff source binding mismatch'; END IF;
+    END IF;
     IF NOT EXISTS(SELECT FROM writ_ledger.key_revoked(t,p,s,g,e,seal,seal_material) v WHERE v.revoked=false)
         OR NOT EXISTS(SELECT FROM writ_ledger.key_registry k WHERE (k.key_id,k.purpose,k.material_digest)=(seal,'ingress',seal_material))
         OR NOT EXISTS(SELECT FROM writ_ledger.promotion_key_current(t,p,s,g,e,'acceptance-record/'||rec_key,rec_material) k WHERE k.active)
         THEN RAISE EXCEPTION 'signoff source signing key unavailable'; END IF;
-    INSERT INTO writ_ledger.signoff_source VALUES(t,p,id,fp,w,rec,c,src,dst,rev,i,req,a,until_at)
+    INSERT INTO writ_ledger.signoff_source VALUES(t,p,id,fp,w,rec,c,src,dst,rev,i,req,a,until_at,doc)
         ON CONFLICT DO NOTHING;
     IF NOT FOUND AND NOT EXISTS(SELECT FROM writ_ledger.signoff_source x WHERE
         (x.tenant,x.project,x.signoff,x.fingerprint,x.workflow,x.record_id,x.criterion,x.from_state,x.to_state,
-         x.revision,x.issuer,x.requester,x.agent,x.deadline) IS NOT DISTINCT FROM (t,p,id,fp,w,rec,c,src,dst,rev,i,req,a,until_at))
+         x.revision,x.issuer,x.requester,x.agent,x.deadline,x.source_doc) IS NOT DISTINCT FROM (t,p,id,fp,w,rec,c,src,dst,rev,i,req,a,until_at,doc))
         THEN RAISE EXCEPTION 'inconsistent signoff source'; END IF;
 END $$;
 
@@ -80,6 +96,9 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'M4 identity fence unavailable'; END IF;
     SELECT jsonb_agg(to_jsonb(x) ORDER BY x.fingerprint)::text,min(x.workflow) INTO sources,w
         FROM writ_ledger.signoff_source x WHERE (x.tenant,x.project,x.signoff)=(t,p,id);
+    IF EXISTS(SELECT FROM writ_ledger.signoff_source x JOIN writ_ledger.session_authority a USING(tenant,project)
+        WHERE (x.tenant,x.project,x.signoff,x.issuer)=(t,p,id,a.binding->>'realm') AND x.source_doc IS NULL)
+        THEN RAISE EXCEPTION 'historical source requires current verified lineage'; END IF;
     IF sources IS NULL THEN RETURN; END IF;
     SELECT to_jsonb(r)::text INTO STRICT workflow FROM writ_ledger.workflow_revision r WHERE
         (r.tenant,r.project,r.workflow)=(t,p,w) ORDER BY r.revision DESC LIMIT 1;
@@ -195,7 +214,7 @@ BEGIN
         AND c.credential=ANY(c.allowed);
 END $$;
 REVOKE ALL ON FUNCTION writ_ledger.signoff_broker(text,text,text,text,bigint),
-    writ_ledger.record_signoff_source(text,text,text,text,bigint,text,text,text,text,text,text,text,bigint,text,text,text,text,text,text,text,text),
+    writ_ledger.record_signoff_source(text,text,text,text,bigint,text,text,text,text,text,text,text,bigint,text,text,text,text,text,text,text,text,text),
     writ_ledger.signoff_context(text,text,text,text,bigint,text),
     writ_ledger.signoff_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text[],bytea,text,text),
     writ_ledger.signoff_read(text,text,text,text,bigint,text),

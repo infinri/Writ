@@ -277,6 +277,8 @@ GRANT EXECUTE ON FUNCTION
     writ_ledger.m4_refuse(text,text,text,text,bigint,text,text,text),
     writ_ledger.m4_commit(text,text,text,text,bigint,text,text,text,text,text,bytea),
     writ_ledger.m4_permission_actor(text,text,text,text,bigint,text,text,text),
+    writ_ledger.session_prefix(text,text,text,text,bigint),
+    writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
     writ_ledger.signoff_context(text,text,text,text,bigint,text),
     writ_ledger.signoff_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text[],bytea,text,text),
     writ_ledger.signoff_read(text,text,text,text,bigint,text),writ_ledger.signoff_refuse(text,text,text,text,bigint,text,text,text),
@@ -320,15 +322,17 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_promoted_workflow(text,text,text,text
     writ_ledger.read_workflow(text,text,text,text,bigint,text),
     writ_ledger.reserve_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.session_prefix(text,text,text,text,bigint),
+    writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
     writ_ledger.read_sealed_receipt(text,text,text,text,bigint,text,text,text,text,text),
     writ_ledger.append_session_head(text,text,text,text,bigint,text,text,text,text,text) TO fixture_takeover;
 GRANT EXECUTE ON FUNCTION writ_ledger.read_promotion_receipt(text,text,text,text,bigint,text),
     writ_ledger.promotion_key_current(text,text,text,text,bigint,text,text),
-    writ_ledger.record_signoff_source(text,text,text,text,bigint,text,text,text,text,text,text,text,bigint,text,text,text,text,text,text,text,text),
+    writ_ledger.record_signoff_source(text,text,text,text,bigint,text,text,text,text,text,text,text,bigint,text,text,text,text,text,text,text,text,text),
     writ_ledger.signoff_sources_fresh(text,text,text,text,bigint,text[],text),
     writ_ledger.signoff_context(text,text,text,text,bigint,text),writ_ledger.promotion_signoff(text,text,text,text,bigint,text),
     writ_ledger.promotion_inputs(text,text,text,text,bigint,text,text[],text[]),
     writ_ledger.session_prefix(text,text,text,text,bigint),
+    writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
     writ_ledger.commit_protected_promotion(text,text,text,text,bigint,text,text,text,text,text,text[],text,text,text,text,text),
     writ_ledger.commit_ordinary_transition(text,text,text,text,bigint,text,text,text,text,text,text,text,text) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.publish_evaluator(text,text,text,text,bigint,bigint,text,text,text,text,text,text,text),

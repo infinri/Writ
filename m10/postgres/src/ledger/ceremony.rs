@@ -35,6 +35,7 @@ const CATEGORY: &str = "transaction M4 ceremony";
 pub struct M4PostgresAuthority<C> {
     ledger: PostgresLedger,
     channel: ApprovalChannel,
+    signoff_sources: Option<std::sync::Arc<dyn super::delegation::SessionSource + Send>>,
     clock: C,
 }
 
@@ -48,6 +49,7 @@ impl PostgresLedger {
     ) -> M4PostgresAuthority<C> {
         M4PostgresAuthority {
             ledger: self,
+            signoff_sources: None,
             channel,
             clock,
         }

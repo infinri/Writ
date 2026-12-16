@@ -193,7 +193,31 @@ where
             record_keys: &keys,
             runner_keys: &keys,
         };
-        Ok(self.broker.promote_delegated(&trust, &proof, &(), grant))
+        Ok(self
+            .broker
+            .promote_delegated(&trust, &proof, &self.sessions, grant))
+    }
+
+    /// Bind one governed source request to its original host and issuer signatures.
+    pub fn request_delegated_signoff(
+        &self,
+        envelope: &Value,
+        host_seal: &Value,
+        issuer_seal: &Value,
+    ) -> Result<Vec<String>, Refusal> {
+        let current = self
+            .sessions
+            .ok_or(Refusal::IngressUnauthenticated)?
+            .current(envelope)?;
+        let proof = super::delegation::SessionPresenter {
+            current: &*current,
+            envelope,
+            host_seal,
+            issuer_seal,
+            keys: self.keys,
+            clock: self.clock,
+        };
+        self.with_trust(|trust| self.broker.request_delegated_signoff(trust, &proof))
     }
 
     /// Submit an ordinary sealed transition to the configured promotion owner.
@@ -204,7 +228,11 @@ where
         grant: Option<&GrantLabel>,
     ) -> Result<Promotion, Refusal> {
         let verified = self.verify(request, seal)?;
-        self.with_trust(|trust| Ok(self.broker.promote(trust, &verified, grant)))
+        self.with_trust(|trust| {
+            Ok(self
+                .broker
+                .promote_with_signoff_lineages(trust, &verified, &self.sessions, grant))
+        })
     }
 
     /// Persist requester and agent exclusions from a sealed transition and verified record.

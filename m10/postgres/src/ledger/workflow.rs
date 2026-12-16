@@ -11,6 +11,57 @@ use writ_broker::workflow::{
 const CATEGORY: &str = "transaction workflow";
 
 impl PostgresLedger {
+    pub(super) fn record_signoff_rows(
+        &self,
+        tx: &mut postgres::Transaction<'_>,
+        requests: &[writ_broker::workflow::SignoffRequest],
+        governed: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let epoch = Some(self.epoch);
+        let [t, p, s, g, e] = self.binding.params(&epoch);
+        for r in requests {
+            if (r.tenant_id(), r.project_id()) != (self.binding.tenant(), self.binding.project())
+                || r.agent().is_some_and(|a| a.issuer != r.requester().issuer)
+            {
+                return Err(unavailable(CATEGORY, "POSTGRES_SCOPE_UNAVAILABLE"));
+            }
+            let (seal, record) = r.source_keys();
+            let (id, material) =
+                seal.ok_or_else(|| unavailable(CATEGORY, "POSTGRES_SCOPE_UNAVAILABLE"))?;
+            let sql = "SELECT writ_ledger.record_signoff_source(
+                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)";
+            tx.query_one(
+                sql,
+                &[
+                    t,
+                    p,
+                    s,
+                    g,
+                    e,
+                    &r.signoff_id(),
+                    &r.request_fingerprint(),
+                    &r.workflow_id(),
+                    &r.acceptance_record_id(),
+                    &r.criterion_id(),
+                    &r.from_state(),
+                    &r.to_state(),
+                    &r.state_revision(),
+                    &r.requester().issuer,
+                    &r.requester().subject,
+                    &r.agent().map(|a| &a.subject),
+                    &r.deadline_at().to_string(),
+                    id,
+                    &material.as_str(),
+                    &record.0,
+                    &record.1.as_str(),
+                    &governed,
+                ],
+            )
+            .map_err(|e| driver_error(CATEGORY, &e))?;
+        }
+        Ok(())
+    }
+
     fn workflow_failure() -> TxFailure {
         TxFailure::new(
             TxStage::Body,
@@ -92,50 +143,9 @@ impl WorkflowLedger for PostgresLedger {
         &self,
         requests: &[writ_broker::workflow::SignoffRequest],
     ) -> Result<(), TxFailure> {
-        let epoch = Some(self.epoch);
-        let [t, p, s, g, e] = self.binding.params(&epoch);
         let mut client = self.client.begin_session(CATEGORY)?;
         write_transaction(&mut client, CATEGORY, |tx| {
-            for r in requests {
-                if (r.tenant_id(), r.project_id())
-                    != (self.binding.tenant(), self.binding.project())
-                    || r.agent().is_some_and(|a| a.issuer != r.requester().issuer)
-                {
-                    return Err(unavailable(CATEGORY, "POSTGRES_SCOPE_UNAVAILABLE"));
-                }
-                let (seal, record) = r.source_keys();
-                let (id, material) =
-                    seal.ok_or_else(|| unavailable(CATEGORY, "POSTGRES_SCOPE_UNAVAILABLE"))?;
-                let sql = "SELECT writ_ledger.record_signoff_source(
-                    $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)";
-                tx.query_one(
-                    sql,
-                    &[
-                        t,
-                        p,
-                        s,
-                        g,
-                        e,
-                        &r.signoff_id(),
-                        &r.request_fingerprint(),
-                        &r.workflow_id(),
-                        &r.acceptance_record_id(),
-                        &r.criterion_id(),
-                        &r.from_state(),
-                        &r.to_state(),
-                        &r.state_revision(),
-                        &r.requester().issuer,
-                        &r.requester().subject,
-                        &r.agent().map(|a| &a.subject),
-                        &r.deadline_at().to_string(),
-                        id,
-                        &material.as_str(),
-                        &record.0,
-                        &record.1.as_str(),
-                    ],
-                )
-                .map_err(|e| driver_error(CATEGORY, &e))?;
-            }
+            self.record_signoff_rows(tx, requests, None)?;
             Ok(Finish::Commit(()))
         })
     }
