@@ -233,10 +233,11 @@ const QUORUM_SCHEMA: &str = concat!(
     include_str!("schema_v6.sql"),
     include_str!("schema_quorum.sql")
 );
+const GOVERNED_WAIVER_SCHEMA_VERSION: &str = "writ-ledger-7-governed-waivers/1";
 const WAIVER_SCHEMA_VERSION: &str = "writ-ledger-waiver-lab/1";
 
-fn waiver_schema() -> Result<String, StoreError> {
-    let mut schema = SCHEMA_V6.to_owned();
+fn waiver_schema(base: &str) -> Result<String, StoreError> {
+    let mut schema = base.to_owned();
     for (tail, additional) in [
         (
             "'read_session', 'key_revocation'",
@@ -308,6 +309,7 @@ pub struct SqliteLedger {
     epoch: u64,
     id: LedgerId,
     waiver_lab: bool,
+    governed_waivers: bool,
     quorum_lab: bool,
     collision_review: bool,
     /// The approval channel configured once for approval service (M1); none: every
@@ -651,6 +653,7 @@ fn finish(
         epoch,
         id,
         waiver_lab: version == WAIVER_SCHEMA_VERSION,
+        governed_waivers: version == GOVERNED_WAIVER_SCHEMA_VERSION,
         quorum_lab: version == QUORUM_SCHEMA_VERSION,
         collision_review: version == "writ-ledger-7-collision-review/1",
         anonymous_login: Mutex::new(()),
@@ -757,7 +760,7 @@ impl SqliteLedger {
 
     /// Create a new disposable D-053 waiver ledger using its distinct schema.
     pub fn create_waiver_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
-        Self::create_with_schema(path, &waiver_schema()?, WAIVER_SCHEMA_VERSION)
+        Self::create_with_schema(path, &waiver_schema(SCHEMA_V6)?, WAIVER_SCHEMA_VERSION)
     }
 
     /// Create a disposable quorum ledger. Production and older lab profiles retain their schemas.
@@ -774,8 +777,27 @@ impl SqliteLedger {
         self.quorum_lab
     }
 
-    pub(crate) fn waiver_lab_enabled(&self) -> bool {
-        self.waiver_lab
+    /// Create an explicitly provisioned waiver-capable ledger. Human authority, policy,
+    /// authenticated ingress and snapshot verification must be supplied by the owner.
+    pub fn create_governed_waivers(path: &Path) -> Result<Self, StoreError> {
+        Self::create_with_schema(
+            path,
+            &waiver_schema(SCHEMA)?,
+            GOVERNED_WAIVER_SCHEMA_VERSION,
+        )
+    }
+
+    /// Open only the exact governed profile. Fixture ledgers fail schema verification.
+    pub fn open_governed_waivers(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_schema(
+            path,
+            &waiver_schema(SCHEMA)?,
+            GOVERNED_WAIVER_SCHEMA_VERSION,
+        )
+    }
+
+    fn waivers_enabled(&self) -> bool {
+        self.waiver_lab || self.governed_waivers
     }
 
     fn create_with_schema(
@@ -934,7 +956,7 @@ impl SqliteLedger {
 
     /// Reopen an explicitly provisioned D-053 disposable ledger.
     pub fn open_waiver_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
-        Self::open_with_schema(path, &waiver_schema()?, WAIVER_SCHEMA_VERSION)
+        Self::open_with_schema(path, &waiver_schema(SCHEMA_V6)?, WAIVER_SCHEMA_VERSION)
     }
 
     fn open_with_schema(

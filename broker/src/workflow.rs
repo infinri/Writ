@@ -361,6 +361,9 @@ pub struct WaiverManagement<'a> {
 
 /// Verified workflow context used by the waiver ledger while the broker holds its fences.
 pub struct WaiverIntent<'a> {
+    verified: &'a VerifiedRequest,
+    governed: bool,
+    ingress_keys: Option<&'a dyn crate::keys::KeySource>,
     request: &'a WaiverRequest,
     policy: &'a dyn WaiverPolicyGuard,
     requester: SubjectId,
@@ -375,6 +378,25 @@ pub struct WaiverIntent<'a> {
 }
 
 impl WaiverIntent<'_> {
+    /// Require the owner to match authenticated ingress and both current signed policy dependencies.
+    pub fn governed(&self) -> bool {
+        self.governed
+    }
+
+    /// Key and material identity authenticated by ordinary keyed ingress.
+    pub fn current_ingress_key(&self) -> Result<(&crate::keys::KeyId, &MaterialDigest), Refusal> {
+        let now = self.recheck_management_time()?;
+        let (id, digest) = self
+            .verified
+            .seal_key()
+            .ok_or(Refusal::IngressUnauthenticated)?;
+        let source = self.ingress_keys.ok_or(Refusal::IngressUnauthenticated)?;
+        match source.key(crate::keys::KeyPurpose::Ingress, id, now) {
+            Ok(KeyStatus::Active(key)) if key.digest() == digest => Ok((id, digest)),
+            _ => Err(Refusal::IngressUnauthenticated),
+        }
+    }
+
     /// Recheck the management caller inside an owning transaction, if configured.
     pub fn reauthorize_management(&self) -> Result<(), Refusal> {
         self.management
@@ -394,7 +416,7 @@ impl WaiverIntent<'_> {
     /// Take a stricter time reading without lowering or replacing the persisted floor.
     pub fn recheck_management_time(&self) -> Result<Timestamp, Refusal> {
         let floor = self.now.at();
-        if !self.is_managed() {
+        if !self.is_managed() && !self.governed {
             return Ok(floor);
         }
         let current = self
@@ -1857,6 +1879,9 @@ where
                 return Err(Refusal::RequestScopeMismatch);
             }
             Ok(WaiverIntent {
+                governed: !ledger.allows_disposable_waiver_fixture_ingress(),
+                ingress_keys: self.waiver_ingress_keys(),
+                verified: invocation.verified,
                 request: requested,
                 policy,
                 requester,

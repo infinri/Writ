@@ -29,6 +29,7 @@ use super::*;
 const APPROVER_RESPONSE: &[u8] = b"ok:cred-waiver-reviewer";
 
 struct Policy {
+    acceptance_digest: String,
     revision: AtomicI64,
     unavailable: AtomicBool,
     max_seconds: u32,
@@ -46,7 +47,7 @@ impl WaiverPolicyGuard for Policy {
                 tenant_id: T.into(),
                 project_id: P.into(),
                 authorization_digest: sha('a'),
-                acceptance_digest: sha('c'),
+                acceptance_digest: self.acceptance_digest.clone(),
                 activation_revision: self.revision.load(Ordering::SeqCst),
                 publication_digest: sha('f'),
             },
@@ -61,6 +62,7 @@ impl WaiverPolicyGuard for Policy {
 
 fn policy() -> Policy {
     Policy {
+        acceptance_digest: sha('c'),
         revision: AtomicI64::new(1),
         unavailable: AtomicBool::new(false),
         max_seconds: 600,
@@ -268,6 +270,151 @@ fn patch_record(doc: &Value, index: usize, fields: &[(&str, &str)]) -> Value {
 
 fn approved_count(w: &W) -> i64 {
     w.one("SELECT count(*) FROM approval_events WHERE kind = 'waived'")
+}
+
+#[test]
+fn governed_waiver_requires_managed_keyed_ingress_and_current_policy() {
+    use writ_broker::execute::PermitKeys;
+    use writ_broker::keys::{KeyPurpose, KeyRegistry};
+    use writ_broker::workflow::WaiverManagement;
+    let dir = std::env::temp_dir().join(format!("writ-governed-waiver-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("ledger.db");
+    let ledger = SqliteLedger::create_governed_waivers(&path).unwrap();
+    let ledger_id = ledger.ledger_id().clone();
+    drop(ledger);
+    assert!(SqliteLedger::open(&path).is_err());
+    assert!(SqliteLedger::open_waiver_lab(&path).is_err());
+    let ledger = SqliteLedger::open_governed_waivers(&path).unwrap();
+    assert!(!ledger.allows_disposable_waiver_fixture_ingress());
+    let effects = SqliteEffectStore::create(&dir.join("effects.db"), ledger.ledger_id()).unwrap();
+    let w = W::with_stores(dir, ledger, effects);
+    let active = authorization();
+    w.active.activate(PolicyState::loaded(active.clone()));
+    let w = w.prepared();
+    ensure_approver(&w.ledger, observed(&w)).unwrap();
+    enroll(&w, reviewer(), PrincipalKind::Human, P, vec![]);
+    let mut policy = policy();
+    let request = waiver_request();
+    let action = accept("governed-waiver", 1);
+    let keys = crate::key_tests::keyed_source();
+    let verified = crate::key_tests::keyed_verify(&action, &keys, observed(&w).at());
+    let unkeyed = verify(&action);
+    let managed = WaiverManagement {
+        reauthorize: &|| Ok(()),
+        dispatch: None,
+    };
+    let inv = invocation(&verified, &request);
+    let broker = Broker::with_permit_keys(
+        &w.active,
+        &w.clock,
+        &w.ledger,
+        &w.effects,
+        PermitKeys::Keyed {
+            source: &keys,
+            revocations: &w.ledger,
+        },
+    );
+    policy.acceptance_digest = sha('d');
+    let wrong = broker.with_waiver_authority(&policy, &w.snapshots);
+    assert_eq!(
+        wrong.request_waiver_guarded(&inv, Some(&managed)).unwrap(),
+        Err(Refusal::PolicyDependencyMismatch)
+    );
+    policy.acceptance_digest = sha('c');
+    let broker = Broker::with_permit_keys(
+        &w.active,
+        &w.clock,
+        &w.ledger,
+        &w.effects,
+        PermitKeys::Keyed {
+            source: &keys,
+            revocations: &w.ledger,
+        },
+    )
+    .with_waiver_authority(&policy, &w.snapshots);
+    assert_eq!(
+        broker.request_waiver(&inv).unwrap(),
+        Err(Refusal::OperatorUnauthorized)
+    );
+    for v in [&verified, &unkeyed] {
+        assert_eq!(
+            broker
+                .request_waiver_guarded(&invocation(v, &request), Some(&managed))
+                .unwrap(),
+            Err(Refusal::IngressUnauthenticated)
+        );
+    }
+    let (key, digest) = verified.seal_key().unwrap();
+    (&w.ledger).admit(key, KeyPurpose::Ingress, digest).unwrap();
+    let binding = broker
+        .request_waiver_guarded(&inv, Some(&managed))
+        .unwrap()
+        .unwrap();
+    let id = waiver_id(&binding);
+    let issued = broker
+        .begin_waiver_guarded(&inv, &id, &reviewer(), "managed-begin", Some(&managed))
+        .unwrap()
+        .unwrap()
+        .issued;
+    let finish = WaiverManagement {
+        dispatch: Some(&Digest::of_bytes(b"scoped-dispatch")),
+        ..managed
+    };
+    let denied = WaiverManagement {
+        reauthorize: &|| Err(Refusal::OperatorUnauthorized),
+        ..finish
+    };
+    assert!(broker
+        .finish_waiver_guarded(
+            &inv,
+            &id,
+            &issued.challenge_id,
+            APPROVER_RESPONSE,
+            "managed-begin",
+            Some(&denied)
+        )
+        .unwrap()
+        .is_err());
+    broker
+        .finish_waiver_guarded(
+            &inv,
+            &id,
+            &issued.challenge_id,
+            APPROVER_RESPONSE,
+            "managed-begin",
+            Some(&finish),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(broker.validate_waiver(&inv, &id).unwrap().unwrap(), binding);
+    w.ledger
+        .revoke_key(
+            &crate::RevocationScope::KeyId {
+                purpose: KeyPurpose::Ingress,
+                key_id: key.clone(),
+            },
+            "withdraw adapter",
+            &crate::OsActor { uid: 0, pid: 42 },
+            observed(&w).at(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        broker.validate_waiver(&inv, &id).unwrap(),
+        Err(Refusal::IngressUnauthenticated)
+    );
+    assert_eq!(approved_count(&w), 1);
+    assert!(
+        SqliteLedger::inspect_governed_waiver(&path, &ledger_id, T, "other", &id)
+            .unwrap()
+            .is_none()
+    );
+    let (historical, receipt) = SqliteLedger::inspect_governed_waiver(&path, &ledger_id, T, P, &id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(historical, binding);
+    assert_eq!(receipt.unwrap().challenge_id, issued.challenge_id);
 }
 
 #[test]

@@ -123,6 +123,21 @@ fn check_workflow(
 ) -> Outcome<()> {
     let request = intent.request();
     let key = &request.workflow;
+    if intent.governed() {
+        let (id, digest) = match intent.current_ingress_key() {
+            Ok(key) => key,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let active: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM key_registry
+               WHERE key_id=?1 AND purpose='ingress' AND material_digest=?2)
+               AND NOT EXISTS (SELECT 1 FROM key_revocations WHERE key_id=?1 OR material_digest=?2)",
+            (id.as_str(), digest.as_str()), |row| row.get(0),
+        )?;
+        if !active {
+            return Ok(Err(Refusal::IngressUnauthenticated));
+        }
+    }
     let workflow = read_workflow(conn, &key.tenant_id, &key.project_id, &key.workflow_id)?;
     if workflow.as_ref() != Some(intent.workflow())
         || intent.workflow().state != request.from_state
@@ -325,7 +340,11 @@ fn request_in(
     }
     let created_at = intent.now().at();
     let expires_at = effective_expiry(created_at, maximum, &policy, intent.deadline());
-    if now >= expires_at {
+    let use_time = match intent.recheck_management_time() {
+        Ok(at) => at,
+        Err(refusal) => return Ok(End::Rollback(Err(refusal))),
+    };
+    if now.max(use_time) >= expires_at {
         return Ok(End::Rollback(Err(ap(ApprovalCode::WaiverExpired))));
     }
     let binding = binding(tx, intent, &policy, expires_at)?;
@@ -653,6 +672,53 @@ fn validate_in(
 }
 
 impl SqliteLedger {
+    /// Inspect the historical owner record under one read-only SQLite snapshot.
+    /// The configured ledger ID and exact governed schema must both match.
+    pub fn inspect_governed_waiver(
+        path: &std::path::Path,
+        ledger_id: &crate::LedgerId,
+        tenant: &str,
+        project: &str,
+        waiver_id: &str,
+    ) -> Result<Option<(WaiverBinding, Option<WaiverReceipt>)>, StoreError> {
+        let mut conn = crate::connect(
+            &crate::existing_identity(path)?,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let sql = |err: rusqlite::Error| unavailable("inspect waiver", code_name(&err));
+        let tx = conn.transaction().map_err(sql)?;
+        if crate::meta_value(&tx, "ledger_id").map_err(sql)?.as_deref() != Some(ledger_id.as_str())
+        {
+            return Err(unavailable("inspect waiver", "identity"));
+        }
+        crate::verify(
+            &tx,
+            &crate::waiver_schema(crate::SCHEMA)?,
+            crate::GOVERNED_WAIVER_SCHEMA_VERSION,
+        )?;
+        let scoped: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM approval_events
+            WHERE kind='waiver_requested' AND target_id=?1 AND tenant_id=?2 AND project_id=?3)",
+                (waiver_id, tenant, project),
+                |row| row.get(0),
+            )
+            .map_err(sql)?;
+        if !scoped {
+            return Ok(None);
+        }
+        let damaged = |_| unavailable("inspect waiver", "integrity");
+        let request = read_request(&tx, waiver_id)
+            .map_err(damaged)?
+            .ok_or_else(|| unavailable("inspect waiver", "missing request"))?;
+        let key = &request.binding.request.workflow;
+        if key.tenant_id != tenant || key.project_id != project {
+            return Err(unavailable("inspect waiver", "scope"));
+        }
+        let receipt = read_receipt(&tx, waiver_id).map_err(damaged)?;
+        Ok(Some((request.binding, receipt)))
+    }
+
     /// Read an audited waiver request within the supplied scope.
     pub fn waiver_request_in_scope(
         &self,
@@ -736,7 +802,7 @@ impl SqliteLedger {
         waiver_id: &str,
         read: impl FnOnce(&Connection) -> Result<Option<T>, BodyError>,
     ) -> Result<Option<T>, StoreError> {
-        if !self.waiver_lab_enabled() {
+        if !self.waivers_enabled() {
             return Ok(None);
         }
         let inner = self.lock("read scoped waiver")?;
@@ -762,15 +828,18 @@ impl SqliteLedger {
 
 impl WaiverLedger for SqliteLedger {
     fn allows_disposable_waiver_fixture_ingress(&self) -> bool {
-        self.waiver_lab_enabled()
+        self.waiver_lab
     }
 
     fn request_waiver(
         &self,
         intent: &WaiverIntent<'_>,
     ) -> Result<Result<WaiverBinding, Refusal>, TxFailure> {
-        if !self.waiver_lab_enabled() || self.approval_channel().is_none() {
+        if !self.waivers_enabled() || self.approval_channel().is_none() {
             return self.audited(Ok(Err(no_channel())));
+        }
+        if self.governed_waivers && (!intent.governed() || !intent.is_managed()) {
+            return self.audited(Ok(Err(Refusal::OperatorUnauthorized)));
         }
         self.audited(self.transact("waiver_request", |tx| {
             if let Err(refusal) = intent.reauthorize_management() {
@@ -814,7 +883,7 @@ impl WaiverLedger for SqliteLedger {
     ) -> Result<Result<WaiverBinding, Refusal>, TxFailure> {
         let Some(channel) = self
             .approval_channel()
-            .filter(|_| self.waiver_lab_enabled())
+            .filter(|_| self.waivers_enabled() && (!self.governed_waivers || intent.governed()))
         else {
             return self.audited(Ok(Err(no_channel())));
         };
@@ -824,7 +893,7 @@ impl WaiverLedger for SqliteLedger {
     }
 
     fn waiver_receipt(&self, waiver_id: &str) -> Result<Option<WaiverReceipt>, StoreError> {
-        if !self.waiver_lab_enabled() {
+        if !self.waivers_enabled() {
             return Ok(None);
         }
         let inner = self.lock("read waiver receipt")?;

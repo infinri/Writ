@@ -150,26 +150,37 @@ pub(super) fn ceremony(
 
 pub fn fixture_ledger(path: &Path) -> SqliteLedger {
     drop(SqliteLedger::create(path).unwrap());
-    enroll_fixture(path, Permission::Approver).0
+    enroll_fixture(path, Permission::Approver, false).0
 }
 
-pub fn waiver_ledger(path: &Path) -> (SqliteLedger, SubjectId) {
-    drop(SqliteLedger::create_waiver_lab(path).unwrap());
-    enroll_fixture(path, Permission::WaiverAuthority)
+pub fn waiver_ledger(path: &Path, governed: bool) -> (SqliteLedger, SubjectId) {
+    drop(
+        if governed {
+            SqliteLedger::create_governed_waivers(path)
+        } else {
+            SqliteLedger::create_waiver_lab(path)
+        }
+        .unwrap(),
+    );
+    enroll_fixture(path, Permission::WaiverAuthority, governed)
 }
 
 pub fn quorum_ledger(path: &Path) -> (SqliteLedger, SubjectId) {
     drop(SqliteLedger::create_quorum_lab(path).unwrap());
-    enroll_fixture(path, Permission::SignoffAuthority)
+    enroll_fixture(path, Permission::SignoffAuthority, false)
 }
 
-fn enroll_fixture(path: &Path, permission: Permission) -> (SqliteLedger, SubjectId) {
+fn enroll_fixture(
+    path: &Path,
+    permission: Permission,
+    governed: bool,
+) -> (SqliteLedger, SubjectId) {
     let operator = human("fixture-operator");
     let ApproverRegistration {
         approver,
         credential,
         ledger,
-    } = enrollable_approver(path, &operator, permission);
+    } = enrollable_approver(path, &operator, permission, governed);
     let scope = scope();
     let enrolled = ceremony(
         &ledger,
@@ -209,8 +220,10 @@ fn enrollable_approver(
     path: &Path,
     operator: &SubjectId,
     permission: Permission,
+    governed: bool,
 ) -> ApproverRegistration {
     let bootstrap = match permission {
+        Permission::WaiverAuthority if governed => BootstrapSession::open_governed_waivers(path),
         Permission::WaiverAuthority => BootstrapSession::open_waiver_lab(path),
         Permission::SignoffAuthority => BootstrapSession::open_quorum_lab(path),
         _ => BootstrapSession::open(path),
@@ -243,6 +256,7 @@ fn enrollable_approver(
         .unwrap();
 
     let ledger = match permission {
+        Permission::WaiverAuthority if governed => SqliteLedger::open_governed_waivers(path),
         Permission::WaiverAuthority => SqliteLedger::open_waiver_lab(path),
         Permission::SignoffAuthority => SqliteLedger::open_quorum_lab(path),
         _ => SqliteLedger::open(path),

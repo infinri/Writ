@@ -3573,6 +3573,13 @@ impl BootstrapSession {
         Self::from_owned_ledger(SqliteLedger::open_waiver_lab(path)?)
     }
 
+    /// Bootstrap a newly provisioned governed waiver owner through its human registration ceremony.
+    pub fn open_governed_waivers(
+        path: &std::path::Path,
+    ) -> Result<Result<BootstrapSession, Refusal>, StoreError> {
+        Self::from_owned_ledger(SqliteLedger::open_governed_waivers(path)?)
+    }
+
     /// Open a disposable quorum ledger for its separately mandatory human enrollment.
     pub fn open_quorum_lab(
         path: &std::path::Path,
@@ -3657,7 +3664,12 @@ impl RegistrationLedger for BootstrapSession {
 impl SqliteLedger {
     fn supports_ceremony(&self, op: &CeremonyOp, waiver: Option<&WaiverIntent<'_>>) -> bool {
         match op {
-            CeremonyOp::Waive { .. } => self.waiver_lab_enabled() && waiver.is_some(),
+            CeremonyOp::Waive { .. } => {
+                self.waivers_enabled()
+                    && waiver.is_some_and(|intent| {
+                        !self.governed_waivers || (intent.governed() && intent.is_managed())
+                    })
+            }
             CeremonyOp::Revoke {
                 target: RevocationTarget::Waiver(_),
                 ..
@@ -3668,9 +3680,9 @@ impl SqliteLedger {
                         permission: Permission::WaiverAuthority,
                         ..
                     },
-            } => self.waiver_lab_enabled(),
+            } => self.waivers_enabled(),
             CeremonyOp::Enroll { enrollment, .. } => {
-                self.waiver_lab_enabled()
+                self.waivers_enabled()
                     || enrollment
                         .roles
                         .iter()

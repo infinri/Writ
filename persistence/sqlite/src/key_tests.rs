@@ -324,7 +324,7 @@ fn trait_revoke_requires_the_registered_binding() {
 const INGRESS: [u8; 32] = [0x11; 32];
 const PERMIT: [u8; 32] = [0x44; 32];
 
-fn keyed_source() -> MemoryKeySource {
+pub(super) fn keyed_source() -> MemoryKeySource {
     let window = KeyValidity::new(ts("2026-01-01T00:00:00Z"), ts("2027-01-01T00:00:00Z")).unwrap();
     let mut s = MemoryKeySource::new(60);
     assert!(s.insert(
@@ -340,7 +340,7 @@ fn keyed_source() -> MemoryKeySource {
     s
 }
 
-fn keyed_verify(req: &Value, keys: &MemoryKeySource, at: Timestamp) -> VerifiedRequest {
+pub(super) fn keyed_verify(req: &Value, keys: &MemoryKeySource, at: Timestamp) -> VerifiedRequest {
     let material = Material::new(KeyPurpose::Ingress, INGRESS.to_vec()).unwrap();
     let seal = Seal::create_keyed(req, ADAPTER, &id("ingress/k1"), material.ingress().unwrap())
         .unwrap()

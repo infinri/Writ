@@ -4,15 +4,16 @@ use super::*;
 use writ_broker::{
     approval_store::CeremonyResult,
     clock::{observe, FixedClock},
-    execute::Broker,
-    keys::PermitKey,
+    execute::{Broker, PermitKeys},
+    ingress::{verify_ingress_keyed, IngressBindings, Seal},
+    keys::{Admission, KeyId, KeyPurpose, KeyRegistry, KeyValidity, Material, MemoryKeySource},
     policy::{ActivePolicy, PolicyState},
     waiver::{WaiverPolicyGuard, WaiverRequest},
     waiver_lifecycle::WaiverLedger,
     workflow::{
         AdminOperation, AdminPresentation, AdminRefusal, AdminRequest, AuthorizedOperator,
-        SnapshotCheck, SnapshotStore, SourceUnavailable, WaiverInvocation, WorkflowAuthority,
-        WorkflowKey,
+        SnapshotCheck, SnapshotStore, SourceUnavailable, WaiverInvocation, WaiverManagement,
+        WorkflowAuthority, WorkflowKey,
     },
 };
 use writ_kernel::{json::Digest, policy::load_bundle};
@@ -131,6 +132,15 @@ pub(super) fn transition(digest: &str) -> writ_broker::ingress::VerifiedRequest 
 
 #[test]
 fn waiver_signed_selection_records_scoped_human_approval_and_enforces_current_policy() {
+    exercise_signed_waiver(false)
+}
+
+#[test]
+fn waiver_signed_selection_records_governed_keyed_human_approval() {
+    exercise_signed_waiver(true)
+}
+
+fn exercise_signed_waiver(governed: bool) {
     let dir = Disposable::create().unwrap();
     let (authority, signer) = FixtureSigner::pair();
     let registry = Registry::create(
@@ -149,14 +159,47 @@ fn waiver_signed_selection_records_scoped_human_approval_and_enforces_current_po
     publish(&registry, &authority, &original, 0, 1, "waiver-policy");
 
     let ledger_path = dir.path().join("waiver.sqlite");
-    let (ledger, approver) = grants::waiver_ledger(&ledger_path);
+    let (ledger, approver) = grants::waiver_ledger(&ledger_path, governed);
     let effects =
         SqliteEffectStore::create(&dir.path().join("effects.sqlite"), ledger.ledger_id()).unwrap();
     let snapshot = Snapshot(b"immutable synthetic artifact".to_vec());
     let artifact = Digest::of_bytes(&snapshot.0);
-    let verified = transition(artifact.as_str());
+    let action = transition(artifact.as_str());
+    let key_id = KeyId::parse("ingress/m6").unwrap();
+    let material = Material::new(KeyPurpose::Ingress, vec![0x13; 32]).unwrap();
+    assert_eq!(
+        (&ledger)
+            .admit(&key_id, KeyPurpose::Ingress, material.digest())
+            .unwrap(),
+        Admission::Admitted
+    );
+    let seal = Seal::create_keyed(
+        action.request(),
+        "m6-synthetic",
+        &key_id,
+        material.ingress().unwrap(),
+    )
+    .unwrap()
+    .to_value();
+    let mut bindings = IngressBindings::new();
+    assert!(bindings.bind("m6-synthetic", key_id.clone()));
+    let mut keys = MemoryKeySource::new(60);
+    assert!(keys.insert(
+        key_id,
+        material,
+        KeyValidity::new(now().plus_seconds(-60), now().plus_seconds(600)).unwrap()
+    ));
+    let verified =
+        verify_ingress_keyed(action.request(), Some(&seal), &keys, &bindings, now()).unwrap();
+    let managed = WaiverManagement {
+        reauthorize: &|| Ok(()),
+        dispatch: None,
+    };
     let clock = FixedClock::new(now());
-    let permit_key = PermitKey::from_bytes(vec![0x42; 32]).unwrap();
+    let permit_keys = PermitKeys::Keyed {
+        source: &keys,
+        revocations: &ledger,
+    };
     let key = WorkflowKey {
         tenant_id: "m6-lab".into(),
         project_id: "offline-proof".into(),
@@ -173,7 +216,7 @@ fn waiver_signed_selection_records_scoped_human_approval_and_enforces_current_po
     let active = transition_policy(json::digest(&original.acceptance.payload).unwrap().as_str());
     let id = registry
         .with_selection(|selection| {
-            let broker = Broker::new(&active, &clock, &ledger, &effects, &permit_key)
+            let broker = Broker::with_permit_keys(&active, &clock, &ledger, &effects, permit_keys)
                 .with_waiver_authority(&selection, &snapshot);
             let view = selection
                 .current(broker.grants().observe().unwrap())
@@ -245,7 +288,10 @@ fn waiver_signed_selection_records_scoped_human_approval_and_enforces_current_po
                 )
                 .unwrap();
             let invocation = WaiverInvocation::new(&verified, &reason);
-            let binding = broker.request_waiver(&invocation).unwrap().unwrap();
+            let binding = broker
+                .request_waiver_guarded(&invocation, Some(&managed))
+                .unwrap()
+                .unwrap();
             assert_eq!(binding.expires_at, now().plus_seconds(240));
             assert!(binding
                 .exclusions
@@ -254,18 +300,22 @@ fn waiver_signed_selection_records_scoped_human_approval_and_enforces_current_po
                 .any(|party| party.subject == "lab-human-publisher"));
             let id = binding.fingerprint().unwrap().to_string();
             let challenge = broker
-                .begin_waiver(&invocation, &id, &approver, "signed-waiver")
+                .begin_waiver_guarded(&invocation, &id, &approver, "signed-waiver", Some(&managed))
                 .unwrap()
                 .unwrap();
             assert_eq!(challenge.context, binding);
             assert_eq!(challenge.issued.expires_at, now().plus_seconds(120));
             let recorded = broker
-                .finish_waiver(
+                .finish_waiver_guarded(
                     &invocation,
                     &id,
                     &challenge.issued.challenge_id,
                     approver.subject.as_bytes(),
                     "signed-waiver",
+                    Some(&WaiverManagement {
+                        dispatch: Some(&Digest::of_bytes(b"managed dispatch")),
+                        ..managed
+                    }),
                 )
                 .unwrap()
                 .unwrap();
@@ -299,7 +349,7 @@ fn waiver_signed_selection_records_scoped_human_approval_and_enforces_current_po
         .unwrap();
     registry
         .with_selection(|selection| {
-            let broker = Broker::new(&active, &clock, &ledger, &effects, &permit_key)
+            let broker = Broker::with_permit_keys(&active, &clock, &ledger, &effects, permit_keys)
                 .with_waiver_authority(&selection, &snapshot);
             let invocation = WaiverInvocation::new(&verified, &reason);
             assert!(broker.validate_waiver(&invocation, &id).unwrap().is_err());

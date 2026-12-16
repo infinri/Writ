@@ -972,7 +972,14 @@ where
         self
     }
 
-    /// Opt this broker into the disposable waiver profile with a pinned signed
+    pub(crate) fn waiver_ingress_keys(&self) -> Option<&dyn KeySource> {
+        match self.permit_keys {
+            PermitKeys::Keyed { source, .. } => Some(source),
+            PermitKeys::Static(_) => None,
+        }
+    }
+
+    /// Opt this broker into the waiver lifecycle with a pinned signed
     /// selection and its trusted immutable snapshot store. Configure at the
     /// composition boundary before accepting sealed workflow requests.
     pub fn with_waiver_authority(
