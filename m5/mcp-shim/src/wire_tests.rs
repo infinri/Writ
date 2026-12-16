@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe::{Receiver, Sender};
@@ -101,12 +102,16 @@ struct Peer {
 
 impl Peer {
     fn bind() -> Self {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("writ-mcp-{}-{nonce}", std::process::id()));
-        std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+        let dir = loop {
+            let nonce = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("writ-mcp-{}-{nonce}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                Ok(()) => break dir,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create peer directory {dir:?}: {error}"),
+            }
+        };
         let path = dir.join("host.sock");
         let listener = UnixListener::bind(&path).unwrap();
         Self {
