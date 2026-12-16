@@ -868,6 +868,8 @@ The standalone approval listener has no deployment-specific source
 provider. Governed-source signoffs require a channel instance configured with
 the service integration.
 
+The delegated transition requires the independently fenced M5b session issuer.
+Quorum also requires a scoped signed selection and complete attempt owner.
 The scoped integration exercise uses disposable evidence. Governed deployment,
 independent multi-worker qualification, and M5 and release gates remain open.
 
@@ -890,7 +892,7 @@ database. A fresh installation applies the same update after
 5. Reapply `m4_grant_use.sql` to install the current M4 grant-use routines.
 
 For an existing coordinator at `a54a218f`, apply `m4_read_session.sql`,
-`delegated_promotion.sql`, `human_signoff.sql` and `quorum_promotion.sql`
+`delegated_promotion.sql`, `delegated_approval.sql`, `human_signoff.sql` and `quorum_promotion.sql`
 in that order. These migrations create private tables and functions. Grant
    `record_signoff_source`, `signoff_context`, `signoff_sources_fresh` and `promotion_signoff` to the
    seal-verifying broker. Grant `signoff_context`, `signoff_issue`,
@@ -1222,8 +1224,25 @@ serialization of the individual accepted operations. Mutations weakening
 request identity, single-use claims, unresolved-drain handling, epoch login
 isolation or terminal outcomes each failed its associated property.
 
-Install `quorum_promotion.sql` once after the delegated transition and human signoff migrations.
-It retains the existing promotion broker ACL. Its empty `quorum_selection`
+The session authority starts empty. Its installation binds the original ledger,
+tenant, project, issuer, realm, generation, two distinct ingress keys and
+the initial M5b history digest. Give `session_prefix` and `session_signing_key` to the scoped lifecycle
+verifier, promotion broker and M4 reviewer. Give `append_session_head` to
+the lifecycle verifier only. The M4 login also needs `session_approval_display` and
+`session_approval_context`, and the promotion broker needs `record_session_approval`.
+The issuer verifier compares each signed successor with the complete scoped
+event prefix. A configured `SessionSource` pins the authenticated service
+connection and independently current head through each use. For an approval
+edge, `request_delegated_approval` produces the frozen human display, and the
+M4 channel verifies the same envelope and both signatures during the human
+ceremony. Install the independent M5b review source with `with_session_reviews`.
+It supplies the original signed request by ID and pins its authenticated
+connection and independently current issuer head until transaction commit.
+Delegated reviews require this installation input. Promotion compares current signer enrollment, linked identities
+and every member with the original policy, grant and envelope under the spend
+fence. The ordinary grant channel retains its original authority.
+
+The quorum upgrade retains the existing promotion broker ACL. Its empty `quorum_selection`
 table admits no high-stakes policy on installation. Each row pins the closed
 eligible evaluator to independence-group map of one criterion under its
 verified policy digest and scope. The trusted policy guard and the complete

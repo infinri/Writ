@@ -120,7 +120,7 @@ promotion_baseline=$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enter
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")
 test -n "$promotion_baseline"
 owner_sql -f "$schema/protected_promotion.sql" -f "$schema/m4_grant_lineage.sql" \
-    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/delegated_promotion.sql" -f "$schema/human_signoff.sql" -f "$schema/quorum_promotion.sql" -f "$schema/m4_grant_use.sql"
+    -f "$schema/promotion_bindings.sql" -f "$schema/ordinary_transition.sql" -f "$schema/delegated_promotion.sql" -f "$schema/delegated_approval.sql" -f "$schema/human_signoff.sql" -f "$schema/quorum_promotion.sql" -f "$schema/m4_grant_use.sql"
 test "$(owner_sql -Atc "SELECT encode(sha256(writ_ledger.read_enterprise_fact(a.audit_seq)),'hex')
     FROM writ_ledger.enterprise_audit_anchor a WHERE a.tenant='pre-upgrade' AND a.kind='enrollment'")" = "$promotion_baseline"
 test "$(owner_sql -Atc "SELECT count(*) FROM writ_ledger.m4_grant_use u
@@ -321,6 +321,11 @@ GRANT EXECUTE ON FUNCTION writ_ledger.bind_workflow_protection(text,text,text,te
 GRANT EXECUTE ON FUNCTION writ_ledger.read_promoted_workflow(text,text,text,text,bigint,text),
     writ_ledger.read_workflow(text,text,text,text,bigint,text),
     writ_ledger.reserve_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint) TO fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_ledger.record_session_approval(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
+GRANT EXECUTE ON FUNCTION writ_ledger.session_prefix(text,text,text,text,bigint),
+    writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
+    writ_ledger.session_approval_context(text,text,text,text,bigint,text,text,text),
+    writ_ledger.session_approval_display(text,text,text,text,bigint,text) TO fixture_m4;
 GRANT EXECUTE ON FUNCTION writ_ledger.session_prefix(text,text,text,text,bigint),
     writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
     writ_ledger.read_sealed_receipt(text,text,text,text,bigint,text,text,text,text,text),

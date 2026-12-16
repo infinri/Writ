@@ -374,6 +374,7 @@ impl SessionPresenter<'_> {
             ("revision", field(head, "revision")?.clone()),
             ("history", field(head, "history")?.clone()),
             ("head_seal_sha", s(digest(seal)?.as_str())),
+            ("host_seal_sha", s(digest(self.host_seal)?.as_str())),
             ("request_seal_sha", s(digest(self.issuer_seal)?.as_str())),
         ]))
     }
@@ -598,13 +599,72 @@ impl DelegatedWorkflowLedger for PostgresLedger {
         presenter: Option<&SessionPresenter<'_>>,
         sources: &Option<&dyn SessionSource>,
     ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure> {
-        if presenter.is_some() && intent.request().grant().is_some() {
-            return Ok(Err(Refusal::GrantMismatch));
-        }
         let group = match signoff::witnesses(*sources, &intent.signoff_ids()) {
             Ok(g) => g,
             Err(reason) => return Ok(Err(reason)),
         };
         self.commit_presented_promotion(intent, presenter, &group)
+    }
+}
+
+impl PostgresLedger {
+    pub(super) fn session_approval(
+        &self,
+        proof: &SessionPresenter<'_>,
+        policy: &writ_broker::policy::SharedPolicy<'_>,
+        now: ObservedTime,
+    ) -> Result<writ_broker::approval::ApprovalRequest, TxFailure> {
+        let epoch = Some(self.epoch);
+        let [t, p, s, g, e] = self.binding.params(&epoch);
+        let mut client = self.client.begin_session(CATEGORY)?;
+        write_transaction(&mut client, CATEGORY, |tx| {
+            let authenticated = proof.authenticate(self, tx, now.at())?;
+            let raw = field(proof.envelope, "action_request")?;
+            if raw
+                .get("action")
+                .and_then(|a| a.get("kind"))
+                .and_then(Value::as_str)
+                != Some("workflow.transition")
+            {
+                return Err(invalid());
+            }
+            let workflow = writ_broker::execute::execution_workflow(raw)
+                .map_err(|_| invalid())?
+                .ok_or_else(invalid)?;
+            let head = self
+                .read_workflow_locked(tx, &workflow)?
+                .ok_or_else(invalid)?;
+            let revision = writ_broker::writ_kernel::contracts::StateRevision::new(head.revision)
+                .ok_or_else(invalid)?;
+            let lineage = proof.lineage()?;
+            let proposed = writ_broker::approval_store::delegated_approval_request(
+                &authenticated,
+                &policy.trusted_inputs(revision),
+                now,
+                &lineage,
+            )
+            .ok_or_else(invalid)?;
+            let canonical = |v: &Value| json::canonical(v).map_err(|_| invalid());
+            let (key, material) = authenticated.seal_key().ok_or_else(invalid)?;
+            let row=tx.query_one("SELECT * FROM writ_ledger.record_session_approval($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                &[t,p,s,g,e,&key.as_str(),&material.as_str(),&canonical(proof.envelope)?,&canonical(&proof.audit()?)?,
+                &canonical(proposed.context())?,&digest(proof.host_seal)?.as_str()]).map_err(decode)?;
+            self.verify_epoch(row.try_get("epoch").map_err(decode)?)?;
+            let mut fields = proposed.fields().clone();
+            fields.request_id = text(proposed.context(), "kernel_reference")?.into();
+            fields.created_at =
+                Timestamp::parse_rfc3339(row.try_get("created_at").map_err(decode)?)
+                    .ok_or_else(invalid)?;
+            fields.expires_at =
+                Timestamp::parse_rfc3339(row.try_get("expires_at").map_err(decode)?)
+                    .ok_or_else(invalid)?;
+            let stored = writ_broker::approval::ApprovalRequest::new(fields)
+                .and_then(|r| r.with_session_lineage(&lineage))
+                .map_err(|_| invalid())?;
+            if canonical(stored.context())? != row.try_get::<_, &str>("context").map_err(decode)? {
+                return Err(invalid());
+            }
+            Ok(Finish::Commit(stored))
+        })
     }
 }

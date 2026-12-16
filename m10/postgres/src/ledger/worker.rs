@@ -94,6 +94,7 @@ pub struct PostgresWorker<'a, F> {
     keys: &'a (dyn KeySource + Sync),
     bindings: &'a IngressBindings,
     clock: &'a (dyn EffectiveClock + Sync),
+    active: &'a ActivePolicy,
     sessions: Option<&'a dyn super::delegation::SessionSource>,
     promotion: Option<PromotionSources<'a>>,
 }
@@ -131,6 +132,7 @@ where
             clock,
             promotion: None,
             sessions: None,
+            active: policy,
         })
     }
 
@@ -160,6 +162,33 @@ where
     pub fn with_session_source(mut self, source: &'a dyn super::delegation::SessionSource) -> Self {
         self.sessions = Some(source);
         self
+    }
+
+    /// Create or recover the immutable M4 display for a delegated transition
+    /// which the current kernel decision requires a human to approve.
+    pub fn request_delegated_approval(
+        &self,
+        envelope: &Value,
+        host_seal: &Value,
+        issuer_seal: &Value,
+    ) -> Result<writ_broker::approval::ApprovalRequest, Refusal> {
+        let current = self
+            .sessions
+            .ok_or(Refusal::IngressUnauthenticated)?
+            .current(envelope)?;
+        let proof = super::delegation::SessionPresenter {
+            current: &*current,
+            envelope,
+            host_seal,
+            issuer_seal,
+            keys: self.keys,
+            clock: self.clock,
+        };
+        let policy = self.active.shared();
+        let observed = self.broker.grants().observe()?;
+        self.ledger
+            .session_approval(&proof, &policy, observed)
+            .map_err(|f| Refusal::LedgerUnavailable(f.error))
     }
 
     /// Submit the host-sealed versioned envelope and the lifecycle issuer's

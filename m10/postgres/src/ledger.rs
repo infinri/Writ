@@ -1,5 +1,5 @@
 mod ceremony;
-pub use ceremony::M4PostgresAuthority;
+pub use ceremony::{M4PostgresAuthority, SessionReviewSource, SessionSignatures};
 mod acceptance;
 mod delegation;
 pub mod enterprise;

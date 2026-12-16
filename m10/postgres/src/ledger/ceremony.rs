@@ -2,6 +2,9 @@
 //! Passkeys and challenge state stay behind its configured channel. Ordinary
 //! broker, migration, OIDC verifier and effect logins cannot issue grants.
 
+mod delegated;
+use delegated::Review;
+pub use delegated::{SessionReviewSource, SessionSignatures};
 mod read_session;
 mod revocation;
 pub(super) mod signoff;
@@ -37,6 +40,7 @@ pub struct M4PostgresAuthority<C> {
     channel: ApprovalChannel,
     signoff_sources: Option<std::sync::Arc<dyn super::delegation::SessionSource + Send>>,
     clock: C,
+    review_source: Option<std::sync::Arc<dyn SessionReviewSource>>,
 }
 
 impl PostgresLedger {
@@ -52,6 +56,7 @@ impl PostgresLedger {
             signoff_sources: None,
             channel,
             clock,
+            review_source: None,
         }
     }
 }
@@ -117,18 +122,57 @@ impl Locked<'_, '_> {
         &mut self,
         request: &ApprovalRequest,
         channel: &ApprovalChannel,
+        session: Option<(&super::delegation::SessionPresenter<'_>, &PostgresLedger)>,
+        retained: Option<&SessionSignatures>,
     ) -> Checked<(String, ApprovalStatus)> {
-        let row = self
-            .rows(
+        let signatures = if let Some(input) = retained {
+            let fingerprint =
+                writ_broker::writ_kernel::json::digest(&input.envelope).map_err(|_| integrity())?;
+            if fingerprint.as_str() != request.fields().request_fingerprint
+                || request.session_lineage().is_none()
+            {
+                return Err(ChallengeRefusal::ContextMismatch.into());
+            }
+            Some((&input.host_seal, &input.issuer_seal))
+        } else if let Some((proof, ledger)) = session {
+            if request.session_lineage() != Some(&proof.lineage().map_err(Failure::Storage)?) {
+                return Err(ChallengeRefusal::ContextMismatch.into());
+            }
+            let verified = proof
+                .authenticate(ledger, self.tx, self.now)
+                .map_err(Failure::Storage)?;
+            if verified.fingerprint().as_str() != request.fields().request_fingerprint {
+                return Err(ChallengeRefusal::ContextMismatch.into());
+            }
+            Some((proof.host_seal, proof.issuer_seal))
+        } else {
+            None
+        };
+        let mut rows = if let Some((host, issuer)) = signatures {
+            let sha = |v: &writ_broker::writ_kernel::json::Value| {
+                writ_broker::writ_kernel::json::digest(v).map_err(|_| integrity())
+            };
+            self.rows(
+                "SELECT * FROM writ_ledger.session_approval_context($1,$2,$3,$4,$5,$6,$7,$8)",
+                &[
+                    &request.request_id(),
+                    &sha(host)?.as_str(),
+                    &sha(issuer)?.as_str(),
+                ],
+            )?
+        } else {
+            if request.session_lineage().is_some() {
+                return Err(ChallengeRefusal::ContextMismatch.into());
+            }
+            self.rows(
                 "SELECT * FROM writ_ledger.m4_context($1,$2,$3,$4,$5,$6)",
                 &[&request.request_id()],
             )?
-            .pop()
-            .ok_or(ApprovalCode::RequestUnknown)?;
+        };
+        let row = rows.pop().ok_or(ApprovalCode::RequestUnknown)?;
         let exact = canonical(request.context()).map_err(|_| integrity())?;
         if row.try_get::<_, &str>("context")? != exact
             || request.recovery_kernel_reference().is_some()
-            || request.session_lineage().is_some()
         {
             return Err(ChallengeRefusal::ContextMismatch.into());
         }
@@ -329,8 +373,10 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         operation: ChallengeOperation,
         key: &str,
     ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
-        self.ceremony(None, |locked| {
-            self.issue_decision(locked, request, subject, operation, key)
+        self.review(request.request_id(), |review| {
+            self.ceremony(None, |locked| {
+                self.issue_decision(locked, request, subject, operation, key, review)
+            })
         })
     }
 
@@ -343,12 +389,14 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         key: &str,
         fingerprint: &str,
     ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
-        self.ceremony(None, |locked| {
-            let (request, _) = self.stored_request(locked, id)?;
-            if request.fingerprint().as_str() != fingerprint {
-                return Err(ChallengeRefusal::ContextMismatch.into());
-            }
-            self.issue_decision(locked, &request, subject, operation, key)
+        self.review(id, |review| {
+            self.ceremony(None, |locked| {
+                let (request, _) = self.stored_request(locked, id)?;
+                if request.fingerprint().as_str() != fingerprint {
+                    return Err(ChallengeRefusal::ContextMismatch.into());
+                }
+                self.issue_decision(locked, &request, subject, operation, key, review)
+            })
         })
     }
 
@@ -359,12 +407,18 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         subject: &SubjectId,
         operation: ChallengeOperation,
         key: &str,
+        review: Review<'_>,
     ) -> Checked<Finish<IssuedChallenge>> {
         const ISSUE: &str = "SELECT writ_ledger.m4_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)";
         operation
             .approval_verdict()
             .ok_or(ChallengeRefusal::OperationMismatch)?;
-        let (id, status) = locked.context(request, &self.channel)?;
+        let (id, status) = locked.context(
+            request,
+            &self.channel,
+            review.proof.map(|p| (p, &self.ledger)),
+            None,
+        )?;
         if status == ApprovalStatus::Expired || locked.now >= request.expires_at() {
             return Err(ApprovalCode::RequestExpired.into());
         }
@@ -393,6 +447,20 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             target_expiry: request.expires_at(),
             idempotency_key: key.into(),
         })?;
+        if let Some(proof) = review.proof {
+            let now = self
+                .clock
+                .read()
+                .map_err(|_| integrity())?
+                .effective
+                .max(locked.now);
+            if now >= challenge.expires_at() {
+                return Err(ChallengeRefusal::Expired.into());
+            }
+            proof
+                .authenticate(&self.ledger, locked.tx, now)
+                .map_err(Failure::Storage)?;
+        }
         locked.one(
             ISSUE,
             &[
@@ -428,8 +496,18 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         key: &str,
         response: &[u8],
     ) -> Result<Result<Option<GrantLabel>, ApprovalCode>, TxFailure> {
-        self.ceremony(Some(challenge_id), |locked| {
-            self.finish_decision(locked, request, operation, challenge_id, key, response)
+        self.review(request.request_id(), |review| {
+            self.ceremony(Some(challenge_id), |locked| {
+                self.finish_decision(
+                    locked,
+                    request,
+                    operation,
+                    challenge_id,
+                    key,
+                    response,
+                    review,
+                )
+            })
         })
         .map(|result| {
             result.map(|outcome| match outcome.result {
@@ -448,12 +526,23 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         key: &str,
         response: &[u8],
     ) -> Result<Result<CeremonyOutcome, ApprovalCode>, TxFailure> {
-        self.ceremony(Some(challenge_id), |locked| {
-            let (request, _) = self.stored_request(locked, id)?;
-            self.finish_decision(locked, &request, operation, challenge_id, key, response)
+        self.review(id, |review| {
+            self.ceremony(Some(challenge_id), |locked| {
+                let (request, _) = self.stored_request(locked, id)?;
+                self.finish_decision(
+                    locked,
+                    &request,
+                    operation,
+                    challenge_id,
+                    key,
+                    response,
+                    review,
+                )
+            })
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_decision(
         &self,
         locked: &mut Locked<'_, '_>,
@@ -462,6 +551,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         challenge_id: &str,
         key: &str,
         response: &[u8],
+        review: Review<'_>,
     ) -> Checked<Finish<CeremonyOutcome>> {
         let stored = locked
             .rows(
@@ -474,7 +564,21 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         if state_status == "refused" {
             return Err(ChallengeRefusal::Consumed.into());
         }
-        let (_, request_status) = locked.context(request, &self.channel)?;
+        if request.session_lineage().is_some()
+            && review.proof.is_none()
+            && state_status != "consumed"
+        {
+            return Err(Failure::Storage(unavailable(
+                CATEGORY,
+                "POSTGRES_SESSION_AUTHORITY",
+            )));
+        }
+        let (_, request_status) = locked.context(
+            request,
+            &self.channel,
+            review.proof.map(|p| (p, &self.ledger)),
+            review.input.filter(|_| state_status == "consumed"),
+        )?;
         let op = ChallengeOperation::parse(stored.try_get("operation")?).ok_or_else(integrity)?;
         if op != operation
             || stored.try_get::<_, &str>("request_id")? != request.request_id()
@@ -540,6 +644,17 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
             || stored.try_get::<_, i64>("issued_epoch")? != self.ledger.epoch
         {
             return Err(ChallengeRefusal::BindingMismatch.into());
+        }
+        if let Some(proof) = review.proof {
+            locked.now = self
+                .clock
+                .read()
+                .map_err(|_| integrity())?
+                .effective
+                .max(locked.now);
+            proof
+                .authenticate(&self.ledger, locked.tx, locked.now)
+                .map_err(Failure::Storage)?;
         }
         let accepted = assertion.check(&challenge, &binding, key, locked.now)?;
         let actor = Actor {

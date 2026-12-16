@@ -271,9 +271,20 @@ def delegated_case(directory, env):
     protected_env=dict(env_doc,action_request=protected)
     base["session_case"]["protected"]=protected_env
     base["session_case"]["protected_attestation"]=dict(base["session_case"]["attestation"],request=digest(canonical(protected_env)))
+    grant_raw=json.loads(json.dumps(raw))
+    grant_raw.update(request_id="delegated-grant",idempotency_key="delegated-grant",expected_state_revision=2)
+    grant_raw["action"]["attributes"]={"from_state":"accepted","to_state":"staged"}
+    grant_env=dict(env_doc,action_request=grant_raw)
+    base["session_case"]["grant"]=grant_env
+    base["session_case"]["grant_attestation"]=dict(base["session_case"]["attestation"],request=digest(canonical(grant_env)))
     path=directory/"session.json"
     path.write_bytes(canonical(base))
-    query(f"""INSERT INTO writ_ledger.key_registry(key_id,purpose,material_digest)
+    query(f"""INSERT INTO writ_ledger.m4_human VALUES ('{T}','{P}','writ-local','linked-reviewer',
+            '2026-11-01T00:00:00Z','writ-local','admin',ARRAY['writ-host-adapter:delegated'],ARRAY['root-agent'],false);
+        INSERT INTO writ_ledger.m4_passkey VALUES ('{T}','{P}','writ-local','linked-reviewer','linked-key','fixture',false);
+        INSERT INTO writ_ledger.m4_approver_role(tenant,project,issuer,subject,assignment,granted_at)
+            VALUES ('{T}','{P}','writ-local','linked-reviewer','linked-role','2026-11-01T00:00:00Z');
+        INSERT INTO writ_ledger.key_registry(key_id,purpose,material_digest)
         VALUES ('ingress/lifecycle','ingress','{digest(b"writ-key-material/1"+bytes([0])+bytes([31])*32)}'),
                ('ingress/session-host','ingress','{digest(b"writ-key-material/1"+bytes([0])+bytes([33])*32)}');
         INSERT INTO writ_ledger.session_authority VALUES ('{T}','{P}',{literal(canonical(binding).decode())},'fixture_takeover',
@@ -284,6 +295,7 @@ def delegated_case(directory, env):
     subprocess.run(["cargo","test","--locked","--manifest-path",str(PROJECT/"Cargo.toml"),"--test",
                     "protected_promotion_live","--","--ignored","--nocapture"],check=True,env=dict(env,WRIT_PROMOTION_INPUT=str(path)))
     audit=json.loads(query(f"SELECT audit FROM writ_ledger.promotion_receipt WHERE tenant='{T}' AND idempotency_key='delegated'"))
+    assert query(f"SELECT count(*) FROM writ_ledger.m4_grant_use u JOIN writ_ledger.promotion_receipt r ON (u.tenant,u.project,u.promotion_key)=(r.tenant,r.project,r.idempotency_key) WHERE r.idempotency_key='delegated-grant' AND r.audit ? 'delegation' AND u.is_promotion") == "1"
     assert audit["fingerprint"]==digest(canonical(env_doc)) and audit["delegation"]["history"]==heads[1]["history"]
     assert query(f"SELECT count(*) FROM writ_ledger.session_event WHERE tenant='{T}'")=="3"
 

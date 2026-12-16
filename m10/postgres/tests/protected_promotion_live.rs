@@ -386,7 +386,17 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
         return;
     }
     if sources.input.get("session_case").is_some() {
-        delegated_promotion::exercise(&sources, &ledger, &publisher_ledger, &keys, &clock, worker);
+        let m4 = connect(&config("WRIT_M10_TEST_POSTGRES_M4_DSN"))
+            .with_m4_channel(m4_channel::test_channel().unwrap(), FixedClock::new(now));
+        delegated_promotion::exercise(
+            &sources,
+            &ledger,
+            &publisher_ledger,
+            &keys,
+            &clock,
+            worker,
+            m4,
+        );
         return;
     }
     let promote = || worker.promote(request, &seal, None).unwrap().result;

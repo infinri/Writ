@@ -264,17 +264,38 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         locked: &mut Locked<'_, '_>,
         id: &str,
     ) -> Checked<(ApprovalRequest, ApprovalStatus)> {
-        let row = locked
-            .rows(
-                "SELECT * FROM writ_ledger.m4_context($1,$2,$3,$4,$5,$6)",
-                &[&id],
-            )?
-            .pop()
-            .ok_or(ApprovalCode::RequestUnknown)?;
+        let mut ordinary = locked.rows(
+            "SELECT * FROM writ_ledger.m4_context($1,$2,$3,$4,$5,$6)",
+            &[&id],
+        )?;
+        let row = match ordinary.pop() {
+            Some(row) => row,
+            None if id.starts_with("delegated-") => locked
+                .rows(
+                    "SELECT * FROM writ_ledger.session_approval_display($1,$2,$3,$4,$5,$6)",
+                    &[&id],
+                )?
+                .pop()
+                .ok_or(ApprovalCode::RequestUnknown)?,
+            None => return Err(ApprovalCode::RequestUnknown.into()),
+        };
         let raw: &str = row.try_get("context")?;
         let value = json::parse(raw.as_bytes()).map_err(|_| integrity())?;
-        let request = ApprovalRequest::new(request_from_context(&value).ok_or_else(integrity)?)
-            .map_err(|_| integrity())?;
+        let mut fields = request_from_context(&value).ok_or_else(integrity)?;
+        let request = if let Some(lineage) = value
+            .get("delegation_chain")
+            .filter(|v| v.as_obj().is_some())
+        {
+            fields.request_id = value
+                .get("kernel_reference")
+                .and_then(json::Value::as_str)
+                .ok_or_else(integrity)?
+                .to_owned();
+            ApprovalRequest::new(fields).and_then(|r| r.with_session_lineage(lineage))
+        } else {
+            ApprovalRequest::new(fields)
+        }
+        .map_err(|_| integrity())?;
         if request.request_id() != id
             || request.fields().tenant_id != self.ledger.binding.tenant()
             || request.fields().project_id != self.ledger.binding.project()

@@ -162,8 +162,13 @@ BEGIN
         outcome:='registry'; RETURN NEXT; RETURN;
     END IF;
     IF grant_label IS NOT NULL THEN
-        SELECT chk.* INTO STRICT grant_result FROM writ_ledger.check_ordinary_m4_grant(
-            t,p,grant_label,request,fp,bundle,expected_binding,issued_at) chk;
+        IF audit ? 'delegation' THEN
+            SELECT chk.* INTO STRICT grant_result FROM writ_ledger.check_session_transition_grant(
+                t,p,grant_label,request,fp,bundle,expected_binding,issued_at,audit->'delegation') chk;
+        ELSE
+            SELECT chk.* INTO STRICT grant_result FROM writ_ledger.check_ordinary_m4_grant(
+                t,p,grant_label,request,fp,bundle,expected_binding,issued_at) chk;
+        END IF;
         IF grant_result.outcome<>'valid' THEN outcome:='grant_'||grant_result.outcome; RETURN NEXT; RETURN; END IF;
         grant_expires_at:=grant_result.grant_expires_at;
         -- Both effect and promotion consumers serialize the tenant key here.

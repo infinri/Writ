@@ -25,13 +25,55 @@ impl CurrentSession for Current<'_> {
         (self.0, &self.1)
     }
 }
-struct Service<'a>(&'a Current<'a>);
+struct Service<'a> {
+    head: Current<'a>,
+    closed: Current<'a>,
+    advanced: AtomicBool,
+}
 impl SessionSource for Service<'_> {
     fn current(
         &self,
         _: &Value,
     ) -> Result<Box<dyn CurrentSession + '_>, writ_broker::refusal::Refusal> {
-        Ok(Box::new(Current(self.0 .0, self.0 .1.clone())))
+        let current = if self.advanced.load(Ordering::SeqCst) {
+            &self.closed
+        } else {
+            &self.head
+        };
+        Ok(Box::new(Current(current.0, current.1.clone())))
+    }
+}
+struct Reviews {
+    id: String,
+    head: Value,
+    seal: Value,
+    envelope: Value,
+    host: Value,
+    issuer: Value,
+    keys: MemoryKeySource,
+}
+impl SessionSource for Reviews {
+    fn current(
+        &self,
+        _: &Value,
+    ) -> Result<Box<dyn CurrentSession + '_>, writ_broker::refusal::Refusal> {
+        Ok(Box::new(Current(&self.head, self.seal.clone())))
+    }
+}
+impl writ_ledger_postgres::SessionReviewSource for Reviews {
+    fn original(
+        &self,
+        id: &str,
+    ) -> Result<writ_ledger_postgres::SessionSignatures, writ_broker::store::StoreError> {
+        assert_eq!(id, self.id);
+        Ok(writ_ledger_postgres::SessionSignatures {
+            envelope: self.envelope.clone(),
+            host_seal: self.host.clone(),
+            issuer_seal: self.issuer.clone(),
+        })
+    }
+    fn keys(&self) -> &dyn writ_broker::keys::KeySource {
+        &self.keys
     }
 }
 fn sign(doc: &Value, realm: &str, label: &str, key: u8) -> Value {
@@ -51,6 +93,7 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
     keys: &MemoryKeySource,
     clock: &FixedClock,
     worker: PostgresWorker<'_, F>,
+    m4: writ_ledger_postgres::M4PostgresAuthority<FixedClock>,
 ) {
     let fixture = sources.input.get("session_case").unwrap();
     let heads = fixture.get("heads").unwrap().as_arr().unwrap();
@@ -84,7 +127,11 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
         assert_eq!(next, prev);
     }
     let current = Current(&heads[1], seals[1].clone());
-    let service = Service(&current);
+    let service = Service {
+        head: current,
+        closed: Current(&heads[2], seals[2].clone()),
+        advanced: AtomicBool::new(false),
+    };
     let worker = worker.with_session_source(&service);
     assert!(worker
         .promote_delegated(envelope, &att, &host, None)
@@ -131,9 +178,143 @@ pub(super) fn exercise<F: Fn(&str, &str) -> Result<(), writ_broker::store::Store
         ),
         "{accepted:?}"
     );
+    let grant = fixture.get("grant").unwrap();
+    let grant_host = sign(
+        grant,
+        "writ-host-adapter:delegated",
+        "ingress/session-host",
+        33,
+    );
+    let grant_att = sign(
+        fixture.get("grant_attestation").unwrap(),
+        "session-issuer",
+        "ingress/lifecycle",
+        31,
+    );
+    assert_eq!(
+        worker
+            .promote_delegated(grant, &grant_host, &grant_att, None)
+            .unwrap()
+            .result
+            .unwrap_err()
+            .code(),
+        "APPROVAL_REQUIRED"
+    );
+    let display = worker
+        .request_delegated_approval(grant, &grant_host, &grant_att)
+        .unwrap();
+    assert_eq!(
+        display,
+        worker
+            .request_delegated_approval(grant, &grant_host, &grant_att)
+            .unwrap()
+    );
+    let subject = writ_broker::human::SubjectId::new("writ-local", "promo-reviewer");
+    let op = writ_broker::approval::ChallengeOperation::Approve;
+    assert!(m4
+        .begin(&display, &subject, op, "no-session")
+        .unwrap()
+        .is_err());
+    let now = Timestamp::parse_strict("2026-11-07T11:00:00Z").unwrap();
+    let mut review_keys = MemoryKeySource::new(0);
+    for (label, byte) in [("lifecycle", 31), ("session-host", 33)] {
+        assert!(review_keys.insert(
+            KeyId::parse(&format!("ingress/{label}")).unwrap(),
+            Material::new(KeyPurpose::Ingress, vec![byte; 32]).unwrap(),
+            KeyValidity::new(now, now.plus_seconds(600)).unwrap()
+        ));
+    }
+    let channel = m4.with_session_reviews(std::sync::Arc::new(Reviews {
+        id: display.request_id().into(),
+        head: heads[1].clone(),
+        seal: seals[1].clone(),
+        envelope: grant.clone(),
+        host: grant_host.clone(),
+        issuer: grant_att.clone(),
+        keys: review_keys,
+    }));
+    let linked = writ_broker::human::SubjectId::new("writ-local", "linked-reviewer");
+    let begin = |person, key| {
+        channel.begin_displayed_decision(
+            display.request_id(),
+            person,
+            op,
+            key,
+            display.fingerprint().as_str(),
+        )
+    };
+    assert_eq!(
+        begin(&linked, "linked-review").unwrap().unwrap_err().code(),
+        "SEPARATION_VIOLATED"
+    );
+    assert!(channel
+        .begin_displayed_decision(
+            display.request_id(),
+            &subject,
+            op,
+            "stale-display",
+            "sha256:invalid"
+        )
+        .unwrap()
+        .is_err());
+    let challenge = begin(&subject, "session-grant").unwrap().unwrap();
+    let finish = || {
+        channel
+            .finish_displayed_decision(
+                display.request_id(),
+                op,
+                &challenge.challenge_id,
+                "session-grant",
+                b"ok:promotion-passkey",
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let outcome = finish();
+    let writ_broker::approval_store::CeremonyResult::Approved { grant: label } = outcome.result
+    else {
+        panic!("expected grant")
+    };
+    let other = writ_broker::grants::GrantLabel::new("approval/foreign-request").unwrap();
+    assert_eq!(
+        worker
+            .promote_delegated(grant, &grant_host, &grant_att, Some(&other))
+            .unwrap()
+            .result
+            .unwrap_err()
+            .code(),
+        "GRANT_UNKNOWN"
+    );
+    let committed = worker
+        .promote_delegated(grant, &grant_host, &grant_att, Some(&label))
+        .unwrap()
+        .result;
+    assert!(
+        matches!(
+            committed,
+            Ok(PromotionOutcome::Committed { revision: 3, .. })
+        ),
+        "{committed:?}"
+    );
+    assert!(matches!(
+        worker
+            .promote_delegated(grant, &grant_host, &grant_att, Some(&label))
+            .unwrap()
+            .result,
+        Ok(PromotionOutcome::Replayed { revision: 3, .. })
+    ));
     writer.append(prev, &events[2], &seals[2]).unwrap();
     assert!(worker
         .promote_delegated(envelope, &host, &att, None)
+        .unwrap()
+        .result
+        .is_err());
+    service.advanced.store(true, Ordering::SeqCst);
+    let retry = finish();
+    assert!(retry.replayed);
+    assert_eq!(retry.ledger_seq, outcome.ledger_seq);
+    assert!(worker
+        .promote_delegated(protected, &protected_host, &protected_att, None)
         .unwrap()
         .result
         .is_err());

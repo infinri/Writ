@@ -101,7 +101,7 @@ BEGIN
         END IF;
         RETURN envelope;
     END IF;
-    IF issuer.binding IS NULL OR label IS NOT NULL OR (envelope->'authority',issuer.host_key) IS DISTINCT FROM (issuer.binding,host_key)
+    IF issuer.binding IS NULL OR (envelope->'authority',issuer.host_key) IS DISTINCT FROM (issuer.binding,host_key)
         OR (decision->>'issuer_key',decision->>'history',(decision->>'revision')::bigint)
             IS DISTINCT FROM (issuer.writer_key,issuer.history,issuer.revision)
         OR (decision->>'head_seal_sha' ~ '^sha256:[0-9a-f]{64}$') IS DISTINCT FROM true
@@ -170,7 +170,13 @@ BEGIN
     IF head.revision IS NULL OR (head.revision,head.state) IS DISTINCT FROM ((request->>'expected_state_revision')::bigint,src)
         THEN outcome:='revision'; RETURN NEXT; RETURN; END IF;
     IF grant_label IS NOT NULL THEN
-        SELECT chk.* INTO STRICT grant_result FROM writ_ledger.check_ordinary_m4_grant(t,p,grant_label,request,fp,bundle,expected_binding,issued_at) chk;
+        IF audit ? 'delegation' THEN
+            SELECT chk.* INTO STRICT grant_result FROM writ_ledger.check_session_transition_grant(
+                t,p,grant_label,request,fp,bundle,expected_binding,issued_at,audit->'delegation') chk;
+        ELSE
+            SELECT chk.* INTO STRICT grant_result FROM writ_ledger.check_ordinary_m4_grant(
+                t,p,grant_label,request,fp,bundle,expected_binding,issued_at) chk;
+        END IF;
         IF grant_result.outcome<>'valid' THEN outcome:='grant_'||grant_result.outcome; RETURN NEXT; RETURN; END IF;
         grant_expires_at:=grant_result.grant_expires_at;
         PERFORM FROM writ_ledger.tenant_quota q WHERE q.tenant=t FOR UPDATE;
