@@ -66,9 +66,11 @@ def query(service, query_text):
     return subprocess.check_output(psql(service,"-c",query_text), text=True).strip()
 
 
-def identity(service, role):
+def identity(service, role, *, include_oid=False):
     table = "writ_migration.writer_admission" if role=="ledger" else "writ_effect_sink.scope"
     extra = ",admitted_epoch" if role=="ledger" else ",sink_id"
+    if include_oid:
+        extra += ",(SELECT oid::bigint FROM pg_database WHERE datname=current_database())"
     output = query(service, f"""SELECT json_build_array(current_database(),(SELECT system_identifier::text
         FROM pg_control_system()),tenant,project,source_digest,staged_digest,epoch{extra}) FROM {table}""")
     rows = output.splitlines()
@@ -180,7 +182,7 @@ def profile_input(args):
     value=json.loads(raw, object_pairs_hook=unique_fields)
     fields={"contract","generation","recipient_sha256","max_bytes","ledger","sink","graph_name",
             "graph_store_sha256","graph_transaction","ledger_rows_sha256","sink_rows_sha256"}
-    require(set(value)==fields and value["contract"]=="writ-native-pg-neo4j-recovery/1"
+    require(set(value)==fields and value["contract"] in ("writ-native-pg-neo4j-recovery/1","writ-native-pg-neo4j-recovery/2")
             and type(value["generation"]) is int and value["generation"]>0
             and type(value["max_bytes"]) is int and 0<value["max_bytes"]<2**63-65536
             and type(value["graph_transaction"]) is int and value["graph_transaction"]>=0
@@ -188,10 +190,15 @@ def profile_input(args):
             and all(re.fullmatch(r"[a-f0-9]{64}",value[key]) for key in ("graph_store_sha256","ledger_rows_sha256","sink_rows_sha256","recipient_sha256")),
             "invalid native recovery profile")
     ledger,sink=value["ledger"],value["sink"]
-    require(type(ledger) is list and type(sink) is list and len(ledger)==len(sink)==8 and
-            ledger[:2]!=sink[:2] and ledger[2:7]==sink[2:7] and ledger[6]==ledger[7]
+    include_oid = value["contract"] == "writ-native-pg-neo4j-recovery/2"
+    require(type(ledger) is list and type(sink) is list and len(ledger)==len(sink)==(9 if include_oid else 8) and
+            ledger[:2]!=sink[:2] and ledger[2:7]==sink[2:7]
             and all(type(x) is str and x for x in [*ledger[:6],*sink[:6],sink[7]])
-            and type(ledger[6]) is int and ledger[6]>0, "invalid independent scope/epoch binding")
+            and all(type(epoch) is int for epoch in (ledger[6], sink[6], ledger[7]))
+            and 1 <= ledger[7] <= ledger[6], "invalid independent scope/epoch binding")
+    if include_oid:
+        require(all(type(row[8]) is int and 0 < row[8] < 2**32 for row in (ledger, sink))
+                and (ledger[1], ledger[8]) != (sink[1], sink[8]), "invalid database identity")
     return value
 
 
@@ -199,7 +206,7 @@ def capture(args,p,work,cert):
     services={"ledger":args.ledger_service,"sink":args.sink_service}
     with ExitStack() as fence:
         snapshots={k:fence.enter_context(frozen_database(v,k)) for k,v in services.items()}
-        require(all(identity(services[k],k)==p[k] for k in SCHEMAS),"native PostgreSQL identity differs")
+        require(all(identity(services[k],k,include_oid=len(p[k])==9)==p[k] for k in SCHEMAS),"native PostgreSQL identity differs")
         check_accounting(services)
         require(all(pg_commitment(services[k],k)==p[k+"_rows_sha256"] for k in SCHEMAS),
                 "native rows differ from independently retained commitments")
@@ -230,12 +237,20 @@ def capture(args,p,work,cert):
 
 def verify_restored(args, profile, work):
     services = {"ledger": args.ledger_service, "sink": args.sink_service}
+    include_oid = len(profile["ledger"]) == 9
+    used_names = {tuple(profile[role][:2]) for role in SCHEMAS}
+    used_oids = {(profile[role][1], profile[role][8]) for role in SCHEMAS} if include_oid else set()
     with ExitStack() as fence:
         for role, service in services.items():
             fence.enter_context(frozen_database(service, role))
-            target = identity(service, role)
-            require(target[:2] != profile[role][:2] and target[2:] == profile[role][2:],
+            target = identity(service, role, include_oid=True)
+            database = tuple(target[:2])
+            object_id = (target[1], target[8])
+            require(database not in used_names and object_id not in used_oids
+                    and target[2:8] == profile[role][2:8],
                     "expected an independent restored database with the original scope bindings")
+            used_names.add(database)
+            used_oids.add(object_id)
             require(pg_commitment(service, role) == profile[role+"_rows_sha256"],
                     "restored PostgreSQL data differs")
         check_accounting(services)

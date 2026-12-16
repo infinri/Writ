@@ -38,19 +38,19 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
     for db,files in [('ledger',('writer_admission','ledger_foundation','enterprise_accounting')),('sink',('effect_sink',))]:
         for f in files: cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d',db,'-f',product / (f + '.sql')])
     fp='sha256:'+'f'*64
-    cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d','ledger','-c',f"""insert into writ_migration.writer_admission values('tenant','project',repeat('a',64),repeat('b',64),1,1);
+    cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d','ledger','-c',f"""insert into writ_migration.writer_admission values('tenant','project',repeat('a',64),repeat('b',64),2,1);
        insert into writ_ledger.tenant_quota values ('tenant',100,0);
        insert into writ_ledger.execution_receipt(tenant,project,idempotency_key,fingerprint,status,permit) values ('tenant','project','key','{fp}','observed_success',1);
-       create role adapter; create role controller; create role coordinator;"""])
-    cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d','sink','-c',f"""insert into writ_effect_sink.epoch_adapter values('tenant','project',1,'adapter');
-       insert into writ_effect_sink.scope values('tenant','project','sink-1',repeat('a',64),repeat('b',64),1,true,'adapter','controller','coordinator');
+       create role adapter; create role successor; create role controller; create role coordinator;"""])
+    cmd(['psql','-Xq','-v','ON_ERROR_STOP=1','-d','sink','-c',f"""insert into writ_effect_sink.epoch_adapter values('tenant','project',1,'adapter'), ('tenant','project',2,'successor');
+       insert into writ_effect_sink.scope values('tenant','project','sink-1',repeat('a',64),repeat('b',64),2,true,'successor','controller','coordinator');
        insert into writ_effect_sink.dispatch_binding values('tenant','project',1,1,'{fp}','key');
        insert into writ_effect_sink.permit values('tenant','project',1,1,'{fp}','key','applied');"""])
     cert,key,profile,archive,members=[r/k for k in ('cert','key','profile','cohort.cms','members')]
     cmd(['/usr/bin/openssl','req','-x509','-newkey','rsa:3072','-noenc','-days','1','-subj','/CN=disposable-native-recovery','-out',cert,'-keyout',key])
     info=json.loads(cmd([admin,'database','info','--format=json','neo4j']))
-    profile.write_text(json.dumps({'contract':'writ-native-pg-neo4j-recovery/1','generation':1,'max_bytes':50000000,
-       'recipient_sha256':hashlib.sha256(cert.read_bytes()).hexdigest(),'ledger':identity('ledger','ledger'),'sink':identity('sink','sink'),
+    profile.write_text(json.dumps({'contract':'writ-native-pg-neo4j-recovery/2','generation':1,'max_bytes':50000000,
+       'recipient_sha256':hashlib.sha256(cert.read_bytes()).hexdigest(),'ledger':identity('ledger','ledger',include_oid=True),'sink':identity('sink','sink',include_oid=True),
 
        'ledger_rows_sha256':pg_commitment('ledger','ledger'),'sink_rows_sha256':pg_commitment('sink','sink'),
        'graph_name':'neo4j','graph_store_sha256':store_commitment(data/'databases/neo4j'),
@@ -72,16 +72,24 @@ with tempfile.TemporaryDirectory() as tmp,contextlib.ExitStack() as stack:
     assert store_commitment(stage_data/'databases/neo4j')==json.loads(profile.read_text())['graph_store_sha256']
     for name in ('ledger','sink'):
         assert pg_commitment('restored_'+name,name)==json.loads(profile.read_text())[name+'_rows_sha256']
-    cmd(prog+["verify-restored","--profile",profile,"--profile-sha256",hdr["profile_sha256"],
-              "--scratch",r,"--ledger-service","restored_ledger","--sink-service","restored_sink",
-              "--neo4j-admin",admin,"--graph-data",stage_data,"--graph-transactions",stage_tx])
+    def verify(ledger, sink):
+        return prog+["verify-restored","--profile",profile,"--profile-sha256",hdr["profile_sha256"],
+                     "--scratch",r,"--ledger-service",ledger,"--sink-service",sink,
+                     "--neo4j-admin",admin,"--graph-data",stage_data,"--graph-transactions",stage_tx]
+    cmd(verify("restored_ledger","restored_sink"))
     for name,stmt in [('ledger','select permit,fingerprint,idempotency_key,status from writ_ledger.execution_receipt'),('sink','select permit,fingerprint,idempotency_key,outcome from writ_effect_sink.permit')]:
         before=cmd(['psql','-XqAt','-d',name,'-c',stmt]);after=cmd(['psql','-XqAt','-d','restored_'+name,'-c',stmt]);assert before==after and fp.encode() in after
     verified=time.monotonic_ns()
     cmd(["psql","-Xq","-v","ON_ERROR_STOP=1","-d","restored_sink","-c",
          "UPDATE writ_effect_sink.permit SET outcome='failed' WHERE permit=1"])
-    mismatch=subprocess.run(prog+["verify-restored","--profile",profile,"--profile-sha256",hdr["profile_sha256"],
-              "--scratch",r,"--ledger-service","restored_ledger","--sink-service","restored_sink",
-              "--neo4j-admin",admin,"--graph-data",stage_data,"--graph-transactions",stage_tx],capture_output=True)
+    mismatch=subprocess.run(verify("restored_ledger","restored_sink"),capture_output=True)
     assert mismatch.returncode != 0 and not mismatch.stdout
+    cmd(['pg_restore','--exit-on-error','--single-transaction','-d','restored_ledger',members/'sink.dump'])
+    co_located=subprocess.run(verify("restored_ledger","restored_ledger"),capture_output=True)
+    assert co_located.returncode != 0 and not co_located.stdout
+    cmd(["psql","-Xq","-v","ON_ERROR_STOP=1","-c","ALTER DATABASE ledger RENAME TO original_ledger"])
+    with service.open("a") as config:
+        config.write(f"[original_ledger]\nhost={socketdir}\nport={port}\nuser={user}\ndbname=original_ledger\n")
+    renamed=subprocess.run(verify("original_ledger","restored_ledger"),capture_output=True)
+    assert renamed.returncode != 0 and not renamed.stdout
     print(json.dumps({'capture_start_to_loss_ms':round((loss-point)/1e6,2),'loss_to_checked_native_stores_ms':round((verified-loss)/1e6,2),'archive_bytes':archive.stat().st_size,'graph_tx':info['lastCommittedTransaction'],'recovered_effect_permit':1,'intervening_writes':0}))

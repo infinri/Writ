@@ -1021,13 +1021,18 @@ the stopped database and its transaction logs. Keep the explicit graph
 configuration, private encrypted scratch, separate recipient certificate
 and separately held unwrap credential with their respective owners.
 
-The profile contract is `writ-native-pg-neo4j-recovery/1`. Pin the exact
+Use `writ-native-pg-neo4j-recovery/2` for new profiles. Pin the exact
 private JSON profile bytes independently. Fields `generation` and
 `max_bytes` are positive integers; `recipient_sha256` binds the exact PEM
 certificate. The `ledger` and `sink` fields are the respective
-`identity(service, role)` arrays in the operator. They bind the database
+`identity(service, role, include_oid=True)` arrays in the operator. They bind the database
 name and PostgreSQL system identifier, tenant, project, source/staged
-migration digests, epoch and respective admitted epoch or sink ID.
+migration digests, current epoch, respective first admitted epoch or sink ID,
+and the database OID. The first admission survives writer takeover. Restore
+verification checks the cluster identifier and OID of each source and target,
+including after a database rename. Existing version 1 profiles still bind
+the original databases by cluster identifier and name. Their source identity
+check requires the original names to be retained.
 `ledger_rows_sha256` and `sink_rows_sha256` are the independent
 `pg_commitment(service, role)` results over their governed schema tables.
 `graph_name`, `graph_transaction` and `graph_store_sha256` bind the native
