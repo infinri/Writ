@@ -40,7 +40,7 @@ pub const CEREMONY_DOMAIN: &str = "writ.management.fixture-evaluator-ceremony/1\
 pub const FIXTURE_TIME: &str = "2026-11-01T09:00:00Z";
 pub const PUBLISHER: &str = "fixture-publisher";
 pub const EVALUATOR: &str = "doc-check";
-const CHANNEL: &str = "fixture-evaluator-publisher";
+pub const CHANNEL: &str = "fixture-evaluator-publisher";
 const RUNNER_KEY: &str = "runner-key-1";
 const RUNNER_MATERIAL_DIGEST: &str =
     "sha256:669078fce74f422e5be66b6df44c17a33b34d7a28ac6e60a6a7968bc059951c9";
@@ -142,7 +142,7 @@ impl EvaluatorBoundary for EvaluatorFixture {
     }
 }
 
-struct Authority;
+pub struct Authority;
 
 impl EvaluatorPublisher for Authority {
     fn current(&self) -> std::result::Result<impl CurrentEvaluatorPublisher + '_, AdminRefusal> {
@@ -282,7 +282,7 @@ impl CommandRegistry for Dependencies {
     }
 }
 
-struct ClosedEffects;
+pub struct ClosedEffects;
 
 impl EffectAdapter for ClosedEffects {
     fn apply(&self, _: &mut Verify<'_>) -> std::result::Result<ResultEffect, TxFailure> {

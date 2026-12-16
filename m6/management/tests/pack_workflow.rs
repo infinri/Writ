@@ -250,13 +250,23 @@ impl Lab {
             PUBLISHER,
             &request(&format!("evaluator_preview_{op}"), fields),
         );
-        result(&preview);
+        self.evaluator_request_from_preview(op, fields, key, &preview)
+    }
+
+    fn evaluator_request_from_preview(
+        &self,
+        op: &str,
+        fields: &Value,
+        key: &str,
+        preview: &Value,
+    ) -> Value {
+        result(preview);
         let mut signer = Command::new(EVALUATOR_SIGNER);
         signer
             .arg(self.dir.join("fixture-evaluator-human"))
             .arg(key);
         let mut commit = request(&format!("evaluator_{op}"), fields);
-        proof(&mut commit, &preview, invoke(signer, &preview), key);
+        proof(&mut commit, preview, invoke(signer, preview), key);
         commit
     }
 
@@ -859,7 +869,14 @@ mod refusals;
 
 #[test]
 fn owned_service_evaluator_snapshot_fences_signed_pack_install_and_replay() {
+    use writ_broker::{
+        clock::FixedClock,
+        execute::{Broker, PermitKeys},
+        keys::MemoryKeySource,
+        policy::{ActivePolicy, PolicyState},
+    };
     use writ_ledger_sqlite::SqliteLedger;
+    use writ_policy_management_lab::managed_evaluator::ManagedEvaluator;
     let mut lab = Lab::new();
     let fixture_evaluator = lab.publish_evaluator();
     let evaluator_path = lab.dir.join("service-ledger");
@@ -895,21 +912,86 @@ fn owned_service_evaluator_snapshot_fences_signed_pack_install_and_replay() {
         .unwrap()
     };
     // The fixture registry has this evaluator. The bound service ledger does not.
-    let mut doc = payload(PACK, "1.0.0", &contract_digest, &fixture_evaluator);
-    let missing = lab.pack_preview("install", "1.0.0", 0, Some(lab.sign(&doc)));
-    assert_eq!(code(&run(&evaluator, &missing)), Some("INVALID_PACK"));
+    let doc = payload(PACK, "1.0.0", &contract_digest, &fixture_evaluator);
+    let install = lab.pack_preview("install", "1.0.0", 0, Some(lab.sign(&doc)));
+    assert_eq!(code(&run(&evaluator, &install)), Some("INVALID_PACK"));
 
-    let mut manifest = doc.get("manifest").unwrap().clone();
-    put(&mut manifest, "evaluators", Value::Arr(vec![]));
-    put(&mut doc, "manifest", manifest);
-    put(&mut doc, "rubrics", Value::Arr(vec![]));
-    let request = lab.pack_preview("install", "1.0.0", 0, Some(lab.sign(&doc)));
+    let active = ActivePolicy::new(PolicyState::Absent);
+    let clock = FixedClock::new(Timestamp::parse_strict(evaluator_fixture::FIXTURE_TIME).unwrap());
+    let permit_keys = MemoryKeySource::default();
+    let broker = Broker::with_permit_keys(
+        &active,
+        &clock,
+        &evaluator,
+        &evaluator_fixture::ClosedEffects,
+        PermitKeys::Keyed {
+            source: &permit_keys,
+            revocations: &evaluator,
+        },
+    );
+    let scope = contract_fixture::scope();
+    let managed = ManagedEvaluator::new(
+        &scope,
+        &evaluator,
+        &broker,
+        &evaluator_fixture::Authority,
+        evaluator_fixture::pack_dependencies(),
+        evaluator_fixture::CHANNEL,
+    )
+    .unwrap();
+    let management = Service::new(&store, Some(&authority)).with_evaluator(&managed);
+    let mutate = |op: &str, fields: Value, key: &str| {
+        let send = |req: &Value| {
+            json::parse(&execute_v1_with_service(
+                &management,
+                PUBLISHER.as_bytes(),
+                json::canonical(req).unwrap().as_bytes(),
+            ))
+            .unwrap()
+        };
+        let preview = send(&request(&format!("evaluator_preview_{op}"), &fields));
+        let commit = lab.evaluator_request_from_preview(op, &fields, key, &preview);
+        send(&commit)
+    };
+    let published = mutate(
+        "publish",
+        json::obj([
+            ("expected_revision", Value::Int(0)),
+            ("entry", fixture_evaluator),
+        ]),
+        "service-evaluator-publish",
+    );
+    assert_eq!(result(&published).get("revision"), Some(&Value::Int(1)));
+    let mut changed = doc.clone();
+    let mut rubric = doc.get("rubrics").unwrap().as_arr().unwrap()[0].clone();
+    put(
+        &mut rubric,
+        "entry_digest",
+        json::s(&format!("sha256:{}", "0".repeat(64))),
+    );
+    put(&mut changed, "rubrics", Value::Arr(vec![rubric]));
+    let mismatched = lab.pack_preview("install", "1.0.0", 0, Some(lab.sign(&changed)));
+    assert_eq!(code(&run(&evaluator, &mismatched)), Some("INVALID_PACK"));
     let other = SqliteLedger::create(&lab.dir.join("different-service-ledger")).unwrap();
-    assert!(code(&run(&other, &request)).is_some());
-    let preview = run(&evaluator, &request);
+    assert!(code(&run(&other, &install)).is_some());
+    let preview = run(&evaluator, &install);
     result(&preview);
-    let commit = lab.pack_request_from_preview(&request, "install", "service-install", &preview);
+    let commit = lab.pack_request_from_preview(&install, "install", "service-install", &preview);
     let receipt = run(&evaluator, &commit);
     assert_eq!(result(&receipt).get("revision"), Some(&Value::Int(1)));
     assert_eq!(run(&evaluator, &commit), receipt);
+    let enable_preview = lab.pack_preview("enable", "1.0.0", 1, None);
+    let ready = run(&evaluator, &enable_preview);
+    result(&ready);
+    let enable = lab.pack_request_from_preview(&enable_preview, "enable", "service-enable", &ready);
+    let revoked = mutate(
+        "revoke",
+        json::obj([
+            ("expected_revision", Value::Int(1)),
+            ("evaluator_id", json::s("doc-check")),
+        ]),
+        "service-evaluator-revoke",
+    );
+    assert_eq!(result(&revoked).get("revision"), Some(&Value::Int(2)));
+    assert_eq!(code(&run(&evaluator, &enable)), Some("INVALID_PACK"));
 }
