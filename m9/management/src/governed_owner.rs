@@ -14,6 +14,8 @@ use writ_policy_management_lab::{
 
 /// Configure each socket for exactly one owning service.
 pub enum Owner<'a> {
+    Packs(&'a writ_policy_management_lab::pack_registry::PackRegistry<'a>),
+    Contracts(&'a writ_policy_management_lab::contract_registry::ContractRegistry<'a>),
     Evaluators(&'a dyn writ_policy_management_lab::EvaluatorBoundary),
     Waivers(&'a dyn WaiverBoundary),
     Publication {
@@ -81,6 +83,10 @@ impl Owner<'_> {
         };
         let service = Service::new(drafts, Some(identity));
         let service = match self {
+            Self::Packs(owner) if request.manages_packs() && owner.uses_service_evaluators() => {
+                service.with_packs(*owner)
+            }
+            Self::Contracts(owner) if request.manages_contracts() => service.with_contracts(*owner),
             Self::Evaluators(boundary) if request.evaluator_operation().is_some() => {
                 service.with_evaluator(*boundary)
             }

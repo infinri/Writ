@@ -89,6 +89,28 @@ impl<'a> ContractRegistry<'a> {
         )
     }
 
+    /// Provision a registry with separate authors and publishers and bind its
+    /// evaluator dependency to the production ledger owner.
+    pub fn create_service_pack_owner(
+        path: &Path,
+        scope: Scope,
+        packs: &[String],
+        authority: &'a dyn ContractAuthority,
+        validator: ContractValidator,
+        evaluator: &writ_ledger_sqlite::ServicePackEvaluators<'_>,
+    ) -> Result<Self> {
+        Self::create_profile(
+            path,
+            scope,
+            packs,
+            Some(&[]),
+            authority,
+            false,
+            validator,
+            Some(evaluator.ledger_id().as_str()),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn create_profile(
         path: &Path,

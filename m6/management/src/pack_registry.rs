@@ -6,7 +6,7 @@ use writ_kernel::{
     ids,
     json::{self, Digest, Map, Value},
 };
-use writ_ledger_sqlite::{EvaluatorPackSnapshot, EvaluatorRegistryReader};
+use writ_ledger_sqlite::{EvaluatorPackSnapshot, EvaluatorRegistryReader, ServicePackEvaluators};
 
 use crate::{
     contract_registry::ContractRegistry,
@@ -21,9 +21,14 @@ const MAX_ENVELOPE: usize = 24 * 1024;
 
 pub struct PackRegistry<'a> {
     contracts: &'a ContractRegistry<'a>,
-    evaluator: &'a Path,
+    evaluator: PackEvaluators<'a>,
     evaluator_dependencies: EvaluatorDependencies<'a>,
     authority: &'a dyn PackAuthority,
+}
+
+enum PackEvaluators<'a> {
+    Fixture(&'a Path),
+    Service(ServicePackEvaluators<'a>),
 }
 
 impl<'a> PackRegistry<'a> {
@@ -35,10 +40,29 @@ impl<'a> PackRegistry<'a> {
     ) -> Self {
         Self {
             contracts,
-            evaluator,
+            evaluator: PackEvaluators::Fixture(evaluator),
             evaluator_dependencies,
             authority,
         }
+    }
+
+    /// Compose with the existing production ledger owner's typed snapshot capability.
+    pub fn new_service(
+        contracts: &'a ContractRegistry<'a>,
+        evaluator: ServicePackEvaluators<'a>,
+        evaluator_dependencies: EvaluatorDependencies<'a>,
+        authority: &'a dyn PackAuthority,
+    ) -> Self {
+        Self {
+            contracts,
+            evaluator: PackEvaluators::Service(evaluator),
+            evaluator_dependencies,
+            authority,
+        }
+    }
+
+    pub fn uses_service_evaluators(&self) -> bool {
+        matches!(self.evaluator, PackEvaluators::Service(_))
     }
 
     /// Direct owner calls still require the exact human approval and every
@@ -358,7 +382,13 @@ impl<'a> PackRegistry<'a> {
         // Lock order: evaluator writer reservation, then the shared contract/pack
         // owner. Contract retirement takes only the latter. Evaluator
         // publication and revocation take only the former.
-        EvaluatorRegistryReader::for_pack(self.evaluator, commit, callback).map_err(unavailable)?
+        match &self.evaluator {
+            PackEvaluators::Fixture(path) => {
+                EvaluatorRegistryReader::for_pack(path, commit, callback)
+            }
+            PackEvaluators::Service(owner) => owner.with_snapshot(callback),
+        }
+        .map_err(unavailable)?
     }
 
     fn prepare<'p>(

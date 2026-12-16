@@ -449,6 +449,10 @@ impl RequestV1 {
         )
     }
 
+    pub fn manages_packs(&self) -> bool {
+        matches!(self.operation, Operation::Pack(..))
+    }
+
     pub fn manages_contracts(&self) -> bool {
         matches!(self.operation, Operation::Contract(..))
     }

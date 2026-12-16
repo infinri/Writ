@@ -1288,3 +1288,31 @@ existing `ManagedEvaluator` through `governed_owner::Owner::Evaluators`.
 When configured, this socket handles every evaluator operation. Publication
 requires the owner's current human publisher ceremony, implementation and
 command bindings, and runner key source.
+
+
+## Live contract and pack owners
+
+Configure `WRIT_CONTRACT_OWNER_SOCKET` and `WRIT_CONTRACT_OWNER_UID` for
+the `contracts` command, or `WRIT_PACK_OWNER_SOCKET` and
+`WRIT_PACK_OWNER_UID` for `packs`. The CLI and JSON API send every
+operation in the selected family to that peer. Advisory HTML uses the
+same scoped owner result and checks the pinned credential through rendering.
+A failed configured peer refuses the request. With no socket selected, the
+existing local contract authoring and pack inspection modes are available.
+
+The contract owner serves its scoped registry through
+`governed_owner::Owner::Contracts`. For a new shared contract and pack
+registry, provision `ContractRegistry::create_service_pack_owner` with its
+pack namespace, validator, contract publisher authority and the evaluator
+owner's `SqliteLedger::pack_evaluators()` capability. This constructor
+requires separate authors and publishers. The installed management path
+refuses self-publication acknowledgments.
+
+Use `PackRegistry::new_service` and `governed_owner::Owner::Packs` with
+that capability, the implementation, command and runner-key bindings,
+and the pack signing and human publisher authorities. The evaluator owner
+holds its epoch-checked SQLite transaction through the pack commit. The
+pack component can read evaluator entries, ledger identity and revocation
+state through the typed snapshot. The contract store binds the selected
+evaluator ledger's identity. Historical and disabled-pack operations follow
+the existing D-059 dependency rules.

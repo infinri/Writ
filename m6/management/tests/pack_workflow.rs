@@ -856,3 +856,60 @@ mod ordering;
 
 #[path = "pack_workflow/refusals.rs"]
 mod refusals;
+
+#[test]
+fn owned_service_evaluator_snapshot_fences_signed_pack_install_and_replay() {
+    use writ_ledger_sqlite::SqliteLedger;
+    let mut lab = Lab::new();
+    let fixture_evaluator = lab.publish_evaluator();
+    let evaluator_path = lab.dir.join("service-ledger");
+    let evaluator = SqliteLedger::create(&evaluator_path).unwrap();
+    assert!(
+        writ_ledger_sqlite::EvaluatorRegistryReader::for_pack(&evaluator_path, true, |_| ())
+            .is_err()
+    );
+    assert!(SqliteLedger::open_evaluator_lab(&lab.evaluator)
+        .unwrap()
+        .pack_evaluators()
+        .is_err());
+    lab.contracts = lab.dir.join("bound-contracts.sqlite");
+    contract_fixture::initialize_pack_owner(&lab.contracts, evaluator.ledger_id().as_str())
+        .unwrap();
+    let contract_digest = lab.publish_contract("1.0.0", 0);
+    let registry = contract_fixture::open(&lab.contracts).unwrap();
+    let store = Store::open_without_recovery(&lab.store).unwrap();
+    let authority = fixture::authority();
+    let run = |ledger: &SqliteLedger, req: &Value| {
+        let packs = PackRegistry::new_service(
+            &registry,
+            ledger.pack_evaluators().unwrap(),
+            evaluator_fixture::pack_dependencies(),
+            &lab.trust,
+        );
+        let service = Service::new(&store, Some(&authority)).with_packs(&packs);
+        json::parse(&execute_v1_with_service(
+            &service,
+            PUBLISHER.as_bytes(),
+            json::canonical(req).unwrap().as_bytes(),
+        ))
+        .unwrap()
+    };
+    // The fixture registry has this evaluator. The bound service ledger does not.
+    let mut doc = payload(PACK, "1.0.0", &contract_digest, &fixture_evaluator);
+    let missing = lab.pack_preview("install", "1.0.0", 0, Some(lab.sign(&doc)));
+    assert_eq!(code(&run(&evaluator, &missing)), Some("INVALID_PACK"));
+
+    let mut manifest = doc.get("manifest").unwrap().clone();
+    put(&mut manifest, "evaluators", Value::Arr(vec![]));
+    put(&mut doc, "manifest", manifest);
+    put(&mut doc, "rubrics", Value::Arr(vec![]));
+    let request = lab.pack_preview("install", "1.0.0", 0, Some(lab.sign(&doc)));
+    let other = SqliteLedger::create(&lab.dir.join("different-service-ledger")).unwrap();
+    assert!(code(&run(&other, &request)).is_some());
+    let preview = run(&evaluator, &request);
+    result(&preview);
+    let commit = lab.pack_request_from_preview(&request, "install", "service-install", &preview);
+    let receipt = run(&evaluator, &commit);
+    assert_eq!(result(&receipt).get("revision"), Some(&Value::Int(1)));
+    assert_eq!(run(&evaluator, &commit), receipt);
+}

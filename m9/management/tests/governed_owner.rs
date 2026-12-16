@@ -349,3 +349,201 @@ fn installed_evaluator_history_binds_the_live_ledger_and_scope() {
     });
     fs::remove_dir_all(root).unwrap();
 }
+
+mod registry {
+    use super::*;
+    use writ_broker::{
+        evaluator_publication::{
+            EvaluatorDependencies, EvaluatorImplementation, EvaluatorImplementations,
+        },
+        keys::MemoryKeys,
+        runner::{CommandRegistry, RegisteredCommand},
+        workflow::SourceUnavailable,
+    };
+    use writ_policy_management_lab::{
+        contract_registry::ContractRegistry,
+        contracts::{ContractAuthority, ContractValidator, CurrentContractApproval},
+        pack_registry::PackRegistry,
+        packs::{CurrentPackPublisher, PackAuthority},
+        Error as ManagementError, Result, Scope,
+    };
+
+    impl ContractAuthority for Unprovisioned {
+        fn now(&self) -> Result<Timestamp> {
+            Err(ManagementError::Unavailable)
+        }
+        fn verify(&self, _: &Value, _: &str) -> Result<Box<dyn CurrentContractApproval + '_>> {
+            Err(ManagementError::Unauthorized)
+        }
+    }
+    impl PackAuthority for Unprovisioned {
+        fn now(&self) -> Result<Timestamp> {
+            Err(ManagementError::Unavailable)
+        }
+        fn approve(&self, _: &Value, _: &str) -> Result<Box<dyn CurrentContractApproval + '_>> {
+            Err(ManagementError::Unauthorized)
+        }
+        fn publisher(
+            &self,
+            _: &Scope,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &[u8],
+            _: &str,
+        ) -> Result<Box<dyn CurrentPackPublisher + '_>> {
+            Err(ManagementError::Unauthorized)
+        }
+    }
+    impl EvaluatorImplementations for Unprovisioned {
+        fn get(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> std::result::Result<Option<EvaluatorImplementation>, SourceUnavailable> {
+            Ok(None)
+        }
+    }
+    impl CommandRegistry for Unprovisioned {
+        fn command(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> std::result::Result<Option<RegisteredCommand>, SourceUnavailable> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn installed_registries_use_configured_peers_and_keep_their_local_reads() {
+        let root = std::env::temp_dir().join(format!("writ-reg-owner-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let token = b"registry-viewer-credential-for-owner";
+        let secret = root.join("credential");
+        common::credential(&secret, token).unwrap();
+        let identity = CatalogAuthority(root.join("identity.sqlite"));
+        let db = rusqlite::Connection::open(&identity.0).unwrap();
+        db.execute_batch(CATALOG_SCHEMA).unwrap();
+        db.execute_batch("INSERT INTO principals VALUES ('reader','management',1); INSERT INTO scoped_grants VALUES ('reader','tenant','project','viewer')").unwrap();
+        db.execute(
+            "INSERT INTO credentials VALUES (?,'reader',0,4102444800,0)",
+            [Digest::of_bytes(token).as_str()],
+        )
+        .unwrap();
+
+        let drafts = root.join("drafts");
+        let store = Store::create(&drafts).unwrap();
+        let ledger = writ_ledger_sqlite::SqliteLedger::create(&root.join("evaluator")).unwrap();
+        let capability = ledger.pack_evaluators().unwrap();
+        let registry_path = root.join("registry");
+        let contracts = ContractRegistry::create_service_pack_owner(
+            &registry_path,
+            Scope {
+                tenant: "tenant".into(),
+                project: "project".into(),
+            },
+            &["sample-pack".into()],
+            &Unprovisioned,
+            ContractValidator::new("/usr/bin/python3").unwrap(),
+            &capability,
+        )
+        .unwrap();
+        let rings = MemoryKeys::new();
+        let packs = PackRegistry::new_service(
+            &contracts,
+            capability,
+            EvaluatorDependencies {
+                implementations: &Unprovisioned,
+                commands: &Unprovisioned,
+                runner_keys: &rings,
+            },
+            &Unprovisioned,
+        );
+        let pack_db = rusqlite::Connection::open(&registry_path).unwrap();
+        let registry_id: String = pack_db
+            .query_row(
+                "SELECT registry_identity FROM pack_owner WHERE singleton=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let socket = root.join("r.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+        for (family, endpoint, owner, operation) in [
+            (
+                "contracts",
+                "WRIT_CONTRACT_OWNER",
+                Owner::Contracts(&contracts),
+                r#""operation":"contracts.browse""#,
+            ),
+            (
+                "packs",
+                "WRIT_PACK_OWNER",
+                Owner::Packs(&packs),
+                r#""operation":"packs.history","pack_id":"sample-pack""#,
+            ),
+        ] {
+            for html in [false, true] {
+                let invoke = |live| {
+                    let mut cmd = Command::new(env!("CARGO_BIN_EXE_writ-manage-local"));
+                    cmd.arg(family)
+                        .arg(&drafts)
+                        .arg(&secret)
+                        .env("WRIT_MANAGEMENT_IDENTITY_DB", &identity.0)
+                        .env("WRIT_CUSTOM_CONTRACT_DB", &registry_path)
+                        .env("WRIT_CONTRACT_PYTHON", "/usr/bin/python3")
+                        .env("WRIT_PACK_REGISTRY_DB", &registry_path)
+                        .env("WRIT_PACK_REGISTRY_ID", &registry_id)
+                        .env_remove(format!("{endpoint}_SOCKET"));
+                    if live {
+                        cmd.env(format!("{endpoint}_SOCKET"), &socket)
+                            .env(format!("{endpoint}_UID"), uid.to_string())
+                            .env("WRIT_CUSTOM_CONTRACT_DB", root.join("unselected"))
+                            .env("WRIT_PACK_REGISTRY_DB", root.join("unselected"));
+                    }
+                    if html {
+                        cmd.arg("--html");
+                    }
+                    let mut child = cmd
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .unwrap();
+                    write!(child.stdin.take().unwrap(),r#"{{"version":"/manage/v1","scope":{{"tenant":"tenant","project":"project"}},{operation}}}"#).unwrap();
+                    let result = child.wait_with_output().unwrap();
+                    assert!(
+                        result.status.success(),
+                        "{:?}",
+                        String::from_utf8_lossy(&result.stdout)
+                    );
+                    result.stdout
+                };
+                let local = invoke(false);
+                std::thread::scope(|threads| {
+                    let client = threads.spawn(|| invoke(true));
+                    let stream = accept(&listener);
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_io()
+                        .build()
+                        .unwrap();
+                    let _guard = runtime.enter();
+                    owner
+                        .serve_connection(
+                            tokio::net::UnixStream::from_std(stream).unwrap(),
+                            uid,
+                            &identity,
+                            &store,
+                        )
+                        .unwrap();
+                    assert_eq!(client.join().unwrap(), local);
+                });
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}

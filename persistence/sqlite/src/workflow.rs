@@ -302,9 +302,40 @@ impl EvaluatorRegistryReader {
     }
 }
 
-/// A typed snapshot for the disposable pack owner. No evaluator mutations can
+/// A typed snapshot for the pack owner. No evaluator mutations can
 /// commit while the immediate transaction is held, including across processes.
-pub struct EvaluatorPackSnapshot<'a>(Transaction<'a>);
+pub struct EvaluatorPackSnapshot<'a>(&'a Transaction<'a>);
+
+/// Narrow snapshot access issued by the existing owner of a production ledger.
+pub struct ServicePackEvaluators<'a>(&'a SqliteLedger);
+
+impl SqliteLedger {
+    /// Verify the production ledger profile before sharing read access with the pack owner.
+    pub fn pack_evaluators(&self) -> Result<ServicePackEvaluators<'_>, StoreError> {
+        super::verify_production(&self.lock("pack evaluator profile")?.conn)?;
+        Ok(ServicePackEvaluators(self))
+    }
+}
+
+impl ServicePackEvaluators<'_> {
+    /// The immutable ledger identity used to bind the pack registry at provisioning.
+    pub fn ledger_id(&self) -> &crate::LedgerId {
+        self.0.ledger_id()
+    }
+
+    /// Keep the fenced evaluator revision and key state pinned through the pack commit.
+    /// The callback can only read the typed snapshot and must not re-enter this ledger.
+    pub fn with_snapshot<T>(
+        &self,
+        use_snapshot: impl FnOnce(&EvaluatorPackSnapshot<'_>) -> T,
+    ) -> Result<T, StoreError> {
+        self.0
+            .transact("pack evaluator snapshot", |tx| {
+                Ok(End::Rollback(use_snapshot(&EvaluatorPackSnapshot(tx))))
+            })
+            .map_err(|failure| failure.error)
+    }
+}
 
 /// Current authenticated entry and its registered runner key identity.
 pub struct PackEvaluatorEntry {
@@ -321,7 +352,7 @@ pub struct PackEvaluatorEntry {
 impl EvaluatorPackSnapshot<'_> {
     /// Identity of the exact evaluator ledger behind this snapshot.
     pub fn identity(&self) -> Result<String, StoreError> {
-        crate::meta_value(&self.0, "ledger_id")
+        crate::meta_value(self.0, "ledger_id")
             .map_err(|e| unavailable("pack evaluator snapshot", code_name(&e)))?
             .ok_or_else(|| unavailable("pack evaluator snapshot", "ledger identity"))
     }
@@ -337,7 +368,7 @@ impl EvaluatorPackSnapshot<'_> {
             return Err(unavailable("pack evaluator snapshot", "scope"));
         }
         let lookup = || {
-            let tx = &self.0;
+            let tx = self.0;
             let prefix = scope_prefix(tenant, project);
             secure_head(tx, tenant, project, &prefix)?;
             let row = read_registry_row(tx, tenant, project, evaluator)?;
@@ -373,12 +404,11 @@ impl EvaluatorRegistryReader {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
         let mut db = connect(&existing_identity(path)?, flags)?;
-        let snapshot = EvaluatorPackSnapshot(
-            db.transaction_with_behavior(if commit { Immediate } else { Deferred })
-                .map_err(|e| unavailable("pack evaluator snapshot", code_name(&e)))?,
-        );
-        verify(&snapshot.0, super::SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)?;
-        Ok(use_snapshot(&snapshot))
+        let tx = db
+            .transaction_with_behavior(if commit { Immediate } else { Deferred })
+            .map_err(|e| unavailable("pack evaluator snapshot", code_name(&e)))?;
+        verify(&tx, super::SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)?;
+        Ok(use_snapshot(&EvaluatorPackSnapshot(&tx)))
     }
 }
 

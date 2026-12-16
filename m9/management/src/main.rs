@@ -69,6 +69,45 @@ fn output(service: Service<'_>, token: &[u8], request: RequestV1, html: bool) ->
     Ok(service.execute(token, request)?.encode())
 }
 
+fn registry_owner(
+    family: &str,
+    identity: &CatalogAuthority,
+    token: &[u8],
+    raw: &[u8],
+    request: &RequestV1,
+    html: bool,
+) -> Result<(Vec<u8>, bool)> {
+    use writ_policy_management_lab::{Authenticator, ResponseV1};
+    let invoke = || {
+        writ_local_management::administration_client::invoke(family, &identity.0, token, raw, false)
+    };
+    if !html {
+        return invoke();
+    }
+    let (scope, operation) = request.advisory_view().ok_or(Error::InvalidRequest)?;
+    let guard = identity.pin(token).ok_or(Error::Unauthorized)?;
+    let (bytes, success) = invoke()?;
+    if !success {
+        return Ok((bytes, false));
+    }
+    let writ_kernel::json::Value::Obj(mut response) =
+        writ_kernel::json::parse(&bytes).map_err(|_| Error::Unavailable)?
+    else {
+        return Err(Error::Unavailable);
+    };
+    let result = response.remove("result").ok_or(Error::Unavailable)?;
+    let response = match family {
+        "contracts" => ResponseV1::Contract(result),
+        "packs" => ResponseV1::Pack(result),
+        _ => return Err(Error::InvalidRequest),
+    };
+    let page = views::render(scope, operation, response)?;
+    if !guard.still_valid() {
+        return Err(Error::Unauthorized);
+    }
+    Ok((page.into_bytes(), true))
+}
+
 fn logging_owner() -> Result<writ_local_management::installation_logging::LoggingOwner> {
     Ok(writ_local_management::installation_logging::LoggingOwner {
         path: configured_path("WRIT_INSTALLATION_SETTINGS_DB")?,
@@ -199,6 +238,18 @@ fn run() -> Result<(Vec<u8>, bool)> {
         Ok(req) => req,
         Err(report) => return Ok((report, false)),
     };
+    if command == "contracts"
+        && request.manages_contracts()
+        && env::var_os("WRIT_CONTRACT_OWNER_SOCKET").is_some()
+    {
+        return registry_owner("contracts", &identity, &token, &bytes, &request, html);
+    }
+    if command == "packs"
+        && request.manages_packs()
+        && env::var_os("WRIT_PACK_OWNER_SOCKET").is_some()
+    {
+        return registry_owner("packs", &identity, &token, &bytes, &request, html);
+    }
     if command == "policy"
         && request.uses_publication_owner()
         && (request.publication_inspection_scope().is_none()

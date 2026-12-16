@@ -49,6 +49,8 @@ pub fn invoke(
             "WRIT_INTEGRATION_OWNER_UID",
         ),
         "keys" => ("WRIT_KEY_OWNER_SOCKET", "WRIT_KEY_OWNER_UID"),
+        "contracts" => ("WRIT_CONTRACT_OWNER_SOCKET", "WRIT_CONTRACT_OWNER_UID"),
+        "packs" => ("WRIT_PACK_OWNER_SOCKET", "WRIT_PACK_OWNER_UID"),
         "policy" => ("WRIT_POLICY_OWNER_SOCKET", "WRIT_POLICY_OWNER_UID"),
         "evaluators" => ("WRIT_EVALUATOR_OWNER_SOCKET", "WRIT_EVALUATOR_OWNER_UID"),
         "waivers" => ("WRIT_WAIVER_OWNER_SOCKET", "WRIT_WAIVER_OWNER_UID"),

@@ -183,7 +183,7 @@ pub use snapshots::{
 };
 pub use workflow::{
     EvaluatorPackSnapshot, EvaluatorRegistryCommit, EvaluatorRegistryReader,
-    EvaluatorRegistryRecord, EvaluatorRegistrySnapshot, PackEvaluatorEntry,
+    EvaluatorRegistryRecord, EvaluatorRegistrySnapshot, PackEvaluatorEntry, ServicePackEvaluators,
 };
 use writ_broker::store::{TxFailure, TxStage};
 
