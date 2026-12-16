@@ -6,11 +6,58 @@ CREATE TABLE IF NOT EXISTS writ_ledger.m4_grant_use (
     project text COLLATE "C" NOT NULL,
     grant_label text COLLATE "C" NOT NULL,
     idempotency_key text COLLATE "C" NOT NULL,
+    is_promotion boolean NOT NULL DEFAULT false,
     PRIMARY KEY (tenant,project,grant_label),
     UNIQUE (tenant,idempotency_key),
     FOREIGN KEY (tenant,idempotency_key)
         REFERENCES writ_ledger.execution_receipt (tenant,idempotency_key)
 );
+
+-- Common D-066 use-time validation. The caller holds its admitted project
+-- fence. The shared identity lock orders every use against global withdrawal.
+CREATE OR REPLACE FUNCTION writ_ledger.check_ordinary_m4_grant(
+    t text,p text,label text,request jsonb,fp text,bundle text,expected_binding text,observed text
+) RETURNS TABLE(outcome text,grant_expires_at text)
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE live record; floor_ns numeric; realm text:=request#>>'{principal,verified_by}';
+    agent text:=request->>'agent_id'; kind text:=request#>>'{action,kind}';
+BEGIN
+    PERFORM FROM writ_ledger.m4_identity_fence i WHERE i.singleton FOR SHARE;
+    IF NOT FOUND THEN outcome:='authority'; RETURN NEXT; RETURN; END IF;
+    SELECT a.* INTO live FROM writ_ledger.current_m4_grant(t,p,label) a;
+    IF NOT FOUND THEN outcome := 'unknown'; RETURN NEXT; RETURN; END IF;
+    IF live.revoked IS DISTINCT FROM false THEN outcome := 'revoked'; RETURN NEXT; RETURN; END IF;
+    -- The pending writer supplies the displayed action and the D-012 digest
+    -- independently. Verify both against the same sealed body at use.
+    IF live.approval_context->'action' IS DISTINCT FROM request->'action'
+        OR live.approval_context #>> '{requester,subject}' IS DISTINCT FROM request #>> '{principal,id}'
+        OR live.binding IS NULL OR live.binding IS DISTINCT FROM expected_binding
+        OR live.policy_bundle_sha IS DISTINCT FROM bundle OR live.requester_issuer IS DISTINCT FROM realm
+        OR live.binding::jsonb->>'action_kind' IS DISTINCT FROM kind THEN
+        outcome := 'mismatch'; RETURN NEXT; RETURN;
+    END IF;
+    IF live.agent_subject IS DISTINCT FROM agent
+        OR live.agent_issuer IS DISTINCT FROM (CASE WHEN agent IS NOT NULL THEN realm END) THEN
+        outcome := 'agent'; RETURN NEXT; RETURN;
+    END IF;
+    -- D-012 binds every canonical action request member, including the agent
+    -- and idempotency key. Only the ordinary stored request is supported.
+    IF live.request_fingerprint IS DISTINCT FROM fp THEN outcome := 'mismatch'; RETURN NEXT; RETURN; END IF;
+    SELECT f.floor_s::numeric*1000000000+f.floor_ns INTO floor_ns
+        FROM writ_ledger.time_floor f WHERE (f.tenant,f.project)=(t,p);
+    IF floor_ns IS NULL OR observed IS NULL OR writ_ledger.approval_instant(observed)>floor_ns THEN
+        outcome := 'authority'; RETURN NEXT; RETURN;
+    END IF;
+    IF live.expires_at IS NULL OR writ_ledger.approval_instant(live.expires_at)<=floor_ns THEN
+        outcome := 'expired'; RETURN NEXT; RETURN;
+    END IF;
+    grant_expires_at := live.expires_at;
+
+    outcome:='valid';
+    RETURN NEXT;
+END;
+$$;
+REVOKE ALL ON FUNCTION writ_ledger.check_ordinary_m4_grant(text,text,text,jsonb,text,text,text,text) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION writ_ledger.use_m4_grant(
     t text,p text,s text,g text,e bigint,seal text,material text,k text,body text,
@@ -19,13 +66,12 @@ CREATE OR REPLACE FUNCTION writ_ledger.use_m4_grant(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE
     existing record;
-    live record;
     auth writ_ledger.authorization_revision;
     policy writ_ledger.acceptance_policy_revision;
     quota writ_ledger.tenant_quota;
     prior writ_ledger.execution_receipt;
     used_by text;
-    floor_ns numeric;
+    used_for_promotion boolean;
     fp text;
     request jsonb;
     workflow_id text;
@@ -37,10 +83,6 @@ BEGIN
     SELECT * INTO STRICT existing FROM writ_ledger.read_sealed_receipt(t,p,s,g,e,seal,material,k,fp,label);
     epoch := existing.epoch;
     IF epoch IS NULL OR epoch IS DISTINCT FROM e THEN RETURN NEXT; RETURN; END IF;
-    -- The signed global identity withdrawal commits under the exclusive row
-    -- lock. Read its tombstones in a subsequent READ COMMITTED statement.
-    PERFORM FROM writ_ledger.m4_identity_fence i WHERE i.singleton FOR SHARE;
-    IF NOT FOUND THEN outcome := 'authority'; RETURN NEXT; RETURN; END IF;
     IF NOT existing.seal_current THEN outcome := 'seal'; RETURN NEXT; RETURN; END IF;
     IF existing.occupied AND existing.status IS DISTINCT FROM 'reserved' THEN
         outcome := 'conflict'; RETURN NEXT; RETURN;
@@ -73,37 +115,13 @@ BEGIN
     SELECT a.* INTO policy FROM writ_ledger.acceptance_policy_revision a
         WHERE (a.tenant,a.project)=(t,p) ORDER BY a.revision DESC LIMIT 1;
     IF auth.bundle_sha IS NULL OR auth.bundle_sha IS DISTINCT FROM bundle
-        OR policy.revision IS NULL OR policy.prerequisites ? kind THEN
+        OR policy.revision IS NULL OR (policy.prerequisites ? kind AND NOT
+            writ_ledger.promotion_effect_ready(t,p,request,bundle,policy)) THEN
         outcome := 'authority'; RETURN NEXT; RETURN;
     END IF;
-    SELECT a.* INTO live FROM writ_ledger.current_m4_grant(t,p,label) a;
-    IF NOT FOUND THEN outcome := 'unknown'; RETURN NEXT; RETURN; END IF;
-    IF live.revoked IS DISTINCT FROM false THEN outcome := 'revoked'; RETURN NEXT; RETURN; END IF;
-    -- The pending writer supplies the displayed action and the D-012 digest
-    -- independently. Verify both against the same sealed body at use.
-    IF live.approval_context->'action' IS DISTINCT FROM request->'action'
-        OR live.approval_context #>> '{requester,subject}' IS DISTINCT FROM request #>> '{principal,id}'
-        OR live.binding IS NULL OR live.binding IS DISTINCT FROM expected_binding
-        OR live.policy_bundle_sha IS DISTINCT FROM bundle OR live.requester_issuer IS DISTINCT FROM realm
-        OR live.binding::jsonb->>'action_kind' IS DISTINCT FROM kind THEN
-        outcome := 'mismatch'; RETURN NEXT; RETURN;
-    END IF;
-    IF live.agent_subject IS DISTINCT FROM agent
-        OR live.agent_issuer IS DISTINCT FROM (CASE WHEN agent IS NOT NULL THEN realm END) THEN
-        outcome := 'agent'; RETURN NEXT; RETURN;
-    END IF;
-    -- D-012 binds every canonical action request member, including the agent
-    -- and idempotency key. Only the ordinary stored request is supported.
-    IF live.request_fingerprint IS DISTINCT FROM fp THEN outcome := 'mismatch'; RETURN NEXT; RETURN; END IF;
-    SELECT f.floor_s::numeric*1000000000+f.floor_ns INTO floor_ns
-        FROM writ_ledger.time_floor f WHERE (f.tenant,f.project)=(t,p);
-    IF floor_ns IS NULL OR observed IS NULL OR writ_ledger.approval_instant(observed)>floor_ns THEN
-        outcome := 'authority'; RETURN NEXT; RETURN;
-    END IF;
-    IF live.expires_at IS NULL OR writ_ledger.approval_instant(live.expires_at)<=floor_ns THEN
-        outcome := 'expired'; RETURN NEXT; RETURN;
-    END IF;
-    grant_expires_at := live.expires_at;
+    SELECT chk.outcome,chk.grant_expires_at INTO STRICT outcome,grant_expires_at
+        FROM writ_ledger.check_ordinary_m4_grant(t,p,label,request,fp,bundle,expected_binding,observed) chk;
+    IF outcome<>'valid' THEN RETURN NEXT; RETURN; END IF;
 
     SELECT q.* INTO STRICT quota FROM writ_ledger.tenant_quota q WHERE q.tenant=t FOR UPDATE;
     -- A different project might have claimed the tenant key while we waited.
@@ -112,9 +130,16 @@ BEGIN
         IS DISTINCT FROM (p,fp,label,'reserved'::text) THEN
         outcome := 'conflict'; RETURN NEXT; RETURN;
     END IF;
-    SELECT u.idempotency_key INTO used_by FROM writ_ledger.m4_grant_use u
+    SELECT u.idempotency_key,u.is_promotion INTO used_by,used_for_promotion FROM writ_ledger.m4_grant_use u
         WHERE (u.tenant,u.project,u.grant_label)=(t,p,label);
-    IF used_by IS NOT NULL AND used_by<>k THEN outcome := 'exhausted'; RETURN NEXT; RETURN; END IF;
+    IF used_for_promotion OR (used_by IS NOT NULL AND used_by<>k) THEN outcome := 'exhausted'; RETURN NEXT; RETURN; END IF;
+
+    -- Another project can use its own grant label under the same tenant key.
+    -- Preserve the ordinary conflict result when that key names a promotion use.
+    IF EXISTS (SELECT FROM writ_ledger.m4_grant_use u WHERE
+        (u.tenant,u.idempotency_key,u.is_promotion)=(t,k,true)) THEN
+        outcome:='conflict'; RETURN NEXT; RETURN;
+    END IF;
 
     IF phase='reserve' THEN
         IF prior.tenant IS NULL THEN
@@ -122,7 +147,7 @@ BEGIN
             INSERT INTO writ_ledger.execution_receipt(tenant,project,idempotency_key,fingerprint,grant_label,status)
                 VALUES (t,p,k,fp,label,'reserved');
             IF NOT FOUND THEN RAISE EXCEPTION 'grant reservation did not persist'; END IF;
-            INSERT INTO writ_ledger.m4_grant_use VALUES (t,p,label,k);
+            INSERT INTO writ_ledger.m4_grant_use(tenant,project,grant_label,idempotency_key) VALUES (t,p,label,k);
             IF NOT FOUND THEN RAISE EXCEPTION 'grant use did not persist'; END IF;
             IF workflow_id IS NOT NULL THEN
                 INSERT INTO writ_ledger.workflow_reservation VALUES(t,p,k,workflow_id,workflow_revision);
