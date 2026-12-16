@@ -92,12 +92,22 @@ fn timestamp(text: &str) -> Checked<Timestamp> {
 type Param<'a> = &'a (dyn ToSql + Sync);
 
 struct Locked<'a, 'tx> {
+    capability: LedgerCapability,
     tx: &'a mut Transaction<'tx>,
     scope: [Param<'a>; 5],
     now: Timestamp,
 }
 
-impl Locked<'_, '_> {
+impl<'a, 'tx> Locked<'a, 'tx> {
+    fn new(tx: &'a mut Transaction<'tx>, scope: [Param<'a>; 5], now: Timestamp) -> Self {
+        Self {
+            capability: LedgerCapability::for_ledger_implementation(),
+            tx,
+            scope,
+            now,
+        }
+    }
+
     fn rows(&mut self, sql: &str, values: &[Param<'_>]) -> Checked<Vec<Row>> {
         let args: Vec<_> = self
             .scope
@@ -240,14 +250,9 @@ impl Locked<'_, '_> {
             .zip(subjects)
             .map(|(issuer, subject)| SubjectId { issuer, subject })
             .collect();
-        let enrollment = EnrollmentRecord::new(
-            &LedgerCapability::for_ledger_implementation(),
-            subject.clone(),
-            links,
-            at,
-            by.clone(),
-        )
-        .map_err(|_| integrity())?;
+        let enrollment =
+            EnrollmentRecord::new(&self.capability, subject.clone(), links, at, by.clone())
+                .map_err(|_| integrity())?;
         let assignment = RoleAssignment {
             assignment_id: first.try_get("assignment")?,
             subject: subject.clone(),
@@ -360,7 +365,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         let epoch = Some(self.ledger.epoch);
         let scope = self.ledger.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
-            let mut locked = Locked { tx, scope, now };
+            let mut locked = Locked::new(tx, scope, now);
             match work(&mut locked) {
                 Ok(Finish::Commit(value)) => Ok(Finish::Commit(Ok(value))),
                 Ok(Finish::Rollback(value)) => Ok(Finish::Rollback(Ok(value))),

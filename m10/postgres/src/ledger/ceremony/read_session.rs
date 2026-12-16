@@ -238,7 +238,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                     .try_get(0)?
             };
             let session = ReadSession::from_ledger(
-                &LedgerCapability::for_ledger_implementation(),
+                &locked.capability,
                 ch,
                 subject.clone(),
                 credential,

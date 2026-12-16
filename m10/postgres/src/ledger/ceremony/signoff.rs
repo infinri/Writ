@@ -607,9 +607,8 @@ fn read_for_promotion(
         return Err(ApprovalCode::SignoffExpired.into());
     }
     let subject = SubjectId::new(row.try_get("issuer")?, row.try_get("subject")?);
-    let cap = LedgerCapability::for_ledger_implementation();
     let signoff = Signoff::from_stored(
-        &cap,
+        &locked.capability,
         SignoffFields {
             binding: ctx.binding,
             expires_at: expires,
@@ -633,7 +632,7 @@ fn read_for_promotion(
         .map(|(issuer, subject)| SubjectId { issuer, subject })
         .collect();
     let enrollment = EnrollmentRecord::new(
-        &cap,
+        &locked.capability,
         subject.clone(),
         links,
         timestamp(row.try_get("enrolled_at")?)?,
@@ -680,11 +679,7 @@ impl PostgresLedger {
         presenter: Option<&crate::ledger::delegation::SessionPresenter<'_>>,
     ) -> Result<Result<Vec<SignoffUse>, Refusal>, StoreError> {
         let epoch = Some(self.epoch);
-        let mut locked = Locked {
-            tx,
-            scope: self.binding.params(&epoch),
-            now,
-        };
+        let mut locked = Locked::new(tx, self.binding.params(&epoch), now);
         let mut uses = Vec::new();
         for id in ids {
             match read_for_promotion(self, &mut locked, id, witnesses, presenter) {
