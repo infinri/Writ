@@ -97,19 +97,57 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         page: &str,
         key: &str,
     ) -> Result<Result<IssuedChallenge, ApprovalCode>, TxFailure> {
-        self.ceremony_with_refusal(None,REFUSE,|locked|{
-            if !subject.is_well_formed() || page.is_empty() || key.is_empty() {return Err(ChallengeRefusal::Malformed.into());}
-            let creds=self.login_credentials(locked,subject)?;
-            let start=self.channel.begin(subject,&creds).map_err(ApprovalCode::AssertionInvalid)?;
-            let digest=Digest::of_bytes(start.state.as_bytes());
-            if digest!=start.challenge_digest {return Err(integrity());}
-            let expires=locked.now.plus_seconds(CHALLENGE_TTL_SECONDS);
-            let id:String=locked.one("SELECT writ_ledger.m4_login_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
-                &[&subject.issuer,&subject.subject,&page,&key,&creds.ids(),&start.state.as_bytes(),&digest.as_str(),&locked.now.to_string(),&expires.to_string()])?.try_get(0)?;
-            let challenge=Challenge::issue(NewChallenge{challenge_id:id.clone(),challenge_digest:digest,ceremony_state:start.state,subject:subject.clone(),
-                allowed_credentials:creds.ids(),binding:read_session_binding(subject,page,self.channel.relying_party()).map_err(|_|integrity())?,
-                issued_at:locked.now,target_expiry:expires,idempotency_key:key.to_string()}).map_err(|_|integrity())?;
-            Ok(Finish::Commit(IssuedChallenge{challenge_id:id,client_options:start.client_options,expires_at:challenge.expires_at()}))
+        const ISSUE: &str =
+            "SELECT writ_ledger.m4_login_issue($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)";
+        self.ceremony_with_refusal(None, REFUSE, |locked| {
+            if !subject.is_well_formed() || page.is_empty() || key.is_empty() {
+                return Err(ChallengeRefusal::Malformed.into());
+            }
+            let credentials = self.login_credentials(locked, subject)?;
+            let start = self
+                .channel
+                .begin(subject, &credentials)
+                .map_err(ApprovalCode::AssertionInvalid)?;
+            let digest = Digest::of_bytes(start.state.as_bytes());
+            if digest != start.challenge_digest {
+                return Err(integrity());
+            }
+            let expires = locked.now.plus_seconds(CHALLENGE_TTL_SECONDS);
+            let allowed = credentials.ids();
+            let id: String = locked
+                .one(
+                    ISSUE,
+                    &[
+                        &subject.issuer,
+                        &subject.subject,
+                        &page,
+                        &key,
+                        &allowed,
+                        &start.state.as_bytes(),
+                        &digest.as_str(),
+                        &locked.now.to_string(),
+                        &expires.to_string(),
+                    ],
+                )?
+                .try_get(0)?;
+            let challenge = Challenge::issue(NewChallenge {
+                challenge_id: id.clone(),
+                challenge_digest: digest,
+                ceremony_state: start.state,
+                subject: subject.clone(),
+                allowed_credentials: allowed,
+                binding: read_session_binding(subject, page, self.channel.relying_party())
+                    .map_err(|_| integrity())?,
+                issued_at: locked.now,
+                target_expiry: expires,
+                idempotency_key: key.into(),
+            })
+            .map_err(|_| integrity())?;
+            Ok(Finish::Commit(IssuedChallenge {
+                challenge_id: id,
+                client_options: start.client_options,
+                expires_at: challenge.expires_at(),
+            }))
         })
     }
 
@@ -246,7 +284,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         session: &ReadSession,
         target: &ReadTarget,
     ) -> Result<Result<RecordView, ReadRefused>, TxFailure> {
-        self.ceremony_with_refusal(None, REFUSE, |locked| {
+        self.authority_transaction(None, |locked| {
             let row = locked
                 .rows(ROW, &[&session.session_id()])?
                 .pop()

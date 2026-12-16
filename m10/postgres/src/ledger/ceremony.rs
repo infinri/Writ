@@ -267,6 +267,14 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         refusal: &'static str,
         work: impl FnOnce(&mut Locked<'_, '_>) -> Checked<Finish<T>>,
     ) -> Result<Result<T, ApprovalCode>, TxFailure> {
+        self.authority_transaction(Some((challenge, refusal)), work)
+    }
+
+    fn authority_transaction<T>(
+        &self,
+        refusal_log: Option<(Option<&str>, &'static str)>,
+        work: impl FnOnce(&mut Locked<'_, '_>) -> Checked<Finish<T>>,
+    ) -> Result<Result<T, ApprovalCode>, TxFailure> {
         let now = observe(&self.clock, &mut &self.ledger)
             .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "TIME_UNAVAILABLE")))?
             .at();
@@ -280,6 +288,9 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
                 Ok(Finish::Rollback(value)) => Ok(Finish::Rollback(Ok(value))),
                 Err(Failure::Storage(error)) => Err(error),
                 Err(Failure::Refused(code)) => {
+                    let Some((challenge, refusal)) = refusal_log else {
+                        return Ok(Finish::Rollback(Err(code)));
+                    };
                     let burn = !matches!(
                         code,
                         ApprovalCode::AssertionInvalid(VerifierError::Unavailable)

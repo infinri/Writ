@@ -71,6 +71,7 @@ BEGIN
     IF NOT writ_ledger.m4_guard(t,p,s,g,e) THEN RETURN; END IF;
     RETURN QUERY SELECT c.* FROM writ_ledger.m4_read_login c JOIN writ_ledger.m4_profile f USING(tenant,project)
         WHERE (c.tenant,c.project,c.id,c.epoch)=(t,p,ch,e)
+        AND EXISTS(SELECT FROM writ_ledger.m4_challenge_identity u WHERE (u.id,u.state_digest)=(c.id,sha256(c.state)))
         AND (c.rp_id,c.origin,c.channel)=(f.rp_id,f.origin,f.channel)
         AND (c.status<>'consumed' OR EXISTS(SELECT FROM writ_ledger.audit_event a WHERE
             (a.sequence,a.tenant,a.project,a.epoch,a.event_class,a.code,a.operator_id,a.effective)=
@@ -81,13 +82,12 @@ RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN
     IF NOT writ_ledger.m4_guard(t,p,s,g,e) THEN RAISE EXCEPTION 'M4 login unavailable'; END IF;
     UPDATE writ_ledger.m4_read_login SET status='refused' WHERE (tenant,project,id,epoch,status)=(t,p,ch,e,'issued');
-    IF FOUND THEN
-        INSERT INTO writ_ledger.audit_event(tenant,project,epoch,event_class,code,effective,operator_id)
-            VALUES(t,p,e,'refusal',why,at_time,ch);
-        IF NOT FOUND THEN RAISE EXCEPTION 'M4 refusal audit missing'; END IF;
-    ELSIF EXISTS(SELECT FROM writ_ledger.m4_read_login WHERE (tenant,project,id,epoch,status)=(t,p,ch,e,'issued')) THEN
+    IF NOT FOUND AND EXISTS(SELECT FROM writ_ledger.m4_read_login WHERE (tenant,project,id,epoch,status)=(t,p,ch,e,'issued')) THEN
         RAISE EXCEPTION 'M4 read challenge refusal missing';
     END IF;
+    INSERT INTO writ_ledger.audit_event(tenant,project,epoch,event_class,code,effective,operator_id)
+        VALUES(t,p,e,'refusal',why,at_time,ch);
+    IF NOT FOUND THEN RAISE EXCEPTION 'M4 refusal audit missing'; END IF;
 END $$;
 CREATE FUNCTION writ_ledger.m4_login_commit(t text,p text,s text,g text,e bigint,ch text,cred text,
     at_time text,response_hash text,material_update bytea)
@@ -96,7 +96,11 @@ DECLARE c writ_ledger.m4_read_login; seq bigint;
 BEGIN
     SELECT * INTO STRICT c FROM writ_ledger.m4_login_row(t,p,s,g,e,ch) WHERE status='issued';
     IF NOT EXISTS(SELECT FROM writ_ledger.m4_read_actor(t,p,s,g,e,c.issuer,c.subject) a
-        WHERE a.credential=cred AND cred=ANY(c.allowed)) THEN RAISE EXCEPTION 'M4 login credential unavailable'; END IF;
+        WHERE a.credential=cred AND cred=ANY(c.allowed)
+        AND writ_ledger.approval_instant(at_time) = a.now_s::numeric*1000000000+a.now_ns
+        AND writ_ledger.approval_instant(c.issued) <= writ_ledger.approval_instant(at_time)
+        AND writ_ledger.approval_instant(at_time) < writ_ledger.approval_instant(c.expires))
+        THEN RAISE EXCEPTION 'M4 login credential or time unavailable'; END IF;
     IF material_update IS NOT NULL THEN
         UPDATE writ_ledger.m4_passkey SET material=material_update WHERE credential=cred;
         IF NOT FOUND THEN RAISE EXCEPTION 'M4 credential unavailable'; END IF;
