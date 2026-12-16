@@ -105,6 +105,12 @@ The scan and reusable index produced the same ordered IDs and dispositions on al
 
 For replication, build the indexed adapter here and at `c0f9e1c` and run both on the same prepared inputs. Compare with `score --reference` and supply repeat records with `--candidate-repeat` and `--reference-repeat`. Representative independent judgments, native V1 comparison and deployment-scale performance qualification remain open.
 
+### Phrase scan pruning
+
+Each missing distinct content term bounds the number of query positions that can occur in a contiguous phrase. The reader skips scans whose best possible score cannot clear the existing margin, stops scans that attain their bound, and defers scoring secondary hits until a challenger can lead. An ASCII first/last-byte mask skips impossible word lookups. Possible matches and non-ASCII edges still use the exact Unicode word comparison.
+
+Three interleaved runs per arm compared the optimized Rust 1.99.1 indexed reader with the reader at `bc8fbab` on the same frozen inputs, pinned to one shared sandbox CPU. Every ordered ID and status matched across the 265 golden, 12 original held-out and 11 expansion queries, including all prior abstentions. Golden median query p95 fell from 162 to 89 µs and original held-out from 432 to 265 µs. Expansion p95 rose from 31 to 42 µs. With only 11 or 12 queries, the held-out p95 is the slowest query in each run. These measurements apply to the local reader. Deployment qualification and the authenticated native V1 comparison remain open.
+
 ## Weighted-coverage lexical candidate
 
 The optional `--weighted-coverage` arm indexes exact UTF-8 content in each

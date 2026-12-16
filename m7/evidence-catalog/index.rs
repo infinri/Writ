@@ -140,10 +140,33 @@ impl Candidate {
 const PHRASE_SHORTLIST: usize = 5;
 const PHRASE_BYTES: usize = 8192;
 
+// ASCII first and last bytes retain their identity under case folding.
+// Zero for non-ASCII edges always falls through to exact Unicode matching.
+// Collisions in the query mask only cause extra exact lookups.
+fn word_edge_bit(word: &str) -> u64 {
+    let bytes = word.as_bytes();
+    let first = bytes[0];
+    let last = bytes[bytes.len() - 1];
+    if !first.is_ascii() || !last.is_ascii() {
+        return 0;
+    }
+    let pair = first.to_ascii_lowercase().wrapping_mul(31) ^ last.to_ascii_lowercase();
+    1 << (pair % 64)
+}
+
 // Reverse query positions keep repeated words from extending a phrase
 // twice at a single payload position. Both axes count whole words,
 // including stop words, so quotations retain their natural word order.
-fn phrase_links(bytes: &[u8], positions: &BTreeMap<String, Vec<usize>>, count: usize) -> usize {
+fn phrase_links(
+    bytes: &[u8],
+    positions: &BTreeMap<String, Vec<usize>>,
+    count: usize,
+    max_links: usize,
+    ascii_edges: u64,
+) -> usize {
+    if max_links == 0 {
+        return 0;
+    }
     let words = |ch: char| !ch.is_alphanumeric();
     let end = bytes.len().min(PHRASE_BYTES);
     let prefix = &bytes[..end];
@@ -160,6 +183,9 @@ fn phrase_links(bytes: &[u8], positions: &BTreeMap<String, Vec<usize>>, count: u
     let mut previous = vec![(0usize, 0usize); count];
     let mut longest = 0;
     for (offset, word) in text.split(words).filter(|w| !w.is_empty()).enumerate() {
+        if word_edge_bit(word) & !ascii_edges != 0 {
+            continue;
+        }
         let lowercase;
         let key = if word
             .bytes()
@@ -179,13 +205,21 @@ fn phrase_links(bytes: &[u8], positions: &BTreeMap<String, Vec<usize>>, count: u
                 };
                 previous[i] = (offset + 1, length);
                 longest = longest.max(length);
+                if length == max_links + 1 {
+                    return max_links;
+                }
             }
         }
     }
     longest.saturating_sub(1)
 }
 
-fn rerank_shortlist(query: &str, hits: &mut [AdvisoryMatch<'_>], query_weight: usize) {
+fn rerank_shortlist(
+    query: &str,
+    hits: &mut [AdvisoryMatch<'_>],
+    query_weight: usize,
+    distinct_content_words: usize,
+) {
     if hits.len() < 2
         || hits[1..]
             .iter()
@@ -195,12 +229,12 @@ fn rerank_shortlist(query: &str, hits: &mut [AdvisoryMatch<'_>], query_weight: u
     }
     let words = |ch: char| !ch.is_alphanumeric();
     let mut positions = BTreeMap::<String, Vec<usize>>::new();
+    let mut ascii_edges = 0;
     let mut count = 0;
     for word in query.split(words).filter(|w| !w.is_empty()) {
-        positions
-            .entry(word.to_lowercase())
-            .or_default()
-            .push(count);
+        let lowercase = word.to_lowercase();
+        ascii_edges |= word_edge_bit(&lowercase);
+        positions.entry(lowercase).or_default().push(count);
         count += 1;
     }
     if count < 2 {
@@ -208,32 +242,48 @@ fn rerank_shortlist(query: &str, hits: &mut [AdvisoryMatch<'_>], query_weight: u
     }
     let base_score =
         |hit: &AdvisoryMatch<'_>| hit.score_micros + hit.matched_weight as u64 * 1_000_000;
-    let combined = |hit: &AdvisoryMatch<'_>| {
-        base_score(hit) + 4_000_000 * phrase_links(hit.evidence.payload(), &positions, count) as u64
+    // Each missing distinct content term consumes at least one query position
+    // outside any exact phrase. Repeated words and stop words remain in count.
+    let max_links = |hit: &AdvisoryMatch<'_>| {
+        (count - (distinct_content_words - hit.matched_terms)).saturating_sub(1)
     };
-    // A query with N words has at most N-1 matching links. Skip payload
-    // scans when even a verbatim quotation cannot clear the primary margin.
-    let max_bonus = 4_000_000 * (count - 1) as u64;
-    let could_displace = |threshold| {
-        hits[1..].iter().any(|hit| {
-            hit.matched_weight * 4 >= query_weight
-                && (base_score(hit) + max_bonus) * 5 >= threshold * 6
+    let could_displace = |hit: &AdvisoryMatch<'_>, threshold| {
+        hit.matched_weight * 4 >= query_weight
+            && (base_score(hit) + 4_000_000 * max_links(hit) as u64) * 5 >= threshold * 6
+    };
+    if !hits[1..]
+        .iter()
+        .any(|hit| could_displace(hit, base_score(&hits[0])))
+    {
+        return;
+    }
+    let mut scores = [None; PHRASE_SHORTLIST];
+    let mut exact_score = |i: usize| {
+        *scores[i].get_or_insert_with(|| {
+            let hit = &hits[i];
+            base_score(hit)
+                + 4_000_000
+                    * phrase_links(
+                        hit.evidence.payload(),
+                        &positions,
+                        count,
+                        max_links(hit),
+                        ascii_edges,
+                    ) as u64
         })
     };
-    if !could_displace(base_score(&hits[0])) {
+    let initial = exact_score(0);
+    // Defer secondary scans until a qualifying challenger clears the margin.
+    if !(1..hits.len())
+        .any(|i| could_displace(&hits[i], initial) && exact_score(i) * 5 >= initial * 6)
+    {
         return;
     }
-    let initial = combined(&hits[0]);
-    if !could_displace(initial) {
-        return;
-    }
-    let mut ranked = vec![(initial, 0, hits[0])];
-    ranked.extend(
-        hits[1..]
-            .iter()
-            .enumerate()
-            .map(|(i, hit)| (combined(hit), i + 1, *hit)),
-    );
+    let mut ranked: Vec<_> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, &hit)| (exact_score(i), i, hit))
+        .collect();
     ranked.sort_by_key(|&(score, i, _)| (Reverse(score), i));
     // Stronger phrase/coverage evidence must clear a 20% margin before
     // displacing the established BM25 order. Only a full primary may lead.
@@ -593,7 +643,12 @@ impl<'a> ActiveLexicalIndex<'a> {
             }
         }
         let shortlist = results.len().min(PHRASE_SHORTLIST);
-        rerank_shortlist(query, &mut results[..shortlist], total_weight);
+        rerank_shortlist(
+            query,
+            &mut results[..shortlist],
+            total_weight,
+            query_terms.len(),
+        );
         results.truncate(max_matches);
         Ok(RetrievalInspection {
             query_weight: Some(total_weight),
@@ -604,5 +659,42 @@ impl<'a> ActiveLexicalIndex<'a> {
             next_candidate_after,
             abstention,
         })
+    }
+}
+
+#[cfg(test)]
+mod phrase_tests {
+    use super::*;
+
+    #[test]
+    fn phrase_scan_preserves_word_boundaries_case_folding_and_the_prefix_cap() {
+        let mut positions = BTreeMap::<String, Vec<usize>>::new();
+        let words = ["alpha", "k", "k", "to", "é"];
+        let mut edges = 0;
+        for (i, word) in words.iter().enumerate() {
+            edges |= word_edge_bit(word);
+            positions.entry((*word).to_owned()).or_default().push(i);
+        }
+
+        // The Kelvin sign folds to ASCII k. Repeated k still requires two
+        // payload words, and a skipped unrelated word interrupts the run.
+        for (text, upper_bound, expected) in [
+            ("ALPHA K K to É", 4, 4),
+            ("ALPHA K K to É", 6, 4),
+            ("alpha K to é", 4, 2),
+            ("alpha unrelated K to É", 3, 2),
+            ("alpha!", 0, 0),
+        ] {
+            assert_eq!(
+                phrase_links(text.as_bytes(), &positions, words.len(), upper_bound, edges),
+                expected,
+                "{text}",
+            );
+        }
+        let partial = format!("{} k K", " ".repeat(PHRASE_BYTES - 4));
+        assert_eq!(
+            phrase_links(partial.as_bytes(), &positions, words.len(), 4, edges),
+            0
+        );
     }
 }
