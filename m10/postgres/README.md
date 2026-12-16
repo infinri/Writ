@@ -609,6 +609,42 @@ authority. Target audit-sequence allocation, validation of decision/challenge
 and grant lineage, current credential and role revocation, and fenced target
 installation remain required before admitting a writer.
 
+### Install a scoped historical projection before writer admission
+
+Apply `history_projection.sql` after `writer_admission.sql` on the coordinator. The installation stores one JSONB document protected from direct installer writes per tenant/project in `writ_migration.historical_projection`. Records retain their stream names, original COPY order, text, integers, booleans, nulls and scope. Versions 1, 3 and 5 with only the scoped receipt, event, grant-use, reconciliation, approval and revocation streams are supported up to 16 MiB of member data. A wildcard/global record, mixed scope, accounting or effect stream, different projection SQL or unknown version fails the entire operation.
+
+Set `PGHOST`, `PGDATABASE`, `PGUSER` and the target connection's authentication and trust settings. Remote connections require verified TLS and channel binding. With the independently pinned private converter output, inspect the exact prospective records on PostgreSQL 17.12.
+
+```sh
+python3 -B m10/postgres/install_history.py inspect private/approvals.tar \
+  --expected-archive "$reviewed_projection_archive_sha256" \
+  --tenant "$tenant" --project "$project" --epoch "$expected_epoch"
+```
+
+A separate deployment authority verifies the source rows, staged inventory, assignment and archive identities, projected rows and their canonical PostgreSQL `records_sha256`. The authority independently verifies the target cluster and database, exact scope, migration bindings and epoch, durable absence of admission, and an empty historical slot. The following owner query supplies the digest of the target identity and admission row for that independent comparison.
+
+```sql
+SELECT writ_migration.history_target_sha256(a)
+FROM writ_migration.writer_admission a
+WHERE (a.tenant,a.project)=(:'tenant',:'project') AND a.admitted_epoch IS NULL;
+```
+
+The function owner requires access to `pg_catalog.pg_control_system()` for the native cluster identity. The owner then inserts the approved tuple and grants only the dedicated login's scoped installation entry point. Use bound `psql` variables. The historical installer needs database connection and temporary table privileges. It needs no direct table grants. The plan is deployment-owned and carries a single login, target, archive and records commitment.
+
+```sql
+INSERT INTO writ_migration.history_install_plan
+    (tenant,project,installer,target_sha256,archive_sha256,records_sha256)
+VALUES (:'tenant',:'project',:'installer',:'target_sha256',:'archive_sha256',:'records_sha256');
+GRANT USAGE ON SCHEMA writ_migration TO :"installer";
+GRANT EXECUTE ON FUNCTION
+    writ_migration.install_historical_projection(text,text,text,text,bigint,text,jsonb),
+    writ_migration.recover_historical_projection(text,text,text,text,bigint,text,jsonb) TO :"installer";
+```
+
+Run the same operator command as the named installer with `install` in place of `inspect`. It locks the scope's admission record, verifies the reviewed plan on the target, and publishes the complete document in one transaction. After an uncertain response, reconnect and repeat the exact command under the same fence. Replay compares the retained rows and all commitments. After admission or an epoch advance, use `recover` with the original epoch and archive. Its read-only database function checks the stored document and commitments against the original target identity and the retained authorization for the login. A changed plan, damaged history or wrong archive fails recovery. Native recovery includes both migration tables. The target cluster and database OID commitment requires a fresh owner decision for installation on a different restore target.
+
+The document supplies historical evidence only. Active receipts, quota and allocator state, effects, grants, identity enrollment, current revocation and writer admission belong to their existing authorities. Multi-source merges, global assignments and production cutover still require separate implementation and qualification.
+
 ### Broker key registry and revocation
 
 After the ledger foundation, install `key_registry.sql` as the schema owner.

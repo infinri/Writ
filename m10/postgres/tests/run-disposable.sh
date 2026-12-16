@@ -39,11 +39,11 @@ cat > "$fixture/data/pg_hba.conf" <<'HBA'
 hostssl fixture_effect fixture_observer,fixture_worker 127.0.0.1/32 scram-sha-256
 hostssl fixture_effect fixture_observer,fixture_worker ::1/128 scram-sha-256
 local replication fixture_owner peer map=writfixture
-local all fixture_owner,retention_custodian,retention_verifier,retention_holder peer map=writfixture
+local all fixture_owner,fixture_history,retention_custodian,retention_verifier,retention_holder peer map=writfixture
 hostssl postgres fixture_m4,fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer 127.0.0.1/32 scram-sha-256
 hostssl postgres fixture_m4,fixture_migrator,fixture_worker,fixture_readonly,fixture_takeover,fixture_observer ::1/128 scram-sha-256
 HBA
-for login in fixture_owner retention_custodian retention_verifier retention_holder; do
+for login in fixture_owner fixture_history retention_custodian retention_verifier retention_holder; do
     printf 'writfixture %s %s\n' "$(id -un)" "$login"
 done > "$fixture/data/pg_ident.conf"
 cat >> "$fixture/data/postgresql.conf" <<CONFIG

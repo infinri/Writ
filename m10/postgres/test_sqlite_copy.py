@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "storage-fixtures"))
+from test_history_projection import exercise as verify_history_installation
 from sqlite_copy_archive import publish
 from sqlite_preflight import SCHEMA_DIR, SCHEMA_FILES, identifier, inspect_source
 
@@ -386,6 +387,7 @@ def main():
             manifest = json.load(package_file.extractfile("manifest.json"))
             assert manifest["contract"] == "writ-migration-receipt-projection/5"
             assert b"subject:6:issuer:gone" in package_file.extractfile("staged_revocation.copy").read()
+        verify_history_installation(PRODUCT, converted, approval_file, revoked_file)
         verify_accounting(directory, converter, mapping_hash, stage["staged_inventory_sha256"])
         verify_current_source_stage(directory, source)
         original_csv = assignments.read_bytes()

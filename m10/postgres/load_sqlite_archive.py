@@ -71,13 +71,18 @@ def verify_manifest(archive, archive_digest, source_digest):
     return tables, hashlib.sha256(json_bytes(inventory)).hexdigest()
 
 
-def private_snapshot(path, frozen, expected):
+def private_snapshot(path, frozen, expected, *, max_bytes=None):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as original:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o077,
                 "archive must be a private regular file")
-        shutil.copyfileobj(original, frozen)
+        if max_bytes is None:
+            shutil.copyfileobj(original, frozen)
+        else:
+            require(info.st_size <= max_bytes, "oversized archive")
+            frozen.write(original.read(max_bytes + 1))
+            require(frozen.tell() <= max_bytes, "oversized archive")
     frozen.seek(0)
     require(hashlib.file_digest(frozen, "sha256").hexdigest() == expected, "archive digest differs")
     frozen.seek(0)
