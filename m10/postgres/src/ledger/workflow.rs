@@ -77,10 +77,7 @@ impl ExecutionStateLedger for PostgresLedger {
 
 impl WorkflowLedger for PostgresLedger {
     fn workflow(&self, key: &WorkflowKey) -> Result<Option<StoredWorkflow>, StoreError> {
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let mut client = self.client.session(CATEGORY)?;
         write_transaction(&mut client, CATEGORY, |tx| {
             self.read_workflow_locked(tx, key).map(Finish::Rollback)
         })
@@ -117,10 +114,7 @@ impl WorkflowLedger for PostgresLedger {
         let op = change.operator();
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         write_transaction(&mut client, CATEGORY, |tx| {
             let decode = |error| driver_error(CATEGORY, &error);
             let row=tx.query_one("SELECT * FROM writ_ledger.administer_workflow($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",

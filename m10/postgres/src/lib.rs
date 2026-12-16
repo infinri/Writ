@@ -17,6 +17,7 @@ pub use ledger::{
 
 pub use migration::{Admission, FenceDiscovery, FenceReceipt, MigrationBinding, MigrationStore};
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use native_tls::{Certificate, Protocol, TlsConnector};
@@ -68,6 +69,40 @@ fn connect(config: &Config, ca_pem: &[u8]) -> Result<Client, StoreError> {
     config
         .connect(MakeTlsConnector::new(connector))
         .map_err(|error| driver_error("open", &error))
+}
+
+/// A dedicated runtime login. Reconnect only between operations. Never rerun
+/// a transaction body or turn a lost commit acknowledgement into a retry.
+struct RuntimeConnection {
+    client: Mutex<Client>,
+    config: Config,
+    ca: Vec<u8>,
+}
+
+impl RuntimeConnection {
+    fn open(config: &Config, ca: &[u8]) -> Result<Self, StoreError> {
+        Ok(Self {
+            client: Mutex::new(connect(config, ca)?),
+            config: config.clone(),
+            ca: ca.to_vec(),
+        })
+    }
+
+    fn session(&self, category: &str) -> Result<MutexGuard<'_, Client>, StoreError> {
+        let mut client = self
+            .client
+            .lock()
+            .map_err(|_| unavailable(category, "POSTGRES_LOCK"))?;
+        if client.is_closed() {
+            *client = connect(&self.config, &self.ca)?;
+        }
+        Ok(client)
+    }
+
+    fn begin_session(&self, category: &str) -> Result<MutexGuard<'_, Client>, TxFailure> {
+        self.session(category)
+            .map_err(|error| TxFailure::new(TxStage::Begin, error))
+    }
 }
 
 enum Finish<T> {

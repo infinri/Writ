@@ -6,6 +6,9 @@ mod m4_channel;
 #[path = "support/promotion_grant.rs"]
 mod promotion_grant;
 
+#[path = "support/transport.rs"]
+mod transport;
+
 use postgres::Config;
 use std::sync::atomic::{AtomicBool, Ordering};
 use writ_broker::{
@@ -224,7 +227,8 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     };
     let ca = std::fs::read(std::env::var("WRIT_M10_TEST_POSTGRES_CA").unwrap()).unwrap();
     let config = |var: &str| std::env::var(var).unwrap().parse::<Config>().unwrap();
-    let worker_config = config("WRIT_M10_TEST_POSTGRES_WORKER_DSN");
+    let mut worker_config = config("WRIT_M10_TEST_POSTGRES_WORKER_DSN");
+    worker_config.application_name("writ-disposable-promotion-recovery");
     let publisher_config = config("WRIT_M10_TEST_POSTGRES_TAKEOVER_DSN");
     let scope = MigrationBinding::new(T.into(), P.into(), "a".repeat(64), "b".repeat(64)).unwrap();
     let connect = |cfg| PostgresLedger::connect_tls(cfg, &ca, scope.clone(), 1).unwrap();
@@ -321,6 +325,20 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     assert_eq!(
         promote(),
         Ok(PromotionOutcome::Committed {
+            revision: 1,
+            receipt_id: "promotion:wf-1:1".into()
+        })
+    );
+    // Lose this exact backend after commit. The same long-lived worker must
+    // recover the durable receipt with its original login, CA and epoch.
+    transport::terminate("writ-disposable-promotion-recovery", 1).unwrap();
+    // A synchronous client can first learn of idle transport loss at BEGIN.
+    // The caller explicitly resubmits the identical sealed operation once.
+    let retry = worker.promote(request, &seal, None).and_then(|p| p.result);
+    let recovered = retry.or_else(|_| worker.promote(request, &seal, None)?.result);
+    assert_eq!(
+        recovered,
+        Ok(PromotionOutcome::Replayed {
             revision: 1,
             receipt_id: "promotion:wf-1:1".into()
         })

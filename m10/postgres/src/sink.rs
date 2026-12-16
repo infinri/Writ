@@ -1,16 +1,16 @@
 //! Forward exact committed coordinator dispatches to a separately admitted transactional sink.
 use crate::{
-    connect, driver_error, read_transaction, unavailable, write_transaction, Finish,
-    MigrationBinding,
+    driver_error, read_transaction, unavailable, write_transaction, Finish, MigrationBinding,
+    RuntimeConnection,
 };
-use postgres::{Client, Config};
+use postgres::Config;
 use writ_broker::store::{StoreError, TxFailure};
 
 /// One independently configured bridge. Each connection authenticates its own server and scoped login.
 /// Deployment assigns the target and credentials; workers cannot supply them per request.
 pub struct DispatchBridge {
-    coordinator: Client,
-    sink: Client,
+    coordinator: RuntimeConnection,
+    sink: RuntimeConnection,
     binding: MigrationBinding,
     sink_identity: String,
 }
@@ -29,8 +29,8 @@ impl DispatchBridge {
             return Err(unavailable("open", "POSTGRES_SINK_IDENTITY"));
         }
         Ok(Self {
-            coordinator: connect(coordinator, coordinator_ca)?,
-            sink: connect(sink, sink_ca)?,
+            coordinator: RuntimeConnection::open(coordinator, coordinator_ca)?,
+            sink: RuntimeConnection::open(sink, sink_ca)?,
             binding,
             sink_identity,
         })
@@ -48,7 +48,7 @@ impl DispatchBridge {
         let [t, p, s, g, e] = self.binding.params(&epoch);
         let identity = &self.sink_identity;
         let read = "transaction discover_sink_dispatch";
-        let number = read_transaction(&mut self.coordinator, read, |tx| {
+        let number = read_transaction(&mut *self.coordinator.begin_session(read)?, read, |tx| {
             tx.query_one(
                 "SELECT writ_ledger.dispatch_for_sink($1,$2,$3,$4,$5,$6,$7,$8)",
                 &[t, p, s, g, e, &key, &fingerprint, &identity],
@@ -60,7 +60,7 @@ impl DispatchBridge {
             return Ok(false);
         };
         let write = "transaction register_sink_dispatch";
-        write_transaction(&mut self.sink, write, |tx| {
+        write_transaction(&mut *self.sink.begin_session(write)?, write, |tx| {
             let accepted = tx
                 .query_one(
                     "SELECT writ_effect_sink.register_bound_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9)",

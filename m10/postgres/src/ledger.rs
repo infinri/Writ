@@ -9,10 +9,8 @@ mod worker;
 mod workflow;
 pub use worker::{PostgresPromotionKeys, PostgresWorker};
 
-use std::sync::Mutex;
-
 use postgres::fallible_iterator::FallibleIterator;
-use postgres::{Client, Config, Row};
+use postgres::{Config, Row};
 use writ_broker::approval::{ApprovalRequest, ApprovalStatus};
 use writ_broker::approval_store::RequestRecorded;
 use writ_broker::clock::{timestamp_from_parts, ClockEvent};
@@ -22,8 +20,8 @@ use writ_broker::policy::ExclusiveHold;
 use writ_broker::store::{LedgerStore, StoreError, Timestamp, TxFailure, TxStage};
 
 use crate::{
-    connect, driver_error, read_transaction, unavailable, write_transaction, Finish,
-    MigrationBinding,
+    driver_error, read_transaction, unavailable, write_transaction, Finish, MigrationBinding,
+    RuntimeConnection,
 };
 
 /// Durable execution status for an exact receipt identity under the current fence.
@@ -40,7 +38,7 @@ pub struct ExecutionReceipt {
 /// Migration and runtime roles are distinct. The database checks the runtime
 /// login, exact verified migration identity and owner epoch on each operation.
 pub struct PostgresLedger {
-    client: Mutex<Client>,
+    client: RuntimeConnection,
     binding: MigrationBinding,
     epoch: i64,
 }
@@ -60,7 +58,7 @@ impl PostgresLedger {
             .filter(|epoch| *epoch > 0)
             .ok_or_else(|| unavailable("open", "POSTGRES_FENCE_RANGE"))?;
         let ledger = Self {
-            client: Mutex::new(connect(config, ca_pem)?),
+            client: RuntimeConnection::open(config, ca_pem)?,
             binding,
             epoch,
         };
@@ -76,10 +74,7 @@ impl PostgresLedger {
         fingerprint: &str,
     ) -> Result<Option<ExecutionReceipt>, TxFailure> {
         const CATEGORY: &str = "transaction discover_execution";
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         read_transaction(&mut client, CATEGORY, |tx| {
@@ -136,10 +131,7 @@ impl PostgresLedger {
             writ_broker::writ_kernel::json::canonical(request.context()).map_err(|_| {
                 TxFailure::new(TxStage::Body, unavailable(CATEGORY, "POSTGRES_INTEGRITY"))
             })?;
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -175,10 +167,7 @@ impl PostgresLedger {
                 TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "TIME_UNAVAILABLE"))
             })?
             .to_string();
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -207,10 +196,7 @@ impl PostgresLedger {
         _gate: &ExclusiveHold<'_>,
     ) -> Result<Vec<PendingReceipt>, TxFailure> {
         const CATEGORY: &str = "transaction reconcile_scan";
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let params = self.binding.params(&epoch);
         read_transaction(&mut client, CATEGORY, |tx| {
@@ -289,10 +275,7 @@ impl PostgresLedger {
             let outcome = observed.unwrap_or(ReceiptStatus::UnknownReconcile);
             outcomes.push(format!("{}/{}", receipt.status.as_str(), outcome.as_str()));
         }
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -353,10 +336,7 @@ impl PostgresLedger {
                     unavailable(CATEGORY, StoreError::STATE_CONFLICT),
                 )
             })?;
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -412,10 +392,7 @@ impl PostgresLedger {
 
     fn floor(&self) -> Result<Option<Timestamp>, StoreError> {
         const CATEGORY: &str = "read time_floor";
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let mut client = self.client.session(CATEGORY)?;
         let epoch = Some(self.epoch);
         read_transaction(&mut client, CATEGORY, |tx| {
             let row = tx
@@ -437,10 +414,7 @@ impl PostgresLedger {
             return Err(unavailable(CATEGORY, "POSTGRES_TIME_RANGE"));
         }
         let nanos = nanos as i32;
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let mut client = self.client.session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -461,10 +435,7 @@ impl PostgresLedger {
     /// current fence, including the furthest possibly durable effect progress.
     pub fn record_failure(&self, code: &str, record: &FailureRecord) -> Result<(), StoreError> {
         const CATEGORY: &str = "transaction audit";
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let mut client = self.client.session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -503,10 +474,7 @@ impl PostgresLedger {
         let floor = event.and_then(|event| event.floor).map(|at| at.to_string());
         let operator = event.and_then(|event| event.operator.as_deref());
         let class = if event.is_some() { "clock" } else { "refusal" };
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| unavailable(CATEGORY, "POSTGRES_LOCK"))?;
+        let mut client = self.client.session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {

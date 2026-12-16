@@ -268,10 +268,7 @@ impl<C: EffectiveClock> M4PostgresAuthority<C> {
         let now = observe(&self.clock, &mut &self.ledger)
             .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "TIME_UNAVAILABLE")))?
             .at();
-        let mut client =
-            self.ledger.client.lock().map_err(|_| {
-                TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK"))
-            })?;
+        let mut client = self.ledger.client.begin_session(CATEGORY)?;
         let epoch = Some(self.ledger.epoch);
         let scope = self.ledger.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {

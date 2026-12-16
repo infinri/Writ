@@ -6,6 +6,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "support/transport.rs"]
+mod transport;
+
 use postgres::Config;
 use writ_broker::approval::{ApprovalRequest, ApprovalStatus, NewApprovalRequest};
 use writ_broker::approval_store::RequestRecorded;
@@ -642,10 +645,11 @@ fn records_pending_approval_and_preserves_existing_decisions() -> io::Result<()>
 #[ignore = "requires the disposable PostgreSQL TLS integration fixture"]
 fn failure_audit_is_atomic_and_fenced() -> io::Result<()> {
     let (migrator, ca) = inputs()?;
-    let config = std::env::var("WRIT_M10_TEST_POSTGRES_WORKER_DSN")
+    let mut config = std::env::var("WRIT_M10_TEST_POSTGRES_WORKER_DSN")
         .map_err(io_error)?
         .parse::<Config>()
         .map_err(io_error)?;
+    config.application_name("writ-disposable-fenced-audit");
     let ledger = PostgresLedger::connect_tls(&config, &ca, binding("failure-audit")?, 1)
         .map_err(io_error)?;
     let failure = |code: &str| {
@@ -685,6 +689,10 @@ fn failure_audit_is_atomic_and_fenced() -> io::Result<()> {
         .advance_fence(1, FIRST)
         .map_err(io_error)?
         .is_some());
+    transport::terminate("writ-disposable-fenced-audit", 1)?;
+    // A read can discover the closed socket. The following write must reach
+    // the successor and refuse the original epoch on the replacement session.
+    let _ = ledger.time_floor();
     assert_eq!(
         ledger.record_failure(StoreError::EXTERNAL_CODE, &failure("STALE")?),
         Err(StoreError::Fenced { mine: 1, stored: 2 })
@@ -1178,10 +1186,11 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     assert!(dispatch(&dispatchable)?.is_err());
     let dispatched_fp =
         writ_broker::ingress::RequestFingerprint::of(&dispatchable).ok_or_else(fixture)?;
-    let coordinator_login: Config = std::env::var("WRIT_M10_TEST_POSTGRES_OBSERVER_DSN")
+    let mut coordinator_login: Config = std::env::var("WRIT_M10_TEST_POSTGRES_OBSERVER_DSN")
         .map_err(io_error)?
         .parse()
         .map_err(io_error)?;
+    coordinator_login.application_name("writ-disposable-dispatch-bridge");
     let mut sink_login = coordinator_login.clone();
     sink_login.dbname("fixture_effect");
     let bridge = |identity: &str| {
@@ -1211,6 +1220,20 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     assert!(bridge("independent-test-sink")?
         .register_dispatch(1, "quota-two", dispatched_fp.as_str())
         .map_err(io_error)?);
+    transport::terminate("writ-disposable-dispatch-bridge", 2)?;
+    // The coordinator and target discover transport loss independently. Every
+    // retry forwards the permit discovered for the same committed dispatch.
+    let mut recovered_binding = forward.register_dispatch(1, "quota-two", dispatched_fp.as_str());
+    for _ in 0..2 {
+        if recovered_binding.is_ok() {
+            break;
+        }
+        recovered_binding = forward.register_dispatch(1, "quota-two", dispatched_fp.as_str());
+    }
+    assert!(recovered_binding.map_err(io_error)?);
+    assert!(!forward
+        .register_dispatch(2, "quota-two", dispatched_fp.as_str())
+        .map_err(io_error)?);
     let committed = runtime2
         .discover_execution("quota-two", dispatched_fp.as_str())
         .map_err(io_error)?
@@ -1227,7 +1250,9 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     use writ_broker::effects::EffectAdapter;
     use writ_broker::execute::{Broker, PermitKeys};
     let mut target_login = config.clone();
-    target_login.dbname("fixture_effect");
+    target_login
+        .dbname("fixture_effect")
+        .application_name("writ-disposable-effect-reader");
     let forward = std::sync::Mutex::new(forward);
     let notify = |key: &str, fp: &str| {
         let mut bridge = forward.lock().map_err(|_| StoreError::Unavailable {
@@ -1320,8 +1345,10 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             .present_permit(&issued, &effect_request),
         Refusal::PermitReplayed
     );
+    transport::terminate("writ-disposable-effect-reader", 2)?;
     let evidence = target
         .evidence(issued.permit_id())
+        .or_else(|_| target.evidence(issued.permit_id()))
         .map_err(io_error)?
         .ok_or_else(fixture)?;
     assert!(evidence.binds(

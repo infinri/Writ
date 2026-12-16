@@ -105,6 +105,13 @@ configuration must enforce its side of TLS and SCRAM. Connection
 configuration, passwords, SQL text and server error details stay out of
 adapter diagnostics.
 
+The runtime ledger, controlled effect adapter and dispatch bridge reconnect a
+closed session before a later transaction using the original hostname, trust
+root, database and login. An idle connection loss can first surface at the
+next operation. The owner recovers an uncertain write through its existing
+receipt, grant or effect discovery path. Connection recovery never replays
+a transaction body, changes the epoch or moves a request to another login.
+
 `MigrationStore` executes admission and UUID-bound fence advances in explicit
 read-committed transactions. Read-only operations and conflicting writes
 end with rollback. Successful mutations issue commit, and a failed commit

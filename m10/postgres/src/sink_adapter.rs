@@ -1,15 +1,14 @@
 //! A controlled transactional PostgreSQL target implementing the broker effect contract.
-use std::sync::Mutex;
 
 use crate::{
-    connect, driver_error, read_transaction, unavailable, write_transaction, Finish,
-    MigrationBinding,
+    driver_error, read_transaction, unavailable, write_transaction, Finish, MigrationBinding,
+    RuntimeConnection,
 };
 use postgres::{Client, Config, Transaction};
 use writ_broker::effects::{EffectAdapter, EffectEvidence, EffectResult, VerifiedEffect, Verify};
 use writ_broker::execute::permit_id_for;
 use writ_broker::refusal::Refusal;
-use writ_broker::store::{StoreError, TxFailure, TxStage};
+use writ_broker::store::{StoreError, TxFailure};
 
 const CATEGORY: &str = "transaction effect_sink";
 
@@ -17,7 +16,7 @@ const CATEGORY: &str = "transaction effect_sink";
 /// The notification asks a separate bridge to discover a committed dispatch and register it.
 /// The adapter always corroborates the registration in its own transaction before calling the target.
 pub struct PostgresEffectAdapter<F> {
-    client: Mutex<Client>,
+    client: RuntimeConnection,
     binding: MigrationBinding,
     epoch: i64,
     identity: String,
@@ -42,7 +41,7 @@ where
             return Err(unavailable("open", "POSTGRES_SINK_IDENTITY"));
         }
         Ok(Self {
-            client: Mutex::new(connect(config, ca)?),
+            client: RuntimeConnection::open(config, ca)?,
             binding,
             epoch,
             identity,
@@ -55,9 +54,7 @@ where
     }
 
     fn client(&self) -> Result<std::sync::MutexGuard<'_, Client>, TxFailure> {
-        self.client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))
+        self.client.begin_session(CATEGORY)
     }
 
     fn verified_number(&self, effect: &VerifiedEffect) -> Result<i64, Refusal> {

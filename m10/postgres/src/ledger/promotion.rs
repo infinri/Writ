@@ -24,9 +24,7 @@ fn integrity() -> StoreError {
 
 impl PostgresLedger {
     fn promotion_client(&self) -> Result<MutexGuard<'_, Client>, TxFailure> {
-        self.client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))
+        self.client.begin_session(CATEGORY)
     }
 
     fn promotion_receipt_locked(

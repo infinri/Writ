@@ -20,7 +20,10 @@ impl PostgresLedger {
         let epoch = Some(self.epoch);
         let mut parameters = self.binding.params(&epoch).to_vec();
         parameters.extend_from_slice(arguments);
-        let mut client = self.client.lock().map_err(|_| KeysUnavailable)?;
+        let mut client = self
+            .client
+            .session(operation)
+            .map_err(|_| KeysUnavailable)?;
         write_transaction(&mut client, operation, |tx| {
             let row = tx
                 .query_one(sql, &parameters)

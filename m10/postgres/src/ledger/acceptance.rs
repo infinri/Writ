@@ -52,10 +52,7 @@ impl VersionedAcceptancePolicyLedger for PostgresLedger {
         let operator = change.operator();
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         write_transaction(&mut client, CATEGORY, |tx| {
             let decode = |error| driver_error(CATEGORY, &error);
             let row = tx.query_one("SELECT * FROM writ_ledger.publish_acceptance_policy($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",

@@ -1,11 +1,11 @@
 //! Provider-neutral enterprise preparation. None of these types is an M4 decision or grant.
 use super::PostgresLedger;
-use crate::{driver_error, unavailable, write_transaction, Finish};
+use crate::{driver_error, write_transaction, Finish};
 use postgres::{types::ToSql, Transaction};
 use writ_broker::approval::ApprovalRequest;
 use writ_broker::grants::Verdict;
 use writ_broker::human::SubjectId;
-use writ_broker::store::{StoreError, TxFailure, TxStage};
+use writ_broker::store::{StoreError, TxFailure};
 use writ_broker::writ_kernel::json::{self, Digest, Value};
 
 const CATEGORY: &str = "transaction enterprise_identity";
@@ -97,10 +97,7 @@ impl PostgresLedger {
             &[&(dyn ToSql + Sync); 5],
         ) -> Result<Finish<T>, StoreError>,
     ) -> Result<T, TxFailure> {
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let e = Some(self.epoch);
         let scope = self.binding.params(&e);
         write_transaction(&mut client, CATEGORY, |tx| body(tx, &scope))

@@ -162,10 +162,7 @@ impl PostgresLedger {
         let Some((key, material)) = verified.seal_key() else {
             return Ok(Err(Refusal::IngressUnauthenticated));
         };
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -222,10 +219,7 @@ impl PostgresLedger {
         }
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         write_transaction(&mut client, CATEGORY, |tx| {
             let decode = |error| driver_error(CATEGORY, &error);
             let row = tx
@@ -298,10 +292,7 @@ impl GrantLedger for PostgresLedger {
         let Some((id, digest)) = request.seal_key() else {
             return Ok(Err(Refusal::IngressUnauthenticated));
         };
-        let mut client = self
-            .client
-            .lock()
-            .map_err(|_| TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK")))?;
+        let mut client = self.client.begin_session(CATEGORY)?;
         let epoch = Some(self.epoch);
         let [tenant, project, source, staged, epoch] = self.binding.params(&epoch);
         write_transaction(&mut client, CATEGORY, |tx| {
@@ -463,9 +454,7 @@ impl writ_broker::store::ExecuteLedger for PostgresLedger {
             let Some(seal) = intent.seal_key() else {
                 return Ok(Err(Refusal::IngressUnauthenticated));
             };
-            let mut client = self.client.lock().map_err(|_| {
-                TxFailure::new(TxStage::Begin, unavailable(CATEGORY, "POSTGRES_LOCK"))
-            })?;
+            let mut client = self.client.begin_session(CATEGORY)?;
             return write_transaction(&mut client, CATEGORY, |tx| {
                 match self.use_m4_grant(
                     tx,
