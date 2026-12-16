@@ -6,6 +6,8 @@ The source is `writ-corpus.cypher` at `ebdafe5450b201339f81e717ed104e6bcfd3fe3e`
 
 ## Rule selection
 
+The [owner review packet](owner-rule-review.md) lists the individual held and excluded rules, their V1 bindings or scope rationale, and their decision worksheets.
+
 The proposal takes the M0 software-engineering affinity as its initial domain boundary. This covers API design, architecture, code quality, database, frameworks, languages, performance, scaling, security and testing. The queue retains all first-pass dispositions verbatim. Its worksheet key identifies the existing batch CSV and companion Markdown in the M0 review directory.
 
 | Proposed use | Rule count | Package work |
