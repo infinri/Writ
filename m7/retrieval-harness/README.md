@@ -97,7 +97,7 @@ The reader now checks the five leading budgeted hits for contiguous query words.
 | Golden methodology, anti-pattern | 4 | 0.833 | 1.000 |
 | Golden methodology, red flag | 6 | 0.792 | 0.833 |
 | Golden methodology, rationalization | 9 | 0.750 | 0.806 |
-| Golden rules, ambiguous | 47 | 0.209 | 0.214 |
+| Golden rules, ambiguous | 47 | 0.209 | 0.215 |
 
 Six golden queries moved their first relevant result earlier. None moved it later. Eight of the 265 golden lists changed order. Both held-out cohorts (12 and 11 queries) reproduced the prior reader’s exact order. Across all 288 cases, top-five membership, ordered results below five and completion/query-limit status matched the prior reader. Negative abstention remained 15/20, 4/4 and 3/3. Ambiguous hit@5 remains 12/47 on golden and 1/3 and 1/4 on the two held-out cohorts.
 
