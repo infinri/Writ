@@ -20,7 +20,14 @@ impl HumanVerifier for TestVerifier {
         _subject: &SubjectId,
         _credentials: &ActiveCredentials,
     ) -> Result<CeremonyStart, VerifierError> {
-        let state = format!("nonce-{}", NONCE.fetch_add(1, Ordering::SeqCst)).into_bytes();
+        // Integration binaries share one disposable database, but each starts
+        // its own counter. Include the test crate in the globally unique state.
+        let state = format!(
+            "{}-nonce-{}",
+            module_path!(),
+            NONCE.fetch_add(1, Ordering::SeqCst)
+        )
+        .into_bytes();
         Ok(CeremonyStart {
             client_options: Vec::new(),
             challenge_digest: Digest::of_bytes(&state),
