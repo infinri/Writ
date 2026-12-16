@@ -27,10 +27,10 @@ def exercise(directory, product, first_converter, first_mapping, second_source, 
 
 
 def verify(directory, product, first_converter, first_mapping, second_source, sql):
-    target = dict(os.environ, PGDATABASE="fixture_history_target", PGUSER="fixture_owner")
+    target = dict(os.environ, PGDATABASE="fixture_history_target")
     audit = {**target, "PGUSER": "fixture_history"}
     sink = {**audit, "PGDATABASE":"fixture_accounting_sink"}
-    sink_owner = {**sink, "PGUSER":"fixture_owner"}
+    sink_owner = {**target, "PGDATABASE": sink["PGDATABASE"]}
     sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"m12/migration-fixtures"))
     from assemble_postgres_schema import COORDINATOR
     for name in COORDINATOR:
@@ -56,7 +56,7 @@ def verify(directory, product, first_converter, first_mapping, second_source, sq
         assert result.returncode==0,result.stderr
     sink_sql("""INSERT INTO writ_effect_sink.epoch_adapter VALUES('tenant','project',:'epoch','fixture_history');
         INSERT INTO writ_effect_sink.scope VALUES('tenant','project','controlled',:'src',:'stage',:'epoch',false,
-            'fixture_history','fixture_owner','pg_read_all_stats');
+            'fixture_history',current_user,'pg_read_all_stats');
         GRANT USAGE ON SCHEMA writ_effect_sink TO fixture_history;
         GRANT SELECT ON writ_effect_sink.scope,writ_effect_sink.permit,writ_effect_sink.dispatch_binding TO fixture_history;
         GRANT EXECUTE ON FUNCTION pg_control_system() TO fixture_history""")
