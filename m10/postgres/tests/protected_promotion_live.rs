@@ -235,7 +235,9 @@ fn verified_mechanical_evidence_is_consumed_once_and_replays_after_reconnect() {
     let ledger = connect(&worker_config);
     let publisher_ledger = connect(&publisher_config);
     let mut target_cfg = worker_config.clone();
-    target_cfg.dbname("fixture_effect");
+    target_cfg
+        .dbname("fixture_effect")
+        .application_name("writ-disposable-promotion-target");
     let target = PostgresEffectAdapter::connect_tls(
         &target_cfg,
         &ca,
