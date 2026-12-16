@@ -103,3 +103,5 @@ def exercise(directory, product, first_converter, mapping_pin, sql, installer):
     run("install", success=False)
     assert run("recover") == preview
     assert sql("SELECT to_regnamespace('writ_ledger') IS NULL AND to_regnamespace('writ_effect_sink') IS NULL") == "t"
+    from test_reconcile_source_set import exercise as verify_accounting_set
+    verify_accounting_set(directory, product, first_converter, mapping_pin, (captured,digest,census,stage), sql)

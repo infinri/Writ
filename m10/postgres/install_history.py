@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from convert_receipts import (APPROVAL_PROJECTIONS, PROJECTIONS, REVOCATION_COLUMNS,
+from convert_receipts import (ACCOUNTING, CONTROLLED, APPROVAL_PROJECTIONS, PROJECTIONS, REVOCATION_COLUMNS,
                               projection_types, unique_object)
 from load_sqlite_archive import digest, private_snapshot, require
 from merge_history import prepare_set
@@ -20,9 +20,9 @@ LIMIT = 16 * 1024 * 1024
 CONTRACT = "writ-migration-receipt-projection/"
 
 
-def prepare(package, directory, *, ledger=None, prefix=""):
+def prepare(package, directory, *, ledger=None, prefix="", controlled=None):
     members = package.getmembers()
-    require(len(members) <= 8 and all(m.isreg() and m.size <= LIMIT for m in members)
+    require(len(members) <= (12 if controlled is not None else 8) and all(m.isreg() and m.size <= LIMIT for m in members)
             and sum(m.size for m in members) <= LIMIT, "unsupported historical archive size")
     meta = package.getmember("manifest.json")
     require(meta.size <= 65536, "oversized projection manifest")
@@ -38,10 +38,22 @@ def prepare(package, directory, *, ledger=None, prefix=""):
         version = CONTRACT + manifest["projection_contract"]
     if ledger is not None:
         require(extra and ledger == manifest["source_ledger"], "source ledger differs")
-    require(version in {CONTRACT + v for v in ("1", "3", "5")}, "unsupported history contract")
+    versions = ("4", "5") if controlled is not None else ("1", "3", "5")
+    require(version in {CONTRACT + v for v in versions}, "unsupported history contract")
     specs = dict(PROJECTIONS)
     bindings = {"projection_sql_sha256": "stage_execution_receipts.sql"}
-    if version != CONTRACT + "1":
+    if controlled is not None:
+        evidence = manifest["controlled_source"]
+        require(set(evidence) == {"ledger_id", "sha256", "records"}
+                and (evidence["ledger_id"], evidence["sha256"]) == controlled
+                and type(evidence["records"]) is int and evidence["records"] >= 0
+                and digest(manifest["prior_inventory_sha256"]) and digest(manifest["accounting_input_sha256"]),
+                "invalid controlled-effect or accounting binding")
+        extra.update(("controlled_source", "prior_inventory_sha256", "accounting_input_sha256"))
+        specs.update(ACCOUNTING)
+        specs.update(CONTROLLED)
+        bindings["accounting_sql_sha256"] = "stage_receipt_accounting.sql"
+    if version in (CONTRACT + "3", CONTRACT + "5") or (controlled is not None and "approval_sql_sha256" in manifest):
         specs.update(APPROVAL_PROJECTIONS)
         bindings["approval_sql_sha256"] = "stage_approval_requests.sql"
     if version == CONTRACT + "5":

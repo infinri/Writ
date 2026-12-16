@@ -25,7 +25,7 @@ COORDINATOR = (
     "m4_ceremony", "m4_grant_use", "m4_revocation", "m4_read_session", "workflow_authority", "audit_segments", "audit_retention", "security_owner_audit",
     "protected_promotion", "m4_grant_lineage", "promotion_bindings", "ordinary_transition", "delegated_promotion", "delegated_approval", "human_signoff", "quorum_promotion",
 )
-STAGING = ("stage_approval_requests", "stage_revocations", "stage_execution_receipts", "stage_receipt_accounting")
+STAGING = ("stage_approval_requests", "stage_revocations", "stage_execution_receipts", "stage_receipt_accounting", "reconcile_source_set")
 
 
 def stage_enterprise_products(stage, repo, commit, created, shared):

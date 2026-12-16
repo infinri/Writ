@@ -30,7 +30,7 @@ RECEIVER_FILES = tuple("m12/migration-fixtures/" + name for name in (
 ENTERPRISE_MODULES = ("m10/postgres/merge_history.py",)
 ENTERPRISE_COMMANDS = tuple("m10/postgres/" + name for name in (
     "load_sqlite_archive.py", "controlled_history.py", "convert_receipts.py", "install_history.py",
-    "verify_audit_tombstone.py", "native_recovery.py",
+    "verify_audit_tombstone.py", "native_recovery.py", "reconcile_source_set.py",
 ))
 COMMANDS = (
     "m8/inspect_memory.py",

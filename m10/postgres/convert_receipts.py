@@ -43,6 +43,10 @@ REVOCATION_COLUMNS = ("source_seq,source_ledger_seq,source_event_seq,target_kind
                       "actor_issuer,actor_subject,credential_id,channel,effective,reason,use_state,"
                       "challenge_id,operation,challenge_digest,context_fingerprint")
 
+CONTROLLED = {"staged_controlled_effect": (
+    "source_ledger,source_permit,target_permit,tenant,project,idempotency_key,fingerprint,result,source_effect_seq",
+    "source_permit")}
+
 INTEGER_COLUMNS = {"source_ledger_seq", "source_event_seq", "permit", "source_seq", "receipt_event_seq", "source_permit", "target_permit", "source_effect_seq"}
 
 
@@ -171,9 +175,7 @@ def convert(archive, archive_digest, source_digest, stage_digest, assignments, a
                 owner_ledger, source_count, actual = capture(controlled_effects, evidence)
             require(actual == controlled_pin, "controlled source differs")
             extra_manifest["controlled_source"] = {"ledger_id": owner_ledger, "sha256": actual, "records": source_count}
-            projections["staged_controlled_effect"] = (
-                "source_ledger,source_permit,target_permit,tenant,project,idempotency_key,fingerprint,result,source_effect_seq",
-                "source_permit")
+            projections.update(CONTROLLED)
 
         def project(exchange, schema, session_dir):
             shutil.move(directory / "assignments.copy", session_dir / "assignments.copy")

@@ -582,9 +582,9 @@ agree with those ranges. Absent historical permits stay absent.
 The input digest binds the supplied target inventory identity, quotas and
 allocator values. The staging transaction reads the verified source and
 writes temporary projections. Verification of the actual target inventory,
-authorization of those values and mappings, multi-ledger effect reconciliation
-and fenced installation against the same target state remain migration
-integration responsibilities.
+authorization of those values and mappings and fenced installation against the
+same target state remain migration integration responsibilities. Use the
+controlled source-set comparison below for multi-ledger reconciliation.
 
 ### Map the approval request and its creation audit
 
@@ -701,6 +701,68 @@ scope controls access to that historical copy. The whole set commits
 atomically through `install`; `recover` verifies it with the original
 inputs and epoch. These commands do not provision active roles, move quota
 or allocator state, or reissue effects or grants.
+
+### Reconcile controlled effects, quotas and permit ranges across sources
+
+Use the complete coordinator schema and the separate controlled effect sink.
+The coordinator observer needs database TEMP, `pg_control_system()` and SELECT
+on `writer_admission`, `permit_allocator`, `tenant_quota`, `takeover_sink`,
+`execution_receipt`, `promotion_receipt` and `m4_grant_use`. The sink observer
+needs `pg_control_system()` and SELECT on `writ_effect_sink.scope`,
+`dispatch_binding` and `permit`. Both commands use the explicit PostgreSQL
+host, database, login and TLS settings described for the historical installer.
+
+1. At the target coordinator, run `python3 -B m10/postgres/reconcile_source_set.py baseline`.
+   Retain the digest of the complete target accounting and identity namespace in
+   that database. Set each source's accounting input `prior_inventory_sha256` to
+   this digest. Set the first source's prior allocator and quotas to the observed
+   values. For each subsequent source, carry forward the preceding allocations
+   and charges for its tenants.
+2. At the separate, quiesced destination sink, run
+   `python3 -B m10/postgres/reconcile_source_set.py sink private/sink.json`.
+   Retain the independently verified file and its digest. It commits the native
+   database identity, scope mappings, occupied permits and idempotency identities,
+   including issued dispatch bindings with no final outcome. Every affected sink
+   scope must have stopped accepting work and match its coordinator admission,
+   epoch and sink identity. Observe both stores under the deployment's coordinated
+   consistency boundary and recheck them before any separately authorized cutover.
+3. Use the converter with `--target-accounting` and `--controlled-effects` for
+   each stopped SQLite ledger and its corresponding stopped controlled effect
+   owner. Retain each private version 4 (or version 5 with revocations) projection
+   as `<source-ledger-id>.tar` and independently verify the two source commitments.
+   The plan lists 2–64 distinct sources in their assigned allocation order.
+
+```json
+{
+  "contract": "writ-accounting-source-set/1",
+  "target_sha256": "<coordinator baseline>",
+  "sink_sha256": "<destination sink inventory>",
+  "sources": [
+    {"ledger":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","projection_sha256":"<first archive>","controlled_sha256":"<first controlled owner>"},
+    {"ledger":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","projection_sha256":"<second archive>","controlled_sha256":"<second controlled owner>"}
+  ]
+}
+```
+
+```sh
+python3 -B m10/postgres/reconcile_source_set.py reconcile private/accounting-set.json \
+  --expected-plan "$reviewed_plan_sha256" --source-directory private/projections --sink private/sink.json
+```
+
+The coordinator rechecks its baseline in one repeatable-read snapshot, decodes
+each bounded binary COPY archive and verifies the entire source and target
+allocation intervals, including issued numbers with no retained receipt.
+Receipt keys must be disjoint across all sources, prior execution and promotion
+receipts, prior grant spends and destination sink identities. Quota checks
+recompute cumulative charges from receipt statuses. Controlled observations
+must resolve to the exact source and target permits, scope, key and request
+fingerprint; target terminal results require corresponding independent evidence.
+Readback recreates each original controlled owner's digest in its original
+permit order. The result reports confirmed effects, unresolved receipts,
+additional outstanding charges, the next permit and a replayable comparison
+digest. Missing evidence keeps an unresolved receipt outstanding. The tool
+rolls back its temporary working tables. Active rows, writer admission,
+dispatch, grants and settlement remain with their respective authorities.
 
 ### Broker key registry and revocation
 
