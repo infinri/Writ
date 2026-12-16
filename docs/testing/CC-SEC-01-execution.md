@@ -35,6 +35,8 @@ Use the independently recorded SHA as PLAN for all block and analysis commands. 
 
 ## 3. Collect one complete block per scheduled boot
 
+Use the [scheduled host controller](../../m9/reference/README.md) to execute the full preregistered series with a fresh guest per block. The commands below describe its guest workload and evidence contract. Once the controller owns a series, it is the sole writer.
+
 Before each block on the host, record one-minute load < 1.0 and CPU temperature < 60 °C, topology and placement, IRQ and cgroup snapshots, guest steal counters and host/guest clock correlation. Verify all collectors before timing. From outside the reserved cores capture host per-core busy frequency and temperature at one-second intervals, vCPU scheduling, pressure and the same counters at end. Retain original traces, timestamps, trace-loss and collector exit statuses, including failed attempts. The collector must read real hardware counters. Guest-reported MHz cannot establish physical busy frequency.
 
 On the fresh guest run the following once for the preregistered NUMBER in 1..120. TRACE is a new path outside the measurement checkout. The tool checks guest affinity, executable and source identity, prior block completion and unique boot ID. It claims the block directory before timing and waits ten seconds. Each phase uses the original live workload, including concurrent broker closure, SC-64 and its receipt checks. The slowed series additionally supplies the frozen --slow-kernel argument to both plan and block.
