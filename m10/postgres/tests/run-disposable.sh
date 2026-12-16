@@ -322,9 +322,7 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_promoted_workflow(text,text,text,text
     writ_ledger.read_workflow(text,text,text,text,bigint,text),
     writ_ledger.reserve_sealed_allow(text,text,text,text,bigint,text,text,text,text,text,bigint) TO fixture_worker;
 GRANT EXECUTE ON FUNCTION writ_ledger.record_session_approval(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_worker;
-GRANT EXECUTE ON FUNCTION writ_ledger.session_prefix(text,text,text,text,bigint),
-    writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
-    writ_ledger.session_approval_context(text,text,text,text,bigint,text,text,text),
+GRANT EXECUTE ON FUNCTION writ_ledger.session_approval_context(text,text,text,text,bigint,text,text,text),
     writ_ledger.session_approval_display(text,text,text,text,bigint,text) TO fixture_m4;
 GRANT EXECUTE ON FUNCTION writ_ledger.session_prefix(text,text,text,text,bigint),
     writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
@@ -340,6 +338,11 @@ GRANT EXECUTE ON FUNCTION writ_ledger.read_promotion_receipt(text,text,text,text
     writ_ledger.session_signing_key(text,text,text,text,bigint,text,text),
     writ_ledger.commit_protected_promotion(text,text,text,text,bigint,text,text,text,text,text,text[],text,text,text,text,text),
     writ_ledger.commit_ordinary_transition(text,text,text,text,bigint,text,text,text,text,text,text,text,text) TO fixture_worker;
+SELECT 1 / (CASE WHEN
+    NOT has_function_privilege('fixture_m4','writ_ledger.read_sealed_receipt(text,text,text,text,bigint,text,text,text,text,text)','EXECUTE')
+    AND NOT has_function_privilege('fixture_m4','writ_ledger.append_session_head(text,text,text,text,bigint,text,text,text,text,text)','EXECUTE')
+    AND NOT has_function_privilege('fixture_worker','writ_ledger.m4_commit(text,text,text,text,bigint,text,text,text,text,text,bytea)','EXECUTE')
+    THEN 1 ELSE 0 END);
 GRANT EXECUTE ON FUNCTION writ_ledger.publish_evaluator(text,text,text,text,bigint,bigint,text,text,text,text,text,text,text),
     writ_ledger.read_evaluator_publication(text,text,text,text,bigint,text) TO fixture_takeover;
 INSERT INTO writ_ledger.workflow_custodian VALUES ('fixture-tenant','fixture-project','fixture_takeover');
