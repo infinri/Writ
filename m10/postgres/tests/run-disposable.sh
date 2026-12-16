@@ -74,7 +74,7 @@ VALUES ('pre-upgrade','project',1,'refusal','ORIGINAL_REFUSAL');
 SQL
 owner_sql -f "$schema/enterprise_lifecycle.sql"
 owner_sql -c 'CREATE ROLE fixture_previous_observer NOLOGIN; GRANT EXECUTE ON FUNCTION writ_ledger.observe_execution(text,text,text,text,bigint,text,text,text), writ_ledger.read_pending_execution(text,text,text,text,bigint), writ_ledger.reconcile_execution(text,text,text,text,bigint,text[],text[],bigint[],text[]) TO fixture_previous_observer'
-owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql" -f "$schema/allow_dispatch.sql" -f "$schema/m4_ceremony.sql" -f "$schema/m4_grant_use.sql" -f "$schema/m4_revocation.sql"
+owner_sql -f "$schema/scanned_reconciliation.sql" -f "$schema/observed_permit.sql" -f "$schema/approval_requests.sql" -f "$schema/ordinary_approval_context.sql" -f "$schema/approval_expiry.sql" -f "$schema/approval_window.sql" -f "$schema/enterprise_identity.sql" -f "$schema/enterprise_review.sql" -f "$schema/sink_takeover.sql" -f "$schema/sink_dispatch.sql" -f "$schema/key_registry.sql" -f "$schema/sealed_receipt.sql" -f "$schema/acceptance_policy.sql" -f "$schema/allow_reservation.sql" -f "$schema/allow_dispatch.sql" -f "$schema/m4_ceremony.sql" -f "$schema/m4_grant_use.sql" -f "$schema/m4_revocation.sql" -f "$schema/m4_read_session.sql"
 owner_sql -c 'GRANT EXECUTE ON FUNCTION writ_ledger.reserve_allowed(text,text,text,text,bigint,text,text,text,text,text,text),
     writ_ledger.dispatch_reserved_allow(text,text,text,text,bigint,text,text,text,text,text,text) TO fixture_previous_worker'
 owner_sql -f "$schema/workflow_authority.sql"
@@ -263,6 +263,13 @@ INSERT INTO writ_ledger.m4_approver_role VALUES ('fixture-tenant','identity-peer
 INSERT INTO writ_ledger.m4_passkey VALUES ('fixture-tenant','identity-peer','writ-local','alice',
     'peer-alice-key','other-fixture-credential',false);
 GRANT EXECUTE ON FUNCTION
+    writ_ledger.m4_credential_lengths(text,text,text,text,bigint),
+    writ_ledger.m4_inbox_ids(text,text,text,text,bigint,text),
+    writ_ledger.m4_read_actor(text,text,text,text,bigint,text,text),
+    writ_ledger.m4_login_issue(text,text,text,text,bigint,text,text,text,text,text[],bytea,text,text,text),
+    writ_ledger.m4_login_row(text,text,text,text,bigint,text),
+    writ_ledger.m4_login_refuse(text,text,text,text,bigint,text,text,text),
+    writ_ledger.m4_login_commit(text,text,text,text,bigint,text,text,text,text,bytea),
     writ_ledger.m4_context(text,text,text,text,bigint,text),
     writ_ledger.m4_actor(text,text,text,text,bigint,text,text),
     writ_ledger.m4_issue(text,text,text,text,bigint,text,text,text,text,text,text,text,text,text[],bytea,text,text,text),

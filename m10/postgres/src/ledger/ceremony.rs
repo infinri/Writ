@@ -2,6 +2,7 @@
 //! Passkeys and challenge state stay behind its configured channel. Ordinary
 //! broker, migration, OIDC verifier and effect logins cannot issue grants.
 
+mod read_session;
 mod revocation;
 
 use postgres::types::ToSql;

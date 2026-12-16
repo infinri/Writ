@@ -1488,6 +1488,36 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             FixedClock::new(at),
         );
     let actor = SubjectId::new("writ-local", "alice");
+    use writ_broker::approval_store::{CeremonyResult, ReadTarget, RecordView};
+    let login = |page| {
+        authority
+            .begin_read_session(&actor, page, "login")
+            .map_err(io_error)?
+            .map_err(|e| io_error(format!("{e:?}")))
+    };
+    let finish_login = |page, ch: &str, response: &[u8]| {
+        authority
+            .finish_read_session(&actor, page, ch, "login", response)
+            .map_err(io_error)
+    };
+    let denied_login = login("wrong-page-test")?;
+    assert!(finish_login("another-page", &denied_login.challenge_id, b"ok:cred-alice")?.is_err());
+    assert!(finish_login(
+        "wrong-page-test",
+        &denied_login.challenge_id,
+        b"ok:cred-alice"
+    )?
+    .is_err());
+    let issued_login = login("page")?;
+    let outcome = finish_login("page", &issued_login.challenge_id, b"ok:cred-alice")?
+        .map_err(|e| io_error(format!("{e:?}")))?;
+    let replay = finish_login("page", &issued_login.challenge_id, b"ok:cred-alice")?
+        .map_err(|e| io_error(format!("{e:?}")))?;
+    assert!(replay.replayed && !outcome.replayed);
+    assert_eq!(outcome.ledger_seq, replay.ledger_seq);
+    let CeremonyResult::ReadSessionOpened { session } = outcome.result else {
+        return Err(fixture());
+    };
     let approve = writ_broker::approval::ChallengeOperation::Approve;
     let local_revoker = SubjectId::new("writ-local", "project-revoker");
     let global_target = writ_broker::approval::RevocationTarget::Subject(actor.clone());
@@ -1562,6 +1592,30 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
             RequestRecorded::Exists(ApprovalStatus::Pending)
         );
         drop(hold);
+        let read = authority
+            .read_record(
+                &session,
+                &ReadTarget::ApprovalRequest {
+                    request_id: request.request_id().to_string(),
+                },
+            )
+            .map_err(io_error)?
+            .map_err(|_| fixture())?;
+        assert!(
+            matches!(read,RecordView::ApprovalRequest{request:r,status:ApprovalStatus::Pending} if *r==request)
+        );
+        assert!(
+            matches!(authority.read_record(&session,&ReadTarget::ApprovalInbox{after:String::new()}).map_err(io_error)?, Ok(RecordView::ApprovalInbox{requests,..}) if requests.contains(&request))
+        );
+        assert!(authority
+            .read_record(
+                &session,
+                &ReadTarget::ApprovalRequest {
+                    request_id: "absent".into()
+                }
+            )
+            .map_err(io_error)?
+            .is_err());
         let begin = |key| {
             authority
                 .begin(&request, &actor, approve, key)
@@ -1681,6 +1735,15 @@ fn broker_reserves_allows_and_replays_terminal_receipts_under_current_authoritie
     revoke(&writ_broker::approval::RevocationTarget::Subject(
         actor.clone(),
     ))?;
+    assert!(authority
+        .read_record(
+            &session,
+            &ReadTarget::ApprovalInbox {
+                after: String::new()
+            }
+        )
+        .map_err(io_error)?
+        .is_err());
     let offline = ActivePolicy::new(PolicyState::Absent);
     assert_eq!(
         custodian

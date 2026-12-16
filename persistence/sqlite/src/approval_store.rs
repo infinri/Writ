@@ -673,48 +673,7 @@ pub(super) fn insert_pending(
     Ok(())
 }
 
-fn request_from_context(v: &Value) -> Option<NewApprovalRequest> {
-    let s = |k: &str| v.get(k)?.as_str().map(str::to_string);
-    let subject = |v: &Value| {
-        Some(SubjectId::new(
-            v.get("issuer")?.as_str()?,
-            v.get("subject")?.as_str()?,
-        ))
-    };
-    let t = |k: &str| Timestamp::parse_rfc3339(v.get(k)?.as_str()?);
-    let agent = match v.get("agent")? {
-        Value::Null => None,
-        a => Some(subject(a)?),
-    };
-    // G4, L4: the stored context records the chain as unavailable, never a list.
-    if !matches!(v.get("delegation_chain"), Some(Value::Obj(_)))
-        && s("delegation_chain")? != writ_broker::approval::DELEGATION_CHAIN_UNAVAILABLE
-    {
-        return None;
-    }
-    Some(NewApprovalRequest {
-        request_id: s("request_id")?,
-        tenant_id: s("tenant_id")?,
-        project_id: s("project_id")?,
-        requester: subject(v.get("requester")?)?,
-        agent,
-        action_kind: s("action_kind")?,
-        canonical_resource_id: s("canonical_resource_id")?,
-        action_digest: s("action_digest")?,
-        action: v.get("action")?.clone(),
-        capabilities: v
-            .get("capabilities")?
-            .as_arr()?
-            .iter()
-            .map(|c| c.as_str().map(str::to_string))
-            .collect::<Option<Vec<_>>>()?,
-        policy_bundle_sha: s("policy_bundle_sha")?,
-        request_fingerprint: s("request_fingerprint")?,
-        created_at: t("created_at")?,
-        expires_at: t("expires_at")?,
-        required_approvers: u32::try_from(v.get("required_approvers")?.as_int()?).ok()?,
-    })
-}
+use writ_broker::approval_store::request_from_context;
 
 /// Resolve the pinned stopped-source refusal for a freshly evaluated request.
 fn review_successor(
