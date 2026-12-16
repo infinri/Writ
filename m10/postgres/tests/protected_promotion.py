@@ -363,6 +363,19 @@ def main():
         assert [member["sha"] for member in manifest["members"]] == [digest(canonical(docs[key])) for key in ("attestation","second")]
         assert query("SELECT count(*) FROM writ_ledger.promotion_attestation WHERE record_id='acc-quorum'") == "2"
 
+        # Freeze the scoped attempt independently of record, revision and idempotency labels.
+        query("""DO $$ DECLARE collision text;
+        BEGIN
+            INSERT INTO writ_ledger.promotion_receipt
+            SELECT tenant,project,'another-promotion',workflow,revision+1,fingerprint,'another-acceptance',
+                acceptance_revision,audit,evidence,seal_key,seal_material,epoch,recorded_by
+            FROM writ_ledger.promotion_receipt WHERE idempotency_key='quorum';
+            RAISE EXCEPTION 'accepted a second receipt for the committed attempt';
+        EXCEPTION WHEN unique_violation THEN
+            GET STACKED DIAGNOSTICS collision=CONSTRAINT_NAME;
+            IF collision<>'promotion_quorum_attempt_once' THEN RAISE; END IF;
+        END $$""")
+
         data=json.loads((Path(temp) / "input.json").read_bytes())
         data["human"]=True
         r=data["record"]["record"]

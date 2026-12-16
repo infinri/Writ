@@ -9,6 +9,12 @@ CREATE TABLE writ_ledger.quorum_selection (
 );
 REVOKE ALL ON writ_ledger.quorum_selection FROM PUBLIC;
 
+-- Acceptance envelopes and runner IDs may rotate, but the scoped attempt
+-- that contributed the quorum may authorize only one workflow transition.
+CREATE UNIQUE INDEX promotion_quorum_attempt_once ON writ_ledger.promotion_receipt
+    (tenant,project,workflow,((evidence#>>'{quorum,attempt}') COLLATE "C"))
+    WHERE evidence ? 'quorum';
+
 CREATE FUNCTION writ_ledger.quorum_pass_ids(t text,p text,s text,g text,e bigint,
     criterion text,class text,eligible jsonb,representative text,members jsonb)
 RETURNS text[] LANGUAGE plpgsql SET search_path=pg_catalog AS $$
@@ -209,6 +215,7 @@ EXCEPTION WHEN unique_violation THEN
     CASE collision
         WHEN 'promotion_receipt_pkey' THEN outcome:='conflict';
         WHEN 'promotion_record_once' THEN outcome:='record_replayed';
+        WHEN 'promotion_quorum_attempt_once' THEN outcome:='record_replayed';
         WHEN 'promotion_attestation_pkey' THEN outcome:='attestation_replayed';
         ELSE RAISE;
     END CASE;
