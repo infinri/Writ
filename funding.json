@@ -1,0 +1,66 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.1.json",
+  "version": "v1.1.1",
+  "entity": {
+    "type": "individual",
+    "role": "maintainer",
+    "name": "Lucio Saldivar",
+    "email": "lucio.saldivar@infinri.com",
+    "description": "I maintain Writ, an MIT-licensed developer tool from Infinri. I handle release engineering, user support and documentation for the project.",
+    "webpageUrl": {
+      "url": "https://github.com/infinri"
+    }
+  },
+  "projects": [
+    {
+      "guid": "writ",
+      "name": "Writ",
+      "description": "Writ helps teams enforce workflow requirements when using Claude Code. A local service checks supported tool actions against project rules and records the decision. Developers can inspect why an action was allowed or blocked and what still needs review.",
+      "webpageUrl": {
+        "url": "https://github.com/infinri/Writ"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/infinri/Writ"
+      },
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "developer-tools",
+        "python",
+        "automation",
+        "ai"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/infinri",
+        "description": "Contact the maintainer by email to coordinate grant paperwork or direct payment."
+      },
+      {
+        "guid": "grant",
+        "type": "other",
+        "description": "Please contact the maintainer to arrange a grant payment privately."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "writ-maintenance",
+        "status": "active",
+        "name": "Writ release maintenance and user support",
+        "description": "Fund 200 hours of maintenance at $50 per hour. Allocate 80 hours to compatibility tests and packaging, 60 to installation and upgrade guides with reproducible examples, and 60 to reproducing issues, reviewing contributions and publishing release notes. All outputs will be available in the public project.",
+        "amount": 10000,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": [
+          "grant",
+          "github-sponsors"
+        ]
+      }
+    ]
+  }
+}
