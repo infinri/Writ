@@ -154,9 +154,14 @@ def main():
         wait("document.querySelector('#result')?.textContent==='revoked'")
         assert sql("""SELECT count(*) FROM writ_ledger.m4_revocation WHERE (tenant,target,status,use_state)
             =(:'t','approval/'||:'req','consumed','unused')""", t=tenant, req=request_id) == "1"
+        # The launcher can exit before Chromium's profile writers. Ask the
+        # browser itself to shut down before TemporaryDirectory removes it.
+        browser.call("Browser.close")
+        if browser.child.wait(timeout=10) != 0:
+            raise RuntimeError("Chromium did not exit cleanly")
         stop(listener)
         assert listener.returncode == 0
-        print("Chromium virtual UV completed scoped PostgreSQL login, inbox, approval and grant revocation")
+    print("Chromium virtual UV completed scoped PostgreSQL login, inbox, approval and grant revocation")
 
 
 if __name__ == "__main__":

@@ -138,7 +138,7 @@ jobs:
           test -x "$WRIT_M10_TEST_CHROMIUM"
           export WRIT_M10_TEST_CHROMIUM
           phase="disposable TLS fixture"
-          # Drop the temporary log at step exit. Annotations contain source locations only.
+          # Keep paths, browser payloads and credentials out of failure annotations.
           log="$(mktemp "$RUNNER_TEMP/writ-postgres-recovery.XXXXXX")"
           trap 'rm -f -- "$log"' EXIT
           if WRIT_TEST_PG_SCHEMA_DIR="$image/m10/postgres" m10/postgres/tests/run-disposable.sh > "$log" 2>&1; then
@@ -147,6 +147,8 @@ jobs:
             status=$?
             printf '::error title=PostgreSQL recovery::%s failed (exit %s)\n' "$phase" "$status"
             sed -nE 's@^  File "[^"]*/((m10|m12|m5)/[A-Za-z0-9_./-]+\.py)", line ([0-9]+),.*$@::error title=PostgreSQL fixture traceback::\1:\3@p
+              s@^  File "[^"]*/(tempfile|shutil)\.py", line ([0-9]+), in (cleanup|__exit__|__init__|_rmtree|rmtree|_rmtree_safe_fd|mkdtemp)$@::error title=PostgreSQL fixture temporary directory::\1.py:\2 (\3)@p
+              s@^(OSError|PermissionError|FileNotFoundError|FileExistsError|NotADirectoryError): \[Errno ([0-9]+)\].*$@::error title=PostgreSQL fixture operating system error::\1 errno \2@p
               s@^rehearse_bootstrap\.BrowserTransportError: ([A-Za-z.]+) (pipe closed|process exited|timed out)$@::error title=PostgreSQL browser transport::\1 \2@p
               s@^psql:([^: ]*/)?([A-Za-z0-9_-]+\.sql):([0-9]+): (ERROR|FATAL):.*$@::error title=PostgreSQL fixture SQL::\2:\3@p
               s@^thread .[A-Za-z0-9_:.-]+.( \([0-9]+\))? panicked at ([A-Za-z0-9_./-]+:[0-9]+:[0-9]+):$@::error title=PostgreSQL fixture panic::\2@p
