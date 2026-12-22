@@ -94,10 +94,14 @@ validate: check-venv
 check: test bench validate
 	@echo "All checks passed."
 
-# V2 branch: legacy docs renderer would recreate deleted V1 reference pages.
-# Validate the V2 source of truth instead; this target has no venv requirement.
-docs:
+# V1 reference pages are generated from the current plugin and corpus.
+.PHONY: docs docs-check v1-docs-check
+docs: check-venv
+	$(PYTHON) scripts/render-docs.py
 	python3 scripts/check-v2-docs.py
 
 docs-check:
 	python3 scripts/check-v2-docs.py
+
+v1-docs-check: check-venv
+	$(PYTHON) scripts/render-docs.py --check

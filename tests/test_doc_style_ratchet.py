@@ -192,7 +192,7 @@ class TestExclusionCategories:
         a permanent exemption."""
         inventory = _inventory()
         _require(inventory, "style_swept_docs")
-        under_pressure_runs = [p for p in _population(inventory) if p.startswith("docs/pressure-runs/")]
+        under_pressure_runs = [p for p in _population(inventory) if p.startswith(("docs/pressure-runs/", "v1/docs/pressure-runs/"))]
         assert not under_pressure_runs, (
             f"docs/pressure-runs/ path(s) leaked into the population: {under_pressure_runs}"
         )
@@ -219,6 +219,21 @@ class TestPositiveControlAndRealPopulation:
         found_path, found_line = findings[0]
         assert str(found_path) == str(doc)
         assert found_line == 3
+
+    def test_only_exact_audit_source_fields_are_exempt(self, tmp_path: Path) -> None:
+        from m0.writ_m0.audit import cypher, rules, v1source
+
+        records = cypher.parse_corpus(v1source.read_text(rules.CORPUS)).by_label("Rule")
+        rule = next(n.props for n in records if _SEP in n.props.get("trigger", ""))
+        line = f"- **Trigger:** {rule['trigger']}"
+        packet = tmp_path / "docs/audit/m0/rule-review/batch-01.md"
+        packet.parent.mkdir(parents=True)
+        packet.write_text("\n".join([
+            f"## {rule['rule_id']}", line, line + " edited", line.replace("**Trigger:", "**Statement:"),
+            "## UNKNOWN", line,
+        ]))
+        hits = _inventory().emdash_substitute_hits(docs=[packet], repo=tmp_path)
+        assert [number for _, number in hits] == [3, 4, 6]
 
     def test_real_derived_population_has_no_finding(self) -> None:
         """THE RATCHET. Guarded by a non-emptiness precondition on the

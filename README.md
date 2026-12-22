@@ -18,4 +18,4 @@ A deployment must provision its own publisher trust, scoped credentials, knowled
 
 ## Writ V1
 
-The Claude Code integration uses the Python distribution `claude-writ`. The V1.12.0 tag contains its installation instructions and plugin sources. The preservation base for `release/1.x` is `82824dfc`. Software Engineer Package migration is a separate project. [PyPI project](https://pypi.org/project/claude-writ/) · [V1.12.0 documentation](https://github.com/infinri/Writ/tree/v1.12.0) · [V1 demo](https://infinri.github.io/Writ/docs/demo.html)
+The Claude Code integration uses the Python distribution `claude-writ`. The V1.12.0 tag contains its installation instructions and plugin sources. The preservation base for `release/1.x` is `82824dfc`. Software Engineer Package migration is a separate project. [V1 development and installation guide](v1/README.md) · [PyPI project](https://pypi.org/project/claude-writ/) · [V1.12.0 documentation](https://github.com/infinri/Writ/tree/v1.12.0) · [V1 demo](https://infinri.github.io/Writ/docs/demo.html)

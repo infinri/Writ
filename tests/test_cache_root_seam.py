@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._scope import DEFAULT_IGNORE, Universe, scan, shell_file
+from tests._scope import SCAN_ROOTS, SHELL_UNIVERSE, scan
 
 # autouse: pins cwd to a sandbox so `mode set` cannot delete THIS repo's gate artifacts.
 from tests.fixtures.session_state import sandbox_cwd  # noqa: F401
@@ -42,18 +42,6 @@ REPO = Path(__file__).resolve().parent.parent
 MARK_HOOK = REPO / "hooks" / "scripts" / "writ-mark-pending-test.sh"
 RUN_HOOK = REPO / "hooks" / "scripts" / "writ-run-pending-tests.sh"
 HELPER = REPO / "bin" / "lib" / "writ-session.py"
-
-# Same declared universe as test_session_identity_no_fallback.py, and for the same reason:
-# a cache path can be built in any shell file, so a scan over one directory would report a
-# zero it never earned. docs/ is ignored -- the only shell under it is the archived
-# pressure-run transcripts, which nothing sources and nothing executes.
-SHELL_UNIVERSE = Universe(
-    base=REPO,
-    dirs=("hooks/scripts", "hooks/git", "bin", "bin/lib", "scripts", "scripts/lib"),
-    match=shell_file,
-    ignore=DEFAULT_IGNORE + ("docs",),
-)
-SCAN_ROOTS = tuple(REPO / d for d in SHELL_UNIVERSE.dirs)
 
 # A cache directory built from the script's own location: `$WRIT_DIR/cache`,
 # `${SKILL_DIR}/cache`, `$_WRIT_SKILL_DIR/cache`. The correct form names the same default

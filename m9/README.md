@@ -485,9 +485,11 @@ the same `cut` and an `owners` array. Each entry binds its `name`,
 numeric OS `uid`, absolute `socket` and `profile_sha256`. The
 coordinator runs the installed primary capture using its normal arguments:
 
-    python3 -E -s -S -B owner_recovery.py coordinate --profile CUT_PROFILE \
-      --profile-sha256 PIN --scratch PRIVATE --destination CUT_RECEIPT \
-      --timeout SECONDS -- PRIMARY_CAPTURE_ARGUMENTS
+```bash
+python3 -E -s -S -B owner_recovery.py coordinate --profile CUT_PROFILE \
+  --profile-sha256 PIN --scratch PRIVATE --destination CUT_RECEIPT \
+  --timeout SECONDS -- PRIMARY_CAPTURE_ARGUMENTS
+```
 
 The owner holds a SQLite writer reservation until the primary capture
 finishes. The coordinator and each owner check live OS peer identity and

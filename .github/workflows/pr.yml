@@ -207,7 +207,7 @@ jobs:
                   await db.close()
           asyncio.run(main())
           '
-      - name: Run tests
+      - name: Run V1 compatibility tests
         run: make test SHARD=${{ matrix.shard }} SHARDS=$TEST_SHARDS JUNIT_XML=junit-shard-${{ matrix.shard }}.xml
       # THE NO-WIPE PROOF, and the reason seeding a witness is worth doing rather
       # than relaxing the assertion. A run that emptied the production-address
@@ -299,7 +299,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-writ
-      - name: Run benchmarks
+      - name: Run V1 benchmarks
         # Shared runners are several times slower than the reference machine on
         # the genuinely hardware-bound cold-start target (measured 5.5s vs <1s,
         # identical warm behavior; 13.31s observed on a slow runner 2026-08-15,
@@ -324,5 +324,7 @@ jobs:
           .venv/bin/pip install --upgrade pip
           .venv/bin/pip install -e '.[dev]' -r requirements-v2-docs.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Validate documentation and schemas
+      - name: Check generated V1 references against the candidate plugin
+        run: make v1-docs-check
+      - name: Validate V2 documentation and schemas
         run: make docs-check

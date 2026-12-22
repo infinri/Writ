@@ -63,6 +63,7 @@ RENAME_SWEEP_DIRS = [
     WRIT_ROOT / "tests",
     WRIT_ROOT / "hooks" / "scripts",
     WRIT_ROOT / "docs",
+    WRIT_ROOT / "v1" / "docs",
 ]
 
 
