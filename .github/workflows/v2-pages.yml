@@ -62,7 +62,7 @@ jobs:
           <style>body{background:#0b1722;color:#e5f1f6;font:16px/1.7 system-ui;margin:0;padding:10vh 7vw}main{max-width:760px;margin:auto}a{color:#83e9d1}h1{font-size:2.5rem}article{padding:20px;border:1px solid #345467;border-radius:12px;margin:18px 0}</style>
           </head><body><main><h1>Writ documentation</h1><p>Choose a documentation version:</p>
           <article><h2>Writ V1</h2><p>Current released Claude Code integration.</p><a href="docs/demo.html">Watch the existing demo</a></article>
-          <article><h2>Writ V2 — Architecture</h2><p>Model-agnostic and domain-agnostic execution platform. Design in progress; not yet released.</p><a href="v2/docs/architecture/index.html">Open V2 architecture website</a></article>
+          <article><h2>Writ V2 — Architecture</h2><p>Experimental Core source and declarative package development. Stable qualification is open.</p><a href="v2/docs/architecture/index.html">Open V2 architecture website</a></article>
           </main></body></html>
           HTML
 
