@@ -32,6 +32,7 @@ except ModuleNotFoundError:  # pragma: no cover
 from writ.config import DEFAULT_NEO4J_PASSWORD
 
 REPO = Path(__file__).resolve().parent.parent
+V1 = REPO / "v1"
 COMPOSE = REPO / "docker-compose.yml"
 SERVER_LIB = REPO / "scripts" / "lib" / "writ-server-lib.sh"
 VENV_LIB = REPO / "bin" / "lib" / "writ-venv.sh"
@@ -539,7 +540,7 @@ class TestExampleAndDocs:
 
     @pytest.mark.parametrize(
         "path",
-        [REPO / "docs" / "install.md", REPO / "SECURITY.md", REPO / "HANDBOOK.md"],
+        [V1 / "docs" / "install.md", V1 / "SECURITY.md", V1 / "HANDBOOK.md"],
         ids=lambda p: p.name,
     )
     def test_the_docs_name_the_set_password_command(self, path):
@@ -547,9 +548,9 @@ class TestExampleAndDocs:
 
     @pytest.mark.parametrize(
         "path",
-        [REPO / "docs" / "install.md", REPO / "docs" / "reference" / "configuration.md",
-         COMPOSE, REPO / "HANDBOOK.md", REPO / "SECURITY.md",
-         REPO / "docs" / "adr" / "ADR-neo4j-password-baseline.md"],
+        [V1 / "docs" / "install.md", V1 / "docs" / "reference" / "configuration.md",
+         COMPOSE, V1 / "HANDBOOK.md", V1 / "SECURITY.md",
+         V1 / "docs" / "adr" / "ADR-neo4j-password-baseline.md"],
         ids=lambda p: p.name,
     )
     def test_no_doc_recommends_a_persistent_export_of_the_password(self, path):
@@ -558,19 +559,19 @@ class TestExampleAndDocs:
         assert "export WRIT_NEO4J_PASSWORD" not in path.read_text()
 
     def test_security_says_who_can_read_the_password_through_docker(self):
-        text = " ".join((REPO / "SECURITY.md").read_text().split())
+        text = " ".join((V1 / "SECURITY.md").read_text().split())
         for phrase in ("docker inspect", "NEO4J_AUTH", "healthcheck", "process list",
                        "never on the host", "root-equivalent"):
             assert phrase in text, phrase
 
     def test_the_docs_describe_concurrent_runs(self):
-        adr = (REPO / "docs" / "adr" / "ADR-neo4j-password-baseline.md").read_text()
-        install = (REPO / "docs" / "install.md").read_text()
+        adr = (V1 / "docs" / "adr" / "ADR-neo4j-password-baseline.md").read_text()
+        install = (V1 / "docs" / "install.md").read_text()
         for text in (adr, install):
             assert "--if-default" in text
             assert ".writ.toml.lock" in text
 
     def test_the_decision_record_exists(self):
-        adr = REPO / "docs" / "adr" / "ADR-neo4j-password-baseline.md"
+        adr = V1 / "docs" / "adr" / "ADR-neo4j-password-baseline.md"
         assert adr.is_file()
         assert REMEDY in adr.read_text()

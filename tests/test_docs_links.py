@@ -18,7 +18,7 @@ from urllib.parse import unquote
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent
+V1 = Path(__file__).resolve().parents[1] / "v1"
 
 ENTRY_DOCS = (
     "README.md",
@@ -98,7 +98,7 @@ def _slugs(text: str) -> set[str]:
     return out
 
 
-def broken_links(doc: Path, *, repo: Path = REPO) -> list[tuple[int, str, str]]:
+def broken_links(doc: Path, *, repo: Path = V1) -> list[tuple[int, str, str]]:
     """(line, target, reason) for every unresolved relative link or image."""
     text = doc.read_text(encoding="utf-8")
     scan = _blank_code(text)
@@ -134,7 +134,7 @@ def _relative_link_count(doc: Path) -> int:
 
 
 def _tracked_or_present(rel: str) -> Path:
-    p = REPO / rel
+    p = V1 / rel
     if not p.is_file():
         pytest.fail(f"entry-point doc missing from working tree: {rel}")
     return p
@@ -204,17 +204,17 @@ class TestScannerControls:
 
 class TestHeroAsset:
     def test_hero_exists(self):
-        assert (REPO / HERO).is_file(), f"{HERO} is missing"
+        assert (V1 / HERO).is_file(), f"{HERO} is missing"
 
     def test_hero_is_png(self):
-        p = REPO / HERO
+        p = V1 / HERO
         assert p.is_file(), f"{HERO} is missing"
         assert p.read_bytes()[:8] == PNG_SIGNATURE
 
     def test_readme_references_hero(self):
         readme = _tracked_or_present("README.md")
         scan = _blank_code(readme.read_text(encoding="utf-8"))
-        hero = (REPO / HERO).resolve()
+        hero = (V1 / HERO).resolve()
         targets = [
             (readme.parent / unquote(m.group(1).strip("<>").partition("#")[0])).resolve()
             for m in re.finditer(r"!\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)", scan)
