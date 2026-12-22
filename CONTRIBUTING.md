@@ -18,7 +18,7 @@ python3 -B -m unittest discover -s docs/contracts/management
 python3 -B -m unittest discover -s docs/contracts/proposed
 ```
 
-The checker validates repository links and contract fixtures. Run changed command examples in a disposable environment. For runtime changes, use the owning component’s tests and the pinned toolchain. Include a negative case for an enforcement change and measurements for a changed hot path. Run V1 graph-backed checks only against disposable data. `make docs-check` invokes the V2 checker. `make docs` also regenerates V1 reference pages. [Source installation](docs/getting-started/install.md) · [CI commands](.github/workflows/v2-docs.yml) · [Make targets](Makefile)
+The checker validates repository links and contract fixtures. Run changed command examples in a disposable environment. For runtime changes, use the owning component’s tests and the pinned toolchain. Include a negative case for an enforcement change and measurements for a changed hot path. Run V1 graph-backed checks only against disposable data. `make docs` and `make docs-check` validate V2. In a checkout with full history, `make v1-docs-check` compares the candidate plugin and corpus against the [pinned V1 references](scripts/v1-docs-revision). Regenerate V1 pages on `release/1.x`. [Source installation](docs/getting-started/install.md) · [CI commands](.github/workflows/v2-docs.yml) · [Make targets](Makefile)
 
 ## Prepare a change for review
 

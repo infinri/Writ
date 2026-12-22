@@ -94,13 +94,8 @@ validate: check-venv
 check: test bench validate
 	@echo "All checks passed."
 
-# V1 reference pages are generated from the current plugin and corpus.
 .PHONY: docs docs-check v1-docs-check
-docs: check-venv
-	$(PYTHON) scripts/render-docs.py
-	python3 scripts/check-v2-docs.py
-
-docs-check:
+docs docs-check:
 	python3 scripts/check-v2-docs.py
 
 v1-docs-check: check-venv

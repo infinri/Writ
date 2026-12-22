@@ -2,7 +2,7 @@
 name = "claude-writ"
 version = "1.12.0"
 description = "Guardrails for Claude Code: the rules that fit the task delivered per prompt, and no risky writes before you approve a plan and tests. Hybrid retrieval (BM25 + vector + graph traversal + weighted ranking, with an abstention gate) over a Neo4j knowledge graph, wired in through hook scripts and a session state machine."
-readme = "v1/README.md"
+readme = { text = "The Writ V1 Claude Code plugin. [Installation and maintenance guide](https://github.com/infinri/Writ/blob/release/1.x/v1/README.md).", content-type = "text/markdown" }
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -126,6 +126,9 @@ benchmark = [
 
 [project.scripts]
 writ = "writ.cli:app"
+
+[tool.setuptools.package-data]
+"writ.shared" = ["blackbox-census.json"]
 
 [tool.setuptools.packages.find]
 include = ["writ*"]

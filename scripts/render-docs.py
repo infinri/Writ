@@ -8,9 +8,8 @@ Four pages under v1/docs/reference/ are GENERATED, never hand-edited:
   hooks.md     <- hooks/hooks.json
   rulebook.md  <- writ-corpus.cypher
 
-Run `make docs` after changing any source; `make v1-docs-check` diffs without
-writing. Deliberately NOT invoked from pytest: documentation is not a test
-surface. Output is deterministic (no timestamps) so diffs stay clean.
+Run `make v1-docs-check` to compare all four outputs to the pinned V1 revision.
+Regenerate the maintained pages on release/1.x.
 
 Requires the venv interpreter (imports writ.cli and writ.server).
 """
@@ -19,11 +18,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-OUT = REPO / "v1" / "docs" / "reference"
+REVISION = (REPO / "scripts/v1-docs-revision").read_text().strip()
 
 BANNER = (
     "<!-- GENERATED FILE - do not edit. Source: {source}. "
@@ -218,22 +218,15 @@ PAGES = {
 
 
 def main() -> int:
-    check = "--check" in sys.argv
     drifted = []
     for name, render in PAGES.items():
-        content = render()
-        path = OUT / name
-        current = path.read_text() if path.exists() else None
-        if check:
-            if current != content:
-                drifted.append(name)
-        elif current != content:
-            path.write_text(content)
-            print(f"wrote {path.relative_to(REPO)}")
-        else:
-            print(f"unchanged {path.relative_to(REPO)}")
-    if check and drifted:
-        print("stale (run `make docs`): " + ", ".join(drifted), file=sys.stderr)
+        expected = subprocess.check_output(
+            ["git", "show", f"{REVISION}:v1/docs/reference/{name}"], cwd=REPO
+        )
+        if render().encode("utf-8") != expected:
+            drifted.append(name)
+    if drifted:
+        print("Candidate differs from V1 references: " + ", ".join(drifted), file=sys.stderr)
         return 1
     return 0
 

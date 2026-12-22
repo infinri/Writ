@@ -34,9 +34,9 @@ from writ.graph.ingest import (
 from writ.graph.schema import SubagentRole
 
 from tests._bible_guard import requires_bible
+from tests._v1_docs import archived_docs
 
 pytestmark = requires_bible
-
 
 WRIT_ROOT = Path(__file__).resolve().parent.parent
 BIBLE_METHODOLOGY = WRIT_ROOT / "bible" / "methodology"
@@ -63,7 +63,7 @@ RENAME_SWEEP_DIRS = [
     WRIT_ROOT / "tests",
     WRIT_ROOT / "hooks" / "scripts",
     WRIT_ROOT / "docs",
-    WRIT_ROOT / "v1" / "docs",
+    archived_docs() / "docs",
 ]
 
 
@@ -203,7 +203,7 @@ class TestRenameComplete:
                 except (UnicodeDecodeError, OSError):
                     continue
                 if needle in text:
-                    hits.append(str(path.relative_to(WRIT_ROOT)))
+                    hits.append(str(path))
         assert not hits, f"Stale '{needle}' still present in: {hits}"
 
 

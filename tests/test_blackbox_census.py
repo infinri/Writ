@@ -304,7 +304,7 @@ class TestCommittedArtifactLeaksNoHomePath:
     """
 
     def test_the_artifact_contains_no_expanded_home_path(self) -> None:
-        artifact = Path(__file__).resolve().parents[1] / "v1" / "docs" / "reference" / "blackbox-census.json"
+        artifact = Path(__file__).resolve().parents[1] / "writ" / "shared" / "blackbox-census.json"
         raw = artifact.read_text(encoding="utf-8")
         assert raw.strip(), "the artifact exists but is empty, so this check would be vacuous"
         home = os.path.expanduser("~")
