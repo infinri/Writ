@@ -1,5 +1,7 @@
 # Threat model — Writ V2
 
+The controls below are design requirements. The experimental workshop uses disposable identities and a retrieval-only workflow. For this revision, see `docs/security/qualification.md` in the source checkout.
+
 ## Assets
 
 Authority to perform tool effects; user/organization approvals; source code and secrets; graph and Recall memories; tenant boundaries; audit receipts; policy bundles; evidence lineage; enterprise availability.
@@ -26,9 +28,9 @@ Authority to perform tool effects; user/organization approvals; source code and 
 | Memory ingestion | Poisoned persistent instruction | Provenance, confidence, consent and separate enforcement plane |
 | Broker execution | TOCTOU or duplicate side effect | Revalidate target at use, idempotency, receipts, reconciliation |
 | Local state | Symlink tampering, cached session confusion | Secure directories, scoped keys, revisioned storage |
-| Extension | Code execution, data egress | Optional WASM with explicit capabilities/fuel/limits; host OS isolation where needed |
+| Extension | Code execution, data egress | Deferred executable extension design requires capability and resource limits and host isolation where needed |
 | Audit pipeline | Lost/forged history | Append-only durable linkage, integrity verification, independent permissions |
-| Workflow promotion / acceptance | Fabricated results, artifact swap, self-edited requirements, transition bypass, evaluator compromise | Acceptance Gate Integrity: signed AcceptanceRecord checked at use time with CAS, registered evaluators, Writ-controlled mechanical runner, human signoff via approval service ([specification](../architecture/acceptance-gate-integrity.md), INV-32..INV-39, proposed) |
+| Workflow promotion / acceptance | Fabricated results, artifact swap, self-edited requirements, transition bypass, evaluator compromise | Acceptance Gate Integrity: authenticated AcceptanceRecord checked at use time with CAS, registered evaluators, Writ-controlled mechanical runner, human signoff via approval service ([specification](../architecture/acceptance-gate-integrity.md), INV-32..INV-39, accepted at demonstrated design scope in D-066) |
 | Control Center / management API | Agent reaches admin functions; CSRF; stored XSS; toggles weaken enforcement; outage blocks decisions | Separate management realm, step-up for high-risk actions, registry-side invariant checks, untrusted rendering, plane outside the hot path ([trust and authorization](../control-center/trust-and-authorization.md), INV-27..INV-31) |
 
 ## Enforcement profiles

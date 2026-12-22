@@ -1,6 +1,6 @@
 # Control Center: user journeys and navigation architecture
 
-**Status: PLANNED.** Design target; no UI exists. Requirement ids refer to the [product specification](README.md).
+These journeys are design targets. The installed gateway includes scoped forms and read views. See the interface reference for current access and the product specification for requirement IDs. [Implemented interface](../interfaces/README.md) · [Product specification](README.md)
 
 ## Information architecture
 

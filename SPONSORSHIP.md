@@ -12,7 +12,7 @@ I'm Lucio Saldivar, an engineer. Writ is independently built and maintained by m
 
 ## What you're supporting
 
-Writ does three things for Claude Code:
+The V1 Claude Code integration provides these features. Current V2 work focuses on the experimental Core and declarative packages. [V2 overview](README.md)
 
 - **Enforcement.** Checks that run when a tool is called and can block an action, ask you to confirm, or report a finding.
 - **Context.** It delivers the rules, methodology, and past decisions that fit the work happening now, instead of everything at once.

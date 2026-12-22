@@ -4,7 +4,8 @@
 
 - Build the experimental Linux service and management client. Choose the optional workshop to try the package lifecycle with disposable identities. [Source installation](getting-started/install.md)
 - Customize a package manifest and artifact schema, run a search, and compare the result with the source digest. [Package tutorial](../m11/README.md)
-- Configure the installed management client and the owners it calls. [Management guide](../m9/management/README.md)
+- Look up a command, JSON request, credential or refusal for the local management client, loopback HTTPS gateway or service socket. [CLI and API reference](interfaces/README.md)
+- Verify and stage a native delivery, select an offline image, or restore a stopped profile. [Deployment and rollback](operations/deployment.md) · [Incident response and recovery](operations/incident-and-recovery.md)
 
 ## Understand the implementation
 
@@ -16,6 +17,8 @@
 
 The runnable package profile supports an ordered search and record workflow. Managed model loops, executable plugins and distributed scheduling remain planned or deferred. The domain manifests illustrate proposed packages. [Package profile](../m11/README.md#shared-m11-scope) · [Design fixtures](packs/README.md)
 
-Stable release acceptance depends on the selected deployment profile. Consult the release criteria and host qualification inventory for outstanding trials. The implementation plan, ADRs and evidence record the scope of earlier decisions and test runs. [Release criteria](implementation/V2-PUBLIC-DEVELOPMENT.md) · [Host qualification](implementation/M5A-SME-QUALIFICATION.md) · [Plan](implementation/MASTER-IMPLEMENTATION-PLAN.md) · [Decisions](decisions/) · [Test evidence](implementation/TEST-EVIDENCE.md)
+Stable release acceptance depends on the selected deployment profile. Use the qualification table to find what has been exercised, which live checks remain, and the evidence for each claim. The implementation plan, ADRs and evidence record the scope of earlier decisions and test runs. [Release criteria](implementation/V2-PUBLIC-DEVELOPMENT.md) · [Qualification by profile](security/qualification.md) · [Plan](implementation/MASTER-IMPLEMENTATION-PLAN.md) · [Decisions](decisions/) · [Test evidence](implementation/TEST-EVIDENCE.md)
 
 For V1 migration work, start with the baseline inventory and its source provenance. [Migration guide](migration/v1-to-v2.md) · [V1 baseline](audit/V1-ARCHITECTURE-BASELINE.md) · [M0 audit](audit/m0/SUMMARY.md)
+
+For topic branches, component ownership and the local documentation checks, see the [contributor guide](../CONTRIBUTING.md).

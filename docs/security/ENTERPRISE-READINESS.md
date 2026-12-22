@@ -1,6 +1,8 @@
 # Enterprise security and SOC 2 readiness
 
-**Status:** owner-authorized planning direction (2026-11-10, America/Chicago); controls below are PLANNED, not implemented or independently examined. Tracking: ENT-00..ENT-08 in [TASKS](../implementation/TASKS.md). Release and production remain NO-GO. This plan does not accept ADR-0002 or ADR-0008.
+The following is the original assurance plan. Its M1 language decision and ADR-0008 status reflect November 10. Rust was subsequently accepted for the tested kernel and broker, and ADR-0008 was accepted at demonstrated design scope. Stable enterprise qualification remains open. For this revision, see `docs/security/qualification.md` in the source checkout.
+
+**Historical status:** owner-authorized planning direction (2026-11-10, America/Chicago); controls below are PLANNED, not implemented or independently examined. Tracking: ENT-00..ENT-08 in [TASKS](../implementation/TASKS.md). Release and production remain NO-GO. This plan does not accept ADR-0002 or ADR-0008.
 
 ## 1. Product and assurance direction
 

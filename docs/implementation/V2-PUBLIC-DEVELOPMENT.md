@@ -1,5 +1,7 @@
 # V2 public development and release acceptance
 
+Experimental Core is developed on `main`. V1 maintenance continues on `release/1.x`. The branch table and publication checklist below record the cutover plan. Consult the release criteria and profile evidence for current qualification. [Profile qualification](../security/qualification.md)
+
 ## Branches and owners
 
 | Ref | Purpose | Acceptance |
@@ -10,6 +12,8 @@
 | Future `release/2.x` and `v2.*` tags | Stabilized Core profiles, fixes and signed distributions. | Release owner selects exact source, supported platforms and enabled features, completes the applicable gates below and signs acceptance before tagging. Domain packages have their own version, publisher, dependencies and acceptance. |
 
 ## Experimental publication blockers
+
+This is the pre-merge checklist preserved with the original base and required evidence. The merge alone establishes neither effective GitHub protections nor live qualification.
 
 1. **Live refs and protections.** The maintainer independently verified main at `82824dfc6e6ee6dc35b24965f8c5b66c7968fa67` (plugin 1.12.0). The local preservation ref names that exact commit and contains tag `v1.12.0`. The Core candidate incorporates this base. Verify the remote preservation ref and its protections, then read the effective main rules, reviews, required contexts and producer IDs from GitHub. Retain any requirements beyond the documented list. No remote state is inferred from local refs.
 2. **Exact-candidate required checks.** The ordinary workflow in this change selects main PRs and pushes. Demonstrate all six V2 contexts on the actual current-base PR evaluation SHA, together with existing main checks. The production job includes CC-SEC-01 and dependency checks. Review measured latency misses under the experimental policy below. All other required failures block promotion. D-049 expired December 18, 2026 UTC. Verify current advisory policy on each applicable lock and profile. [Required context names and producers](../../m5/containment-ci/provisioning/PROPOSAL.md#exact-writ-branch-changes) · [Evidence and remaining work](SESSION-HANDOFF.md#current-recovery-state)

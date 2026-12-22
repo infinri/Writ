@@ -36,7 +36,7 @@ A read-only replay of the [M0 worksheet generator](../../m0/writ_m0/audit/rule_r
 | M9 local beta | CC-M9 and P-20 require the unified local UI, local administration and managed accounts (CC-AD02), CLI/API parity (CC-G14, CC-UX-08), usability and the local browser transport security controls (CC-SEC-06). These are already assigned to M9. CC-G06 and CC-UX-09 place the explanation UI there and its service foundation in M3. |
 | M10 enterprise | TLS and restricted enterprise transport, OIDC/SAML and automation service accounts, enterprise identity administration (CC-AD11), and CC-R06 staged rollout and enterprise separation are assigned to M10. Production key management remains explicitly carried in M5/M9 under CO-M5M9-01. |
 
-ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+At this checkpoint ADR-0008 was approved in principle. The owner subsequently accepted the design at demonstrated scope under D-066 on December 12. Release and production require separate evidence. [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md) · [Profile qualification](../security/qualification.md)
 
 ## December dependency-checkpoint sprint
 

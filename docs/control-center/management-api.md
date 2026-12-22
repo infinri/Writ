@@ -1,6 +1,6 @@
 # Control Center: management API architecture
 
-**Status: PARTIAL.** M6 slices 5A through 5F deliver [disposable policy, evaluator, waiver, custom-contract and Capability Pack administration](../../m6/management/README.md) through a typed in-process API and a fixture CLI. Each owning service commits its mutation and audit in its own transaction. The custom-contract owner also records idempotency and recovery in that transaction. Where management persists separate dispatch intent, it correlates that intent with the authoritative receipt. The transport and remaining resource operations are design targets. Decision record: [ADR-0007](../decisions/ADR-0007-control-center-management-plane.md).
+The management plane has an installed CLI, scoped owner interfaces and a loopback HTTPS Control Center. This page records the architectural requirements and parity targets. [Implemented interfaces](../interfaces/README.md) · [Management-plane decision](../decisions/ADR-0007-control-center-management-plane.md)
 
 ## Components
 
@@ -21,47 +21,21 @@ flowchart LR
   Kernel -->|emits| Telemetry
 ~~~
 
-The management service is a separate process. The kernel has **no dependency** on it: the kernel pulls signed bundles from the registry on its own schedule and never waits on, calls or receives pushes from the management service (INV-27). The management service holds no ingress seal key, broker permit key or approval signing key.
+The diagram shows the design boundary. Management dispatches to the responsible owner. INV-27 requires kernel decisions to remain independent of management availability.
 
 ## API conventions
 
-| Concern | Rule |
-|---|---|
-| Versioning | Path-versioned (`/manage/v1/...`); additive changes within a major version; breaking changes need a new major and a deprecation window of at least one minor release |
-| Contracts | Request and response schemas in `docs/contracts/management/` (created at M2), validated in CI with positive and negative fixtures like the core contracts |
-| Authentication | Every request authenticated as a **human or service principal of the management realm**; agent and host-adapter credentials are refused (INV-28, CC-SEC-02) |
-| Authorization | Evaluated by the management authorization policy ([trust and authorization](trust-and-authorization.md)); deny by default |
-| Concurrency | Mutations carry the expected revision (`If-Match`); stale revisions return `409 REVISION_CONFLICT` (INV-17) |
-| Idempotency | Mutations accept an idempotency key; a replay with a different body returns `409 IDEMPOTENCY_CONFLICT` |
-| Preview | Every mutation supports `preview=true`, returning the computed effect without applying it (CC-G08) |
-| Audit | Every accepted mutation returns the id of its security audit event; if the audit record cannot be written, the mutation is refused (CC-SEC-08) |
-| Pagination | Cursor-based; default 50, maximum 500; server-side query timeout 5 s by default (CC-G02) |
-| Long operations | Imports, reindex, backup, restore, migrations and deletion reconciliation run as jobs with status, progress, cancel and result resources |
-| Errors | Stable machine codes, user message, cause and recovery step; no stack traces (CC-G11) |
-| Secrets | No response field ever carries a secret value; keys are referenced by id and fingerprint only (INV-31) |
-| Rate limits | Per principal and per endpoint class; exceeding returns `429` with retry time |
+Installed clients use operation-specific JSON envelopes and the HTTPS gateway exposes family routes. See the reference for authentication, scope, request examples, response formats and actual HTTP status codes. [Core CLI and API reference](../interfaces/README.md)
+
+The product design calls for versioned contracts, bounded pagination, auditable mutations, preview and idempotency. Each operation defines its revision and confirmation fields and limits. A uniform HTTP conflict, retry or job protocol remains a design goal. [Lifecycle semantics](lifecycle-semantics.md) · [Management contracts](../contracts/management/)
 
 ## Resource groups
 
-| Group | Example resources | First milestone |
-|---|---|---|
-| `health` | components, checks | M9 (M5 for adapters) |
-| `audit` | events, decisions, effects, approvals, timelines, explanations, exports | M3 |
-| `approvals` | requests, decisions on requests, grants (metadata), revocations | M4 |
-| `policies` | bundles, drafts, versions, simulations, publications, activations | M6 |
-| `contracts` | schemas, versions, validations, registrations, deprecations | M6 |
-| `evaluators` | scoped registry inspection, publication, revocation and history | M6 |
-| `waivers` | scoped criterion waiver request, approval, historical receipt and current validation | M6 |
-| `packs` | immutable versions, current verification, selection, history and receipt recovery | M6 |
-| `integrations` | adapters, coverage, configurations, compatibility | M5 |
-| `knowledge` | sources, imports, documents, chunks, index health, retrieval inspections | M7 |
-| `memory` | memories, relationships, corrections, consent, retention | M8 |
-| `admin` | tenants, projects, users, roles, keys (metadata), settings, backups, restores, migrations, logging, diagnostics | M2 (tenancy contracts), M9 |
-| `jobs` | jobs | M7 |
+The [management family table](../interfaces/README.md#management-families) lists the implemented routes.
 
 ## Essential operations
 
-These must be available through both the `writ` CLI and the API, so headless installations never need the UI (CC-G14):
+CC-G14 specifies parity for the following user tasks. Each needs a successful exercise of the applicable CLI and HTTPS operations in the selected profile. [Paired operation inventory](../../m9/test_browser_management.py)
 
 1. Health and status of all components.
 2. Search and show audit events, decisions, effects and their explanations; export with integrity proof; verify an export offline.
@@ -76,6 +50,8 @@ These must be available through both the `writ` CLI and the API, so headless ins
 
 ## Hot-path isolation
 
+These are design requirements. The conventional workload checks decision equivalence and timing for its tested profile. A stable release needs a strict passing result on the selected source. [CC-SEC-01 qualification](../implementation/V2-PUBLIC-DEVELOPMENT.md#experimental-main-and-cc-sec-01)
+
 - The kernel decision path imports no management module and opens no connection to the management service.
 - Audit and telemetry are written by the kernel and broker into their own stores; the management service reads them through read-only views or replicas.
 - Management queries run with bounded time, rows and memory and, for SQLite, on a separate read connection so they cannot hold the write lock the broker needs.
@@ -83,5 +59,4 @@ These must be available through both the `writ` CLI and the API, so headless ins
 
 ## Transport
 
-- **Local:** the service listens on loopback only (or a Unix domain socket), on a port chosen at install. The UI is served by the same service. Browser sessions use HttpOnly, Secure, SameSite=Strict cookies plus a CSRF token, and the service checks `Origin` and `Host` (CC-SEC-06). The CLI authenticates with a local credential file readable only by the installing user.
-- **Enterprise (M10):** TLS, OIDC or SAML sign-in, service accounts for automation, network policy restricting the management port.
+The local operator invokes the installed management client directly. The browser uses a loopback TLS gateway bound to an admitted human session. Deployment owners provision TLS, identity, credentials and backing services. The broader enterprise deployment and assurance requirements remain profile-specific. [Transport reference](../interfaces/README.md#https-management-api) · [Installed gateway configuration](../../m9/management/README.md#installed-policy-identity-and-browser-access)

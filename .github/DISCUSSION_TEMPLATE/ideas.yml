@@ -12,10 +12,10 @@ body:
       options:
         - Guardrails or enforcement
         - Human approval
-        - Modes or workflow
+        - Packages or workflows
         - Rules or retrieval
         - Memory, recall, or handoffs
-        - Sub-agents or review
+        - Management CLI or API
         - Installation or operations
         - Documentation
         - Something else
@@ -27,7 +27,7 @@ body:
     attributes:
       label: What problem are you seeing?
       description: Describe the risky action, missing context, repeated friction, or failure you want to address.
-      placeholder: Claude can currently...
+      placeholder: When I run the workflow...
     validations:
       required: true
 

@@ -1,5 +1,7 @@
 # Local knowledge and Recall management
 
+For a concise guide to installed CLI arguments, HTTPS family routes and response codes, use the CLI and API reference in the source documentation. The procedures below cover owner configuration and profile-specific operations. For this revision, see `docs/interfaces/README.md` in the source checkout.
+
 Build with `cargo build --locked --manifest-path m9/management/Cargo.toml`.
 The `writ-manage-local knowledge MANAGEMENT_DB CREDENTIAL_FILE` and
 `writ-manage-local memory MANAGEMENT_DB CREDENTIAL_FILE` commands accept

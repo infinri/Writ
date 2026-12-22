@@ -1,6 +1,6 @@
 # writ-approval-server: production entry point and browser coverage (Y3, D-043)
 
-Status: implemented on a worker branch, not yet integrated or independently reviewed. Release and production stay NO-GO (ADR-0008 approved in principle).
+The Rust workspace includes this SQLite-backed loopback approval server and its entry-point and shutdown tests. The browser rehearsal uses a virtual authenticator. Real-device and host qualification remain open. For this revision, see `docs/security/qualification.md` in the source checkout.
 
 ## Entry point `writ-approval-server`
 
@@ -9,16 +9,16 @@ Release binary of the workspace crate `writ-approval-server` (`approval-server/`
 ```
 writ-approval-server --ledger <path> --port <1..65535> --rp-id localhost \
   --origin http://localhost:<port> --channel <identity> --subject-issuer <issuer> \
-  [--drain-seconds <1..30>]
+  [--drain-seconds <1..30>] [--governed-waivers]
 ```
 
-Every setting except the drain period is required, and each is given at most once on the command line. There is no default, no configuration file, no environment variable and no verifier choice.
+Supply the ledger, port, RP ID, origin, channel and subject issuer once each. The drain period defaults to ten seconds. Use the optional waiver flag only with its separately provisioned ledger.
 
 What it does, in order (each step fails closed before the next):
 
 1. Validates the configuration. `--rp-id` must be `localhost`; `--origin` must be exactly `http://localhost:<port>` for the given port; port 0 is refused (the origin must be known before binding); channel identity and issuer are 1 to 128 characters from `[A-Za-z0-9._:-]`.
 2. Builds the reviewed `webauthn-rs` `PasskeyVerifier` for that RP id and origin and one `ApprovalChannel` over it. This is the only verifier the binary can build: there is no test verifier, switch or fallback.
-3. Opens the existing ledger with `SqliteLedger::open`, the normal ownership path (canonical identity, sidecar ownership lock, schema verification `writ-ledger-6`, owner epoch), and attaches the channel once (`with_approval_channel`). The ledger is never created here, and bootstrap stays the separate `BootstrapSession` ceremony (M4-ENROLLMENT-CEREMONY).
+3. Opens the existing ledger with `SqliteLedger::open`, the normal ownership path (canonical identity, sidecar ownership lock, ledger schema verification, owner epoch), and attaches the channel once (`with_approval_channel`). The ledger is never created here, and bootstrap stays the separate `BootstrapSession` ceremony (M4-ENROLLMENT-CEREMONY).
 4. Starts the trusted host clock (`HostClock`, wall plus `CLOCK_BOOTTIME`) against the ledger's persisted floor. A blocked startup rollback is refused.
 5. Binds the loopback listener on `127.0.0.1:<port>` (the listener has no address setting), checks that its fixed origin and RP id equal the configuration, prints one readiness line on standard output and serves.
 

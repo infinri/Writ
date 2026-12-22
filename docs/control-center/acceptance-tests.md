@@ -1,6 +1,6 @@
 # Control Center: security and usability acceptance tests
 
-**Status: PLANNED.** No test here has been written or run. Each test becomes a task when its milestone starts and is recorded in [TEST-EVIDENCE](../implementation/TEST-EVIDENCE.md) only after it runs.
+This catalog defines acceptance criteria. The repository includes paired CLI/HTTPS operation tests and a separate management-load qualification. Each recorded result applies to the source and profile exercised. [Browser and parity tests](../../m9/test_browser_management.py) · [Qualification policy](../implementation/V2-PUBLIC-DEVELOPMENT.md) · [Test evidence](../implementation/TEST-EVIDENCE.md)
 
 ## Security
 

@@ -11,7 +11,7 @@ body:
     id: use_case
     attributes:
       label: What are you using Writ for?
-      placeholder: I am using Work mode to...
+      placeholder: I am using a package to...
     validations:
       required: true
 
@@ -19,7 +19,7 @@ body:
     id: setup
     attributes:
       label: What did you try?
-      description: Mention the mode, gate, rule, memory feature, or workflow involved.
+      description: Mention the version, installation profile, and workflow involved.
     validations:
       required: true
 
