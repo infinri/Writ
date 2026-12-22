@@ -5,10 +5,10 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
 from threading import Thread
-from urllib.parse import quote
+from urllib.parse import quote, urljoin
 from urllib.request import urlopen
 
-from build import HTML
+from build import ARCHIVE, HTML, render
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -30,6 +30,10 @@ def serve(root):
 
 
 def smoke_test(root):
+    headings = HTML()
+    headings.feed(render("## Usage\n\n## Usage\n\n## Usage"))
+    if headings.ids != {"usage", "usage-1", "usage-2"}:
+        raise ValueError("repeated headings must accept GitHub fragment links")
     with serve(root) as base:
         total = 0
         for path in root.rglob("*"):
@@ -56,8 +60,20 @@ def smoke_test(root):
         }.items():
             parser = HTML()
             parser.feed(urlopen(base + old).read().decode())
-            if destination not in parser.urls:
+            if parser.redirect_target != destination:
                 raise ValueError(f"{old} should redirect to {destination}")
+        # Both historical architecture editions exposed a skip link to #main.
+        for prefix in ("docs", "v2/docs"):
+            for stem in ARCHIVE:
+                url = f"{base}{prefix}/architecture/{stem}.html"
+                page = HTML()
+                page.feed(urlopen(url).read().decode())
+                if page.redirect_target:
+                    target = HTML()
+                    target.feed(urlopen(urljoin(url, page.redirect_target)).read().decode())
+                    page = target
+                if "main" not in page.ids:
+                    raise ValueError(f"{url} lost its #main bookmark")
     print(f"HTTP smoke test passed for {total} files and version-specific routes")
 
 

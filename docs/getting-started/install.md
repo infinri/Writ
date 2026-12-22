@@ -4,7 +4,7 @@ This Linux x86-64 quickstart builds the experimental service and management clie
 
 ## Prepare the build tools
 
-Use a Linux x86-64 GNU environment with a C compiler and linker, binutils, pkg-config, GNU coreutils and Python 3. For a fresh setup, the following scripts also use curl, GnuPG, tar, xz and gzip. They install Rust 1.99.1 and SQLite 3.54.1 in user space. The shared toolchain bootstrap also installs Go for the historical prototype.
+Use a Linux x86-64 GNU environment with a C compiler and linker, binutils, pkg-config, GNU coreutils and Python 3. For a fresh setup, the scripts below also use curl, GnuPG, tar, xz and gzip. They install Rust 1.99.1, Go for the historical prototype and the pinned static SQLite 3.54.1 library under `~/.local/writ-m1-toolchains`. Set `WRIT_M1_TOOLCHAINS` before running them to choose another location.
 
 ```bash
 bash m1/tools/install-toolchains.sh
@@ -17,7 +17,7 @@ If the repository toolchains are already installed, skip those two commands. Loa
 . m1/tools/env.sh
 ```
 
-Check the selected versions and create a working directory. The two version commands should report Rust 1.99.1 and SQLite 3.54.1.
+Check for Rust 1.99.1 and SQLite 3.54.1. The example creates a temporary directory for the installation and workshop state.
 
 ```bash
 rustc --version
@@ -35,7 +35,7 @@ Choose one installation below. Both use `$work/core` as the prefix. The installe
 scripts/install-v2-core.sh "$work/core"
 ```
 
-**Core with the workshop** also needs Python with venv and pip. Create a validator environment, or export `WRIT_CONTRACT_PYTHON` as the absolute path to an existing Python interpreter with the pinned `jsonschema==4.23.0`.
+**Core with the workshop** uses a Python interpreter with `jsonschema==4.23.0` to validate the artifact contract at registration and execution. Create it with venv and pip below. If you already have one, export its absolute path as `WRIT_CONTRACT_PYTHON` and skip this block.
 
 ```bash
 python3 -m venv "$work/validator"

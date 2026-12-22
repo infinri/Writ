@@ -1,6 +1,6 @@
 # Writ V2 Core
 
-Writ Core runs signed, declarative packages within a tenant and project. The experimental runner can search an authorized source and record a schema-checked JSON artifact. A caller can retrieve the committed receipt by package version and run ID.
+Writ Core runs signed, declarative packages within a tenant and project. The experimental runner can search an authorized source and record a schema-checked JSON artifact. The submitting caller can retrieve the receipt using the package ID, version and run ID.
 
 ## Get started
 

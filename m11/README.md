@@ -38,11 +38,11 @@ PY
 "$cli" register "$state" "$package"
 ```
 
-Use a fresh state directory for each registration. The workshop publishes the artifact schema, signs an envelope containing its digest, installs version `1.0.0` and enables it. Keep the example's `sample-pack` identity and publisher fields for this exercise. The workshop provides disposable signing and approval identities, the scope `m6-lab/offline-proof` and a fixed clock. [Manifest schema](../docs/contracts/capability-pack.schema.json) · [Envelope schema](../docs/contracts/management/pack-envelope.schema.json) · [Lifecycle operations](../m6/management/README.md#run-capability-pack-administration)
+Pass a state path that does not exist. The workshop creates it during registration. The workshop publishes the artifact schema, signs an envelope containing its digest, installs version `1.0.0` and enables it. Keep the example's `sample-pack` identity and publisher fields for this exercise. The workshop provides disposable signing and approval identities, the scope `m6-lab/offline-proof` and a fixed clock. [Manifest schema](../docs/contracts/capability-pack.schema.json) · [Envelope schema](../docs/contracts/management/pack-envelope.schema.json) · [Lifecycle operations](../m6/management/README.md#run-capability-pack-administration)
 
 ## Run and read the receipt
 
-Pass the workflow ID you declared and the document to search. Read the committed result by package ID, version and run ID.
+Pass the workflow ID you declared and a nonblank query of up to 256 UTF-8 bytes. The last argument selects one regular UTF-8 file of up to 16 KiB. The package manifest cannot choose this file.
 
 ```bash
 source_file="$package/source.txt"
@@ -51,14 +51,14 @@ source_file="$package/source.txt"
 sha256sum "$source_file"
 ```
 
-The `run` and `result` commands return the same receipt, with `workflow_id` set to `find-source` and `task_type` set to `archive.find`. Its `artifact.matches` array contains one string, `sha256:` followed by the first field printed by `sha256sum`. The receipt retains evidence digests. The workshop reader accepts one regular UTF-8 file up to 16 KiB, selected by the caller outside the manifest.
+The `run` and `result` commands return the same receipt, with `workflow_id` set to `find-source` and `task_type` set to `archive.find`. Its `artifact.matches` array contains one string, `sha256:` followed by the first field printed by `sha256sum`.
 
 ```bash
 "$cli" run "$state" sample-pack 1.0.0 lookup-1 find-source basalt "$source_file"
 "$cli" run "$state" sample-pack 1.0.0 lookup-2 find-source tapestry "$source_file"
 ```
 
-The retry returns the original receipt without rereading the document. Changing the query under the same run ID returns `REVISION_CONFLICT`. Use a fresh run ID to read changed content. The second command uses `lookup-2`. The sample contains no `tapestry`, so its artifact is `{"matches":[]}`.
+The first command returns the original receipt without reading the file again. Run IDs belong to the caller within the registry. Reusing one with a different package, version, workflow or query returns `REVISION_CONFLICT`. Use a new ID to search again, including after a source edit. The sample contains no `tapestry`, so `lookup-2` returns `{"matches":[]}` in its artifact.
 
 ## Governed owner integration
 

@@ -49,6 +49,7 @@ class HTML(HTMLParser):
         self.output = []
         self.ids = set()
         self.urls = []
+        self.redirect_target = None
 
     def start(self, tag, attrs, end):
         fields = []
@@ -60,6 +61,7 @@ class HTML(HTMLParser):
                 delay, separator, url = value.partition(";url=")
                 if not separator or delay != "0":
                     raise ValueError(f"invalid redirect {value}")
+                self.redirect_target = url
                 self.urls.append(url)
             if key in ("href", "src", "poster"):
                 value = self.resolve(value)
@@ -81,11 +83,20 @@ class HTML(HTMLParser):
     def handle_decl(self, decl): self.output.append(f"<!{decl}>")
 
 
-def slug(value, _separator):
-    return re.sub(r"[^\w -]", "", value.lower()).replace(" ", "-")
-
-
 def render(text):
+    # Match repository heading links, including GitHub's suffix for repeated headings.
+    used = set()
+
+    def slug(value, _separator):
+        base = re.sub(r"[^\w -]", "", value.lower()).replace(" ", "-")
+        anchor = base
+        suffix = 0
+        while anchor in used:
+            suffix += 1
+            anchor = f"{base}-{suffix}"
+        used.add(anchor)
+        return anchor
+
     return markdown.markdown(text, extensions=["markdown.extensions." + name for name in ("fenced_code", "tables", "toc", "sane_lists")],
                              extension_configs={"markdown.extensions.toc": {"slugify": slug}})
 
@@ -198,6 +209,9 @@ def publish(edition, out):
             title = title_for(text)
             body = page_html(edition, title, page, body, source)
         else:
+            # The former /docs/architecture/ pages linked to #main from their skip links.
+            if "main" not in parser.ids:
+                body = re.sub(r"<main\b(?![^>]*\bid=)", '<main id="main"', body, count=1)
             title = unescape(re.search(r"<title>(.*?)</title>", text, re.I | re.S)[1])
             body = re.sub(r"<body\b[^>]*>", lambda m: m.group() +
                           f'<nav aria-label="Versions"><a href="{relative(page, "v1/index.html")}">Writ V1 guide</a>'

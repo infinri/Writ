@@ -16,10 +16,11 @@ From the repository root, use a Python environment with the dependencies in `req
 python3 -B scripts/check-v2-docs.py
 python3 -B -m unittest discover -s docs/contracts/management
 python3 -B -m unittest discover -s docs/contracts/proposed
+python3 -B -m unittest discover -s m6/publication/contracts
 ```
 
 The checker validates repository links and contract fixtures. Run changed command examples in a disposable environment. For runtime changes, use the owning component’s tests and the pinned toolchain. Include a negative case for an enforcement change and measurements for a changed hot path. Run V1 graph-backed checks only against disposable data. `make docs` and `make docs-check` validate V2. In a checkout with full history, `make v1-docs-check` compares the candidate plugin and corpus against the [pinned V1 references](scripts/v1-docs-revision). Regenerate V1 pages on `release/1.x`. [Source installation](docs/getting-started/install.md) · [CI commands](.github/workflows/v2-docs.yml) · [Make targets](Makefile)
 
 ## Prepare a change for review
 
-Identify the affected profile, milestone or invariant, implementation entry point and compatibility impact. Report the commands run, observed results, failures and remaining qualification. For milestone work, retain the decision, evidence and handoff at their existing paths. Update the reader-facing Markdown and contract references affected by the change. Build the combined site to verify navigation across editions. [Local Pages build](scripts/pages/README.md) Preserve historical source pins and migration inputs when reorganizing prose. [Evidence](docs/implementation/TEST-EVIDENCE.md) · [Migration guide](docs/migration/v1-to-v2.md)
+Identify the affected profile, milestone or invariant, implementation entry point and compatibility impact. Report the commands run, observed results, failures and remaining qualification. For milestone work, retain the decision, evidence and handoff at their existing paths. Update the reader-facing Markdown and contract references affected by the change. Preserve historical source pins and migration inputs when reorganizing prose. Build the combined site to verify navigation across editions. [Local Pages build](scripts/pages/README.md) · [Evidence](docs/implementation/TEST-EVIDENCE.md) · [Migration guide](docs/migration/v1-to-v2.md)

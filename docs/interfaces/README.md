@@ -10,11 +10,12 @@ The source installer provides binaries. A deployment supplies its identity catal
 
 ## Local management CLI
 
-`writ-manage-local FAMILY MANAGEMENT_DB CREDENTIAL_FILE` reads one JSON object on standard input and writes the response to standard output. The launcher sets `WRIT_MANAGEMENT_IDENTITY_DB` to the absolute path of the identity catalog. The credential file must be regular, owned by the caller and inaccessible to group and other users. Use the database, credential and environment provisioned for the operation. [Client dispatch](../../m9/management/src/main.rs) · [Owner configuration](../../m9/management/README.md)
+`writ-manage-local FAMILY MANAGEMENT_DB CREDENTIAL_FILE` reads one JSON object (up to 40 KiB) on standard input and writes the response to standard output. Set `WRIT_MANAGEMENT_IDENTITY_DB` to the absolute path of the identity catalog in the client environment. Supply the credential directly as a regular file of at most 512 bytes, owned by the caller with no group or other access. The client rejects a final symlink. Use the database, credential and environment provisioned for the operation. [Client dispatch](../../m9/management/src/main.rs) · [Owner configuration](../../m9/management/README.md)
 
-For a caller admitted to tenant `team`, project `docs`, this read returns metadata about the current credential. Set the shell variables to your installation's paths and substitute the caller's actual scope.
+A management Viewer, Policy author or Publisher can read their own credential metadata in the granted scope. Set the shell variables to your installation's paths and replace the example tenant and project with that scope.
 
 ```bash
+export WRIT_MANAGEMENT_IDENTITY_DB="$identity_db"
 "$prefix/bin/writ-manage-local" identity "$management_db" "$credential_file" <<'JSON'
 {"version":"/manage/v1","scope":{"tenant":"team","project":"docs"},"operation":"identity.credential"}
 JSON
@@ -60,7 +61,7 @@ console.log(response.status, await response.text());
 
 | HTTP status | JSON route behavior |
 | --- | --- |
-| 200 | Management command succeeded. The default response format is JSON. |
+| 200 | Management command succeeded. The default response format is JSON. For an operation with an HTML view, request it with `Accept: text/html`. |
 | 400 | Management command exited unsuccessfully. Inspect the returned error code for the cause, including revision conflicts. |
 | 403 | The gateway refused the request, for example on a session, origin, CSRF or scope mismatch. The body is plain text. |
 

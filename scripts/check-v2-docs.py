@@ -21,8 +21,11 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
-ROOT_DOCS = ["README.md", "HANDBOOK.md", "CONTRIBUTING.md",
-             "SECURITY.md", "GOVERNANCE.md", "CHANGELOG.md"]
+ENTRY_GUIDES = [
+    "README.md", "HANDBOOK.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md",
+    "GOVERNANCE.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md", "SPONSORSHIP.md",
+    "V2-ARCHITECTURE.md", "m11/README.md", "scripts/pages/README.md",
+]
 RETIRED_DIRS = ["adr", "reference", "pressure-runs", "programs", "archive",
                 "marketplace", "monthly-reviews"]
 REQUIRED = [
@@ -108,12 +111,12 @@ def main() -> int:
         if (DOCS / name).exists():
             errors.append(f"Retired V1 documentation hierarchy reintroduced: docs/{name}/")
 
-    markdown = sorted(DOCS.rglob("*.md")) + [ROOT / p for p in ROOT_DOCS]
+    markdown = sorted(DOCS.rglob("*.md")) + [ROOT / p for p in ENTRY_GUIDES]
     schemas = sorted((DOCS / "contracts").glob("*.schema.json"))
     pattern = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
     for source in markdown:
         if not source.is_file():
-            errors.append(f"Missing root document: {source}")
+            errors.append(f"Missing documentation entry point: {source}")
             continue
         for match in pattern.finditer(source.read_text(encoding="utf-8")):
             raw = match.group(1).strip()
