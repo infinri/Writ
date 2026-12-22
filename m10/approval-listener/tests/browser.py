@@ -106,6 +106,7 @@ def main():
                                   "--disable-component-update", "--disable-sync", "--no-first-run", "--no-proxy-server",
                                   "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost", "--remote-debugging-pipe",
                                   f"--user-data-dir={root / 'profile'}", "about:blank", stderr=subprocess.DEVNULL))
+        browser.wait_ready()
         target = browser.call("Target.createTarget", {"url": "about:blank"})["targetId"]
         session = browser.call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
 

@@ -37,25 +37,39 @@ def process(stack, *args, **kw):
     stack.callback(stop, child)
     return child
 
+class BrowserTransportError(RuntimeError):
+    """A CDP pipe failure. Messages contain only the method and transport state."""
+
+
 class Browser:
     def __init__(self, child):
         self.child = child
         self.sequence = 0
         self.buffer = bytearray()
 
-    def call(self, method, params=None, session=None):
+    def wait_ready(self):
+        # Chrome opens the CDP pipe during cold startup. Keep launch time
+        # outside the deadline for creating a renderer or running a ceremony.
+        self.call("Browser.getVersion", timeout=30)
+
+    def call(self, method, params=None, session=None, *, timeout=10):
         self.sequence += 1
         call = dict(id=self.sequence, method=method, params=params or {})
         if session:
             call['sessionId'] = session
-        self.child.stdin.write(json.dumps(call).encode() + b'\0')
-        self.child.stdin.flush()
-        deadline = time.monotonic() + 10
+        try:
+            self.child.stdin.write(json.dumps(call).encode() + b'\0')
+            self.child.stdin.flush()
+        except BrokenPipeError:
+            raise BrowserTransportError(f"{method} pipe closed") from None
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if b'\0' not in self.buffer:
-                assert select.select([self.child.stdout], [], [], max(0, deadline-time.monotonic()))[0], 'browser timed out'
+                if not select.select([self.child.stdout], [], [], max(0, deadline-time.monotonic()))[0]:
+                    break
                 observed = os.read(self.child.stdout.fileno(), 65536)
-                assert observed, 'browser endpoint closed'
+                if not observed:
+                    raise BrowserTransportError(f"{method} pipe closed")
                 self.buffer.extend(observed)
                 continue
             frame, _, remainder = self.buffer.partition(b'\0')
@@ -64,7 +78,9 @@ class Browser:
             if result.get('id') == self.sequence:
                 assert 'error' not in result, (method, result.get('error', {}).get('code'))
                 return result['result']
-        raise AssertionError('browser timed out')
+        if self.child.poll() is not None:
+            raise BrowserTransportError(f"{method} process exited")
+        raise BrowserTransportError(f"{method} timed out")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
