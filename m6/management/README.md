@@ -185,6 +185,8 @@ The scenario publishes a custom contract and a scoped evaluator through their ow
 |---|---|
 | `packs.verify`, `packs.inspect` | `pack_id`, `pack_version` |
 | `packs.history` | `pack_id` |
+| `packs.run` | `pack_id`, `pack_version`, `workflow_id`, `query`, `run_id` for the [advisory execution profile](../../m11/README.md) |
+| `packs.result` | `pack_id`, `pack_version`, `run_id` for the calling subject |
 | `packs.preview` | `pack_operation`, `pack_id`, `pack_version`, `expected_revision`, plus `envelope` for install |
 | `packs.install`, `packs.enable`, `packs.disable`, `packs.upgrade` | Preview fields except `pack_operation`, plus `intent_digest`, `presentation` and `idempotency_key`. Disable and upgrade also require the exact previewed `confirmation`. |
 | `packs.recover` | Original `idempotency_key` |

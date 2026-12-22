@@ -1,0 +1,18 @@
+[package]
+name = "writ-pack-workshop-owner"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "Disposable Core package workshop using the M6 fixture authorities and M7 catalog"
+
+[workspace]
+
+[dependencies]
+writ-evidence-catalog = { path = "../m7/evidence-catalog" }
+writ-kernel = { path = "../kernel" }
+writ-policy-management-lab = { path = "../m6/management", features = ["fixtures"] }
+
+[lints.rust]
+unsafe_code = "forbid"

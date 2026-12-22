@@ -1072,6 +1072,9 @@ fn authorize_resource(
             authorize(principal, scope, false)
         }
         Operation::Evaluator(..) => publisher(principal, scope),
+        Operation::Pack(PackOperation::Run | PackOperation::Result, _) => {
+            authorize_viewer(principal, scope)
+        }
         Operation::Pack(
             PackOperation::Verify
             | PackOperation::Inspect

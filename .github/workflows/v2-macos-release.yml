@@ -3,9 +3,11 @@ on:
   push:
     branches:
       - v2/architecture-rebuild
+      - main
   pull_request:
     branches:
       - v2/architecture-rebuild
+      - main
     paths:
       - 'm12/**'
       - 'Cargo.lock'
@@ -19,6 +21,11 @@ on:
       - 'hostsys/**'
       - 'kernel/**'
       - 'm6/compiler/**'
+      - 'm6/management/**'
+      - 'm7/evidence-catalog/**'
+      - 'm9/management/**'
+      - 'm11/**'
+      - 'scripts/install-v2-core.sh'
       - 'keys/**'
       - 'persistence/sqlite/**'
       - 'rpc/**'

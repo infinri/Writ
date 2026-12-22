@@ -4,6 +4,8 @@ Read this first after compaction or in a new session, then [WORK-STATE](WORK-STA
 
 ## Current recovery state
 
+The experimental Core topic adds an independent source install and a scoped declarative retrieval workflow. Use the [package quickstart](../../m11/README.md) and [promotion plan](V2-PUBLIC-DEVELOPMENT.md) for its scope, publication blockers and separate stable gates.
+
 ### M10 implementation after the December 16 continuation
 
 The fenced PostgreSQL coordinator supports human criterion signoff, ordinary

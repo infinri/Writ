@@ -17,6 +17,8 @@ use crate::{
     valid_label, Error, LifecycleCall, LifecycleKind, Result, Scope,
 };
 
+mod execution;
+
 const MAX_ENVELOPE: usize = 24 * 1024;
 
 pub struct PackRegistry<'a> {
@@ -24,6 +26,7 @@ pub struct PackRegistry<'a> {
     evaluator: PackEvaluators<'a>,
     evaluator_dependencies: EvaluatorDependencies<'a>,
     authority: &'a dyn PackAuthority,
+    knowledge: Option<&'a dyn crate::knowledge::KnowledgeBoundary>,
 }
 
 enum PackEvaluators<'a> {
@@ -43,6 +46,7 @@ impl<'a> PackRegistry<'a> {
             evaluator: PackEvaluators::Fixture(evaluator),
             evaluator_dependencies,
             authority,
+            knowledge: None,
         }
     }
 
@@ -58,7 +62,14 @@ impl<'a> PackRegistry<'a> {
             evaluator: PackEvaluators::Service(evaluator),
             evaluator_dependencies,
             authority,
+            knowledge: None,
         }
+    }
+
+    /// Only the trusted owner can select the scoped advisory knowledge reader.
+    pub fn with_knowledge(mut self, reader: &'a dyn crate::knowledge::KnowledgeBoundary) -> Self {
+        self.knowledge = Some(reader);
+        self
     }
 
     pub fn uses_service_evaluators(&self) -> bool {
@@ -101,6 +112,7 @@ impl<'a> PackRegistry<'a> {
         }
         (caller.reauthorize)()?;
         match operation {
+            PackOperation::Run | PackOperation::Result => self.workflow(caller, operation, fields),
             PackOperation::Inspect | PackOperation::History => {
                 let mut db = self.contracts.pack_connection(false)?;
                 let tx = db.transaction().map_err(unavailable)?;

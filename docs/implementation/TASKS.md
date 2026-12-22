@@ -264,7 +264,7 @@ carry-over task criteria continue to apply.
 | M8 | Provenance, scope, consent and graph-port contracts | Approved | Scoped lifecycle, retention, conflict, reconstruction and graph-port fixtures |
 | M9 | Local operations and Control Center | Approved | Offline configuration, staged import and restore, audit/CLI views and management fixtures |
 | M10 | Synthetic transaction and concurrency fixtures | Identify consumed contracts or use explicit test doubles | Retry, stale-worker fencing, transaction outcomes and scoped resource accounting |
-| M11 | Optional orchestration and plugins | Deferred pending documented workload and separate owner approval | Record workload and proposed test scope before seeking approval |
+| M11 | Shared declarative package execution | Experimental catalog workload implemented | [Install, register, retrieve, retry and inspect](../../m11/README.md). Distributed orchestration and executable plugins still require separate workload justification and approval. |
 | M12 | Synthetic migration fixtures | Identify applicable contracts | Deterministic lineage and migration, idempotence, interruption and rollback with no effect dispatch |
 
 The [D-051 development handoff](D051-DEVELOPMENT-HANDOFF.md) records the current

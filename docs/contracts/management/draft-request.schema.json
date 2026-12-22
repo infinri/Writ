@@ -2207,6 +2207,80 @@
         "scope",
         "operation",
         "pack_id",
+        "pack_version",
+        "run_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.result"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "run_id": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "run_id",
+        "workflow_id",
+        "query"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.run"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "run_id": {
+          "$ref": "#/$defs/label"
+        },
+        "workflow_id": {
+          "$ref": "#/$defs/label"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
         "pack_version"
       ],
       "properties": {

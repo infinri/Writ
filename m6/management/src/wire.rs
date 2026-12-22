@@ -776,6 +776,8 @@ impl RequestV1 {
             "contracts.deprecate" => contract_operation(ContractOperation::Deprecate, &mut fields)?,
             "contracts.retire" => contract_operation(ContractOperation::Retire, &mut fields)?,
             "contracts.recover" => contract_operation(ContractOperation::Recover, &mut fields)?,
+            "packs.run" => pack_operation(PackOperation::Run, &mut fields)?,
+            "packs.result" => pack_operation(PackOperation::Result, &mut fields)?,
             "packs.install" => pack_operation(PackOperation::Install, &mut fields)?,
             "packs.verify" => pack_operation(PackOperation::Verify, &mut fields)?,
             "memory.archive"
@@ -1271,6 +1273,15 @@ fn pack_operation(operation: PackOperation, fields: &mut Map) -> DecodeResult<Op
         if operation != History {
             required.push(("pack_version", "/pack_version", Presentation(32)));
         }
+    }
+    if matches!(operation, Run | Result) {
+        required.push(("run_id", "/run_id", Label));
+        if operation == Run {
+            required.push(("workflow_id", "/workflow_id", Label));
+            required.push(("query", "/query", Presentation(256)));
+        }
+        check_lifecycle(fields, &required)?;
+        return Ok(Operation::Pack(operation, std::mem::take(fields)));
     }
     let change = if operation == Preview {
         required.push(("operation", "/pack_operation", Presentation(8)));

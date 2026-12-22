@@ -1,0 +1,16 @@
+{
+  "contract_version": "2.0",
+  "pack_id": "sample-pack",
+  "version": "1.0.0",
+  "publisher": "fixture-pack-publisher",
+  "signature_ref": "fixture-pack-signature",
+  "domain": "museum-catalog",
+  "supported_modes": ["external_host"],
+  "task_types": ["catalog.lookup"],
+  "workflows": [{"workflow_id": "locate", "task_type": "catalog.lookup", "steps": ["knowledge.search", "record"], "human_gates": []}],
+  "tool_capabilities": [],
+  "evaluators": [],
+  "artifacts": [{"artifact_type": "catalog.references", "schema_ref": "pack:sample-pack:references@1.0.0", "format": "json"}],
+  "memory": {"read_types": [], "write_types": [], "retention_class": "ephemeral"},
+  "limits": {"max_tool_calls": 0, "max_duration_seconds": 30, "max_model_calls": 0, "max_cost_usd": 0}
+}

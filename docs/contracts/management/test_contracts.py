@@ -453,6 +453,8 @@ class DraftContracts(unittest.TestCase):
                 self.request.validate(request("packs.preview", pack_operation=operation, **fields))
                 self.request.validate(request(f"packs.{operation}", **fields, **proof, **confirmation))
         for item in (
+            request("packs.run", **target, run_id="first", workflow_id="lookup", query="basalt"),
+            request("packs.result", **target, run_id="first"),
             request("packs.verify", **target),
             request("packs.inspect", **target),
             request("packs.history", pack_id=target["pack_id"]),
@@ -471,6 +473,8 @@ class DraftContracts(unittest.TestCase):
             request("packs.disable", **change, **proof),
             request("packs.upgrade", **change, **proof, confirmation=""),
             request("packs.history", **target),
+            request("packs.run", **target, query="basalt", workflow_id="lookup"),
+            request("packs.result", **target, run_id="first", query="basalt"),
             request("packs.recover", **target, idempotency_key=proof["idempotency_key"]),
             install | {"pack_version": "01.0.0"},
             install | {"expected_revision": 513},

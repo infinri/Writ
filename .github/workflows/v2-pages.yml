@@ -5,7 +5,7 @@ name: Publish Writ V2 architecture website
 on:
   push:
     branches:
-      - v2/architecture-rebuild
+      - main
     paths:
       - "docs/**"
       - "V2-ARCHITECTURE.md"
@@ -24,20 +24,21 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     name: Assemble V1 and V2 documentation site
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout existing V1 documentation from main
+      - name: Checkout V1 documentation
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: release/1.x
           path: v1-source
           persist-credentials: false
 
       - name: Checkout V2 architecture
         uses: actions/checkout@v4
         with:
-          ref: v2/architecture-rebuild
+          ref: ${{ github.sha }}
           path: v2-source
           persist-credentials: false
 

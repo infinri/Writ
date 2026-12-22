@@ -1313,6 +1313,8 @@ owner's `SqliteLedger::pack_evaluators()` capability. This constructor
 requires separate authors and publishers. The installed management path
 refuses self-publication acknowledgments.
 
+To serve `packs.run`, attach the configured scoped M7 reader with `PackRegistry::with_knowledge`. The same owner serves `packs.result` for historical readback. [Run contract and receipt](../../m11/README.md#governed-owner-integration)
+
 Use `PackRegistry::new_service` and `governed_owner::Owner::Packs` with
 that capability, the implementation, command and runner-key bindings,
 and the pack signing and human publisher authorities. The evaluator owner

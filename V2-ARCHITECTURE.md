@@ -1,6 +1,6 @@
 # Writ V2 — Architecture overview
 
-> **Status: architecture and implementation specification only.** This branch is not a functioning V2 runtime. The existing V1 source tree is retained as an isolated reference until a replacement is implemented, verified, and explicitly cut over.
+> **Experimental implementation.** A custom declarative package can register, retrieve scoped evidence and record its result. The architecture below also describes planned capabilities. [Executable Core quickstart](m11/README.md)
 
 Writ V2 is a **model-agnostic, domain-agnostic intelligence and execution platform** for AI-assisted work. Claude Code is the first external host integration, not the platform's boundary. Research, independent review, business operations and software engineering are distinct Capability Packs. Writ can serve an existing agent or, optionally, manage its own model-driven task loop. It combines **just-in-time retrieval**, **independently enforced permissions and human approvals**, and **persistent, provenance-aware memory**. Models advise and propose; the trusted execution boundary authorizes and performs side effects.
 
@@ -44,7 +44,7 @@ Writ V2 is a **model-agnostic, domain-agnostic intelligence and execution platfo
 
 ## Important branch warning
 
-The legacy Python, Bash and Claude Code hook files are **still present solely as reference material**, so existing V1 code is not suddenly compliant with these V2 documents. The old 150-file documentation tree has been replaced for this branch; the historical source and documentation remain in the main branch's Git history. Do not deploy this branch as a new version of the plugin or interpret specification examples as shipped functionality. The V1 release remains on main.
+V1 plugin assets remain historical package inputs. The experimental Core installer builds the native V2 programs. The branch plan assigns V1 maintenance to `release/1.x` and reserves stable V2 acceptance for qualified profiles. [Branch and release plan](docs/implementation/V2-PUBLIC-DEVELOPMENT.md)
 
 ## Working agreement
 

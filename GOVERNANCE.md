@@ -18,7 +18,7 @@ Change contracts via explicit versioning, migration fixtures and a bounded depre
 
 ## Historic V1
 
-V1 governance documentation is preserved on main. V2 documentation is normative only for the rebuild branch until implemented and released.
+V1 governance is preserved with its maintenance history. Public experimental development and stable release acceptance have separate criteria. [Branch and release plan](docs/implementation/V2-PUBLIC-DEVELOPMENT.md)
 
 ## Domain packs and provider compatibility
 

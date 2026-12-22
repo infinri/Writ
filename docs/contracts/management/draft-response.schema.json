@@ -2433,6 +2433,116 @@
           "const": "active"
         }
       }
+    },
+    "packRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "scope",
+        "subject",
+        "registry_identity",
+        "at",
+        "pack_id",
+        "pack_version",
+        "envelope_digest",
+        "registry_revision",
+        "run_id",
+        "workflow_id",
+        "task_type",
+        "request_digest",
+        "knowledge_digest",
+        "artifact"
+      ],
+      "properties": {
+        "kind": {
+          "const": "writ-pack-run/1"
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "project"
+          ],
+          "properties": {
+            "tenant": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
+            "project": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            }
+          }
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "registry_identity": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "pack_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+        },
+        "pack_version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+        },
+        "envelope_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "registry_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workflow_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "knowledge_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "artifact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "matches"
+          ],
+          "properties": {
+            "matches": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "oneOf": [
@@ -2521,6 +2631,9 @@
             },
             {
               "$ref": "#/$defs/contractReceipt"
+            },
+            {
+              "$ref": "#/$defs/packRun"
             },
             {
               "$ref": "#/$defs/packReceipt"

@@ -265,6 +265,35 @@ impl<'a> ContractRegistry<'a> {
         }
     }
 
+    pub(crate) fn validate_pack_artifact(
+        &self,
+        db: &Connection,
+        contract: &crate::packs::ContractRef,
+        artifact: &Value,
+    ) -> Result<()> {
+        let core = core_contract(&contract.id);
+        let schema = if let Some(entry) = &core {
+            entry.get("schema").ok_or(Error::Unavailable)?.clone()
+        } else {
+            record(
+                db,
+                &Target {
+                    id: contract.id.clone(),
+                    version: contract.version.clone(),
+                },
+            )?
+            .schema
+        };
+        let errors = self
+            .validator
+            .validate_example(&schema, artifact, core.is_some())?;
+        if errors.as_arr().is_some_and(|items| items.is_empty()) {
+            Ok(())
+        } else {
+            Err(Error::InvalidPack)
+        }
+    }
+
     pub(crate) fn pack_contract(
         &self,
         db: &Connection,

@@ -20,6 +20,8 @@ pub const PACK_ADMIN_PURPOSE: &str = "writ-human-capability-pack-admin/1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackOperation {
+    Run,
+    Result,
     Install,
     Verify,
     Inspect,
@@ -44,6 +46,8 @@ impl PackOperation {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Run => "run",
+            Self::Result => "result",
             Self::Install => "install",
             Self::Verify => "verify",
             Self::Inspect => "inspect",
@@ -63,7 +67,12 @@ impl PackOperation {
     pub(crate) fn read_only(self) -> bool {
         matches!(
             self,
-            Self::Verify | Self::Inspect | Self::History | Self::Preview | Self::Recover
+            Self::Result
+                | Self::Verify
+                | Self::Inspect
+                | Self::History
+                | Self::Preview
+                | Self::Recover
         )
     }
 }
@@ -156,7 +165,7 @@ fn closed(value: &Value, fields: &[&str]) -> Result<()> {
     }
 }
 
-fn items<'a>(value: &'a Value, field: &str) -> Result<&'a [Value]> {
+pub(crate) fn items<'a>(value: &'a Value, field: &str) -> Result<&'a [Value]> {
     value
         .get(field)
         .and_then(Value::as_arr)
@@ -410,11 +419,19 @@ fn requirements(manifest: &Value) -> Result<()> {
         )?;
         let id = text(workflow, "workflow_id")?;
         let task = text(workflow, "task_type")?;
+        if items(workflow, "steps")?.contains(&json::s("knowledge.search"))
+            && !retrieval_workflow(manifest, workflow)?
+        {
+            return Err(Error::Unsupported);
+        }
         if !workflow_ids.insert(id)
             || !tasks.contains(&json::s(&task))
-            || !items(workflow, "steps")?
-                .iter()
-                .all(|step| matches!(step.as_str(), Some("review" | "record" | "request-signoff")))
+            || !items(workflow, "steps")?.iter().all(|step| {
+                matches!(
+                    step.as_str(),
+                    Some("knowledge.search" | "review" | "record" | "request-signoff")
+                )
+            })
             || workflow
                 .get("human_gates")
                 .and_then(Value::as_arr)
@@ -482,4 +499,23 @@ fn requirements(manifest: &Value) -> Result<()> {
 
 pub(crate) fn digest(value: &Value) -> Result<Digest> {
     json::digest(value).map_err(|_| Error::InvalidRequest)
+}
+
+/// Execution profile for a package-authored advisory task. Other D-059
+/// declarations can still be registered and inspected.
+pub(crate) fn retrieval_workflow(manifest: &Value, workflow: &Value) -> Result<bool> {
+    Ok(
+        items(workflow, "steps")? == [json::s("knowledge.search"), json::s("record")]
+            && text(workflow, "workflow_id").is_ok_and(|id| crate::valid_label(&id))
+            && workflow
+                .get("human_gates")
+                .is_none_or(|v| v.as_arr().is_some_and(|a| a.is_empty()))
+            && manifest.get("supported_modes").is_none_or(|v| {
+                v.as_arr()
+                    .is_some_and(|a| a.contains(&json::s("external_host")))
+            })
+            && items(manifest, "evaluators")?.is_empty()
+            && items(manifest, "tool_capabilities")?.is_empty()
+            && items(manifest, "artifacts")?.len() == 1,
+    )
 }

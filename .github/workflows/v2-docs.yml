@@ -3,9 +3,11 @@ on:
   push:
     branches:
       - 'v2/**'
+      - main
   pull_request:
     branches:
       - 'v2/**'
+      - main
 jobs:
   docs-v2:
     name: V2 documentation and schemas
@@ -526,6 +528,12 @@ jobs:
           cargo test --locked -p writ-broker --features disposable-waiver-fixture-ingress --doc
           phase='fixture binary build'
           cargo build --manifest-path m6/management/Cargo.toml --features fixtures --locked --bins
+          phase='custom package workshop'
+          cargo fmt --manifest-path m11/Cargo.toml --check
+          cargo clippy --locked --manifest-path m11/Cargo.toml -- -D warnings
+          cargo build --locked --manifest-path m11/Cargo.toml
+          export WRIT_WORKSHOP_OWNER="$PWD/m11/target/debug/writ-pack-workshop-owner"
+          python3 -B -m unittest discover -s m11
           phase='management publication lab'
           python3 m6/management/run-publication-lab.py
           phase='retirement lab'
