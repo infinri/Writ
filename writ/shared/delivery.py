@@ -81,9 +81,9 @@ EXIT_MECHANISMS = frozenset({"exit2_stderr", "exit_nonzero_stderr"})
 # every delivery_provenance call, never bound at import: a caller (and the drill) must be
 # able to point this at a different artifact, and a regenerated artifact must take effect
 # without restarting the daemon.
-CENSUS_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "docs" / "reference" / "blackbox-census.json"
-)
+_ROOT = Path(__file__).resolve().parents[2]
+_CENSUS = Path("docs/reference/blackbox-census.json")
+CENSUS_PATH = (_ROOT / "v1" if (_ROOT / "v1/docs/reference").is_dir() else _ROOT) / _CENSUS
 
 # Provenance verdicts: the possible return values of delivery_provenance.
 OBSERVED = "observed"

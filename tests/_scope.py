@@ -133,6 +133,21 @@ class Universe:
         return out
 
 
+# Both absence checks scan the same declared shell trees. Keep the roots explicit
+# so a new entry point elsewhere requires review. Each root is walked recursively,
+# including extensionless shebang scripts such as hooks/git/post-commit.
+SHELL_UNIVERSE = Universe(
+    base=Path(__file__).resolve().parent.parent,
+    dirs=(
+        "hooks/scripts", "hooks/git", "bin", "bin/lib", "scripts", "scripts/lib",
+        "approval/browser-tests", "m1/tools", "m3/tools", "m5/reference-vm",
+    ),
+    match=shell_file,
+    ignore=DEFAULT_IGNORE + ("docs",),
+)
+SCAN_ROOTS = tuple(SHELL_UNIVERSE.base / directory for directory in SHELL_UNIVERSE.dirs)
+
+
 def scan(
     pattern: re.Pattern | Callable[[str], list[str]],
     *,

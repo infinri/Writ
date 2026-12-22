@@ -417,7 +417,7 @@ def injection_footprint(
 @app.command(name="blackbox-census")
 def blackbox_census(
     log: str = typer.Option(None, "--log", help="Capture log to read (default: ~/.claude/writ-blackbox.jsonl)."),
-    out: str = typer.Option(None, "--out", help="Artifact to write (default: docs/reference/blackbox-census.json)."),
+    out: str = typer.Option(None, "--out", help="Artifact to write (default: the installation's V1 reference census)."),
     cc_version: str = typer.Option("unknown", "--cc-version", help="The Claude Code build this capture window came from."),
     as_json: bool = typer.Option(False, "--json", help="Print the census to stdout instead of writing the artifact."),
 ) -> None:

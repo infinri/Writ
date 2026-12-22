@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Render the generated reference pages from their sources.
 
-Four pages under docs/reference/ are GENERATED, never hand-edited:
+Four pages under v1/docs/reference/ are GENERATED, never hand-edited:
 
   cli.md       <- the Typer app (writ.cli) + the writ-session.py dispatch tables
   http-api.md  <- the FastAPI route table (writ.server.app)
   hooks.md     <- hooks/hooks.json
   rulebook.md  <- writ-corpus.cypher
 
-Run `make docs` after changing any source; `make docs-check` diffs without
+Run `make docs` after changing any source; `make v1-docs-check` diffs without
 writing. Deliberately NOT invoked from pytest: documentation is not a test
 surface. Output is deterministic (no timestamps) so diffs stay clean.
 
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-OUT = REPO / "docs" / "reference"
+OUT = REPO / "v1" / "docs" / "reference"
 
 BANNER = (
     "<!-- GENERATED FILE - do not edit. Source: {source}. "

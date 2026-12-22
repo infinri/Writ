@@ -125,7 +125,8 @@ class TestHarnessRemoved:
         assert not (REPO / "tests" / "efficacy_suite").exists()
 
     def test_efficacy_ab_runbook_is_gone(self):
-        assert not (REPO / "docs" / "reference" / "efficacy-ab.md").exists()
+        for root in (REPO, REPO / "v1"):
+            assert not (root / "docs" / "reference" / "efficacy-ab.md").exists()
 
     def test_efficacy_ab_is_not_a_registered_command(self):
         result = CliRunner().invoke(app, ["efficacy-ab", "x"])

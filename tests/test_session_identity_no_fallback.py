@@ -61,7 +61,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._scope import DEFAULT_IGNORE, Universe, scan, shell_file
+from tests._scope import SCAN_ROOTS, SHELL_UNIVERSE, scan
 
 REPO = Path(__file__).resolve().parent.parent
 HOOKS = REPO / "hooks" / "scripts"
@@ -72,24 +72,6 @@ COMMON_SH = LIB / "common.sh"
 # detect_session_id live there and are called by ~20 hooks, so a fallback in that file has
 # a wider blast radius than a fallback in any single hook.
 SCANNED_DIRS = (HOOKS, LIB)
-
-# THE SCOPE, DECLARED AND CHECKED (tests/_scope.py).
-#
-# Widening this scan to bin/lib was remembered, not enforced: nothing stopped the next
-# absence claim from globbing one directory again and reporting the zero it did not earn.
-# SHELL_UNIVERSE names every directory a shell file can live in here, and `scan` refuses to
-# run at all if SCAN_ROOTS misses one of them, or if a shell file turns up outside the
-# universe. Narrowing the roots below now fails the two scans instead of quieting them.
-#
-# docs/ is ignored because the only shell under it is the archived pressure-run transcripts
-# in docs/pressure-runs/PSR-00*, which nothing sources and nothing executes.
-SHELL_UNIVERSE = Universe(
-    base=REPO,
-    dirs=("hooks/scripts", "hooks/git", "bin", "bin/lib", "scripts", "scripts/lib"),
-    match=shell_file,
-    ignore=DEFAULT_IGNORE + ("docs",),
-)
-SCAN_ROOTS = tuple(REPO / d for d in SHELL_UNIVERSE.dirs)
 
 # A session id built from process or environment facts rather than read from the payload.
 SYNTHETIC = re.compile(r"ps\s+-o\s+ppid=|md5sum\s*\|\s*cut\s+-c1-12")
@@ -126,7 +108,7 @@ LEGACY_POINTER_AS_SOURCE = re.compile(
 # is a product decision, not a cleanup (out of scope for Part 1 -- see plan.md). Flagged
 # for that decision; exempted by name so the scan stays sharp for every other file in the
 # meantime.
-POINTER_READ_EXEMPT = frozenset({"session-start-bootstrap.sh"})
+POINTER_READ_EXEMPT = frozenset({"hooks/scripts/session-start-bootstrap.sh"})
 
 # ONE MORE, surfaced by covering the whole universe rather than hooks/scripts + bin/lib.
 #
@@ -143,7 +125,7 @@ POINTER_READ_EXEMPT = frozenset({"session-start-bootstrap.sh"})
 # proves its read is gone -- if the read comes back, this file fails at
 # `test_no_hook_reads_the_global_pointer_as_its_session`, not silently through a stale
 # allowlist entry.
-NO_PAYLOAD_POINTER_READERS = frozenset({"post-commit"})
+NO_PAYLOAD_POINTER_READERS = frozenset({"hooks/git/post-commit"})
 
 _FULL_LINE_COMMENT = re.compile(r"^[ \t]*#.*$", re.M)
 _TRAILING_COMMENT = re.compile(r"[ \t]#[ \t].*$", re.M)
@@ -274,7 +256,7 @@ class TestNoHookInventsASession:
         bearing (the regex really does match it), so it cannot quietly become a blank
         cheque for a second, different pointer read in the same file."""
         for name in POINTER_READ_EXEMPT:
-            raw = (HOOKS / name).read_text()
+            raw = (REPO / name).read_text()
             hits = POINTER_AS_SOURCE.findall(_strip_comments(raw))
             assert len(hits) == 1, (
                 f"{name} is exempt for ONE read (the pre-rotation id) and now has "
@@ -294,10 +276,9 @@ class TestNoHookInventsASession:
         `bin/audit-region.sh` is deliberately NOT checked here: after Part 1 it should
         have ZERO reads, which is what the general scan above proves, not this allowlist
         pin."""
-        paths = {"post-commit": REPO / "hooks" / "git" / "post-commit"}
-        assert set(paths) == set(NO_PAYLOAD_POINTER_READERS)
-        for name, path in paths.items():
-            src = _strip_comments(path.read_text())
+        assert NO_PAYLOAD_POINTER_READERS == {"hooks/git/post-commit"}
+        for name in NO_PAYLOAD_POINTER_READERS:
+            src = _strip_comments((REPO / name).read_text())
             hits = POINTER_AS_SOURCE.findall(src)
             assert len(hits) == 1, (
                 f"{name} is exempt for ONE read and now has {len(hits)}. Review the new "
