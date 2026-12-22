@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import re
 import sys
-from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -34,16 +33,8 @@ REQUIRED = [
     "docs/architecture/model-agnostic-runtime.md",
     "docs/architecture/capability-packs.md",
     "docs/architecture/agent-orchestration.md",
-    "docs/architecture/index.html", "docs/architecture/models.html",
-    "docs/architecture/capability-packs.html",
-    "docs/architecture/tasks-and-evaluation.html",
-    "docs/architecture/execution.html", "docs/architecture/policy.html",
-    "docs/architecture/knowledge-graph.html",
-    "docs/architecture/retrieval-pipeline.html",
-    "docs/architecture/data-model.html", "docs/architecture/injection-channels.html",
-    "docs/architecture/corpus-roundtrip.html", "docs/architecture/roadmap.html",
-    "docs/architecture/security.html", "docs/architecture/extensions.html",
-    "docs/architecture/assets/v2.css",
+    "docs/getting-started/install.md", "docs/interfaces/README.md",
+    "docs/security/qualification.md", "m11/README.md",
     "docs/decisions/ADR-0006-model-and-domain-independence.md",
     "docs/packs/README.md",
 ]
@@ -63,19 +54,6 @@ PUBLISHED_ACCEPTANCE_SCHEMAS = {
 }
 EXPECTED_PACKS = {"software-engineering", "research-investigation", "review-audit"}
 EXPECTED_TASKS = {"code-review", "research", "document-review"}
-
-
-class AssetLinks(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.links = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag in {"a", "link", "script", "img", "source"}:
-            data = dict(attrs)
-            candidate = data.get("href") or data.get("src")
-            if candidate:
-                self.links.append(candidate)
 
 
 def check_ref(source: Path, raw: str, errors: list[str]) -> None:
@@ -131,7 +109,6 @@ def main() -> int:
             errors.append(f"Retired V1 documentation hierarchy reintroduced: docs/{name}/")
 
     markdown = sorted(DOCS.rglob("*.md")) + [ROOT / p for p in ROOT_DOCS]
-    html = sorted(DOCS.rglob("*.html"))
     schemas = sorted((DOCS / "contracts").glob("*.schema.json"))
     pattern = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
     for source in markdown:
@@ -144,12 +121,6 @@ def main() -> int:
                 raw = raw[1:raw.index(">")]
             elif " " in raw:
                 raw = raw.split(" ", 1)[0]
-            check_ref(source, raw, errors)
-
-    for source in html:
-        parser = AssetLinks()
-        parser.feed(source.read_text(encoding="utf-8"))
-        for raw in parser.links:
             check_ref(source, raw, errors)
 
     schema_by_name = {}
@@ -228,14 +199,12 @@ def main() -> int:
         else:
             errors.append(f"Unrecognized negative fixture kind: {filename}")
 
-    if len(html) < 14 or len(markdown) < 25:
-        errors.append(f"Unexpected docs inventory: {len(markdown)} Markdown and {len(html)} HTML")
     if errors:
         for error in errors:
             print("ERROR:", error, file=sys.stderr)
         print(f"V2 docs check FAILED: {len(errors)} errors", file=sys.stderr)
         return 1
-    print(f"V2 docs check OK: {len(markdown)} Markdown, {len(html)} HTML, "
+    print(f"V2 docs check OK: {len(markdown)} Markdown, "
           f"{len(schemas)} schemas, {len(packs)} packs, {len(tasks)} tasks, "
           f"{len(negative)} negative fixtures. Link and schema checks passed.")
     return 0

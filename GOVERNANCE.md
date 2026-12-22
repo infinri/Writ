@@ -2,7 +2,7 @@
 
 ## Authority
 
-The [implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md) is the roadmap. The [security invariants](docs/security/invariants.md) and published versions in the [contract index](docs/contracts/README.md) define the requirements for their respective scopes. Draft fixtures describe proposed behavior. Accepted ADRs describe design choices; they do not supersede security invariants without an explicitly approved revision. The docs/architecture HTML pages are explanatory projections of these normative sources.
+The [implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md) is the roadmap. The [security invariants](docs/security/invariants.md) and published versions in the [contract index](docs/contracts/README.md) define the requirements for their respective scopes. Draft fixtures describe proposed behavior. Accepted ADRs describe design choices; they do not supersede security invariants without an explicitly approved revision. GitHub Pages renders the architecture guides from their Markdown sources.
 
 ## Decision process
 

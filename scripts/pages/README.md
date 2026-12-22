@@ -1,0 +1,19 @@
+# Build the Writ documentation site
+
+From the V2 repository root, use Python 3.12 or newer, Git and a separate checkout of the V1 maintenance branch. The build reads tracked files. Stage new source files before previewing them. The V2 checkout needs commit `9ddfad14` for the old site’s raw download URLs.
+
+```sh
+preview=$(mktemp -d)
+git clone --depth 1 --branch release/1.x https://github.com/infinri/Writ.git "$preview/v1"
+python3 -m venv "$preview/python"
+"$preview/python/bin/python" -m pip install -r scripts/pages/requirements.txt
+"$preview/python/bin/python" scripts/pages/build.py --v1 "$preview/v1" --output "$preview/Writ"
+"$preview/python/bin/python" scripts/pages/test_site.py "$preview/Writ"
+python3 -m http.server --bind 127.0.0.1 --directory "$preview" 8000
+```
+
+Open `http://127.0.0.1:8000/Writ/`. Use an empty output directory for each build.
+
+The V2 home renders `docs/README.md`. The page inventory in `build.py` selects the other Markdown guides. Links to code and evidence outside that inventory point to the source revision. The V1 guide and architecture come from `release/1.x:v1/`; its demo and media come from the same revision’s `docs/`. The archive keeps its original third-party resources, including the diagram and graph scripts.
+
+The build checks generated navigation, redirects, local anchors, CSS and media paths. Legacy architecture bookmarks and demo URLs continue to resolve under the project prefix. Pull requests and main pushes build the site. Deployment requires a manual run on main with the publish option selected.

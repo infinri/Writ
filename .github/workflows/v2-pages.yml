@@ -1,100 +1,59 @@
-name: Publish Writ V2 architecture website
+name: Writ documentation site
 
-# GitHub Pages must have Source = GitHub Actions in repository settings.
-# V1 remains under /Writ/docs/; V2 is hosted under /Writ/v2/docs/.
 on:
+  pull_request:
+    branches: [main]
   push:
-    branches:
-      - main
-    paths:
-      - "docs/**"
-      - "V2-ARCHITECTURE.md"
-      - "README.md"
-      - ".github/workflows/v2-pages.yml"
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        description: Deploy the validated site to GitHub Pages
+        default: false
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: writ-github-pages
-  cancel-in-progress: false
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
-    name: Assemble V1 and V2 documentation site
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout V1 documentation
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: v2-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
         with:
           ref: release/1.x
           path: v1-source
           persist-credentials: false
-
-      - name: Checkout V2 architecture
-        uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          ref: ${{ github.sha }}
-          path: v2-source
-          persist-credentials: false
-
-      - name: Assemble static site
-        shell: bash
+          python-version: '3.12'
+      - name: Render and check both documentation editions
         run: |
-          set -euo pipefail
-          mkdir -p site/docs site/v2/docs
-          cp -a v1-source/docs/. site/docs/
-          cp -a v2-source/docs/. site/v2/docs/
-
-          test -s site/docs/demo.html
-          test -s site/docs/assets/writ-demo.mp4
-          test -s site/v2/docs/architecture/index.html
-          test -s site/v2/docs/architecture/assets/v2.css
-
-          cat > site/index.html <<'HTML'
-          <!doctype html>
-          <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-          <title>Writ documentation</title>
-          <style>body{background:#0b1722;color:#e5f1f6;font:16px/1.7 system-ui;margin:0;padding:10vh 7vw}main{max-width:760px;margin:auto}a{color:#83e9d1}h1{font-size:2.5rem}article{padding:20px;border:1px solid #345467;border-radius:12px;margin:18px 0}</style>
-          </head><body><main><h1>Writ documentation</h1><p>Choose a documentation version:</p>
-          <article><h2>Writ V1</h2><p>Current released Claude Code integration.</p><a href="docs/demo.html">Watch the existing demo</a></article>
-          <article><h2>Writ V2 — Architecture</h2><p>Experimental Core source and declarative package development. Stable qualification is open.</p><a href="v2/docs/architecture/index.html">Open V2 architecture website</a></article>
-          </main></body></html>
-          HTML
-
-          cat > site/v2/index.html <<'HTML'
-          <!doctype html><html lang="en"><head><meta charset="utf-8">
-          <meta name="viewport" content="width=device-width,initial-scale=1">
-          <meta http-equiv="refresh" content="0;url=docs/architecture/index.html">
-          <title>Writ V2 Architecture</title></head><body>
-          <p><a href="docs/architecture/index.html">Open Writ V2 architecture</a></p>
-          </body></html>
-          HTML
-
-          touch site/.nojekyll
-          echo "Website staged: V1 demo and V2 architecture present."
-          find site/v2/docs/architecture -maxdepth 1 -name '*.html' | sort
-
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload combined static website
-        uses: actions/upload-pages-artifact@v3
+          python -m pip install -r v2-source/scripts/pages/requirements.txt
+          python v2-source/scripts/pages/build.py --v1 v1-source --output site/Writ
+          python v2-source/scripts/pages/test_site.py site/Writ
+      - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: site/Writ
 
   deploy:
-    name: Publish combined site to GitHub Pages
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
     needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: writ-github-pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy Pages
-        id: deployment
+      - id: deployment
         uses: actions/deploy-pages@v4
