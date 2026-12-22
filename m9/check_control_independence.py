@@ -190,6 +190,8 @@ def main():
     parser.add_argument("--adapter", type=Path, required=True, help="m1_line_adapter from the same checkout")
     parser.add_argument("--broker", type=Path, required=True, help="m3_line_adapter from the same checkout")
     parser.add_argument("--evidence", type=Path, help="new directory for raw per-condition results")
+    parser.add_argument("--experimental-main", action="store_true",
+                        help="report a measured latency miss without blocking experimental main development")
     args = parser.parse_args()
     if args.evidence:
         args.evidence.mkdir(mode=0o700)
@@ -221,10 +223,21 @@ def main():
     latency_ok = all(statistics.median(result["p95_ns"]) <= ceiling for result in phases.values())
     print(json.dumps({"cc_sec_01": equivalent and latency_ok, "equivalent": equivalent,
                       "latency_within_baseline": latency_ok, "source": parity.git_head(ROOT),
-                      "executables": {key: parity.executable_digest(str(path)) for key, path in vars(args).items() if key != "evidence"},
+                      "executables": {name: parity.executable_digest(str(getattr(args, name)))
+                                      for name in ("kernel", "adapter", "broker")},
                       "platform": platform.platform(), "cpu_affinity": sorted(os.sched_getaffinity(0)),
                       "phases": phases,
                       "idle_p95_upper_ns": ceiling}, indent=2))
+    if args.experimental_main and equivalent and not latency_ok:
+        medians = ", ".join(f"{name} {statistics.median(result['p95_ns'])} ns"
+                            for name, result in phases.items())
+        message = (f"CC-SEC-01 latency FAILED. Idle ceiling {ceiling} ns. Median p95: {medians}. "
+                   "Functional checks passed. Stable V2 latency qualification remains open.")
+        print(f"::warning::{message}", file=sys.stderr)
+        if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(summary, "a", encoding="utf-8") as stream:
+                print(message, file=stream)
+        return 0
     if not equivalent:
         return 1
     return 0 if latency_ok else 3

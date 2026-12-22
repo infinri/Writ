@@ -70,8 +70,9 @@ outputs matched. The idle p95 ceiling was 2,945 ns. The stopped and crashed
 medians were 3,146 and 3,556 ns respectively, and the loaded median was
 2,936 ns. CC-SEC-01 latency remains open on this evidence. Exact-source CI
 builds all three examples and publishes the measured disposition in the
-`cc-sec-01-management-independence` artifact. A timing miss on a shared
-runner fails the hosted job, with its distinct latency verdict retained. No absolute
+`cc-sec-01-management-independence` artifact. A timing miss fails strict qualification, with its distinct latency verdict retained.
+For experimental main development only, CI reports a completed latency-only miss under the
+[public development policy](V2-PUBLIC-DEVELOPMENT.md#experimental-main-and-cc-sec-01). No absolute
 kernel timing budget substitutes for the baseline comparison.
 
 A subsequent integrated run produced two different raw broker digests. The
@@ -96,4 +97,4 @@ The integrated source with the scoped transition audit producer passed the
 same complete output comparisons. Its idle ceiling was 3,046 ns. Median p95
 was 2,905 ns stopped, 3,096 ns crashed and 2,905 ns loaded. The crash-phase
 measurement exceeded the idle ceiling by 50 ns. The driver returned 3 and
-the required hosted step propagates this failure. Keep both measurements.
+the hosted policy in force at that time required this failure to propagate. Keep both measurements.

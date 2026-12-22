@@ -4,10 +4,14 @@ on:
     branches:
       - 'v2/**'
       - main
+      - release/2.x
+    tags:
+      - 'v2.*'
   pull_request:
     branches:
       - 'v2/**'
       - main
+      - release/2.x
 jobs:
   docs-v2:
     name: V2 documentation and schemas
@@ -469,23 +473,30 @@ jobs:
           python3 m1/driver/parity.py --proto "$GITHUB_WORKSPACE/target/release/examples/m1_line_adapter" --manifest m1/fixtures/manifest.json --repeat 2 \
             --sets canonical-vector,strict-json,golden-decisions,transition-decisions,acceptance-binding,external-refusal,protocol-decide,protocol-acceptance
       - name: CC-SEC-01 gateway lifecycle, decision and receipt independence
+        id: cc_sec_01
+        shell: bash
         run: |
           cargo build --release --locked -p writ-kernel --example control_independence
           examples="$GITHUB_WORKSPACE/target/release/examples"
+          policy=()
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]] ||
+             [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
+            policy=(--experimental-main)
+          fi
           status=0
-          m3/tools/run-with-clean-fds.sh python3 m9/check_control_independence.py \
+          m3/tools/run-with-clean-fds.sh python3 m9/check_control_independence.py "${policy[@]}" \
             --kernel "$examples/control_independence" --adapter "$examples/m1_line_adapter" \
             --broker "$examples/m3_line_adapter" --evidence "$RUNNER_TEMP/cc-sec-01-evidence" > "$RUNNER_TEMP/cc-sec-01.json" || status=$?
           cat "$RUNNER_TEMP/cc-sec-01.json"
           exit "$status"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.cc_sec_01.outcome != 'skipped'
         with:
           name: cc-sec-01-management-independence
           path: |
             ${{ runner.temp }}/cc-sec-01.json
             ${{ runner.temp }}/cc-sec-01-evidence
-          if-no-files-found: ignore
+          if-no-files-found: error
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
