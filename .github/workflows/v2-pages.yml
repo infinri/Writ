@@ -5,7 +5,7 @@ name: Publish Writ V2 architecture website
 on:
   push:
     branches:
-      - v2/architecture-rebuild
+      - main
     paths:
       - "docs/**"
       - "V2-ARCHITECTURE.md"
@@ -24,20 +24,21 @@ concurrency:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     name: Assemble V1 and V2 documentation site
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout existing V1 documentation from main
+      - name: Checkout V1 documentation
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: release/1.x
           path: v1-source
           persist-credentials: false
 
       - name: Checkout V2 architecture
         uses: actions/checkout@v4
         with:
-          ref: v2/architecture-rebuild
+          ref: ${{ github.sha }}
           path: v2-source
           persist-credentials: false
 
@@ -61,7 +62,7 @@ jobs:
           <style>body{background:#0b1722;color:#e5f1f6;font:16px/1.7 system-ui;margin:0;padding:10vh 7vw}main{max-width:760px;margin:auto}a{color:#83e9d1}h1{font-size:2.5rem}article{padding:20px;border:1px solid #345467;border-radius:12px;margin:18px 0}</style>
           </head><body><main><h1>Writ documentation</h1><p>Choose a documentation version:</p>
           <article><h2>Writ V1</h2><p>Current released Claude Code integration.</p><a href="docs/demo.html">Watch the existing demo</a></article>
-          <article><h2>Writ V2 — Architecture</h2><p>Model-agnostic and domain-agnostic execution platform. Design in progress; not yet released.</p><a href="v2/docs/architecture/index.html">Open V2 architecture website</a></article>
+          <article><h2>Writ V2 — Architecture</h2><p>Experimental Core source and declarative package development. Stable qualification is open.</p><a href="v2/docs/architecture/index.html">Open V2 architecture website</a></article>
           </main></body></html>
           HTML
 

@@ -486,3 +486,404 @@ Implementation-level decisions. Architectural decisions belong in [ADRs](../deci
 The owner approved an exception for `chrono` 0.4.45 and RUSTSEC-2026-0543 while the package remains locked but unbuilt. OSV first blocked required CI on `b5de4d1` ([run 44167024380](https://github.com/infinri/Writ/actions/runs/44167024380)). Cargo retains Chrono through an optional `serde_with` 3.24.0 dependency in the WebAuthn resolution. RustSec classifies the advisory as an unmaintained notice and lists no patched release.
 
 Development CI keeps checking OSV and reports the exception. The gate requires the existing checksum-verified `locked_unbuilt` entry and fails if the exact version appears in any all-features normal, build or dev closure across targets. The release gate continues to fail on the advisory. Remove the exception when the lock drops the package and re-review it after dependency changes. The candidate `rmcp` graph builds Chrono and remains subject to its own adoption review. M5a remains blocked on the VM and isolated containment CI.
+
+## D-049: Built Chrono exception for the development MCP shim (owner, 2026-11-18)
+
+The owner approves a separate **development-only** exception for `chrono` 0.4.45 and the informational maintenance advisory RUSTSEC-2026-0543, scoped to the final reviewed `rmcp` 3.9.0 agent-side shim graph. D-047's package-specific Apache-2.0 approval remains in force. Review and record exact versions, registry checksums, activated features and all-target dependency closures before adoption. Any dependency change triggers review. Changed versions, features, paths and new advisories require their own disposition.
+
+Chrono and MCP packages must stay out of the kernel, broker and service closures, including actual combined builds. Writ's trusted authorization and expiry clocks must never depend on Chrono. Keep the advisory visible in scans, notices and SBOM evidence. Release eligibility continues to fail. This exception expires at the start of 2026-12-18 UTC unless explicitly renewed. Expiry blocks the built graph. D-048 still applies to the original locked-but-unbuilt case. Use only the reviewed registry packages, without forks, vendoring or silent patches.
+
+The approved capability is a development SDK transport, lifecycle and authenticated RPC forwarding check. Governed activation and real broker effects require verified M5a foundations. Recording-peer and wire tests do not establish production containment.
+
+## D-050: M6 slice 1 offline synthetic authorization compiler (owner, 2026-11-19)
+
+The owner approves only slice 1 of the [M6 starting plan](M6-START-PLAN.md). Compile and analyze newly authored synthetic V2 rules in one non-transition action family and exercise their enforcer locally through the unchanged, key-free kernel.
+
+- Reuse the closed PolicyManifest and typed authorization bundle. Join each manifest to a closed versioned companion by exact policy ID and version. The companion supplies effect, reason code and canonical resource prefix. Derive tenant and action kinds from the manifest. Generate stable, collision-checked statement IDs. Refuse unsupported fields, selectors and semantics, duplicate policy/version and companion entries, and ID collisions.
+- Preserve hard deny over approval-required over permit and the kernel's statement-ID tie break. Keep manifest priority as report metadata. Analyze the entire supported selector intersection. Retain cross-tier overlaps and refuse intersecting same-tier rules with different reasons even when their priorities differ. Refuse compilation when intersection cannot be determined.
+- Resolve manifest binding IDs through an explicit registry of known executable enforcers. Run positive and negative fixtures with fixed complete Decisions, including winning reasons and matched IDs. Bind the evidence to exact manifests, compiled statements, implementation identity and fixture contents. Missing or stale proof refuses the candidate. Removing the enforcer binding yields `UNVERIFIED`.
+- Deliver an invocable compiler with deterministic canonical output, digest and sorted diagnostics. Verify equivalence under input reordering. Offline proof grants zero runtime authority. Legacy imports, signed publication, activation, registry mutation, broker effects and waiver changes are outside this approval. Later signing and waiver contracts require separate decisions.
+
+M5 remains open, including the designated reference VM and isolated containment CI. M6 is in progress for this slice only. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO. D-048 and D-049 remain in force.
+
+## D-051: M6 slice 2 signed policy publication and selection (owner, 2026-11-19)
+
+The owner approves M6 slice 2 for development with test authorities and disposable storage, covering validated publication, public-key verification, coherent policy selection, explicit rollback and recovery.
+
+- Use closed, versioned detached signatures and Ed25519 outside the kernel, subject to exact dependency, licence and advisory review. Specify D-006 canonicalization and exact domain-separated signing bytes. Bind purpose, scope, payload digest, publisher key ID, format compatibility and validity metadata. Authorization and acceptance have distinct purposes.
+- Resolve public keys only through an explicitly trusted verification source. Inline documents, agent requests, downloaded keys and self-signatures confer no trust. Consumers get public verification material. Signing uses a separate interface, with private fixture keys confined to tests. Unknown, revoked, wrong-purpose, wrong-scope and unavailable keys refuse. Recheck trusted time and revocation at selection and use, including restart. Chrono supplies no authorization time.
+- Require fresh human authorization with explicit publisher scope, bound to both exact payloads, the prerequisites, scope and expected selection revision. Generic operator status and OS identity confer no publication authority. Independently review concrete schemas, signing vectors and the trust boundary before wiring consumers.
+- Preserve immutable publications. Commit each selected pair and prerequisite combination with its audit and a monotonic per-scope activation revision. Reject unapproved combinations. Recheck authority, trust and expected revision at commit. Restart reconstructs one coherent durable view or refuses. Explicit rollback requires fresh authorization and current verification, advances the revision, and cannot revive revoked, retired or invalid policy. Preserve hard denial, mandatory protections, exact grant bindings and existing policy fencing.
+- Deliver a runnable disposable-store demonstration and executable controls for valid publication, tampering, wrong purpose and scope, invalid signatures, unavailable, revoked and expired trust, competing selections, activation races, stale permits, audit and storage failures, restart around commit, downgrade, replay, mixed pairs and rollback. Use the existing kernel and test effect adapters and assert durable selection, audit and consumption outcomes.
+- Lead owns shared interfaces, schemas, dependencies and integration. After independent contract review, Worker A implements signing and verification and Worker B implements persistence and recovery in disjoint files. Independently review integrated trust, use focused file-based logs and coordinated checks, publish reviewed fast-forward changes and verify exact-SHA required CI. Save a tracked recovery checkpoint and stop for a fresh chat.
+
+Test identities and keys must remain out of production defaults. Live deployment, governed activation, any M5 verification bypass, evaluator publication, waiver semantics and management UI remain outside this batch. Legacy rules still require independent human review. Preserve D-048 and D-049 exactly, re-review dependency graphs without extending their exceptions, and keep the unresolved CI stall recorded. M5 remains open. M6 remains in progress. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-052: M6 slice 3 evaluator publication, revocation and pack rubric binding (owner, 2026-11-19)
+
+The owner approves [M6 slice 3](M6-START-PLAN.md#3-publish-and-revoke-an-evaluator-and-bind-a-pack-rubric) for test-authority development, including authenticated evaluator publication and revocation, durable registry revisions, pack rubric binding and use-time acceptance checks. The existing broker, ledger and acceptance validators remain the enforcement path and the SQLite evaluator registry remains the source of evaluator state.
+
+- Reuse D-034’s evaluator contract and semantic registry-entry validation, including explicit tenant and project scope and the registered command digest. Reuse D-051’s scoped publication authorization and durable audit patterns. Check fresh human authorization against the exact registry change and expected revision. Commit each publication or revocation with its audit provenance and a monotonically advancing registry revision.
+- Bind a proposed pack rubric to an eligible registered evaluator’s exact version and criteria. Validate scope, class, key and implementation bindings. Packs and agents cannot publish evaluators or raise their trust. Model-assisted results remain advisory. Verify that enabling, disabling and upgrading a fixture pack preserves authorization decisions across the golden corpus and that invalid or unregistered rubric bindings cannot satisfy mandatory criteria.
+- Reuse trusted workflow reads and the existing acceptance checks and promotion fence. Check evaluator and key status at use time. Verify that revocation invalidates previously usable records and that a promotion racing revocation follows the fence and durable revision order. Stale edits, unavailable registry state and failed audit checks fail closed. Refused promotion leaves workflow state and evidence consumption unchanged.
+
+- Deliver the [runnable disposable-store scenario](../../m6/evaluators/README.md) and required CI coverage. Verify failed audit and storage, uncertain commits, durable reopen and both revocation and promotion commit orders. Preserve policy, artifact, workflow and record bindings. Review the integrated trust boundary independently before publication.
+
+The starting SHA `924fa7c3586b08df5180c63359393f376cfbf5d3` passed all six required jobs on [run 44547085950](https://github.com/infinri/Writ/actions/runs/44547085950). High-stakes evaluator quorum and the remaining AG-ADV-16 obligations stay open. This decision covers disposable stores and test authorities only. Live deployment, governed activation, legacy imports, waiver changes and management UI remain outside D-052. D-048 and D-049 remain in force. M5 remains open, including the designated reference VM and separate isolated containment CI. M6 remains in progress. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-053: M6 slice 4 exact scoped criterion waiver (owner, 2026-11-19)
+
+The owner approves [M6 slice 4](M6-START-PLAN.md#4-record-a-waiver-through-scoped-human-approval) for disposable stores and test authorities. Request, approve, record and validate an exact scoped waiver. Reuse the human approval lifecycle, trusted time, signed policy, audit, revocation and acceptance interfaces. The waiver purpose is closed, distinct and versioned. Grants, signoffs and publisher approvals confer no waiver authority.
+
+- Signed policy must explicitly permit the criterion. Determine origin from trusted policy and refuse invariant-derived criteria. Bind tenant, project, task, workflow, transition, expected revision, criterion, artifact snapshot and digest, exact policy view, requester, applicable trusted exclusion parties, reason and expiry. Require fresh scoped human approval and existing separation. Agents, models, packs and services cannot approve.
+- Compute the expiry on the server, capped at 600 seconds and further limited by policy and context. Display and fingerprint the exact expiry before approval. Preserve existing ceremony limits.
+- Atomically consume the single-use approval and record the waiver, provenance and audit. Store `waived`. The existing kernel keeps mandatory criteria incomplete and preserves hard denial and effect authorization. Recheck exact bindings, current policy, freshness and revocation on reference. Keep immutable audit history after expiry or revocation. Recover uncertain commits by durable intent and receipt identity.
+- Independently review the concrete contract and negative vectors before integration. Deliver executable disposable evidence for success, incomplete mandatory criteria, hard denial, forgery, separation, purpose isolation, changed bindings, policy staleness, expiry, revocation, unavailable authority, concurrency, atomic failure and restart. Verify that refused promotion advances no workflow state and consumes no evidence.
+- Lead owns shared contracts, schemas, dependencies and integration. Use disjoint lifecycle and use-time workers and independent review. Preserve module paths and source checks and run the scenario in required CI. Publish only reviewed fast-forward changes and verify required CI at the exact SHA.
+
+Baseline `42af745af8759b80b00d6154871f0f079792e156` passed all six required jobs on [run 44565962417](https://github.com/infinri/Writ/actions/runs/44565962417). This decision leaves live deployment, production activation, legacy import and management UI out of scope. High-stakes evaluator quorum and the remaining AG-ADV-16 obligations stay open. D-048 and D-049 remain in force. M5 remains open, including the VM and isolated containment CI gates. M6 remains in progress. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-054: M6 slice 5A headless policy draft management (owner, 2026-11-19)
+
+The owner approves [M6 slice 5A](M6-START-PLAN.md#5-administer-policy-through-management-api-and-cli) for disposable stores and test authorities. Deliver versioned, scoped draft creation, editing, cloning and history through a typed /manage/v1 application boundary and shared headless CLI. Reuse the existing M6 compiler for validation and the kernel for no-effect simulation. Compare structure and complete Decisions between supplied draft versions. Rules outside the compiler subset refuse.
+
+- Enforce scoped Viewer and Policy author grants resolved by configured management-realm authentication. Refuse missing authentication and agent or adapter identities. Keep fixture authentication opt-in. Require revision and exact request idempotency binding, recheck authority and revision at commit, and record mutations and audit atomically. Preview and simulation have no durable writes.
+- Bound inputs, simulation corpora, rows, memory and execution. Return stable, redacted errors and JSON-pointer diagnostics. Management has no signing, ingress, permit or approval keys. The kernel remains independent and its Decisions are identical with management unavailable.
+- Lead owns the shared contracts and integration, workers own disjoint storage and evaluation/CLI code, and an independent reviewer checks the trust boundaries. Include executable coverage in required CI, publish reviewed fast-forward changes and verify required CI on the exact SHA. Keep a tracked fresh-chat checkpoint.
+- Publication, activation, rollback, evaluator and waiver management endpoints remain out of scope. Existing owning lifecycles stay intact. There is no UI, live deployment, legacy import or governed activation. Track partial CC-M2, CC-M3 and CC-M6 work. D-048 and D-049, M5 VM and isolated containment CI, the unresolved CI stall, high-stakes evaluator quorum and remaining AG-ADV-16 obligations remain open or in force as recorded. M5 remains open and M6 in progress. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+Baseline `7888daa13ccebe3e77ef8f82e5b3c3e7a7a76fb0` passed all six required jobs on [run 44578501669](https://github.com/infinri/Writ/actions/runs/44578501669).
+
+## D-055: M6 slice 5B headless signed policy lifecycle (owner, 2026-11-19)
+
+The owner approves [M6 slice 5B](M6-START-PLAN.md#5-administer-policy-through-management-api-and-cli) for disposable stores and test authorities. Expose the existing signed publication, selection and rollback lifecycle through the shared management application service, typed /manage/v1 boundary and opt-in fixture CLI. Reuse D-051 and D-054, including independent registry verification and mandatory-policy checks.
+
+- Require separate fresh, scoped human publisher authorization for the exact draft revision and digest, compiled proof, signed payload pair, prerequisites, scope, expected activation revision and proposed operation. An edit invalidates an outstanding context. Author or Viewer roles, agent or adapter credentials and management service accounts confer no human publisher authority. Local author/publisher overlap requires explicit fingerprinted and audited acknowledgment. Ordinary approval and signoff separation still applies.
+- Reach the separate signer and publication boundary through typed interfaces. Management holds no signing, ingress, permit or approval keys. Preview reserves no key, consumes no ceremony and writes no durable state.
+- Keep immutable publication, selection and audit in the owning registry transaction. Correlate the management intent with its authoritative receipt and recover uncertain outcomes by exact identity without resubmission. Preserve monotonic revisions, exact idempotency, current trust checks and stale-permit behavior.
+- Run the headless draft, preview, authorize, publish, inspect, roll back and reopen workflow with executable positive and negative coverage in required CI. Keep the supported synthetic subset. Live activation, real effects, production authentication, listener, UI, deactivation, retirement, contract and pack administration and evaluator and waiver endpoints are outside this approval.
+- Lead owns contracts, schemas, dependencies and integration. Workers own disjoint coordination and CLI/API files. Independently review the trust boundary, publish reviewed fast-forward changes, verify exact-SHA CI and keep a tracked recovery checkpoint.
+
+Baseline `d9e75fce0b63e59abfffcc168e2c58e3f12d9742` passed all six required jobs on [run 44586765124](https://github.com/infinri/Writ/actions/runs/44586765124). CC-M2, CC-M3 and CC-M6 remain partial. D-048 and D-049 remain in force. The M5 gates, unresolved CI stall, high-stakes evaluator quorum and remaining AG-ADV-16 obligations stay open. M5 remains open and M6 in progress. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-056: M6 slice 5C headless evaluator and waiver management (owner, 2026-11-19)
+
+The owner approves exposing the D-052 evaluator registry and the D-053 scoped waiver lifecycle through the shared management application service, typed /manage/v1 boundary and opt-in fixture CLI. This slice uses disposable stores and test authorities. The broker, evaluator registry and waiver ledger remain the owning services.
+
+- Scope evaluator reads and require exact expected revisions, fresh purpose-specific human approval, and a current management grant for changes. Preserve the registry fence against protected promotion and keep immutable authoritative history. Preview performs no durable write or ceremony consumption.
+- Route waiver request, approval, recording and inspection through the configured workflow and human approval services. Preserve trusted exclusions, exact context, freshness, role, revocation and single-use checks. Historical receipts remain distinct from current validity. The owning policy decides waivability. A recorded waiver stays waived and a mandatory criterion stays incomplete.
+- Correlate durable management intent with authoritative receipts across separate transactions. Resolve uncertain outcomes by exact identity without redispatch. Management receives no signing or approval keys. Management credentials alone confer no human authority, and management availability does not alter authorization Decisions.
+- Add runnable API and fixture CLI evidence to required CI, review the trust boundary independently, and publish by fast-forward only after verification. Keep the original checkout and private hook-audit material separate.
+
+The baseline `003e0921934babc67ff2c43357031a2c93588d57` passed all six required jobs on [run 44596064005](https://github.com/infinri/Writ/actions/runs/44596064005). Finish unblocked M6 development, then prioritize M5 VM testing and isolated containment CI before M7. M6 host integration depends on M5. D-048 and D-049, the earlier CI stall, and every M5 gate remain in force or open as recorded. Remaining policy lifecycle operations, contract and pack administration, high-stakes evaluator quorum, UI, transport and production authentication remain open. M5 and M6 remain in progress. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-057: M6 slice 5D disposable signed policy deactivation and retirement (owner, 2026-11-19)
+
+The owner approves this bounded development slice with disposable stores and test authorities. Extend D-051 and D-055 through the registry, shared `/manage/v1` service and opt-in fixture CLI.
+
+- Retire only an inactive immutable publication with no active dependents. The owner must establish dependency completeness from trusted state and refuse on uncertainty. Bind the exact typed confirmation, target, expected activation revision and context to fresh scoped human publisher authorization. Recheck eligibility and authority at commit. Retirement is permanent and preserves the publication and audit without advancing the activation revision.
+- Deactivation may remove only explicitly non-mandatory content through an eligible, explicitly approved, verified signed replacement. The registry preserves mandatory requirements even when called directly. If this compiler profile cannot express a valid removal, expose the refusal and keep removal unsupported.
+- The registry commits lifecycle changes and audit together. Management correlates dispatch with the exact registry receipt and never retries an uncertain mutation. Preview writes no state and consumes no authorization. Signing and ceremony keys stay in the separate fixture authority.
+- Run the disposable replacement and retirement scenario and regression tests in required CI. Review the integrated trust and recovery boundaries independently. Publish only by fast-forward to `v2/architecture-rebuild` and verify all required jobs at the published SHA.
+
+The baseline `99861181cab9d5dbff5364e8a0ad420a7063968f` passed all six required jobs on [run 44606340000](https://github.com/infinri/Writ/actions/runs/44606340000). CC-M2, CC-M3, CC-M6 and M6 remain in progress. Contract and pack administration, evaluator quorum, UI, transport, production authentication and M5-dependent integration remain open. D-048, D-049, the unresolved CI stall and all M5 gates carry forward. Finish unblocked M6 development, then prioritize M5 VM testing and isolated containment CI before M7. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-058: M6 slice 5E headless custom-contract administration (owner, 2026-11-19)
+
+The owner approves a disposable custom-contract registry with test authorities, exposed through the shared `/manage/v1` service and opt-in fixture CLI. The registry may browse source-owned core schemas and manage scoped tenant and approved pack contracts. Custom publication conveys no runtime authority. Core contract identity and content are protected at both entry points.
+
+- Reuse the reviewed JSON Schema validator and declare a bounded Draft 2020-12 profile. Resolve references only from a closed local catalog. Refuse unsupported constructs, unresolved references and unknown compatibility. Require a higher major version for known breaking changes.
+- Require exact tenant and project scope, scoped management roles and a fresh human ceremony with a distinct contract-administration purpose for publication, deprecation and retirement. Bind the full operation, schema digest, immutable version, expected revision and applicable replacement, end date and typed confirmation. Preview performs no writes.
+- The owner derives retirement eligibility from trusted and complete dependency state. Keep lifecycle, audit, idempotency and authoritative receipt in the registry transaction. Exercise current-authority refusal, uncertain-outcome recovery, restart and independent kernel Decisions in required CI.
+- Review the boundary independently and publish by fast-forward only to `v2/architecture-rebuild`. Verify the exact published SHA in all six required jobs.
+
+Baseline `43eb8bf0993fc359e937f1290bb3f6a2dd353b14` passed all six required jobs on [run 44612305086](https://github.com/infinri/Writ/actions/runs/44612305086). D-048 and D-049, the unresolved CI stall and all M5 gates carry forward. Optional policy removal, pack administration, evaluator quorum, remaining AG-ADV-16 obligations, UI, transport, production authentication and M5-dependent integration remain open. M6 and the partial Control Center obligations remain in progress. Prioritize M5 VM testing and isolated containment CI before M7. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-059: M6 slice 5F headless Capability Pack administration (owner, 2026-11-19)
+
+The owner approves a disposable, scoped declarative pack registry and test authorities for install, verify, inspect, enable, disable, upgrade and history through the shared `/manage/v1` and opt-in fixture CLI. This approval includes no executable modules, downloads, deployment or production use.
+
+- Verify pack-purpose signatures over the canonical manifest, scope, compatibility and exact contract and rubric dependencies against current scoped publisher trust. Keep private keys in the separate fixture authority. Treat capabilities, memory and workflow declarations as requirements only. Existing authorization, evaluator registration, evidence, approval, signoff and waiver checks continue to own all enforcement.
+- Require scoped management and fresh human approval for exact lifecycle intents, expected revisions, exact idempotency and typed confirmation for removing or replacing a selection. Preview writes no durable state.
+- Serialize pack commits with the D-058 contract owner and the D-052 evaluator registry. Write the selection, audit and authoritative receipt in one owning transaction. Recover separate management dispatch attempts by exact receipt identity without redispatch.
+- Exercise the full disposable lifecycle, retirement dependency, negative cases and complete Decision parity in required CI. Review authority, ordering and recovery independently before publishing by fast-forward to `v2/architecture-rebuild`.
+
+The starting SHA `ebbf8f04f1ef4afe9c5f31f16e01bdd841f7ccd2` passed all six required jobs on [run 44619390302](https://github.com/infinri/Writ/actions/runs/44619390302). M6 and its partial Control Center obligations remain in progress. Optional policy removal, evaluator quorum, remaining AG-ADV-16 requirements, UI, transport, production authentication and M5 integration remain open. Preserve D-048, D-049, the earlier unresolved CI stall and all M5 gates. Prioritize M5 VM testing and isolated containment CI before M7. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-060: Supported synthetic optional policy removal (owner, 2026-11-19)
+
+The owner authorizes extending the D-050 compiler profile to express and prove exact optional policy removal under D-057, using disposable stores and test authorities. Mandatory classification comes from trusted policy. The owning registry must independently preserve mandatory controls, acceptance requirements, hard-deny precedence and core invariants.
+
+The shared /manage/v1 service and opt-in fixture CLI use a read-only preview of the exact removal and complete Decision changes, a compiled and validated signed replacement pair, and fresh scoped human authorization. Recheck current authority, trust, proof and expected revision at commit. Reuse the owning registry transaction for append, selection and audit and recover the exact authoritative receipt after reopening. Keep management and registry transactions separate, with exact intent reconciliation after uncertain outcomes. Keep signing keys in the separate fixture authority. Preserve earlier proof bundles.
+
+This authorization covers no live effect dispatch, governed host activation, UI, listener, production authentication, legacy imports or change to evaluator quorum semantics. M6 remains open. Preserve D-048 and D-049, the unresolved E-097 CI stall and all M5 gates. ADR-0008 remains APPROVED IN PRINCIPLE. Release and production remain NO-GO.
+
+## D-061: High-stakes evaluator quorum (owner, 2026-11-19)
+
+The owner approves the recommendation in [M6-QUORUM-DECISION](M6-QUORUM-DECISION.md) for disposable development. Only the verified signed acceptance policy sets high-stakes criteria, required classes, eligible evaluators and reviewed independence groups. Two current mechanical or authenticated-evidence passes of the required class must differ in evaluator, key ID, verification material and group. Review ownership, implementation, evidence provenance, execution environment and key custody. Fixture group assignments are test declarations. Independent human reviews remain open.
+
+An authenticated eligible failure vetoes promotion. Missing, abstaining, ambiguous or unavailable evidence cannot contribute a pass. Model-assisted results remain advisory and every required human signoff remains mandatory. The trusted source binds the current exact attempt and complete evidence set. Its completeness assertion depends on its honesty. Each evaluator contribution requires separately verifiable provenance. Bound record sizes and verification work, version and domain-separate authenticated bytes, and preserve legacy signing bytes and semantics for unchanged criteria. Legacy evidence cannot discharge a quorum.
+
+Recheck policy, evaluator and key status and exact bindings at use under the authoritative fences. Promotion, evidence consumption and audit share the ledger transaction. Exact retry recovers the durable receipt after uncertainty. This decision authorizes no new dependencies, deployment authority, host tests or changes to M5 or release gates.
+
+## D-062: Evidence-derived enforcement labels and disposable lifecycle view (owner, 2026-11-19)
+
+The owner approves CC-G07 evidence resolution through the existing owning registries, shared management service, fixture CLI and read-only disposable policy lifecycle view. Resolve each covered subject in its exact scope and profile. Publication must resolve the required evidence again under the owning commit fence. Display labels carry no authority. Fixture evidence is confined to its disposable profile. Live host claims require exact host, adapter and source identities and the relevant M5 verification.
+
+Exercise the actual view and common management isolation across policy, evaluator, waiver, contract and pack operations. The inherited authenticated management boundary, lifecycle mutation UI, independent human review and all M5 gates remain open. This decision authorizes no production listener, new infrastructure, privileged host changes or workstation containment probes.
+
+## D-063: Autonomous ordinary engineering for the full Writ V2 architecture (owner, 2026-12-03)
+
+The owner delegates ordinary engineering and compatible technology selection
+within the approved Writ V2 architecture and trust boundaries. This authority
+covers libraries and versions, algorithms, data structures, internal design,
+provider adapters and exact tokenizer/framing, maintained curl, retrieval,
+Neo4j behind GraphPort, Control Center rendering, PostgreSQL storage and
+drivers, packaging, testing and performance work.
+
+In priority order, evaluate security and architectural integrity, correctness
+and reliability, performance, resource consumption, necessary dependencies,
+maintainability, enterprise scalability, extensibility and interoperability,
+reproducibility, and long-term operational sustainability. Establish the
+requirements and viable candidates. Use authoritative specifications, verified
+compatibility, dependency review, relevant reproducible measurements and
+conventional tests. Record the rationale, implement and integrate through the
+approved contracts, and continue without requesting routine selection approval.
+
+The full milestone and release criteria apply. Preserve the approved decisions,
+including D-047 and the M5 source-handoff D-049, D-050 and D-051 provisions.
+Preserve existing dependency enforcement and the M11 deferral. Engineering selection and
+conventional verification are separate from production activation, independent
+qualification and formal acceptance.
+
+Owner approval remains required for changes to architecture, trust boundaries,
+authentication, authorization or acceptance criteria, new financial or external
+provider commitments involving costs or sensitive data, protected credential
+provisioning, physical hardware operations, independent specialist designation,
+protected activation or migration, and final release.
+
+## M5 source-handoff decision references
+
+The source-handoff branch assigned the identifiers below independently. Their original headings are retained for traceability. References within this section use the source-handoff numbering. The canonical decision entries above retain their numbering.
+
+## D-049: Advance the trusted service-to-launcher slice for M5a qualification
+
+- **Decision (owner, approved in the M5a-12 implementation session):** Move only the trusted runner composition slice previously assigned to M5b-03 into M5a-07a, as an explicit prerequisite for M5a-07 and M5a-12. D-045 M5-D1, D3, D4 and D15, D-046 H-2, D-047, ADR-0001 and J-11.6 continue to apply. The prior assignment is recorded in M5a-11 and the M5a gate review.
+- **Boundary:** Existing trusted service and broker own authorization, the ledger and the runner. Compose the already governed runner with the constrained launcher, retain the readiness proof and pinned inputs, and keep the runner's consuming start transaction ahead of job execution. No new execute ingress or independent ledger owner. Host adapters, MCP, session delegation and all other M5b functionality stay in their original tasks.
+- **Acceptance:** Production broker death after independently observed job start must yield launcher EOF, independently verified cleanup, startup sweep and an original run still recorded as started and uncertain. There is no automatic redispatch. A fresh admitted successor is exercised separately. The launcher-supervisor failure case is separate. M5a-12 stays open until its complete matrix and protected publication and merge-blocking verification pass.
+
+### Owner-approved amendment to D-049
+
+- Advance only the existing `runner.evaluate` action through the peer-bound host socket as a prerequisite for M5a-07a, M5a-07, and M5a-12. General-purpose `effect.request` ingress, host adapters, MCP, session delegation, and unrelated M5b functionality remain deferred.
+- The sole ledger-owning daemon derives identity and scope from the admitted connection and its protected binding. Use trusted transition, verification, sealing, authorization, and broker execution. Resolve executable definitions and other runner inputs from protected sources. Refuse client claims of verification, executable definitions, out-of-scope actions, and requests that cannot be sealed and verified.
+- Read the workflow revision from the ledger under the execution fence. Bind authorization, reservation, replay and dispatch to the exact peer, request, workflow, and revision. Refuse stale or unavailable authority and retain consuming-start durability and non-redispatch. Keep the original production crash, independent cleanup, restart, and fresh-successor acceptance requirements.
+
+
+## D-050 — Qualify ordinary job keyring denial (owner approved)
+
+J-9 originally required the successor to lack a key successfully created
+by the first job. J-11.2 and J-11.7 prevent ordinary jobs from creating or
+joining keyrings to constrain a shared job UID. The owner approved
+replacing the successful-key-creation criterion in P-JOB-SERIAL-POSITIVE.
+In both ordinary jobs, invoke `add_key` and `KEYCTL_JOIN_SESSION_KEYRING`
+and require genuine `EPERM` under the verified pinned launcher denial.
+Independently inspect `/proc/key-users` before, between and after the
+jobs and require absence of the `writ-job` UID at each check.
+
+Retain serial admission, clean termination, residue and core policy
+checks, and first-job creation and successor absence of SysV queues,
+POSIX queues and `/tmp` objects. Preserve the separate planted-key
+residue refusal in P-JOB-SERIAL-CONTROL. No key-enabled profile is
+authorized. D-047, D-049, the readiness matrix, and the live M5a-12 gate
+still apply.
+
+## D-051 — Parallel development sequencing (owner approved)
+
+The project owner approved the sequencing amendment reviewed on branch
+`docs/writ-v2-sequencing-review` at commit `705f7bc`. The decision authorizes
+scoped product implementation and conventional testing ahead of specialized
+qualification. It grants no milestone acceptance, production release authority,
+or permission to activate protected infrastructure. [Reviewed amendment](https://github.com/infinri/Writ/blob/705f7bc/docs/implementation/Writ-V2-sequencing-amendment.md)
+
+- Continue M5a implementation within the existing scope and already authorized
+  M5b independent work. Governed M5b integration still requires verified
+  foundations. The M5a and M5b gates remain open.
+- Begin isolated, independent work on M6 registry, policy and acceptance policy,
+  M7 retrieval and evidence catalog, M8 provenance, scope, consent and graph
+  port, and M9 local operations and Control Center in parallel.
+- Begin M10 transaction fixtures once the consumed contracts are identified or
+  represented by explicit test doubles. Begin M12 migration fixtures when the
+  applicable contracts are identified. Defer M11 until documented workload
+  justification and separate owner approval.
+- Use synthetic or approved sanitized inputs. Keep unresolved interface assumptions
+  visible and validate the actual consumed foundations before protected integration.
+  Preserve the existing release governance, exact source and attempt binding,
+  independent observer and publisher roles, D-047, D-049, D-050, the 44-case
+  readiness gate, and all 48 publication rows. Keep protected host deployment and
+  credentials outside development. [Dependency graph](Writ-V2-sequencing-amendment.md)
+
+### D-049 lock fingerprint disposition (owner, 2026-11-29)
+
+In the Writ V2 M5 continuation instruction, the repository owner approved
+replacing only the lock fingerprint, conditional on verifying the reported
+single internal dependency edge and matching reviewed graph fingerprints.
+At `91173a618eccaeddfaee526d9462b3d08a122dba`, comparison with the approved
+`a1892464c360ed02d55592bb0044a34d07f772b7` lock across all 282 package entries
+found only `writ-service → writ-containment`. Registry sources, versions and
+checksums match. All four pinned shim graph digests emitted by the exact-SHA
+hosted run match the approved values. [Run 46310433150](https://github.com/infinri/Writ/actions/runs/46310433150)
+
+Replace D-049 `review_sha256.lock` from
+`07296b5fd16902d71ca82cc1772d0aa48d0bd36fc043232ddae59a6bffafd3e7` to
+`f0a2625ae7b6feb70fc39b8064a836b231af88cc8666edac60ca1df3e79834ab`. Preserve all graph checks,
+advisory visibility, the development-only Chrono scope and expiry at the
+start of 2026-12-18 UTC, and release refusal. D-047 and D-048 remain in force.
+The isolated M6 Dalek finding RUSTSEC-2026-0620 remains enforced.
+
+### D-049 serde_json and pin-project-lite fingerprint disposition (owner, 2026-12-07)
+
+The owner approved the five replacement fingerprints below, conditional
+on the candidate containing only the reviewed dependency changes. The
+authenticated handoff contained 351 canonical registry archives. Its
+archive SHA-256 is
+`87360e473fd296e10d4cdebca1184d5a6fc19ce2b970222d09d6551ee71cd6f5`
+and its inner manifest SHA-256 is
+`27c234cc800a05ba45015ea71eebe8175339c67c32b6618dc5b8084d883378e1`.
+
+The root lock replaces serde_json 1.0.154 with 1.0.157 to remediate
+RUSTSEC-2026-0649 and RUSTSEC-2026-0650 and replaces the yanked
+pin-project-lite 0.2.17 with 0.2.19. Every other root package entry matches
+the prior lock. All four shim graphs differ only in the two version
+strings, with identical dependency edges and features. The two exact
+serde_json manifest pins and the affected allow-list version and checksum
+entries follow the reviewed lock.
+
+| Review input | Approved SHA-256 |
+| --- | --- |
+| `lock` | `261db51e9a0ee927ed47bee783fe4bfcd33feb95b5507a986bf964140be89368` |
+| `standalone_all` | `2f316cc218218f801b80c58f600ca927fab6254a018999bfc635619772ba919a` |
+| `standalone_linux` | `26f3a5e4eb5d62434fcc162109c1be6d5e9109b2af80afe412ba2a9d267ef115` |
+| `combined_all` | `111183f526813a0c50df151541d83b438f27e6c7c15db12edde8002e07d63f06` |
+| `combined_test_all` | `b057e2dc2be2efb97763a984f0996c94d082f8b13157df58bbfe7538020a6dd9` |
+
+The built-shim exception remains development-only, with expiry at the
+start of 2026-12-18 UTC. Keep advisory visibility, release refusal and
+every existing scope and fingerprint enforcement check.
+
+## D-064 — Owner approval for the exact combined RSA and MCP development lock
+
+On December 8, 2026 UTC the owner authorized development integration of
+the combined candidate reviewed against `7a249310`. The lead compared the
+full SHA-256 of the authenticated lock and all four feature graphs to the
+review record before applying the lock and Linux shim manifest. The
+authorization covers the recorded package checksums, targets, feature
+sets, graph changes and the D-032 security-fix age disposition for this
+remediation. [Dependency review](M5-DEPENDENCY-REVIEW.md) · [Exact archive and graph changes](m5-deps/7a249310-candidate-review.json)
+
+| Development review input | Approved SHA-256 |
+| --- | --- |
+| lock | `3acfcb83a49132b4a7bf4ef90e04e543abf6cfd7b6cb2cbb739d0d89591cddd7` |
+| standalone_all | `24ad5dac39e8f21fb6585bfb97dfde6279dd47958964fd4ee92cc9be9f07e3ed` |
+| standalone_linux | `7d1359964aec6fb8b8a7c64d3505f2925adda3b94fedaaf608d3606deaa12f12` |
+| combined_all | `3c2997a985c466d78cf4e933aa9a6420f48f9c6ca574f2eaec6c203b729f2a2d` |
+| combined_test_all | `a8bf7f63caa7625b9c444c2f12068bdfa881c8d4e1f82056975ade711413add0` |
+
+| Package | Authorized member and licence disposition |
+| --- | --- |
+| crypto-glue 0.2.3 | Approval, MPL-2.0 with corresponding-source obligations |
+| rmcp 3.12.1 | MCP shim, Apache-2.0 |
+| unicode-general-category 1.1.0 | MCP shim, Apache-2.0 |
+| jiff 1.1.0 | MCP shim, MIT option |
+| jiff-core 1.1.0 | MCP shim, MIT option |
+| jiff-static 1.1.0 | MCP shim, MIT option |
+| tinyvec 1.13.3 | MCP shim, MIT option in the normal closure |
+| unicode-normalization 0.1.26 | MCP shim, normal-build scope under (MIT OR Apache-2.0) AND Unicode-3.0 |
+
+Stable RSA 0.10.0 replaces the release candidate in the approval closure.
+The MCP SDK remains confined to the Linux shim with its reviewed features.
+Chrono 0.4.45 remains locked via serde_with 3.24.0 and unbuilt in the
+reviewed candidate. D-048's locked-only release refusal applies to
+RUSTSEC-2026-0543. D-049's original built-shim exception retains its
+original graph constraints and expires at 2026-12-18 00:00 UTC.
+This owner decision grants development integration only. Production release,
+protected activation and changes to authentication policy require their
+existing approvals.
+
+## D-065 — Development integration of the p521 and ecdsa security fixes
+
+On December 12, 2026 UTC the project owner authorized the exact reviewed
+replacement of p521 0.14.0 and ecdsa 0.17.0 in the existing writ-approval
+dependency closure to remediate RUSTSEC-2026-0662. The complete authenticated
+candidate lock was verified before integration. Its SHA-256 is
+`95efa55cb8c40927e0cc64d42b51ef0644b212dd039686a13af719d147ece0be`.
+This supplements D-064 for the development lock. All four feature-graph
+fingerprints match the D-064 record.
+
+| Approved archive | SHA-256 | Registry publication (UTC) |
+| --- | --- | --- |
+| p521 0.14.1 | `8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08` | 2026-12-10 00:52:03 |
+| ecdsa 0.17.1 | `b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53` | 2026-12-09 20:37:03 |
+
+D-032's documented under-14-day security-fix disposition applies to these
+two archives. Both retain the Apache-2.0 OR MIT licence. Existing notice
+and corresponding-source obligations apply. The other 272 registry records,
+authentication policy and approved trust boundaries retain their existing
+dispositions. D-048 continues to refuse release for locked, unbuilt Chrono
+0.4.45 under RUSTSEC-2026-0543. D-049's original built-shim exception
+expires at 2026-12-18 00:00 UTC. The owner authorized development integration
+and exact-source verification only.
+
+## D-066 — Deployment responsibility, acceptance design, published contracts and PostgreSQL M4 grants
+
+On December 12, 2026 UTC the owner reviewed the consolidated decision packet
+at `73c2842d9c10051d2c67ef29ef448258a5baafce` and approved four dispositions.
+
+1. **ENT-01.** Support self-hosted, Writ-operated and mixed-responsibility
+   deployments with provider-neutral, configurable assignments. Writ owns
+   software and release evidence. Customers own controls over the infrastructure
+   they operate. Writ owns controls over services it operates. A mixed deployment
+   assigns identity, keys, patching, support, backup and incident notification
+   per component. Each deployment still needs its actual boundary, data inventory,
+   TSC/control register, accountable people, operating evidence and scope review.
+2. **AG-00.** Accept [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md)
+   at design scope. Use an agent-unwritable content-addressed immutable snapshot,
+   verify its digest at creation and every consumption, and bind evidence and
+   promotion to its identity. Current authorization, evaluator and evidence
+   checks, revision comparison and atomic single consumption govern promotion.
+   Missing guarantees fail closed. Independent observation, deployment isolation
+   and the real-host and adversarial qualification obligations retain their
+   original gates.
+3. **AG-M2.** Publish exactly `authenticated-acceptance-record/1`,
+   `authenticated-acceptance-record/2`, `evaluator-registry-entry/1` and
+   `runner-attestation/1` as reviewed, preserving schema identity, authenticated
+   bytes, consumers and compatibility. D-038 leaves `evaluation-record-scope/1`
+   historical. D-061 continues to govern the separate quorum record /3 and
+   attestation /2. Runtime publication authority and protected activation still
+   require admission.
+4. **ENT-06.** Extend the existing D-042 trusted M4 grant constructor to the
+   fenced PostgreSQL ledger. The configured M4 channel authenticates the human
+   ceremony. The ledger binds the consumed challenge, approved immutable request,
+   principal, agent, subject, credential, role and decision. Under the admitted
+   scope and ownership epoch, serialize use and revocation with authoritative
+   writes, commit grant consumption, quota, receipt and audit atomically, and
+   retain exact replay and reconciliation after uncertainty. Keep grant creation
+   inaccessible to runtime callers. This authorizes implementation and verification
+   in disposable PostgreSQL and retains refusal until verified. Isolated deployment
+   credentials, custodian admission, failover/cutover and independent multi-worker
+   qualification remain outstanding.
+
+The published bytes match these reviewed checkpoint schema digests.
+
+| Published contract | SHA-256 |
+| --- | --- |
+| `authenticated-acceptance-record/1` | `30be0af3e4497495e34b7335c7aef24dd26f0a5c3c37c98e99ff9ab60d93d76a` |
+| `authenticated-acceptance-record/2` | `7f7dfa9750910cc6db1f8da0474ec6bf7b807c205875fcefc3257910c63f7246` |
+| `evaluator-registry-entry/1` | `1026a08da4834db03f49d9997b819f254a33130aa584477444236376e3f4abc4` |
+| `runner-attestation/1` | `44fa4b9e9a056821a000e7b18a5cac822487db9f699c13e9fc7b75f829a02e9e` |
+
+M5a-GATE and M5b-GATE remain held, including the 44 readiness cases, all 48
+publication obligations, independent observations and destruction, J-2/J-8,
+SR-06 and installed host and authenticator qualification. M11 remains deferred
+under D-051. CO-DEP-01 and ENT-02 remain open. D-049 expires at 2026-12-18
+00:00 UTC under its approved fingerprints. All original acceptance conditions
+and dependency enforcement remain applicable.

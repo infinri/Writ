@@ -1,0 +1,15 @@
+{
+  "organization": "writ-containment-ci",
+  "repository": "control",
+  "branch": "main",
+  "workflow": ".github/workflows/writ-containment.yml",
+  "group": "writ-containment",
+  "upstream": "infinri/Writ",
+  "upstream_ref": "refs/heads/v2/architecture-rebuild",
+  "status_context": "writ/isolated-containment",
+  "ready_variable": "WRIT_CONTAINMENT_PROVISIONER_READY",
+  "runner_user": "writ-ci-runner",
+  "max_concurrent_guests": 1,
+  "queue_timeout_seconds": 300,
+  "lifecycle_timeout_seconds": 3000
+}

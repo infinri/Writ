@@ -1,0 +1,13 @@
+{
+  "owner": "infinri",
+  "name": "infinri-writ-containment",
+  "description": "Publish the independently qualified Writ M5a containment commit status.",
+  "homepage": "https://github.com/infinri/Writ",
+  "visibility": "Only on this account",
+  "webhook_active": false,
+  "events": [],
+  "repository_permissions": {"statuses": "write", "metadata": "read"},
+  "organization_permissions": {},
+  "account_permissions": {},
+  "selected_repositories": ["infinri/Writ"]
+}

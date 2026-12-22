@@ -507,6 +507,15 @@ impl LedgerStore for &Ledger {
         inner.record_refusal(code)
     }
 
+    fn record_transition_refusal(
+        &mut self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.alive("audit")?;
+        let mut inner = &self.inner;
+        inner.record_transition_refusal(refusal)
+    }
+
     fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {
         self.alive("read")?;
         LedgerStore::time_floor(&&self.inner)

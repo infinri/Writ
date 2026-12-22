@@ -78,9 +78,13 @@ fn run(c: &ServerConfig, signals: Receiver<Stop>) -> Result<(), String> {
     );
     let channel = ApprovalChannel::new(verifier.clone(), verifier, &c.channel)
         .ok_or_else(|| "approval channel: refused".to_string())?;
-    let ledger = SqliteLedger::open(&c.ledger)
-        .and_then(|l| l.with_approval_channel(channel))
-        .map_err(|e| format!("ledger: {e:?}"))?;
+    let ledger = if c.governed_waivers {
+        SqliteLedger::open_governed_waivers(&c.ledger)
+    } else {
+        SqliteLedger::open(&c.ledger)
+    }
+    .and_then(|l| l.with_approval_channel(channel))
+    .map_err(|e| format!("ledger: {e:?}"))?;
     let clock = {
         let mut store: &SqliteLedger = &ledger;
         HostClock::start(SystemWall, Boottime, &mut store)

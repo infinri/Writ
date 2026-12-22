@@ -1,0 +1,78 @@
+{
+  "m10/storage-fixtures/postgres_copy.py": {
+    "mode": "0644",
+    "sha256": "ddadabd7f235bda9927719339d98731424f41ce24b9ff01ea177f1b5f046c3a6"
+  },
+  "m10/storage-fixtures/sqlite_copy_archive.py": {
+    "mode": "0644",
+    "sha256": "be20b3d4fe5dc37e17fcbbe77c91ffc19abf008e6db368380da4ab080c5a2a4c"
+  },
+  "m10/storage-fixtures/sqlite_preflight.py": {
+    "mode": "0644",
+    "sha256": "3c3986686e74d11554f155a1ab9ca1043185ddead4d7579aa2ae9eb6e6b44e65"
+  },
+  "m12/migration-fixtures/compact_local_ceremonies.py": {
+    "mode": "0644",
+    "sha256": "384af8cbab94b2a69453333d59cc7dbc76149ecc46fadb59b7b3918e7952d7b4"
+  },
+  "m12/migration-fixtures/local_audit_segment.py": {
+    "mode": "0644",
+    "sha256": "139c509420d2f262fc1cde1ce0f5edf37cf78ec8b8104786a5c7866f765ce4e0"
+  },
+  "m12/migration-fixtures/management_recovery.py": {
+    "mode": "0644",
+    "sha256": "c0c7aa8c572f4de6e655bfaf4d9acbc3d2ea67b049c59260a7d78106ef74cdc3"
+  },
+  "m12/migration-fixtures/migration_plan.py": {
+    "mode": "0644",
+    "sha256": "a9ff80b1fea91e296563c5276738f3678aeab35c8cfbf1f3bdb01eed81d3cfc1"
+  },
+  "m12/migration-fixtures/owner_recovery.py": {
+    "mode": "0644",
+    "sha256": "8578a2f7594ad0cc61614f77e55250230eca6e779dda495b4da161b012fbdb22"
+  },
+  "m12/migration-fixtures/recover_local_stores.py": {
+    "mode": "0644",
+    "sha256": "ba0834c4947ff938eb62b640fe0c240175e0a17e34e54a8ec8d1c211bd979198"
+  },
+  "m12/migration-fixtures/scheduled_backup.py": {
+    "mode": "0644",
+    "sha256": "10f011b6c2c442be389fedb8a0bb1250458cbe213318d29946b1de1fc4a5d026"
+  },
+  "m12/migration-fixtures/stage_legacy_collision.py": {
+    "mode": "0644",
+    "sha256": "bdc864117f2a22aa325b9addf5b48338d77530ce8d83340a651fee9b63737129"
+  },
+  "persistence/sqlite/src/effects.sql": {
+    "mode": "0644",
+    "sha256": "9b95a3b51920b43755377a0745b16348b7da17a3b3f20d473a172eff48509a59"
+  },
+  "persistence/sqlite/src/schema.sql": {
+    "mode": "0644",
+    "sha256": "48dc28bdb30f45eeb216e2305f37588746e19aeb96e7e8681df7b6f4125be908"
+  },
+  "persistence/sqlite/src/schema_collision_review.sql": {
+    "mode": "0644",
+    "sha256": "e4c750a60413f5c879dfaee5e6c366b3d7bdb41a0882ec9b9208d2766d098bc7"
+  },
+  "persistence/sqlite/src/schema_delegation.sql": {
+    "mode": "0644",
+    "sha256": "8bdc1ff4da82d573342d19b7bb19cdafcaa17c30a8568502c160ef879ad913b9"
+  },
+  "persistence/sqlite/src/schema_v4.sql": {
+    "mode": "0644",
+    "sha256": "a3303f3487f94316395b4bb67e8b5c0d3ba0964872af6399ae903a3d60158667"
+  },
+  "persistence/sqlite/src/schema_v5.sql": {
+    "mode": "0644",
+    "sha256": "29f6fe74f4c851359f571b88a9dc65ccca7d87139ec306c5fe100a2a2d7508b7"
+  },
+  "persistence/sqlite/src/schema_v6.sql": {
+    "mode": "0644",
+    "sha256": "892dd036a56d507a396fe8e8865032f969c7f4818410e7ac0887e65c0adda897"
+  },
+  "persistence/sqlite/src/snapshots.sql": {
+    "mode": "0644",
+    "sha256": "775a9ae33a224c5d6ca66264e2ed9d46a340461825ed45b7ccafaddb12a0bcac"
+  }
+}

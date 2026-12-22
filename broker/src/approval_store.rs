@@ -116,6 +116,7 @@ pub fn permission_text(p: Permission) -> &'static str {
     match p {
         Permission::Approver => "approver",
         Permission::SignoffAuthority => "signoff_authority",
+        Permission::WaiverAuthority => "waiver_authority",
         Permission::Operator => "operator",
         Permission::Revoker => "revoker",
     }
@@ -124,9 +125,15 @@ pub fn permission_text(p: Permission) -> &'static str {
 /// Parse a stored permission.
 pub fn parse_permission(text: &str) -> Option<Permission> {
     use Permission::*;
-    [Approver, SignoffAuthority, Operator, Revoker]
-        .into_iter()
-        .find(|p| permission_text(*p) == text)
+    [
+        Approver,
+        SignoffAuthority,
+        WaiverAuthority,
+        Operator,
+        Revoker,
+    ]
+    .into_iter()
+    .find(|p| permission_text(*p) == text)
 }
 
 /// The stored text of a principal kind.
@@ -169,14 +176,67 @@ pub fn approval_request_for(
     if authorized.status() != UseTimeStatus::RequireApproval {
         return None;
     }
-    let request = authorized.request();
+    request_from_decision(
+        authorized.request(),
+        authorized.verified().request(),
+        authorized.decision(),
+        authorized.verified().fingerprint().as_str(),
+        observed,
+    )
+}
+
+/// Evaluate the nested action solely to prepare a pending approval. The
+/// caller authenticates the exact envelope, lineage and request proof under
+/// its owner transaction. This operation returns no execution capability.
+pub fn delegated_approval_request(
+    envelope: &crate::ingress::VerifiedRequest,
+    inputs: &crate::authorize::TrustedInputs<'_>,
+    observed: ObservedTime,
+    lineage: &Value,
+) -> Option<ApprovalRequest> {
+    envelope.seal_key()?;
+    let wrapper = envelope.request();
+    if wrapper.get("contract")?.as_str()? != crate::ingress::DELEGATED_ACTION_CONTRACT {
+        return None;
+    }
+    let action = wrapper.get("action_request")?;
+    let request = writ_kernel::contracts::ActionRequest::from_value(action).ok()?;
+    let decision = writ_kernel::decision::decide(
+        action,
+        inputs.policy(),
+        inputs.state_revision(),
+        observed.at(),
+    );
+    if decision.status != writ_kernel::contracts::DecisionStatus::RequireApproval
+        || request.principal.verified_by != envelope.adapter_id()
+    {
+        return None;
+    }
+    request_from_decision(
+        &request,
+        action,
+        &decision,
+        envelope.fingerprint().as_str(),
+        observed,
+    )?
+    .with_session_lineage(lineage)
+    .ok()
+}
+
+fn request_from_decision(
+    request: &writ_kernel::contracts::ActionRequest,
+    raw: &Value,
+    decision: &writ_kernel::contracts::Decision,
+    fingerprint: &str,
+    observed: ObservedTime,
+) -> Option<ApprovalRequest> {
     let created_at = observed.at();
     let ttl = created_at.plus_seconds(APPROVAL_REQUEST_TTL_SECONDS);
     let expires_at = request.deadline_at.map_or(ttl, |d| d.min(ttl));
     let realm = &request.principal.verified_by;
-    let action = authorized.verified().request().get("action")?.clone();
+    let action = raw.get("action")?.clone();
     ApprovalRequest::new(NewApprovalRequest {
-        request_id: authorized.decision().approval_request_reference.clone()?,
+        request_id: decision.approval_request_reference.clone()?,
         tenant_id: request.tenant_id.clone(),
         project_id: request.project_id.clone(),
         requester: SubjectId::new(realm, &request.principal.id),
@@ -189,8 +249,8 @@ pub fn approval_request_for(
         action_digest: request.action.action_digest.clone(),
         action,
         capabilities: request.capability_set(),
-        policy_bundle_sha: authorized.policy_bundle_sha().to_string(),
-        request_fingerprint: authorized.verified().fingerprint().as_str().to_string(),
+        policy_bundle_sha: decision.policy_bundle_sha.clone(),
+        request_fingerprint: fingerprint.to_string(),
         created_at,
         expires_at,
         required_approvers: 1,
@@ -549,9 +609,59 @@ impl ReadSession {
     }
 }
 
+/// Decode the common stored fields. The ledger must reconstruct lineage and compare the
+/// complete canonical context and fingerprint against its own authenticated record.
+pub fn request_from_context(v: &Value) -> Option<NewApprovalRequest> {
+    let s = |k: &str| v.get(k)?.as_str().map(str::to_string);
+    let subject = |v: &Value| {
+        Some(SubjectId::new(
+            v.get("issuer")?.as_str()?,
+            v.get("subject")?.as_str()?,
+        ))
+    };
+    let t = |k: &str| Timestamp::parse_rfc3339(v.get(k)?.as_str()?);
+    let agent = match v.get("agent")? {
+        Value::Null => None,
+        a => Some(subject(a)?),
+    };
+    // G4, L4: the stored context records the chain as unavailable, never a list.
+    if !matches!(v.get("delegation_chain"), Some(Value::Obj(_)))
+        && s("delegation_chain")? != crate::approval::DELEGATION_CHAIN_UNAVAILABLE
+    {
+        return None;
+    }
+    Some(NewApprovalRequest {
+        request_id: s("request_id")?,
+        tenant_id: s("tenant_id")?,
+        project_id: s("project_id")?,
+        requester: subject(v.get("requester")?)?,
+        agent,
+        action_kind: s("action_kind")?,
+        canonical_resource_id: s("canonical_resource_id")?,
+        action_digest: s("action_digest")?,
+        action: v.get("action")?.clone(),
+        capabilities: v
+            .get("capabilities")?
+            .as_arr()?
+            .iter()
+            .map(|c| c.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()?,
+        policy_bundle_sha: s("policy_bundle_sha")?,
+        request_fingerprint: s("request_fingerprint")?,
+        created_at: t("created_at")?,
+        expires_at: t("expires_at")?,
+        required_approvers: u32::try_from(v.get("required_approvers")?.as_int()?).ok()?,
+    })
+}
+
 /// What a protected read asks for (D-044 Z3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadTarget {
+    /// The next bounded page of pending requests for the subject's active approver scopes.
+    ApprovalInbox {
+        /// Last examined request ID from the preceding page, or empty for the first.
+        after: String,
+    },
     /// A stored approval request (needs `approver` over a scope containing
     /// the request's).
     ApprovalRequest {
@@ -583,6 +693,13 @@ pub enum ReadTarget {
 /// The result of a protected read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordView {
+    /// Current, scoped pending requests and the continuation, if a subsequent page exists.
+    ApprovalInbox {
+        /// Stored requests reloaded and fingerprint-checked in the session's read transaction.
+        requests: Vec<ApprovalRequest>,
+        /// Last examined ID, including expired rows skipped during this page.
+        next: Option<String>,
+    },
     /// A stored approval request and its status.
     ApprovalRequest {
         /// The request.
@@ -650,9 +767,14 @@ pub struct NewEnrollment {
 impl NewEnrollment {
     /// The challenge target: `enroll:` plus the subject's revocation target id.
     pub fn target_id(&self) -> String {
+        Self::target_id_for(&self.subject)
+    }
+
+    /// The enrollment target of an exact issuer and subject.
+    pub fn target_id_for(subject: &SubjectId) -> String {
         format!(
             "enroll:{}",
-            RevocationTarget::Subject(self.subject.clone()).target_id()
+            RevocationTarget::Subject(subject.clone()).target_id()
         )
     }
 
@@ -793,6 +915,11 @@ pub enum CeremonyOp {
         /// exactly that stored value and never reads this field.
         requested_expires_at: Option<Timestamp>,
     },
+    /// Approve and atomically record a purpose-bound waiver request.
+    Waive {
+        /// The durable request's complete context fingerprint.
+        waiver_id: String,
+    },
     /// Enroll a subject (administrative ceremony).
     Enroll {
         /// The enrollment.
@@ -844,6 +971,7 @@ impl CeremonyOp {
             CeremonyOp::Deny { .. } => ChallengeOperation::Deny,
             CeremonyOp::Revoke { .. } => ChallengeOperation::Revoke,
             CeremonyOp::Signoff { .. } => ChallengeOperation::Signoff,
+            CeremonyOp::Waive { .. } => ChallengeOperation::Waive,
             CeremonyOp::Enroll { .. } => ChallengeOperation::Enroll,
             CeremonyOp::RoleChange { .. } => ChallengeOperation::RoleChange,
             CeremonyOp::RegistrationStart { .. } => ChallengeOperation::RegistrationStart,
@@ -950,6 +1078,11 @@ pub enum CeremonyResult {
         /// Its id.
         signoff_id: String,
     },
+    /// The waiver was recorded and its exact human approval consumed.
+    Waived {
+        /// The durable receipt's complete context fingerprint.
+        waiver_id: String,
+    },
     /// The subject is enrolled.
     Enrolled {
         /// The subject.
@@ -1019,6 +1152,22 @@ pub struct SignoffState {
 /// on the same shared ledger as [`ExecuteLedger`]. Every state change is one
 /// fenced `BEGIN IMMEDIATE` transaction; refusals roll back and are audited.
 pub trait ApprovalLedger: ExecuteLedger {
+    /// Read the installation's storage admission for an unauthenticated page login.
+    /// Capacity refusal occurs before clock observation or a governed ceremony begins.
+    fn anonymous_login_available(&self) -> Result<bool, StoreError>
+    where
+        Self: Sized,
+    {
+        self.with_anonymous_login(|| ()).map(|r| r.is_some())
+    }
+
+    /// Execute one admitted anonymous ceremony, including its trusted clock update and
+    /// final audit, while the owner retains its storage admission. Capacity refusal
+    /// returns None before any of these operations can write to the owner.
+    fn with_anonymous_login<T>(&self, work: impl FnOnce() -> T) -> Result<Option<T>, StoreError>
+    where
+        Self: Sized;
+
     /// A stored approval request and its status (a read).
     fn approval_request(
         &self,

@@ -604,6 +604,60 @@ fn acceptance(code: AcceptanceCode) -> Refusal {
 // End to end.
 
 #[test]
+fn ledger_execution_checks_the_exact_stored_workflow_revision() {
+    let w = W::fake("ledger-revision");
+    let request = evaluate("ledger-r1", "acc-1");
+    let stale = set(&request, &["expected_state_revision"], Value::Int(0));
+    let current = set(&request, &["expected_state_revision"], Value::Int(1));
+    let mismatched = set(
+        &current,
+        &["action", "attributes", "workflow_id"],
+        json::s("another-workflow"),
+    );
+    w.with_broker(|broker| {
+        let execute = |request| broker.execute_from_ledger(&verify(request), None);
+        assert_eq!(
+            execute(&stale).result.unwrap_err().code(),
+            "STATE_REVISION_CONFLICT"
+        );
+        assert_eq!(
+            execute(&mismatched).result,
+            Err(Refusal::RequestScopeMismatch)
+        );
+        w.ledger.inject(
+            "execution_revision",
+            fault::Stage::Begin,
+            rusqlite::ffi::SQLITE_IOERR,
+        );
+        let unavailable = execute(&current);
+        assert!(matches!(
+            unavailable.result,
+            Err(Refusal::LedgerUnavailable(_))
+        ));
+        assert!(unavailable.permit.is_none());
+        assert_eq!(w.fake.runs.load(Ordering::SeqCst), 0);
+        let (completed, stages) = writ_broker::diagnostics::collect(|| execute(&current));
+        assert_eq!(completed.result, Ok(Executed::EffectCompleted));
+        assert_eq!(
+            stages.iter().map(|s| s.name).collect::<Vec<_>>(),
+            [
+                "policy.bundle_resolved",
+                "kernel.decision",
+                "broker.intent_reserved",
+                "broker.dispatch_committed",
+                "adapter.effect_dispatched",
+                "broker.receipt_recorded",
+            ]
+        );
+        assert_eq!(stages[1].decision.as_ref().unwrap().status, "allow");
+        let (replayed, stages) = writ_broker::diagnostics::collect(|| execute(&current));
+        assert!(matches!(replayed.result, Ok(Executed::Replayed(_))));
+        assert_eq!(stages.last().unwrap().name, "broker.receipt_replayed");
+    });
+    assert_eq!(w.fake.runs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_real_run_attests_and_its_attestation_satisfies_exactly_one_promotion() {
     let w = W::new("real", true, script("echo evaluated; exit 0"));
     let (result, att) = w.run("r1", "acc-1");

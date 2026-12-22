@@ -18,7 +18,9 @@ reports="$share/launcher-reports"
 install -d -m 0755 "$reports"
 sock=/run/writ-launcher/launch.sock
 runroot=/var/lib/writ/run
-client="$here/launch-client.py"
+# shellcheck source=trial-launch-client.sh
+. "$here/trial-launch-client.sh"
+stage_launch_client
 job_uid=$(id -u "$job_user")
 launcher_cfg=/etc/writ-launcher/launcher.json
 launcher_backup="$share/launcher.json.orig"
@@ -76,21 +78,6 @@ for o in over:
         req[k] = v
 json.dump(req, open(out, "w"))
 PY
-}
-
-# launch AS ID MODE: run the client as AS; output in $share/launch-ID.txt and its stdout bytes
-# in $share/launch-ID.out.
-launch() {
-  local as="$1" id="$2" mode="${3:-normal}"
-  local req="$share/req-$id.json"
-  [ -f "$req" ] || req="$share/req-default.json"
-  chmod 0644 "$req"
-  if [ "$as" = root ]; then
-    python3 "$client" --socket "$sock" --request "$req" --mode "$mode" --stdout-file "$share/launch-$id.out" > "$share/launch-$id.txt" 2>&1 || true
-  else
-    runuser -u "$as" -- python3 "$client" --socket "$sock" --request "$req" --mode "$mode" --stdout-file "$share/launch-$id.out" > "$share/launch-$id.txt" 2>&1 || true
-  fi
-  cp "$share/launch-$id.txt" "$ev/launch-$id.txt"
 }
 
 lget() { awk -F= -v k="$2" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$share/launch-$1.txt"; }
@@ -158,7 +145,7 @@ p = sys.argv[1]; c = json.load(open(p)); c["pre_gate_processes"] = 7; json.dump(
 PY
   mkrun trial-eof 'echo ran > /work/marker; sleep 2'
   request trial-eof
-  launch writ trial-eof
+  launch writ trial-eof gate-eof
   sleep 1
   if ls /var/lib/writ-jobs/job-*/work/marker >/dev/null 2>&1; then echo ctl_eof_job_ran=1 >> "$r"; else echo ctl_eof_job_ran=0 >> "$r"; fi
   echo "ctl_eof_started=$(lget trial-eof started)" >> "$r"
@@ -249,14 +236,19 @@ useradd --create-home --shell /bin/bash "$desktop"
 {
   for who in agent:"$agent_user" job:"$job_user" desktop:"$desktop" root:root; do
     name=${who%%:*}; as=${who#*:}
-    launch "$as" "peer-$name" normal
-    if [ "$(lget "peer-$name" hello)" = 1 ]; then echo "peer_$name=hello"; else echo "peer_$name=closed_before_read"; fi
+    case "$name" in
+      agent|job|desktop) mode=peer-access ;;
+      *) mode=peer ;;
+    esac
+    launch "$as" "peer-$name" "$mode"
+    echo "peer_$name=$(outcome "peer-$name")"
   done
   # A peer in a user namespace without mappings (root's own namespace view stays 0 outside).
-  unshare -U python3 "$client" --socket "$sock" --request "$share/req-default.json" > "$share/launch-peer-overflow.txt" 2>&1 || true
-  if [ "$(lget peer-overflow hello)" = 1 ]; then echo peer_overflow=hello; else echo peer_overflow=closed_before_read; fi
-  launch writ peer-writ no-request
-  if [ "$(lget peer-writ hello)" = 1 ]; then echo peer_writ=hello; else echo peer_writ=closed; fi
+  record_launch_client peer-overflow unshare -U python3 "$client" \
+    --socket "$sock" --request "$share/req-default.json" --mode peer
+  echo "peer_overflow=$(outcome peer-overflow)"
+  launch writ peer-writ peer
+  echo "peer_writ=$(outcome peer-writ)"
 } > "$r"
 remove_trial_desktop
 case_line() {  # case_line CASE ID MODE
@@ -410,9 +402,9 @@ request trial-long
 long=$!
 sleep 1
 request default
-launch writ second
+launch writ second peer
 if [ "$(lget second hello)" = 1 ]; then echo second_connection=served; else echo second_connection=refused; fi > "$r"
-wait "$long" || true
+wait "$long"
 sleep 1
 {
   echo "after_job_procs=$(ps -u "$job_user" -o pid= 2>/dev/null | wc -l)"

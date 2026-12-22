@@ -1,8 +1,8 @@
-//! M5b-05 dependency-free proposal contracts and deterministic fixture providers.
+//! M5b-05 dependency-free model proposal and routing interfaces.
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::borrow::Cow;
 
 /// The kind of work requested of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,11 +68,88 @@ pub struct ProviderBinding<'a> {
 /// Agent-side model output. An effect requires separate broker authorization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Proposal {
-    Text(&'static str),
+    Text(Cow<'static, str>),
     Tool {
-        name: &'static str,
-        arguments: &'static str,
+        name: Cow<'static, str>,
+        arguments: Cow<'static, [ToolArgument]>,
     },
+}
+
+impl Proposal {
+    /// Check the local capability and closed fixture argument schemas before
+    /// accepting an output from any provider.
+    pub fn conforms_to(&self, capability: Capability) -> bool {
+        const PAYLOAD_LIMIT: usize = 64 * 1024;
+        let bounded_text = |value: &str| {
+            value.len() <= PAYLOAD_LIMIT
+                && !value.trim().is_empty()
+                && value
+                    .chars()
+                    .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        };
+        match (capability, self) {
+            (Capability::Text, Self::Text(text)) => bounded_text(text),
+            (Capability::StructuredTools, Self::Tool { name, arguments }) => {
+                valid_tool_arguments(name, arguments)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Closed fixture proposal registry. Each tool accepts one named string.
+#[derive(Clone, Copy)]
+pub enum ProposalTool {
+    InspectSource,
+    SuggestSearch,
+    InspectDiff,
+}
+
+impl ProposalTool {
+    pub const ALL: [Self; 3] = [Self::InspectSource, Self::SuggestSearch, Self::InspectDiff];
+
+    pub const fn fields(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InspectSource => ("inspect_source", "path"),
+            Self::SuggestSearch => ("suggest_search", "query"),
+            Self::InspectDiff => ("inspect_diff", "selection"),
+        }
+    }
+
+    fn accepts(self, value: &str) -> bool {
+        match self {
+            Self::InspectSource => {
+                value.len() <= 4096
+                    && !value.contains('\\')
+                    && value.split('/').count() <= 64
+                    && value
+                        .split('/')
+                        .all(|segment| !matches!(segment, "" | "." | "..") && segment.len() <= 255)
+            }
+            Self::SuggestSearch => value.len() <= 4096,
+            Self::InspectDiff => value.len() <= 256,
+        }
+    }
+}
+
+fn valid_tool_arguments(tool: &str, arguments: &[ToolArgument]) -> bool {
+    let [argument] = arguments else {
+        return false;
+    };
+    let value = &argument.value;
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
+        return false;
+    }
+    ProposalTool::ALL.into_iter().any(|proposal| {
+        proposal.fields() == (tool, argument.name.as_ref()) && proposal.accepts(value)
+    })
+}
+
+/// One decoded string argument. Preserve repeated names until schema validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolArgument {
+    pub name: Cow<'static, str>,
+    pub value: Cow<'static, str>,
 }
 
 /// The fixture provider failed to produce a result.
@@ -80,134 +157,11 @@ pub enum Proposal {
 pub enum ProviderError {
     Unavailable,
     UnsupportedCapability,
+    /// The adapter received an event that failed local wire or proposal validation.
+    InvalidResponse,
 }
 
 /// A fixture adapter. The adapter receives only the request it was selected for.
 pub trait ModelAdapter {
     fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError>;
 }
-
-/// Agent-side runner outcomes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Run {
-    ExternalHost,
-    Proposed(Proposal),
-    RoutingPolicyUnavailable,
-    RoutingConfigurationInvalid,
-    NoEligibleProvider,
-    ProvidersUnavailable,
-}
-
-/// Fixture runner with no policy evaluation or effect API.
-pub struct AgentRunner<'a> {
-    pub policies: &'a [RoutingPolicy<'a>],
-    pub providers: &'a [ProviderBinding<'a>],
-}
-
-impl AgentRunner<'_> {
-    /// The external-host path requires no model binding or managed prompt.
-    pub fn external_host() -> Run {
-        Run::ExternalHost
-    }
-
-    /// Apply the bound routing policy before sharing the prompt with each candidate.
-    pub fn managed(&self, scope: Scope<'_>, request: &Request<'_>) -> Run {
-        let mut matching = self.policies.iter().filter(|policy| policy.scope == scope);
-        let Some(policy) = matching.next() else {
-            return Run::RoutingPolicyUnavailable;
-        };
-        if matching.next().is_some() {
-            return Run::RoutingPolicyUnavailable;
-        }
-
-        let mut provider_ids = HashSet::new();
-        if self
-            .providers
-            .iter()
-            .any(|binding| binding.id.is_empty() || !provider_ids.insert(binding.id))
-        {
-            return Run::RoutingConfigurationInvalid;
-        }
-
-        let mut eligible = false;
-        for binding in self.providers {
-            let egress_allowed = match (binding.residency, binding.egress) {
-                (Residency::Local, Egress::None) => true,
-                (Residency::HostedEu, Egress::Endpoint(endpoint)) => {
-                    !endpoint.is_empty() && policy.approved_endpoints.contains(&endpoint)
-                }
-                _ => false,
-            };
-            if !policy.allowed_providers.contains(&binding.id)
-                || !policy.allowed_residencies.contains(&binding.residency)
-                || !binding.capabilities.contains(&request.capability)
-                || !egress_allowed
-            {
-                continue;
-            }
-            eligible = true;
-            if let Ok(proposal) = binding.adapter.propose(request) {
-                let shape_allowed = matches!(
-                    (request.capability, &proposal),
-                    (Capability::Text, Proposal::Text(_))
-                        | (Capability::StructuredTools, Proposal::Tool { .. })
-                );
-                if shape_allowed {
-                    return Run::Proposed(proposal);
-                }
-            }
-        }
-        if eligible {
-            Run::ProvidersUnavailable
-        } else {
-            Run::NoEligibleProvider
-        }
-    }
-}
-
-/// The local fixture supports text only.
-pub struct LocalText {
-    pub offline: bool,
-}
-
-impl ModelAdapter for LocalText {
-    fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError> {
-        if request.capability != Capability::Text {
-            return Err(ProviderError::UnsupportedCapability);
-        }
-        if self.offline {
-            return Err(ProviderError::Unavailable);
-        }
-        let text = match request.task {
-            Task::Code => "Draft a patch for review",
-            Task::Research => "Collect sources for review",
-            Task::Review => "Summarize the review findings",
-        };
-        Ok(Proposal::Text(text))
-    }
-}
-
-/// The hosted fixture proposes structured tool calls only.
-pub struct HostedTools {
-    pub offline: bool,
-}
-
-impl ModelAdapter for HostedTools {
-    fn propose(&self, request: &Request<'_>) -> Result<Proposal, ProviderError> {
-        if request.capability != Capability::StructuredTools {
-            return Err(ProviderError::UnsupportedCapability);
-        }
-        if self.offline {
-            return Err(ProviderError::Unavailable);
-        }
-        let (name, arguments) = match request.task {
-            Task::Code => ("inspect_source", "src/lib.rs"),
-            Task::Research => ("suggest_search", "documentation"),
-            Task::Review => ("inspect_diff", "pending changes"),
-        };
-        Ok(Proposal::Tool { name, arguments })
-    }
-}
-
-#[cfg(test)]
-mod tests;

@@ -1,0 +1,16 @@
+{
+  "contract": "writ-retrieval-held-out/1",
+  "cases": [
+    {"case_id":"expansion-ambiguous-1","set":"expansion/ambiguous","query":"Can the core object inherit directly from the database framework if it saves us from writing a converter?","expect":"rank","expected_ids":["ARCH-LAYER-002"]},
+    {"case_id":"expansion-ambiguous-2","set":"expansion/ambiguous","query":"A setting has defaults in the launch script, the service and the feature panel. Where should the authoritative value live?","expect":"rank","expected_ids":["DRY-CONFIG-001"]},
+    {"case_id":"expansion-ambiguous-3","set":"expansion/ambiguous","query":"How much detail belongs in a validation error returned to someone who can correct their submission?","expect":"rank","expected_ids":["API-ERROR-002"]},
+    {"case_id":"expansion-ambiguous-4","set":"expansion/ambiguous","query":"One class handles request parsing and decides prices. Should those responsibilities move independently?","expect":"rank","expected_ids":["SOLID-SRP-001"]},
+    {"case_id":"expansion-symptom-1","set":"expansion/symptom","query":"Every client hits the failed endpoint again in the same millisecond so the cluster stays overloaded.","expect":"rank","expected_ids":["ERR-RETRY-001"]},
+    {"case_id":"expansion-symptom-2","set":"expansion/symptom","query":"The job keeps retrying an unavailable dependency overnight and never finishes or takes the fallback.","expect":"rank","expected_ids":["ERR-RETRY-002"]},
+    {"case_id":"expansion-symptom-3","set":"expansion/symptom","query":"As soon as a popular cached record expires, hundreds of concurrent readers regenerate it from the database.","expect":"rank","expected_ids":["PERF-CACHE-004"]},
+    {"case_id":"expansion-symptom-4","set":"expansion/symptom","query":"A static timeout works in development but regularly fails in production and changing it means rebuilding.","expect":"rank","expected_ids":["ERR-TIMEOUT-002"]},
+    {"case_id":"expansion-negative-1","set":"expansion/negative","query":"How do I replace a worn fountain pen nib without damaging the feed?","expect":"abstain","expected_ids":[]},
+    {"case_id":"expansion-negative-2","set":"expansion/negative","query":"When is the best time to plant late autumn flowering bulbs in sandy soil?","expect":"abstain","expected_ids":[]},
+    {"case_id":"expansion-negative-3","set":"expansion/negative","query":"Explain which braid pattern works with a narrow loom and thick wool.","expect":"abstain","expected_ids":[]}
+  ]
+}

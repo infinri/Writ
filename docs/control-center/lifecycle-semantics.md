@@ -1,6 +1,6 @@
 # Control Center: lifecycle semantics for policies, contracts, knowledge and memory
 
-**Status: PLANNED.** Semantics that the owning services must enforce; the Control Center only invokes them. Nothing here is implemented.
+**Status: PARTIAL.** The [disposable policy fixture](../../m6/management/README.md#run-signed-policy-retirement) implements part of the policy lifecycle. Owning services enforce lifecycle eligibility.
 
 ## Common rules
 
@@ -22,9 +22,9 @@ States: `draft` > `validated` > `published` > `active` > `inactive` > `retired`.
 | Compare | Structural diff and decision diff between any two versions |
 | Publish | Produces an immutable signed bundle (signing from M6); requires validation pass and publisher role; the bundle sha never changes |
 | Activate | Selects which published bundle the kernel pulls for a scope; pending approvals bound to the old policy version are invalidated or re-evaluated (existing policy lifecycle) |
-| Deactivate | Allowed only for non-mandatory policies; mandatory policies refuse (CC-R03) |
+| Deactivate | Requires explicitly optional content and a verified signed replacement approved for the exact removal. Mandatory policies refuse (CC-R03). The current disposable compiler profile does not support removal. |
 | Roll back | Activate an earlier published bundle; recorded as a new activation event, never as an edit of history |
-| Retire | Bundle can no longer be activated; kept for audit and explanation |
+| Retire | Requires an inactive publication, a complete owning dependency check with no active references, typed confirmation and fresh scoped publisher authorization. The version remains in immutable history and is permanently ineligible for selection or rollback. |
 
 Advisory guidance lives in a separate registry with the same versioning; it can never be activated into the enforced bundle without an enforcement binding and tests (INV-20).
 
@@ -36,6 +36,7 @@ States: `draft` > `published` > `deprecated` > `retired`.
 - Custom contracts live in a tenant or pack namespace and cannot reuse a core id.
 - Publishing a new version runs breaking-change detection: removing a field, narrowing a type, adding a required field or changing semantics marked in the schema is breaking and requires a major version (CC-C04).
 - Deprecation records a replacement and an end date; retiring is refused while any active pack, policy or integration depends on the version (CC-C05).
+- [D-058 implements the disposable headless lifecycle](../../m6/management/README.md#run-custom-contract-administration). Retirement checks the end date and complete owner dependency evidence, including active replacement links. Custom publication has no runtime enforcement, permissions or evaluator enrollment.
 
 ## Knowledge sources
 

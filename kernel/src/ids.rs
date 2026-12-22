@@ -26,6 +26,17 @@ pub fn is_id(s: &str) -> bool {
     }
 }
 
+/// A legacy ID or the content-derived `snap-<64 lowercase hex digits>` from J-7.
+pub fn is_snapshot_id(s: &str) -> bool {
+    is_id(s) || s.strip_prefix("snap-").is_some_and(is_sha256_hex)
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// `^[0-9]{1,9}$`: acceptance policy versions.
 pub fn is_policy_version(s: &str) -> bool {
     !s.is_empty() && s.len() <= 9 && s.bytes().all(|c| c.is_ascii_digit())
@@ -33,15 +44,7 @@ pub fn is_policy_version(s: &str) -> bool {
 
 /// `^sha256:[0-9a-f]{64}$`: digests.
 pub fn is_digest(s: &str) -> bool {
-    match s.strip_prefix("sha256:") {
-        Some(hex) => {
-            hex.len() == 64
-                && hex
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-        }
-        None => false,
-    }
+    s.strip_prefix("sha256:").is_some_and(is_sha256_hex)
 }
 
 /// `^[a-z][a-z0-9_.-]*$`: action kinds and capabilities.
@@ -98,6 +101,17 @@ mod tests {
         assert!(
             !is_id("") && !is_id("_a") && !is_id("T1") && !is_id("a/b") && !is_id(&"a".repeat(65))
         );
+    }
+
+    #[test]
+    fn snapshot_ids_accept_the_full_digest_without_widening_generic_ids() {
+        let snapshot = format!("snap-{}", "a1".repeat(32));
+        assert!(is_snapshot_id(&snapshot));
+        assert!(!is_id(&snapshot));
+        assert!(is_snapshot_id("snap-1"));
+        assert!(!is_snapshot_id(&format!("snap-{}", "a".repeat(63))));
+        assert!(!is_snapshot_id(&format!("snap-{}", "A".repeat(64))));
+        assert!(!is_snapshot_id(&format!("task-{}", "a".repeat(64))));
     }
 
     #[test]

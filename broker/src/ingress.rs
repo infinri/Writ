@@ -183,6 +183,9 @@ impl IngressBindings {
     }
 }
 
+/// Versioned host envelope carrying every ordered, issuer-authenticated session member.
+pub const DELEGATED_ACTION_CONTRACT: &str = "writ-delegated-action/2";
+
 /// A request whose seal verified: it is byte-for-byte (canonically) the
 /// request a registered adapter sealed, and its principal was verified by that
 /// adapter. It is not yet authorized.
@@ -195,6 +198,26 @@ pub struct VerifiedRequest {
 }
 
 impl VerifiedRequest {
+    /// Private evaluation view for the delegated broker path. Its D-012
+    /// fingerprint remains that of the complete keyed envelope. It may never
+    /// leave that path or be used by an unbound ledger transaction.
+    pub(crate) fn delegated_projection(&self) -> Option<Self> {
+        self.seal_key()?;
+        let wrapper = self.request();
+        if wrapper.get("contract")?.as_str()? != DELEGATED_ACTION_CONTRACT {
+            return None;
+        }
+        let raw = wrapper.get("action_request")?;
+        let request = writ_kernel::contracts::ActionRequest::from_value(raw).ok()?;
+        if request.principal.verified_by != self.adapter_id || request.agent_id.is_none() {
+            return None;
+        }
+        Some(Self {
+            request: raw.clone(),
+            ..self.clone()
+        })
+    }
+
     /// The sealed request.
     pub fn request(&self) -> &Value {
         &self.request
@@ -254,6 +277,61 @@ pub fn verify_ingress(
     })
 }
 
+/// Verified ingress for the waiver lifecycle. It cannot be used to dispatch a promotion
+/// or effect, including when the disposable waiver fixture feature is enabled.
+///
+/// ```compile_fail
+/// use writ_broker::ingress::{VerifiedRequest, WaiverTransition};
+/// fn dispatch(_: &VerifiedRequest) {}
+/// fn cannot_dispatch(waiver: &WaiverTransition) { dispatch(waiver); }
+/// ```
+pub struct WaiverTransition {
+    verified: VerifiedRequest,
+    disposable_fixture: bool,
+}
+
+impl WaiverTransition {
+    /// Restrict an ordinarily verified ingress request to the waiver lifecycle.
+    pub fn from_verified(verified: VerifiedRequest) -> Self {
+        Self {
+            verified,
+            disposable_fixture: false,
+        }
+    }
+
+    /// Scope management intent to the exact trusted ingress request.
+    pub fn fingerprint(&self) -> &RequestFingerprint {
+        self.verified.fingerprint()
+    }
+
+    pub(crate) fn for_waiver(&self) -> (&VerifiedRequest, bool) {
+        (&self.verified, self.disposable_fixture)
+    }
+}
+
+/// Resolve the exact immutable synthetic transition used by the opt-in waiver fixture.
+#[cfg(feature = "disposable-waiver-fixture-ingress")]
+pub fn verify_disposable_waiver_transition(request: &Value) -> Result<WaiverTransition, Refusal> {
+    let refused = Refusal::IngressUnauthenticated;
+    let expected = json::parse(include_bytes!(
+        "../../m6/management/fixtures/waiver-transition.json"
+    ))
+    .map_err(|_| refused.clone())?;
+    let adapter_id = "m6-synthetic";
+    if request != &expected || !verified_by_matches(request, adapter_id) {
+        return Err(refused);
+    }
+    Ok(WaiverTransition {
+        verified: VerifiedRequest {
+            fingerprint: RequestFingerprint::of(request).ok_or(refused)?,
+            request: request.clone(),
+            adapter_id: adapter_id.to_owned(),
+            seal_key: None,
+        },
+        disposable_fixture: true,
+    })
+}
+
 /// Verify the `seal/2` seal presented with `request` (`None` when absent):
 /// the named ingress key must be active in `keys` at trusted time `now` and
 /// bound to the sealing adapter in `bindings`. A `seal/1` seal, an unknown,
@@ -287,6 +365,16 @@ pub fn verify_ingress_keyed(
         return Err(refuse);
     }
     if !verified_by_matches(request, &seal.adapter_id) {
+        return Err(refuse);
+    }
+    // M5 J-6: ordinary keyed ActionRequest/2.0 has no authenticated
+    // agent or parent. A lifecycle-bound request seals a different document;
+    // stripping that envelope must never turn it into ordinary ingress.
+    if request.get("contract_version").and_then(Value::as_str) == Some("2.0")
+        && ["agent_id", "parent_session_id"]
+            .into_iter()
+            .any(|name| request.get(name).is_some_and(|value| value != &Value::Null))
+    {
         return Err(refuse);
     }
     let fingerprint = RequestFingerprint::of(request).ok_or(refuse)?;

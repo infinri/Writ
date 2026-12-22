@@ -13,6 +13,8 @@
 //!    its deadline); `require_approval` without a grant is
 //!    `APPROVAL_REQUIRED`. Then the per-key lock is taken and held until the
 //!    operation returns.
+//!    [`Broker::execute_from_ledger`] takes the workflow lock before the
+//!    owner-fenced revision read and keeps it through effect observation.
 //! 2. **T-reserve** ([`crate::store::GrantLedger::reserve`]): refusal, replay,
 //!    `RECONCILIATION_REQUIRED` for a `dispatched` or `unknown_reconcile`
 //!    receipt, resume of a `reserved` one, or a new reservation.
@@ -203,11 +205,105 @@ use crate::ingress::VerifiedRequest;
 use crate::keys::{KeyId, KeyRevocations, KeySource, MaterialDigest, PermitKey};
 use crate::permit::{Permit, PermitId, PermitIssueError};
 use crate::policy::{ActivePolicy, SharedPolicy};
-use crate::refusal::Refusal;
-use crate::store::{ExecuteLedger, LedgerStore, StoreError, TxFailure, TxStage};
-use writ_kernel::contracts::StateRevision;
+use crate::refusal::{ConflictStage, Refusal};
+use crate::store::{
+    ExecuteLedger, ExecutionStateLedger, LedgerStore, StoreError, TxFailure, TxStage,
+};
+use crate::workflow::{workflow_lock_name, WorkflowKey};
+use writ_kernel::contracts::{
+    ActionRequest, DecisionStatus, KernelCode, ReasonCode, StateRevision,
+};
+use writ_kernel::ids::is_name;
 use writ_kernel::json::Value;
 use writ_kernel::time::Timestamp;
+use writ_kernel::transition::workflow_id;
+
+type ReadRevision<L> = fn(&L, &WorkflowKey, &SharedPolicy<'_>) -> Result<Option<i64>, StoreError>;
+
+enum RevisionSource<L: ?Sized> {
+    Supplied(StateRevision),
+    Ledger(ReadRevision<L>),
+}
+
+/// Ledger that authenticates a held lifecycle proof and revalidates it inside
+/// each committing grant use. The implementation selects the proof type.
+pub trait DelegatedGrantLedger: ExecutionStateLedger + ExecuteLedger {
+    /// Issuer proof, pinned to the real service connection and current head.
+    type Proof<'a>;
+    /// Authenticate the exact request envelope before the broker evaluates its action.
+    fn authenticate_delegated(
+        &self,
+        proof: &Self::Proof<'_>,
+        now: crate::clock::ObservedTime,
+    ) -> Result<Result<VerifiedRequest, Refusal>, TxFailure>;
+    /// Reserve only after checking the present approval, issuer and all members.
+    fn reserve_delegated(
+        &self,
+        request: &ReserveRequest<'_>,
+        proof: &Self::Proof<'_>,
+        now: crate::clock::ObservedTime,
+    ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure>;
+    /// Recheck the same facts under the dispatch transaction.
+    fn dispatch_delegated(
+        &self,
+        intent: &DispatchIntent<'_>,
+        proof: &Self::Proof<'_>,
+        now: crate::clock::ObservedTime,
+    ) -> Result<Result<Dispatched, Refusal>, TxFailure>;
+}
+
+type GrantTx<T> = Result<Result<T, Refusal>, TxFailure>;
+
+struct DelegatedUse<'a> {
+    envelope: &'a Value,
+    reserve: &'a dyn Fn(&ReserveRequest<'_>, crate::clock::ObservedTime) -> GrantTx<ReserveOutcome>,
+    dispatch: &'a dyn Fn(&DispatchIntent<'_>, crate::clock::ObservedTime) -> GrantTx<Dispatched>,
+}
+
+/// Resolve a request's workflow for a ledger-backed decision, requiring its
+/// action attribute and canonical resource to agree on the scoped identity.
+pub fn execution_workflow(value: &Value) -> Result<Option<WorkflowKey>, Refusal> {
+    let request = ActionRequest::from_value(value).map_err(|_| Refusal::Decision {
+        status: DecisionStatus::Invalid,
+        reason: ReasonCode::Kernel(KernelCode::RequestSchemaInvalid),
+    })?;
+    let attribute = request
+        .action
+        .attributes
+        .as_ref()
+        .and_then(|attrs| attrs.get("workflow_id"));
+    let named = attribute
+        .map(|id| {
+            id.as_str()
+                .filter(|s| is_name(s))
+                .ok_or(Refusal::RequestScopeMismatch)
+        })
+        .transpose()?;
+    let target = request
+        .action
+        .resource
+        .canonical_resource_id
+        .as_deref()
+        .filter(|id| id.starts_with("workflow:"))
+        .map(|id| {
+            workflow_id(id, &request.tenant_id, &request.project_id)
+                .ok_or(Refusal::RequestScopeMismatch)
+        })
+        .transpose()?;
+    if named
+        .zip(target.as_deref())
+        .is_some_and(|(named, target)| named != target)
+    {
+        return Err(Refusal::RequestScopeMismatch);
+    }
+    Ok(target
+        .or_else(|| named.map(str::to_owned))
+        .map(|workflow_id| WorkflowKey {
+            tenant_id: request.tenant_id,
+            project_id: request.project_id,
+            workflow_id,
+        }))
+}
 
 /// The adapter a request is routed to ([`EffectRoute`]).
 enum Routed<'a, A: ?Sized> {
@@ -253,28 +349,50 @@ impl ReceiptRef<'_> {
 /// revalidate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispatchIntent<'a> {
+    effect: &'a crate::grants::EffectContext<'a>,
     receipt: ReceiptRef<'a>,
     grant: Option<&'a GrantUse>,
-    seal_key: Option<(&'a KeyId, &'a MaterialDigest)>,
+    verified: &'a VerifiedRequest,
 }
 
 impl<'a> DispatchIntent<'a> {
+    /// The original guard-bound project, action kind, active authorization bundle and effect prerequisites.
+    pub fn effect(&self) -> &crate::grants::EffectContext<'a> {
+        self.effect
+    }
+
+    /// Guard-bound grant facts to revalidate in the dispatch transaction.
+    pub fn grant(&self) -> Option<&GrantUse> {
+        self.grant
+    }
+
+    /// Presenting ingress realm and project for use-time separation at dispatch.
+    pub fn grant_realm_scope(&self) -> Option<(&str, &str)> {
+        self.grant.map(GrantUse::realm_scope)
+    }
+
     pub(crate) fn new(request: &'a ReserveRequest<'_>) -> DispatchIntent<'a> {
         DispatchIntent {
+            effect: request.effect(),
             receipt: ReceiptRef {
                 tenant_id: request.tenant_id(),
                 idempotency_key: request.idempotency_key(),
                 fingerprint: request.fingerprint(),
             },
             grant: request.grant(),
-            seal_key: request.seal_key(),
+            verified: request.verified(),
         }
     }
 
     /// The seal key of the request (see [`ReserveRequest::seal_key`]),
     /// looked up again inside T-dispatch (J-3).
     pub fn seal_key(&self) -> Option<(&'a KeyId, &'a MaterialDigest)> {
-        self.seal_key
+        self.verified.seal_key()
+    }
+
+    /// Original sealed request, authenticated by the broker for this dispatch.
+    pub fn verified(&self) -> &'a VerifiedRequest {
+        self.verified
     }
 
     /// Tenant of the receipt.
@@ -325,11 +443,16 @@ pub struct Dispatched {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Observation<'a> {
     receipt: ReceiptRef<'a>,
+    permit_number: u64,
     status: ReceiptStatus,
 }
 
 impl<'a> Observation<'a> {
-    pub(crate) fn new(authorized: &'a Authorized<'_>, result: EffectResult) -> Observation<'a> {
+    pub(crate) fn new(
+        authorized: &'a Authorized<'_>,
+        permit_number: u64,
+        result: EffectResult,
+    ) -> Observation<'a> {
         let request = authorized.request();
         Observation {
             receipt: ReceiptRef {
@@ -337,6 +460,7 @@ impl<'a> Observation<'a> {
                 idempotency_key: &request.idempotency_key,
                 fingerprint: authorized.verified().fingerprint().as_str(),
             },
+            permit_number,
             status: observed_status(result),
         }
     }
@@ -344,6 +468,11 @@ impl<'a> Observation<'a> {
     /// The receipt (tenant, key, fingerprint).
     pub fn receipt(&self) -> &ReceiptRef<'a> {
         &self.receipt
+    }
+
+    /// The permit allocated for the dispatch whose adapter returned this outcome.
+    pub fn permit_number(&self) -> u64 {
+        self.permit_number
     }
 
     /// `observed_success` or `observed_failure`.
@@ -771,6 +900,12 @@ pub struct Broker<'a, L: ?Sized, A: ?Sized> {
     /// to commit (effect prerequisites, D-036). Taken after the gate and
     /// before the per-key lock.
     pub(crate) workflow_locks: KeyLocks,
+    pub(crate) evidence_catalog: Option<&'a dyn crate::workflow::EvidenceCatalog>,
+    pub(crate) quorum_policy: Option<&'a dyn crate::quorum_policy::QuorumPolicyGuard>,
+    waiver_authority: Option<(
+        &'a dyn crate::waiver::WaiverPolicyGuard,
+        &'a dyn crate::workflow::SnapshotStore,
+    )>,
 }
 
 impl<'a, L, A> Broker<'a, L, A>
@@ -813,7 +948,56 @@ where
             fs_roots: Vec::new(),
             permit_keys,
             workflow_locks: KeyLocks::new(),
+            evidence_catalog: None,
+            quorum_policy: None,
+            waiver_authority: None,
         }
+    }
+
+    /// Resolve authenticated evaluation evidence under the catalog's commit fence.
+    pub fn with_evidence_catalog(
+        mut self,
+        catalog: &'a dyn crate::workflow::EvidenceCatalog,
+    ) -> Self {
+        self.evidence_catalog = Some(catalog);
+        self
+    }
+
+    /// Bind the current signed acceptance selection for a disposable quorum ledger.
+    pub fn with_quorum_policy(
+        mut self,
+        policy: &'a dyn crate::quorum_policy::QuorumPolicyGuard,
+    ) -> Self {
+        self.quorum_policy = Some(policy);
+        self
+    }
+
+    pub(crate) fn waiver_ingress_keys(&self) -> Option<&dyn KeySource> {
+        match self.permit_keys {
+            PermitKeys::Keyed { source, .. } => Some(source),
+            PermitKeys::Static(_) => None,
+        }
+    }
+
+    /// Opt this broker into the waiver lifecycle with a pinned signed
+    /// selection and its trusted immutable snapshot store. Configure at the
+    /// composition boundary before accepting sealed workflow requests.
+    pub fn with_waiver_authority(
+        mut self,
+        policy: &'a dyn crate::waiver::WaiverPolicyGuard,
+        snapshots: &'a dyn crate::workflow::SnapshotStore,
+    ) -> Self {
+        self.waiver_authority = Some((policy, snapshots));
+        self
+    }
+
+    pub(crate) fn waiver_context(
+        &self,
+    ) -> Option<(
+        &'a dyn crate::waiver::WaiverPolicyGuard,
+        &'a dyn crate::workflow::SnapshotStore,
+    )> {
+        self.waiver_authority
     }
 
     /// The same broker with `runner` as the adapter of [`crate::runner::RUNNER_EFFECT_KIND`]
@@ -871,9 +1055,97 @@ where
         state_revision: StateRevision,
         grant: Option<&GrantLabel>,
     ) -> Execution {
+        self.execute_with_revision(
+            verified,
+            RevisionSource::Supplied(state_revision),
+            grant,
+            None,
+        )
+    }
+
+    /// Execute against the ledger's authoritative workflow revision. The
+    /// signed request may assert an expected revision, which the use-time
+    /// decision compares with the stored one. A request without a workflow
+    /// uses revision zero.
+    pub fn execute_from_ledger(
+        &self,
+        verified: &VerifiedRequest,
+        grant: Option<&GrantLabel>,
+    ) -> Execution
+    where
+        L: ExecutionStateLedger,
+    {
+        self.execute_with_revision(
+            verified,
+            RevisionSource::Ledger(L::execution_revision),
+            grant,
+            None,
+        )
+    }
+
+    /// Execute the exact delegated grant under the normal policy, workflow,
+    /// idempotency and effect locks. Both ledger transitions consume the
+    /// held issuer proof; the permit MAC binds the whole versioned envelope.
+    pub fn execute_delegated(&self, proof: &L::Proof<'_>, grant: &GrantLabel) -> Execution
+    where
+        L: DelegatedGrantLedger,
+    {
+        let mut evidence = Evidence::default();
+        let ledger = self.grants.ledger;
+        let authenticated = self
+            .grants
+            .observe()
+            .and_then(|now| {
+                ledger
+                    .authenticate_delegated(proof, now)
+                    .map_err(|failure| evidence.failed(TxName::Reserve, &failure))?
+            })
+            .and_then(|envelope| {
+                let request = envelope
+                    .delegated_projection()
+                    .ok_or(Refusal::IngressUnauthenticated)?;
+                Ok((envelope, request))
+            });
+        let (envelope, request) = match authenticated {
+            Ok(pair) => pair,
+            Err(reason) => {
+                return Execution {
+                    result: self.grants.audited(Err(reason)),
+                    permit: None,
+                    evidence,
+                }
+            }
+        };
+        let grant_use = DelegatedUse {
+            envelope: envelope.request(),
+            reserve: &|request, now| ledger.reserve_delegated(request, proof, now),
+            dispatch: &|intent, now| ledger.dispatch_delegated(intent, proof, now),
+        };
+        self.execute_with_revision(
+            &request,
+            RevisionSource::Ledger(L::execution_revision),
+            Some(grant),
+            Some(&grant_use),
+        )
+    }
+
+    fn execute_with_revision(
+        &self,
+        verified: &VerifiedRequest,
+        revision: RevisionSource<L>,
+        grant: Option<&GrantLabel>,
+        delegated: Option<&DelegatedUse<'_>>,
+    ) -> Execution {
         let mut evidence = Evidence::default();
         let mut permit = None;
-        let result = self.execute_held(verified, state_revision, grant, &mut evidence, &mut permit);
+        let result = self.execute_held(
+            verified,
+            revision,
+            grant,
+            delegated,
+            &mut evidence,
+            &mut permit,
+        );
         let result = match (result, evidence.failure_record()) {
             (Err(refusal), Some(record)) => {
                 // Audited with its failure record; an audit failure does not
@@ -895,22 +1167,59 @@ where
     fn execute_held(
         &self,
         verified: &VerifiedRequest,
-        state_revision: StateRevision,
+        revision: RevisionSource<L>,
         grant: Option<&GrantLabel>,
+        delegated: Option<&DelegatedUse<'_>>,
         evidence: &mut Evidence,
         permit: &mut Option<Permit>,
     ) -> Result<Executed, Refusal> {
+        let timing = crate::diagnostics::start();
         let shared = self.grants.active.shared();
+        crate::diagnostics::finish("policy.bundle_resolved", timing, None);
         let observed = self.grants.observe()?;
+        let (state_revision, held_workflow) = match revision {
+            RevisionSource::Supplied(revision) => (revision, None),
+            RevisionSource::Ledger(read) => {
+                let key = execution_workflow(verified.request())?;
+                let guard = key.as_ref().map(|key| {
+                    self.workflow_locks
+                        .lock(&key.tenant_id, &workflow_lock_name(key))
+                });
+                let revision = match key {
+                    Some(key) => read(self.grants.ledger, &key, &shared)
+                        .map_err(Refusal::LedgerUnavailable)?
+                        .ok_or(Refusal::WorkflowUnknown)?,
+                    None => 0,
+                };
+                let revision = StateRevision::new(revision)
+                    .ok_or(Refusal::RevisionConflict(ConflictStage::StoredRevision))?;
+                (revision, guard)
+            }
+        };
         let inputs = shared.trusted_inputs(state_revision);
         let authorized = authorize(verified, &inputs, &observed)?;
+        if delegated.is_some()
+            && authorized.status() != crate::authorize::UseTimeStatus::RequireApproval
+        {
+            return Err(Refusal::GrantMismatch);
+        }
         let request = match ReserveRequest::new(&authorized, observed, grant) {
             Err(Refusal::ApprovalRequired) => {
                 // M4-03: the broker stores the approval request for the human
                 // channel in its own transaction (not a lifecycle one); the
                 // agent's answer is `APPROVAL_REQUIRED` whatever it does.
                 if let Some(approval) = approval_request_for(&authorized, observed) {
-                    let _ = self.grants.ledger.record_approval_request(&approval);
+                    let timing = crate::diagnostics::start();
+                    let recorded = self.grants.ledger.record_approval_request(&approval);
+                    crate::diagnostics::finish(
+                        if recorded.is_ok() {
+                            "approval.requested"
+                        } else {
+                            "approval.record_failed"
+                        },
+                        timing,
+                        None,
+                    );
                 }
                 return Err(Refusal::ApprovalRequired);
             }
@@ -919,21 +1228,41 @@ where
         if self.route(verified.request()).is_none() {
             return Err(Refusal::RequestScopeMismatch);
         }
-        // A request naming a workflow holds the workflow lock from its
-        // prerequisite check in T-reserve until the effect is observed, so no
-        // promotion can change the workflow in between (D-036); administrative
-        // changes wait for the shared gate.
+        // Ledger-backed execution already holds this lock. The caller-supplied
+        // revision path takes it here, before prerequisite checks in T-reserve.
+        // The lock excludes promotions until observation; administrative changes
+        // wait for the shared gate.
         let effect = request.effect();
-        let _workflow = effect.workflow_id.map(|w| {
-            self.workflow_locks
-                .lock(request.tenant_id(), &format!("{}/{w}", effect.project_id))
+        let _workflow = held_workflow.or_else(|| {
+            effect.workflow_id.map(|w| {
+                self.workflow_locks
+                    .lock(request.tenant_id(), &format!("{}/{w}", effect.project_id))
+            })
         });
         let _key = self
             .grants
             .key_locks
             .lock(request.tenant_id(), request.idempotency_key());
         let ledger = self.grants.ledger;
-        match ledger.reserve(&request) {
+        let timing = crate::diagnostics::start();
+        let reserve = match delegated {
+            Some(using) => (using.reserve)(&request, observed),
+            None => ledger.reserve(&request),
+        };
+        if timing.is_some() {
+            let name = match &reserve {
+                Ok(Ok(ReserveOutcome::Reserved)) => "broker.intent_reserved",
+                Ok(Ok(ReserveOutcome::Resumed)) => "broker.intent_resumed",
+                Ok(Ok(ReserveOutcome::Replayed(_))) => "broker.receipt_replayed",
+                Ok(Err(Refusal::ReconciliationRequired)) => "broker.reconciliation_required",
+                _ => "broker.reserve_failed",
+            };
+            crate::diagnostics::finish(name, timing, None);
+            if matches!(reserve, Ok(Ok(ReserveOutcome::Reserved))) && request.grant().is_some() {
+                crate::diagnostics::finish("grant.consumed", timing, None);
+            }
+        }
+        match reserve {
             Err(f) => return Err(evidence.failed(TxName::Reserve, &f)),
             Ok(Err(refusal)) => {
                 evidence.done(TxName::Reserve, false);
@@ -947,7 +1276,22 @@ where
                 evidence.done(TxName::Reserve, true);
             }
         }
-        let dispatched = match ledger.dispatch(&DispatchIntent::new(&request)) {
+        let intent = DispatchIntent::new(&request);
+        let timing = crate::diagnostics::start();
+        let dispatch = match delegated {
+            Some(using) => (using.dispatch)(&intent, self.grants.observe()?),
+            None => ledger.dispatch(&intent),
+        };
+        crate::diagnostics::finish(
+            if matches!(dispatch, Ok(Ok(_))) {
+                "broker.dispatch_committed"
+            } else {
+                "broker.dispatch_failed"
+            },
+            timing,
+            None,
+        );
+        let dispatched = match dispatch {
             Err(f) => return Err(evidence.failed(TxName::Dispatch, &f)),
             Ok(Err(refusal)) => {
                 // Revalidation refused: the receipt stays `reserved` with its
@@ -972,7 +1316,15 @@ where
                 }
             })?;
         *permit = Some(issued.clone());
-        let result = match self.adapt(authorized.hold(), &issued, verified.request()) {
+        let timing = crate::diagnostics::start();
+        let applied = self.adapt(
+            authorized.hold(),
+            &issued,
+            verified.request(),
+            delegated.map_or(verified.request(), |using| using.envelope),
+        );
+        crate::diagnostics::finish("adapter.effect_dispatched", timing, None);
+        let result = match applied {
             Err(f) => return Err(evidence.failed(TxName::Adapter, &f)),
             Ok(Err(refusal)) => {
                 evidence.done(TxName::Adapter, false);
@@ -983,9 +1335,22 @@ where
                 result
             }
         };
-        ledger
-            .observe_effect(&Observation::new(&authorized, result))
-            .map_err(|f| evidence.failed(TxName::Observe, &f))?;
+        let timing = crate::diagnostics::start();
+        let observation = ledger.observe_effect(&Observation::new(
+            &authorized,
+            dispatched.permit_number,
+            result,
+        ));
+        crate::diagnostics::finish(
+            if observation.is_ok() {
+                "broker.receipt_recorded"
+            } else {
+                "broker.observe_failed"
+            },
+            timing,
+            None,
+        );
+        observation.map_err(|f| evidence.failed(TxName::Observe, &f))?;
         evidence.done(TxName::Observe, true);
         Ok(match result {
             EffectResult::Applied => Executed::EffectCompleted,
@@ -1007,11 +1372,12 @@ where
         hold: &SharedPolicy<'_>,
         permit: &Permit,
         request: &Value,
+        signed_request: &Value,
     ) -> Result<Result<EffectResult, Refusal>, TxFailure> {
         let clock = self.floor_clock();
         let keys = self.permit_keys;
         let mut verify = || {
-            let verified = keys.verify(permit, request, &clock, hold)?;
+            let verified = keys.verify(permit, signed_request, &clock, hold)?;
             VerifiedEffect::new(verified, request)
         };
         match self.route(request) {
@@ -1036,11 +1402,19 @@ where
             let shared = self.grants.active.shared();
             let clock = self.floor_clock();
             let keys = self.permit_keys;
+            let action = if matches!(
+                request.get("contract").and_then(Value::as_str),
+                Some(crate::ingress::DELEGATED_ACTION_CONTRACT | "writ-delegated-action/1")
+            ) {
+                request.get("action_request").unwrap_or(request)
+            } else {
+                request
+            };
             let mut verify = || {
                 let verified = keys.verify(permit, request, &clock, &shared)?;
-                VerifiedEffect::new(verified, request)
+                VerifiedEffect::new(verified, action)
             };
-            let inspected = match self.route(request) {
+            let inspected = match self.route(action) {
                 Some(Routed::Controlled(a)) => a.inspect(&mut verify),
                 Some(Routed::Other(a)) => a.inspect(&mut verify),
                 None => Ok(Err(Refusal::RequestScopeMismatch)),
@@ -1140,7 +1514,11 @@ where
                 Err(_) => unreadable = true,
             }
         }
-        if found.len() > 1 {
+        if found.len() > 1
+            || found
+                .first()
+                .is_some_and(|record| record.permit_id != permit_id)
+        {
             return Err(TxFailure::new(
                 TxStage::Body,
                 StoreError::Unavailable {

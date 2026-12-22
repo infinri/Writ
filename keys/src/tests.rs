@@ -963,6 +963,75 @@ fn ledger_revocations_reach_the_source_and_issuing_falls_back() {
     assert!(s.sync_revocations(&reg).is_err());
 }
 
+#[test]
+fn unavailable_revocation_lookup_leaves_the_loaded_source_unchanged() {
+    struct Revocations {
+        unavailable: bool,
+    }
+
+    impl KeyRevocations for Revocations {
+        fn is_revoked(&self, key: &KeyId, _: &MaterialDigest) -> Result<bool, KeysUnavailable> {
+            if self.unavailable && key == &id("permit/b") {
+                return Err(KeysUnavailable);
+            }
+            Ok(true)
+        }
+    }
+
+    let fixture = Fixture::new("atomic-sync");
+    fixture.key("permit/a", &[1; 32]);
+    fixture.key("permit/b", &[2; 32]);
+    let source = fixture.load_ok();
+    assert!(source
+        .sync_revocations(&Revocations { unavailable: true })
+        .is_err());
+    assert!(active(&source, "permit/a"));
+    assert!(active(&source, "permit/b"));
+    let revocations = Revocations { unavailable: false };
+    assert_eq!(source.sync_revocations(&revocations), Ok(2));
+    assert_eq!(source.sync_revocations(&revocations), Ok(0));
+    assert!(!active(&source, "permit/a"));
+    assert!(!active(&source, "permit/b"));
+}
+
+#[test]
+fn concurrent_revocation_refreshes_count_a_new_mark_once() {
+    use std::sync::Condvar;
+
+    #[derive(Default)]
+    struct Revocations {
+        queries: Mutex<usize>,
+        both_reading: Condvar,
+    }
+
+    impl KeyRevocations for Revocations {
+        fn is_revoked(&self, _: &KeyId, _: &MaterialDigest) -> Result<bool, KeysUnavailable> {
+            let mut queries = self.queries.lock().unwrap();
+            *queries += 1;
+            self.both_reading.notify_all();
+            let (queries, _) = self
+                .both_reading
+                .wait_timeout_while(queries, Duration::from_secs(5), |count| *count < 2)
+                .unwrap();
+            if *queries != 2 {
+                return Err(KeysUnavailable);
+            }
+            Ok(true)
+        }
+    }
+
+    let fixture = Fixture::new("concurrent-sync");
+    fixture.key("permit/a", &[1; 32]);
+    let source = fixture.load_ok();
+    let revocations = Revocations::default();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| source.sync_revocations(&revocations).unwrap());
+        let second = scope.spawn(|| source.sync_revocations(&revocations).unwrap());
+        assert_eq!(first.join().unwrap() + second.join().unwrap(), 1);
+    });
+    assert!(!active(&source, "permit/a"));
+}
+
 /// M5a-13 L9: the J-3 issuing rule for one named key (seals).
 #[test]
 fn a_named_key_issues_only_within_its_window_and_margin() {

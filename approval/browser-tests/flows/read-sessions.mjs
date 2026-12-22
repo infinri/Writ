@@ -65,6 +65,11 @@ export const flows = [
       const reference = await refusalReference(t);
       // The approver of (t-browser, p-browser) reads a request of t-other: refused.
       const target = await httpLogin(t, t.subjects.target);
+      const inbox = await get(t, "/inbox", { cookie: target.cookie });
+      assert(inbox.status === 200 && inbox.body.includes("req-read") && !inbox.body.includes("req-other-scope"), "inbox scopes");
+      const requestPath = "/inbox/request/" + Buffer.from("req-read").toString("hex");
+      assert((await get(t, requestPath, { cookie: target.cookie })).status === 200, "open inbox decision page");
+      assertRefused(await get(t, "/inbox"), reference, "anonymous inbox");
       assert((await get(t, "/request/req-read", { cookie: target.cookie })).status === 200, "in-scope read");
       assertRefused(await get(t, "/request/req-other-scope", { cookie: target.cookie }), reference, "other tenant");
       // A signoff authority reads an approval request; an approver reads a signoff; an

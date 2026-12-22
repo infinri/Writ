@@ -22,46 +22,53 @@
 //! challenge is rebuilt with that presented value when the texts are equal and with a fixed
 //! sentinel digest otherwise, so `Challenge::check` refuses in its own order.
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
 use writ_broker::acceptance::SignoffUse;
 use writ_broker::approval::context_fingerprint;
 use writ_broker::approval::{
-    decide, signoff_expiry, ApprovalCode, ApprovalRequest, ApprovalStatus, Challenge,
-    ChallengeBinding, ChallengeOperation, ChallengeRefusal, ChallengeStatus, NewApprovalRequest,
+    challenge_expiry, decide, signoff_expiry, ApprovalCode, ApprovalRequest, ApprovalStatus,
+    Challenge, ChallengeBinding, ChallengeOperation, ChallengeRefusal, ChallengeStatus,
     NewChallenge, NewSignoff, OwnUnusedGrant, RevocationTarget, Signoff, SignoffExclusions,
     SignoffFields, StoredChallenge, CHALLENGE_TTL_SECONDS, PROVENANCE_VERSION_2,
 };
 use writ_broker::approval_store::{
     approval_binding, kind_text, parse_kind, parse_permission, permission_text,
     read_session_binding, read_session_context, read_session_target, registration_start_binding,
-    registration_start_context, revocation_binding, revocation_context, role_change_binding,
-    role_change_context, signoff_binding, ApprovalLedger, BootstrapEnrollment, CeremonyBegin,
-    CeremonyContext, CeremonyFinish, CeremonyOp, CeremonyOutcome, CeremonyResult, Expired,
-    IssuedChallenge, IssuedRegistration, NewEnrollment, OperatorSession, ReadRefused, ReadSession,
-    ReadTarget, RecordRead, RecordView, RegistrationBegin, RegistrationFinish, RegistrationLedger,
-    RequestRecorded, RoleChange, SignoffState, UseState, APPROVAL_GRANT_TTL_SECONDS,
-    BOOTSTRAP_ISSUER, BOOTSTRAP_SUBJECT, GLOBAL_SCOPE, READ_SESSION_MAX_SECONDS,
-    REGISTRATION_TTL_SECONDS,
+    registration_start_context, request_from_context, revocation_binding, revocation_context,
+    role_change_binding, role_change_context, signoff_binding, ApprovalLedger, BootstrapEnrollment,
+    CeremonyBegin, CeremonyContext, CeremonyFinish, CeremonyOp, CeremonyOutcome, CeremonyResult,
+    Expired, IssuedChallenge, IssuedRegistration, NewEnrollment, OperatorSession, ReadRefused,
+    ReadSession, ReadTarget, RecordRead, RecordView, RegistrationBegin, RegistrationFinish,
+    RegistrationLedger, RequestRecorded, RoleChange, SignoffState, UseState,
+    APPROVAL_GRANT_TTL_SECONDS, BOOTSTRAP_ISSUER, BOOTSTRAP_SUBJECT, GLOBAL_SCOPE,
+    READ_SESSION_MAX_SECONDS, REGISTRATION_TTL_SECONDS,
 };
 use writ_broker::clock::ObservedTime;
 use writ_broker::grants::{ApprovalLink, GrantBinding, GrantLabel, NewGrant, Verdict};
 use writ_broker::human::{
-    check_actor, check_human_permission, check_service_permission, same_subject, ActiveCredentials,
-    Actor, ApprovalChannel, CeremonyState, CredentialStatus, EnrollmentRecord, LedgerCapability,
-    Permission, PrincipalKind, RegistrationBinding, RegistrationOperation, RelyingParty,
-    RoleAssignment, StoredCredential, SubjectId, SubjectRecord, SubjectStatus, VerifiedAssertion,
-    VerifiedRegistration, VerifierError, ES256,
+    check_actor, check_human_permission, check_service_permission, same_subject,
+    signoff_separation, ActiveCredentials, Actor, ApprovalChannel, CeremonyState, CredentialStatus,
+    EnrollmentRecord, LedgerCapability, Permission, PrincipalKind, RegistrationBinding,
+    RegistrationOperation, RelyingParty, RoleAssignment, StoredCredential, SubjectId,
+    SubjectRecord, SubjectStatus, VerifiedAssertion, VerifiedRegistration, VerifierError, ES256,
 };
 use writ_broker::refusal::Refusal;
 use writ_broker::store::{StoreError, TxFailure, TxStage};
+use writ_broker::waiver::WaiverBinding;
+use writ_broker::waiver_lifecycle::{ceremony_binding, check_waiver_approval};
+use writ_broker::workflow::WaiverIntent;
 use writ_broker::writ_kernel::json::{self, Digest, Value};
 use writ_broker::writ_kernel::time::Timestamp;
 
+use crate::waiver_store;
 use crate::workflow::read_workflow;
-use crate::{code_name, stored_grant, unavailable, BodyError, End, SqliteLedger};
+use crate::{
+    code_name, connect, existing_identity, stored_grant, take_ownership, unavailable, BodyError,
+    End, SqliteLedger,
+};
 
 /// A transaction body's answer: a refusal rolls back, a store failure fails closed.
-type Outcome<T> = Result<Result<T, Refusal>, BodyError>;
+pub(crate) type Outcome<T> = Result<Result<T, Refusal>, BodyError>;
 
 /// Early return of a refusal from an [`Outcome`] body.
 macro_rules! check {
@@ -73,7 +80,7 @@ macro_rules! check {
     };
 }
 
-fn ap(code: ApprovalCode) -> Refusal {
+pub(crate) fn ap(code: ApprovalCode) -> Refusal {
     Refusal::Approval(code)
 }
 
@@ -83,7 +90,7 @@ fn challenge_refused(r: ChallengeRefusal) -> Refusal {
 
 /// The answer of a ledger without a configured approval channel (M1), and of a verifier
 /// that reports itself unavailable: not a terminal refusal (L6), nothing is burnt.
-fn no_channel() -> Refusal {
+pub(crate) fn no_channel() -> Refusal {
     ap(ApprovalCode::AssertionInvalid(VerifierError::Unavailable))
 }
 
@@ -91,7 +98,7 @@ fn cap() -> LedgerCapability {
     LedgerCapability::for_ledger_implementation()
 }
 
-fn ts(text: &str) -> Result<Timestamp, BodyError> {
+pub(crate) fn ts(text: &str) -> Result<Timestamp, BodyError> {
     Timestamp::parse_rfc3339(text).ok_or(BodyError::Integrity)
 }
 
@@ -147,6 +154,7 @@ pub(crate) fn approval_link(
     conn: &Connection,
     label: &str,
     binding: &str,
+    delegated_fingerprint: Option<&str>,
 ) -> Result<Option<ApprovalLink>, BodyError> {
     let request_id: Option<String> = conn
         .query_row(
@@ -172,13 +180,43 @@ pub(crate) fn approval_link(
     let Some((request, _)) = load_request(conn, &request_id)? else {
         return Err(BodyError::Integrity);
     };
+    let fields = request.fields();
+    if request.session_lineage().is_some() {
+        if delegated_fingerprint != Some(fields.request_fingerprint.as_str()) {
+            return Ok(None);
+        }
+    } else if delegated_fingerprint.is_some()
+        || crate::delegation_authority::admitted_realm(conn, &fields.tenant_id, &fields.project_id)?
+            .as_deref()
+            == Some(fields.requester.issuer.as_str())
+    {
+        return Ok(None);
+    }
     let expected = GrantBinding::for_approval_request(&request, Verdict::Approved)
         .canonical_text()
         .ok_or(BodyError::Integrity)?;
     if expected != binding {
         return Err(BodyError::Integrity);
     }
+    let recovery_fingerprint = if request.recovery_kernel_reference().is_some()
+        || request.session_lineage().is_some()
+    {
+        let consistent: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM approval_grants g JOIN challenges c ON c.challenge_id=g.challenge_id
+                JOIN grant_provenance p ON p.label=g.label WHERE g.label=?1 AND c.context_fingerprint=?2
+                AND c.tenant_id=?3 AND c.project_id=?4 AND c.policy_bundle_sha=?5
+                AND p.request_fingerprint=?6 AND c.verdict='approved')",
+            (label, request.fingerprint().as_str(), &request.fields().tenant_id, &request.fields().project_id,
+             &request.fields().policy_bundle_sha, &request.fields().request_fingerprint), |row| row.get(0))?;
+        if !consistent {
+            return Err(BodyError::Integrity);
+        }
+        Some(request.fields().request_fingerprint.clone())
+    } else {
+        None
+    };
     Ok(Some(ApprovalLink {
+        recovery_fingerprint,
         agent: request.fields().agent.clone(),
     }))
 }
@@ -336,7 +374,17 @@ pub(crate) fn signoff_exclusions(
             _ => return Err(BodyError::Integrity),
         }
     }
-    let parties: Vec<SubjectId> = out.requesters.iter().chain(&out.agents).cloned().collect();
+    extend_linked_signoff_subjects(conn, &mut out)?;
+    let (artifact, policy) = changers(conn, &b.tenant_id, &b.project_id, &b.workflow_id)?;
+    out.artifact_changers = artifact;
+    out.policy_changers = policy;
+    Ok(Some((out.normalized(), consistent)))
+}
+
+pub(super) fn extend_linked_signoff_subjects(
+    conn: &Connection,
+    out: &mut SignoffExclusions,
+) -> rusqlite::Result<()> {
     let links: Vec<(String, String, String, String)> = conn
         .prepare(
             "SELECT issuer, subject, linked_issuer, linked_subject FROM enrollment_links \
@@ -346,14 +394,16 @@ pub(crate) fn signoff_exclusions(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (issuer, subject, li, ls) in links {
         let linked = SubjectId::new(&li, &ls);
-        if parties.iter().any(|p| same_subject(p, &linked)) {
+        if out
+            .requesters
+            .iter()
+            .chain(&out.agents)
+            .any(|p| same_subject(p, &linked))
+        {
             out.linked_subjects.push(SubjectId::new(&issuer, &subject));
         }
     }
-    let (artifact, policy) = changers(conn, b)?;
-    out.artifact_changers = artifact;
-    out.policy_changers = policy;
-    Ok(Some((out.normalized(), consistent)))
+    Ok(())
 }
 
 fn signoff_revoked(conn: &Connection, signoff_id: &str) -> rusqlite::Result<bool> {
@@ -380,7 +430,10 @@ fn subject_value(s: &SubjectId) -> Value {
     ])
 }
 
-fn subject_record(conn: &Connection, s: &SubjectId) -> Result<Option<SubjectRecord>, BodyError> {
+pub(crate) fn subject_record(
+    conn: &Connection,
+    s: &SubjectId,
+) -> Result<Option<SubjectRecord>, BodyError> {
     let row: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT kind, revoked_at FROM subjects WHERE issuer = ?1 AND subject = ?2",
@@ -401,7 +454,10 @@ fn subject_record(conn: &Connection, s: &SubjectId) -> Result<Option<SubjectReco
     }))
 }
 
-fn assignments(conn: &Connection, s: &SubjectId) -> Result<Vec<RoleAssignment>, BodyError> {
+pub(crate) fn assignments(
+    conn: &Connection,
+    s: &SubjectId,
+) -> Result<Vec<RoleAssignment>, BodyError> {
     let mut stmt = conn.prepare(
         "SELECT assignment_id, kind, permission, tenant_id, project_id, granted_at, revoked_at \
          FROM role_assignments WHERE issuer = ?1 AND subject = ?2 ORDER BY assignment_id",
@@ -435,7 +491,10 @@ fn assignments(conn: &Connection, s: &SubjectId) -> Result<Vec<RoleAssignment>, 
     Ok(out)
 }
 
-fn enrollment(conn: &Connection, s: &SubjectId) -> Result<Option<EnrollmentRecord>, BodyError> {
+pub(crate) fn enrollment(
+    conn: &Connection,
+    s: &SubjectId,
+) -> Result<Option<EnrollmentRecord>, BodyError> {
     let row: Option<(String, String, String)> = conn
         .query_row(
             "SELECT enrolled_at, enrolled_by_issuer, enrolled_by FROM enrollments \
@@ -577,48 +636,97 @@ impl ActorRows {
     }
 }
 
-fn request_from_context(v: &Value) -> Option<NewApprovalRequest> {
-    let s = |k: &str| v.get(k)?.as_str().map(str::to_string);
-    let subject = |v: &Value| {
-        Some(SubjectId::new(
-            v.get("issuer")?.as_str()?,
-            v.get("subject")?.as_str()?,
-        ))
-    };
-    let t = |k: &str| Timestamp::parse_rfc3339(v.get(k)?.as_str()?);
-    let agent = match v.get("agent")? {
-        Value::Null => None,
-        a => Some(subject(a)?),
-    };
-    // G4, L4: the stored context records the chain as unavailable, never a list.
-    if s("delegation_chain")? != writ_broker::approval::DELEGATION_CHAIN_UNAVAILABLE {
-        return None;
-    }
-    Some(NewApprovalRequest {
-        request_id: s("request_id")?,
-        tenant_id: s("tenant_id")?,
-        project_id: s("project_id")?,
-        requester: subject(v.get("requester")?)?,
-        agent,
-        action_kind: s("action_kind")?,
-        canonical_resource_id: s("canonical_resource_id")?,
-        action_digest: s("action_digest")?,
-        action: v.get("action")?.clone(),
-        capabilities: v
-            .get("capabilities")?
-            .as_arr()?
-            .iter()
-            .map(|c| c.as_str().map(str::to_string))
-            .collect::<Option<Vec<_>>>()?,
-        policy_bundle_sha: s("policy_bundle_sha")?,
-        request_fingerprint: s("request_fingerprint")?,
-        created_at: t("created_at")?,
-        expires_at: t("expires_at")?,
-        required_approvers: u32::try_from(v.get("required_approvers")?.as_int()?).ok()?,
-    })
+pub(super) fn insert_pending(
+    tx: &Transaction<'_>,
+    request: &ApprovalRequest,
+) -> Result<(), BodyError> {
+    let r = request.fields();
+    let context = json::canonical(request.context()).map_err(|_| BodyError::Integrity)?;
+    tx.execute(
+        "INSERT INTO approval_requests (request_id, tenant_id, project_id, context, \
+                 context_fingerprint, created_at, expires_at, status) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
+        rusqlite::params![
+            r.request_id,
+            r.tenant_id,
+            r.project_id,
+            context,
+            request.fingerprint().as_str(),
+            r.created_at.to_string(),
+            r.expires_at.to_string(),
+        ],
+    )?;
+    approval_event(
+        tx,
+        "request_created",
+        &r.request_id,
+        &r.tenant_id,
+        &r.project_id,
+        None,
+        None,
+        None,
+        r.created_at,
+        None,
+        Some((&r.request_fingerprint, &r.policy_bundle_sha)),
+        None,
+    )?;
+    Ok(())
 }
 
-fn load_request(
+/// Resolve the pinned stopped-source refusal for a freshly evaluated request.
+fn review_successor(
+    conn: &Connection,
+    fresh: &ApprovalRequest,
+) -> Result<Option<ApprovalRequest>, BodyError> {
+    let r = fresh.fields();
+    let recorded: Option<(String, String, String)> = conn.query_row(
+        "SELECT plan.challenge, plan.source_rows_sha256, meta.value
+         FROM legacy_collision_review plan JOIN approval_requests original ON original.request_id=plan.original_request
+         JOIN challenges c ON c.challenge_id=plan.challenge AND c.target_id=original.request_id
+             AND c.tenant_id=original.tenant_id AND c.project_id=original.project_id
+             AND c.context_fingerprint=original.context_fingerprint
+         JOIN legacy_grants marker ON marker.label='approval/' || original.request_id
+         JOIN meta ON meta.key='ledger_id'
+         WHERE plan.original_request=?1 AND plan.successor_fingerprint=?2
+           AND original.tenant_id=?3 AND original.project_id=?4 AND original.status IN ('pending','expired')
+           AND c.policy_bundle_sha=?5 AND c.operation='approve' AND c.verdict='approved'
+           AND c.status='refused' AND c.refusal_code='GRANT_REF_IN_USE' AND c.revision=0
+           AND NOT EXISTS (SELECT 1 FROM approval_decisions WHERE request_id=original.request_id)",
+        (&r.request_id, &r.request_fingerprint, &r.tenant_id, &r.project_id, &r.policy_bundle_sha),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    ).optional()?;
+    let Some((challenge, source, ledger)) = recorded else {
+        return Ok(None);
+    };
+    let old_context: String = conn.query_row(
+        "SELECT context FROM approval_requests WHERE request_id=?1",
+        [&r.request_id],
+        |row| row.get(0),
+    )?;
+    let original = json::parse(old_context.as_bytes()).map_err(|_| BodyError::Integrity)?;
+    let mut fields = request_from_context(&original).ok_or(BodyError::Integrity)?;
+    if fields.request_fingerprint == r.request_fingerprint
+        || original.get("recovery_lineage").is_some()
+        || matches!(original.get("delegation_chain"), Some(Value::Obj(_)))
+    {
+        return Err(BodyError::Integrity);
+    }
+    fields
+        .request_fingerprint
+        .clone_from(&r.request_fingerprint);
+    fields.created_at = r.created_at;
+    fields.expires_at = r.expires_at;
+    if fields != *r {
+        return Err(BodyError::Integrity);
+    }
+    fresh
+        .clone()
+        .for_collision_review(&ledger, &source, &challenge)
+        .map(Some)
+        .map_err(|_| BodyError::Integrity)
+}
+
+pub(super) fn load_request(
     conn: &Connection,
     request_id: &str,
 ) -> Result<Option<(ApprovalRequest, ApprovalStatus)>, BodyError> {
@@ -634,10 +742,38 @@ fn load_request(
         return Ok(None);
     };
     let value = json::parse(context.as_bytes()).map_err(|_| BodyError::Integrity)?;
-    let request = request_from_context(&value)
-        .and_then(|fields| ApprovalRequest::new(fields).ok())
-        .ok_or(BodyError::Integrity)?;
-    if request.fingerprint().as_str() != fingerprint || request.request_id() != request_id {
+    let mut fields = request_from_context(&value).ok_or(BodyError::Integrity)?;
+    let request = if let Some(lineage) = value.get("recovery_lineage") {
+        if crate::meta_value(conn, "schema_version")?.as_deref()
+            != Some("writ-ledger-7-collision-review/1")
+        {
+            return Err(BodyError::Integrity);
+        }
+        fields.request_id = lineage
+            .get("kernel_reference")
+            .and_then(Value::as_str)
+            .ok_or(BodyError::Integrity)?
+            .to_owned();
+        let fresh = ApprovalRequest::new(fields).map_err(|_| BodyError::Integrity)?;
+        review_successor(conn, &fresh)?.ok_or(BodyError::Integrity)?
+    } else if let Some(lineage @ Value::Obj(_)) = value.get("delegation_chain") {
+        fields.request_id = value
+            .get("kernel_reference")
+            .and_then(Value::as_str)
+            .ok_or(BodyError::Integrity)?
+            .to_owned();
+        ApprovalRequest::new(fields)
+            .and_then(|request| request.with_session_lineage(lineage))
+            .map_err(|_| BodyError::Integrity)?
+    } else {
+        ApprovalRequest::new(fields).map_err(|_| BodyError::Integrity)?
+    };
+    if request.fingerprint().as_str() != fingerprint
+        || request.request_id() != request_id
+        || (request.context() != &value
+            && (request.recovery_kernel_reference().is_some()
+                || request.session_lineage().is_some()))
+    {
         return Err(BodyError::Integrity);
     }
     let status = ApprovalStatus::parse(&status).ok_or(BodyError::Integrity)?;
@@ -748,6 +884,7 @@ enum TargetKind {
         /// The effective expiry (Y1): computed at begin, the stored value at finish.
         expires_at: Timestamp,
     },
+    Waiver(Box<waiver_store::StoredWaiverRequest>),
     Enroll,
     /// A role change: the subject whose assignment changes.
     RoleChange {
@@ -778,16 +915,9 @@ impl Target {
 }
 
 fn revoked_target(conn: &Connection, target: &RevocationTarget) -> rusqlite::Result<bool> {
-    let kind = match target {
-        RevocationTarget::Grant(_) => "grant",
-        RevocationTarget::Signoff(_) => "signoff",
-        RevocationTarget::Credential(_) => "credential",
-        RevocationTarget::Subject(_) => "subject",
-        RevocationTarget::Role(_) => "role",
-    };
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM revocations WHERE target_kind = ?1 AND target_id = ?2)",
-        (kind, target.target_id()),
+        (target_kind_text(target), target.target_id()),
         |r| r.get(0),
     )
 }
@@ -796,6 +926,7 @@ fn target_kind_text(target: &RevocationTarget) -> &'static str {
     match target {
         RevocationTarget::Grant(_) => "grant",
         RevocationTarget::Signoff(_) => "signoff",
+        RevocationTarget::Waiver(_) => "waiver",
         RevocationTarget::Credential(_) => "credential",
         RevocationTarget::Subject(_) => "subject",
         RevocationTarget::Role(_) => "role",
@@ -852,6 +983,17 @@ fn revoke_target(conn: &Connection, target: &RevocationTarget, reason: &str) -> 
                 (b.tenant_id.clone(), b.project_id.clone()),
                 signoff.context(),
                 already.then(|| ap(ApprovalCode::SignoffRevoked)),
+            )
+        }
+        RevocationTarget::Waiver(id) => {
+            let Some(receipt) = waiver_store::read_receipt(conn, id)? else {
+                return Ok(Err(ap(ApprovalCode::WaiverUnknown)));
+            };
+            let key = &receipt.binding.request.workflow;
+            (
+                (key.tenant_id.clone(), key.project_id.clone()),
+                receipt.binding.value(),
+                already.then(|| ap(ApprovalCode::WaiverRevoked)),
             )
         }
         RevocationTarget::Credential(id) => {
@@ -1263,18 +1405,44 @@ fn target(
     op: &CeremonyOp,
     expiry: SignoffExpiry,
     rp: Option<&RelyingParty>,
+    waiver: Option<&WaiverIntent<'_>>,
+) -> Outcome<Target> {
+    target_for(conn, op, expiry, rp, waiver, None)
+}
+
+fn target_for(
+    conn: &Connection,
+    op: &CeremonyOp,
+    expiry: SignoffExpiry,
+    rp: Option<&RelyingParty>,
+    waiver: Option<&WaiverIntent<'_>>,
+    live_signoff: Option<(
+        &Transaction<'_>,
+        &crate::delegation_authority::SignoffProofs<'_>,
+        Timestamp,
+    )>,
 ) -> Outcome<Target> {
     match op {
         CeremonyOp::Approve { request_id } | CeremonyOp::Deny { request_id } => {
             let Some((request, status)) = load_request(conn, request_id)? else {
                 return Ok(Err(ap(ApprovalCode::RequestUnknown)));
             };
+            let fields = request.fields();
+            let requires_chain = matches!(op, CeremonyOp::Approve { .. })
+                && (request.session_lineage().is_some()
+                    || crate::delegation_authority::admitted_realm(
+                        conn,
+                        &fields.tenant_id,
+                        &fields.project_id,
+                    )?
+                    .as_deref()
+                        == Some(fields.requester.issuer.as_str()));
             Ok(Ok(Target {
                 binding: approval_binding(&request, op.operation()),
                 context: request.context().clone(),
                 permission: Permission::Approver,
                 expiry: Some(request.expires_at()),
-                blocked: None,
+                blocked: requires_chain.then(|| ap(ApprovalCode::SeparationViolated)),
                 kind: TargetKind::Request {
                     request: Box::new(request),
                     status,
@@ -1288,7 +1456,7 @@ fn target(
             requested_expires_at,
         } => {
             // X7: the exclusions come from the ledger; the caller's list only adds.
-            let (excluded, context_blocked) = match signoff_exclusions(conn, binding)? {
+            let (mut excluded, context_blocked) = match signoff_exclusions(conn, binding)? {
                 None => (
                     SignoffExclusions::default(),
                     Some(ap(ApprovalCode::SignoffUnknown)),
@@ -1304,6 +1472,13 @@ fn target(
                     )
                 }
             };
+            if let Some((tx, proofs, now)) = live_signoff {
+                match proofs.apply(tx, binding, now, &mut excluded) {
+                    Ok(()) => {}
+                    Err(crate::delegation_store::StoreError::Sqlite(e)) => return Err(e.into()),
+                    Err(_) => return Ok(Err(ap(ApprovalCode::SeparationViolated))),
+                }
+            }
             if !excluded.well_formed() {
                 return Ok(Err(challenge_refused(ChallengeRefusal::Malformed)));
             }
@@ -1334,7 +1509,15 @@ fn target(
                 |r| r.get(0),
             )?;
             let current = signoff_current(conn, binding)?;
+            let realm = crate::delegation_authority::admitted_realm(
+                conn,
+                &binding.tenant_id,
+                &binding.project_id,
+            )?;
+            let needs_chain = excluded.delegations.is_empty()
+                && realm.is_some_and(|realm| excluded.requesters.iter().any(|r| r.issuer == realm));
             let blocked = context_blocked
+                .or_else(|| needs_chain.then(|| ap(ApprovalCode::SeparationViolated)))
                 .or_else(|| (taken || !current).then(|| ap(ApprovalCode::SignoffMismatch)))
                 .or(expiry_blocked);
             Ok(Ok(Target {
@@ -1347,6 +1530,27 @@ fn target(
                     excluded: Box::new(excluded),
                     expires_at,
                 },
+            }))
+        }
+        CeremonyOp::Waive { waiver_id } => {
+            let Some(intent) = waiver else {
+                return Ok(Err(challenge_refused(ChallengeRefusal::OperationMismatch)));
+            };
+            let Some(request) = waiver_store::read_request(conn, waiver_id)? else {
+                return Ok(Err(ap(ApprovalCode::WaiverUnknown)));
+            };
+            let recorded = waiver_store::read_receipt(conn, waiver_id)?.is_some();
+            let blocked = waiver_store::check_request(conn, &request, intent)?
+                .err()
+                .or_else(|| recorded.then(|| ap(ApprovalCode::RequestClosed)));
+            let binding = ceremony_binding(&request.binding).map_err(|_| BodyError::Integrity)?;
+            Ok(Ok(Target {
+                binding,
+                context: request.binding.value(),
+                permission: Permission::WaiverAuthority,
+                expiry: Some(request.binding.expires_at),
+                blocked,
+                kind: TargetKind::Waiver(Box::new(request)),
             }))
         }
         CeremonyOp::Enroll {
@@ -1443,19 +1647,68 @@ fn target(
 // ---------------------------------------------------------------------------
 // Ceremony transactions.
 
+#[derive(Clone, Copy)]
+pub(crate) enum LiveProof<'a> {
+    Approval(&'a crate::delegation_authority::CeremonyProof<'a>),
+    Signoff(&'a crate::delegation_authority::SignoffProofs<'a>),
+}
+
+impl<'a> LiveProof<'a> {
+    fn signoff(self) -> Option<&'a crate::delegation_authority::SignoffProofs<'a>> {
+        match self {
+            Self::Signoff(proofs) => Some(proofs),
+            _ => None,
+        }
+    }
+}
+
+fn verify_ceremony_lineage(
+    tx: &Transaction<'_>,
+    target: &mut Target,
+    op: &CeremonyOp,
+    proof: Option<LiveProof<'_>>,
+    actor: &SubjectId,
+    now: Timestamp,
+) -> Result<(), BodyError> {
+    let Some(LiveProof::Approval(proof)) = proof else {
+        return Ok(());
+    };
+    let TargetKind::Request { request, .. } = &target.kind else {
+        return Err(BodyError::Integrity);
+    };
+    if !matches!(op, CeremonyOp::Approve { .. }) {
+        return Err(BodyError::Integrity);
+    }
+    match proof.permits_request(tx, request, actor, now) {
+        Ok(()) => {
+            if target.blocked == Some(ap(ApprovalCode::SeparationViolated)) {
+                target.blocked = None;
+            }
+        }
+        Err(crate::delegation_store::StoreError::Sqlite(e)) => return Err(e.into()),
+        Err(_) => target.blocked = Some(ap(ApprovalCode::SeparationViolated)),
+    }
+    Ok(())
+}
+
 fn begin_in(
     tx: &Transaction<'_>,
     b: &CeremonyBegin<'_>,
     challenge_id: &str,
     channel: &ApprovalChannel,
-) -> Outcome<IssuedChallenge> {
+    waiver: Option<&WaiverIntent<'_>>,
+    proof: Option<LiveProof<'_>>,
+) -> Outcome<(IssuedChallenge, Option<WaiverBinding>, Value)> {
     let now = b.now.at();
-    let t = check!(target(
+    let mut t = check!(target_for(
         tx,
         b.op,
         SignoffExpiry::Compute(now),
-        Some(channel.relying_party())
+        Some(channel.relying_party()),
+        waiver,
+        proof.and_then(LiveProof::signoff).map(|p| (tx, p, now))
     )?);
+    verify_ceremony_lineage(tx, &mut t, b.op, proof, b.subject, now)?;
     if let Some(refusal) = t.blocked.clone() {
         return Ok(Err(refusal));
     }
@@ -1480,6 +1733,22 @@ fn begin_in(
         return Ok(Err(ap(ApprovalCode::PermissionMissing)));
     };
     let creds = check!(rows.select(&t, now));
+    if let TargetKind::Signoff { excluded, .. } = &t.kind {
+        if !excluded.delegations.is_empty() {
+            check!(
+                signoff_separation(b.subject, rows.enrollment.as_ref(), &excluded.all())
+                    .map_err(ap)
+            );
+        }
+    }
+    if let TargetKind::Waiver(request) = &t.kind {
+        check!(signoff_separation(
+            b.subject,
+            rows.enrollment.as_ref(),
+            &request.binding.exclusions.all()
+        )
+        .map_err(ap));
+    }
     // D-043 Y2: a registration start is performed by the operator it names.
     if let CeremonyOp::RegistrationStart { operator, .. } = b.op {
         if operator != b.subject {
@@ -1502,6 +1771,19 @@ fn begin_in(
     let start = check!(channel
         .begin(b.subject, &creds)
         .map_err(|e| ap(ApprovalCode::AssertionInvalid(e))));
+    let waiver_context = match t.kind {
+        TargetKind::Waiver(request) => {
+            let Some(intent) = waiver else {
+                return Err(BodyError::Integrity);
+            };
+            let observed = check!(waiver_store::check_request(tx, &request, intent)?);
+            if observed >= challenge_expiry(now, request.binding.expires_at) {
+                return Ok(Err(challenge_refused(ChallengeRefusal::Expired)));
+            }
+            Some(request.binding)
+        }
+        _ => None,
+    };
     let challenge = check!(Challenge::issue(NewChallenge {
         challenge_id: challenge_id.to_string(),
         challenge_digest: start.challenge_digest,
@@ -1566,11 +1848,15 @@ fn begin_in(
             signoff_expires_at,
         ],
     )?;
-    Ok(Ok(IssuedChallenge {
-        challenge_id: challenge.challenge_id().to_string(),
-        client_options: start.client_options,
-        expires_at: challenge.expires_at(),
-    }))
+    Ok(Ok((
+        IssuedChallenge {
+            challenge_id: challenge.challenge_id().to_string(),
+            client_options: start.client_options,
+            expires_at: challenge.expires_at(),
+        },
+        waiver_context,
+        t.context,
+    )))
 }
 
 /// A stored challenge row with its digests as text.
@@ -1788,6 +2074,17 @@ fn replay(
                 |r| r.get(0),
             )?,
         },
+        "waived" => {
+            let Some(receipt) = waiver_store::read_receipt(conn, &row.target_id)? else {
+                return Err(BodyError::Integrity);
+            };
+            if receipt.challenge_id != challenge_id || receipt.ledger_seq != seq {
+                return Err(BodyError::Integrity);
+            }
+            CeremonyResult::Waived {
+                waiver_id: row.target_id.clone(),
+            }
+        }
         "enrolled" => {
             let (issuer, subject): (String, String) = conn.query_row(
                 "SELECT issuer, subject FROM enrollments WHERE challenge_id = ?1",
@@ -1909,7 +2206,7 @@ fn use_state(conn: &Connection, target: &RevocationTarget) -> rusqlite::Result<U
 }
 
 #[allow(clippy::too_many_arguments)]
-fn approval_event(
+pub(crate) fn approval_event(
     tx: &Transaction<'_>,
     kind: &str,
     target_id: &str,
@@ -2064,9 +2361,11 @@ fn write_enrollment(
 /// project's acceptance policy, from durable administrative events (C2, X7). Administrative
 /// events record no revision, so this is every such change of the workflow and project, a
 /// superset of the changes for the exact revision (fail closed).
-fn changers(
+pub(crate) fn changers(
     conn: &Connection,
-    b: &NewSignoff,
+    tenant: &str,
+    project: &str,
+    workflow: &str,
 ) -> rusqlite::Result<(Vec<SubjectId>, Vec<SubjectId>)> {
     let read = |sql: &str, args: &[&str]| -> rusqlite::Result<Vec<SubjectId>> {
         let mut stmt = conn.prepare(sql)?;
@@ -2084,13 +2383,13 @@ fn changers(
         "SELECT DISTINCT operator_issuer, operator_id FROM admin_events \
          WHERE operation IN ('create_workflow', 'update_artifact') \
          AND tenant_id = ?1 AND project_id = ?2 AND target = ?3 ORDER BY 1, 2",
-        &[&b.tenant_id, &b.project_id, &b.workflow_id],
+        &[tenant, project, workflow],
     )?;
     let policy = read(
         "SELECT DISTINCT operator_issuer, operator_id FROM admin_events \
          WHERE operation = 'activate_acceptance_policy' AND tenant_id = ?1 AND project_id = ?2 \
          ORDER BY 1, 2",
-        &[&b.tenant_id, &b.project_id],
+        &[tenant, project],
     )?;
     Ok((artifact, policy))
 }
@@ -2132,10 +2431,53 @@ fn insert_grant_rows(tx: &Transaction<'_>, grant: &NewGrant) -> rusqlite::Result
     Ok(())
 }
 
+/// Reconstruct the previously committed display for an authenticated terminal retry.
+fn committed_signoff_target(
+    tx: &Transaction<'_>,
+    finish: &CeremonyFinish<'_>,
+    row: &ChallengeRow,
+    proofs: &crate::delegation_authority::SignoffProofs<'_>,
+) -> Outcome<Target> {
+    let mismatch = challenge_refused(ChallengeRefusal::BindingMismatch);
+    let CeremonyOp::Signoff {
+        binding, parties, ..
+    } = finish.op
+    else {
+        return Ok(Err(mismatch));
+    };
+    let Some(signoff) = read_signoff(tx, &binding.signoff_id)? else {
+        return Ok(Err(mismatch));
+    };
+    let signed = signoff.fields();
+    if signed.challenge_id != finish.challenge_id
+        || row.signoff_expires_at != Some(signed.expires_at)
+        || !proofs.matches_committed(signed)
+    {
+        return Ok(Err(mismatch));
+    }
+    let mut excluded = signed.exclusions.clone();
+    excluded.added.clone_from(&parties.added);
+    let challenge =
+        signoff_binding(binding, &excluded, signed.expires_at).map_err(|_| BodyError::Integrity)?;
+    Ok(Ok(Target {
+        binding: challenge,
+        context: binding.context_with(&excluded, signed.expires_at),
+        permission: Permission::SignoffAuthority,
+        expiry: Some(signed.expires_at),
+        blocked: None,
+        kind: TargetKind::Signoff {
+            excluded: Box::new(excluded),
+            expires_at: signed.expires_at,
+        },
+    }))
+}
+
 fn finish_in(
     tx: &Transaction<'_>,
     f: &CeremonyFinish<'_>,
     channel: &ApprovalChannel,
+    waiver: Option<&WaiverIntent<'_>>,
+    proof: Option<LiveProof<'_>>,
 ) -> Outcome<CeremonyOutcome> {
     let now = f.now.at();
     let Some(row) = challenge_row(tx, f.challenge_id)? else {
@@ -2150,12 +2492,20 @@ fn finish_in(
     if &row.relying_party != channel.relying_party() {
         return Ok(Err(challenge_refused(ChallengeRefusal::ChannelMismatch)));
     }
-    let t = check!(target(
-        tx,
-        f.op,
-        SignoffExpiry::Stored(row.signoff_expires_at),
-        Some(channel.relying_party())
-    )?);
+    let sources = proof.and_then(LiveProof::signoff);
+    let mut t = match (row.status, sources) {
+        (ChallengeStatus::Consumed, Some(proofs)) => {
+            check!(committed_signoff_target(tx, f, &row, proofs)?)
+        }
+        _ => check!(target_for(
+            tx,
+            f.op,
+            SignoffExpiry::Stored(row.signoff_expires_at),
+            Some(channel.relying_party()),
+            waiver,
+            sources.map(|p| (tx, p, now))
+        )?),
+    };
     let Some(rows) = ActorRows::read(tx, &row.subject)? else {
         return Ok(Err(ap(ApprovalCode::PermissionMissing)));
     };
@@ -2168,12 +2518,20 @@ fn finish_in(
         )
         .map_err(|e| ap(ApprovalCode::AssertionInvalid(e))));
     if row.status == ChallengeStatus::Consumed {
+        if matches!(t.kind, TargetKind::Waiver(_))
+            && t.blocked != Some(ap(ApprovalCode::RequestClosed))
+        {
+            return Ok(Err(t
+                .blocked
+                .unwrap_or_else(|| ap(ApprovalCode::WaiverMismatch))));
+        }
         return replay(tx, f.challenge_id, &row, &assertion, &t.binding, f);
     }
     let challenge = check!(rebuild(f.challenge_id, row, &assertion, &t.binding));
     let accepted = check!(assertion
         .check(&challenge, &t.binding, f.idempotency_key, now)
         .map_err(ap));
+    verify_ceremony_lineage(tx, &mut t, f.op, proof, accepted.subject(), now)?;
     if let Some(refusal) = t.blocked.clone() {
         return Ok(Err(refusal));
     }
@@ -2305,7 +2663,9 @@ fn finish_in(
                      AND revoked_at IS NULL",
                     (id, r.at.to_string()),
                 )?,
-                RevocationTarget::Grant(_) | RevocationTarget::Signoff(_) => 1,
+                RevocationTarget::Grant(_)
+                | RevocationTarget::Signoff(_)
+                | RevocationTarget::Waiver(_) => 1,
             };
             if marked != 1 {
                 return Err(BodyError::StateConflict);
@@ -2374,6 +2734,34 @@ fn finish_in(
                 signoff_id: n.signoff_id.clone(),
             };
             kind = "signed_off";
+        }
+        (CeremonyOp::Waive { waiver_id }, TargetKind::Waiver(request)) => {
+            check!(check_waiver_approval(&request.binding, &accepted, &actor).map_err(ap));
+            let Some(intent) = waiver else {
+                return Err(BodyError::Integrity);
+            };
+            let observed = check!(waiver_store::check_request(tx, &request, intent)?);
+            if observed >= challenge.expires_at() {
+                return Ok(Err(challenge_refused(ChallengeRefusal::Expired)));
+            }
+            check!(check_human_permission(
+                actor.record,
+                actor.assignments,
+                Permission::WaiverAuthority,
+                &b.tenant_id,
+                &b.project_id,
+                observed
+            )
+            .map_err(ap));
+            let (reference, fingerprint) =
+                waiver_store::receipt_reference(waiver_id, intent.management_dispatch());
+            seq = next_seq(tx, "waiver", &reference)?;
+            waiver_store::insert_receipt(tx, waiver_id, &accepted, seq)?;
+            request_ref = Some((fingerprint, b.policy_bundle_sha.clone()));
+            result = CeremonyResult::Waived {
+                waiver_id: waiver_id.clone(),
+            };
+            kind = "waived";
         }
         (CeremonyOp::Enroll { enrollment, .. }, TargetKind::Enroll) => {
             check!(check_actor(&actor, &accepted, Permission::Operator).map_err(ap));
@@ -2622,17 +3010,76 @@ fn random_id(prefix: &str) -> Result<String, TxFailure> {
 }
 
 /// Map a body answer to its transaction end: refusals and replays roll back.
-fn end<T>(out: Result<T, Refusal>, replayed: impl Fn(&T) -> bool) -> End<Result<T, Refusal>> {
+pub(crate) fn end<T>(
+    out: Result<T, Refusal>,
+    replayed: impl Fn(&T) -> bool,
+) -> End<Result<T, Refusal>> {
     match out {
         Ok(v) if !replayed(&v) => End::Commit(Ok(v)),
         other => End::Rollback(other),
     }
 }
 
+#[cfg(any(test, feature = "legacy-collision-review"))]
+pub(crate) fn lookup_collision_review_id(
+    conn: &Connection,
+    tenant: &str,
+    project: &str,
+    original: &str,
+    fresh_fingerprint: &str,
+) -> Result<Option<String>, StoreError> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT min(e.target_id) FROM legacy_collision_review plan
+             JOIN approval_events e ON e.kind='request_created'
+                 AND e.request_fingerprint=plan.successor_fingerprint
+             WHERE plan.original_request=?1 AND plan.successor_fingerprint=?2
+                 AND e.tenant_id=?3 AND e.project_id=?4
+             HAVING count(*)=1",
+            (original, fresh_fingerprint, tenant, project),
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| unavailable("read", code_name(&e)))?;
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let (request, _) = load_request(conn, &id)
+        .map_err(|_| unavailable("read", "integrity"))?
+        .ok_or_else(|| unavailable("read", "integrity"))?;
+    let fields = request.fields();
+    if request.recovery_kernel_reference() != Some(original)
+        || fields.tenant_id != tenant
+        || fields.project_id != project
+        || fields.request_fingerprint != fresh_fingerprint
+    {
+        return Err(unavailable("read", "integrity"));
+    }
+    Ok(Some(id))
+}
+
 impl SqliteLedger {
+    /// Resolve the review candidate's stored successor ID for a private ledger
+    /// operator. A stage plan alone is insufficient: a fresh broker evaluation
+    /// must already have committed the matching request and creation event.
+    #[cfg(any(test, feature = "legacy-collision-review"))]
+    pub fn collision_review_request_id(
+        &self,
+        tenant: &str,
+        project: &str,
+        original: &str,
+        fresh_fingerprint: &str,
+    ) -> Result<Option<String>, StoreError> {
+        if !self.collision_review {
+            return Err(unavailable("read", "schema"));
+        }
+        let inner = self.lock("read")?;
+        lookup_collision_review_id(&inner.conn, tenant, project, original, fresh_fingerprint)
+    }
+
     /// Audit a refusal of the approval channel in its own transaction (storage rule 2: a
     /// failed audit never changes the answer).
-    fn audited<T>(
+    pub(crate) fn audited<T>(
         &self,
         result: Result<Result<T, Refusal>, TxFailure>,
     ) -> Result<Result<T, Refusal>, TxFailure> {
@@ -2648,6 +3095,16 @@ impl SqliteLedger {
         request: &ApprovalRequest,
     ) -> Result<RequestRecorded, TxFailure> {
         self.transact("approval_request", |tx| {
+            if request.recovery_kernel_reference().is_some() || request.session_lineage().is_some()
+            {
+                return Err(BodyError::Integrity);
+            }
+            let successor = if self.collision_review {
+                review_successor(tx, request)?
+            } else {
+                None
+            };
+            let request = successor.as_ref().unwrap_or(request);
             let status: Option<String> = tx
                 .query_row(
                     "SELECT status FROM approval_requests WHERE request_id = ?1",
@@ -2656,39 +3113,19 @@ impl SqliteLedger {
                 )
                 .optional()?;
             if let Some(status) = status {
+                if successor.is_some() {
+                    let (existing, _) =
+                        load_request(tx, request.request_id())?.ok_or(BodyError::Integrity)?;
+                    if existing.context().get("recovery_lineage")
+                        != request.context().get("recovery_lineage")
+                    {
+                        return Err(BodyError::Integrity);
+                    }
+                }
                 let status = ApprovalStatus::parse(&status).ok_or(BodyError::Integrity)?;
                 return Ok(End::Rollback(RequestRecorded::Exists(status)));
             }
-            let r = request.fields();
-            let context = json::canonical(request.context()).map_err(|_| BodyError::Integrity)?;
-            tx.execute(
-                "INSERT INTO approval_requests (request_id, tenant_id, project_id, context, \
-                 context_fingerprint, created_at, expires_at, status) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending')",
-                rusqlite::params![
-                    r.request_id,
-                    r.tenant_id,
-                    r.project_id,
-                    context,
-                    request.fingerprint().as_str(),
-                    r.created_at.to_string(),
-                    r.expires_at.to_string(),
-                ],
-            )?;
-            approval_event(
-                tx,
-                "request_created",
-                &r.request_id,
-                &r.tenant_id,
-                &r.project_id,
-                None,
-                None,
-                None,
-                r.created_at,
-                None,
-                Some((&r.request_fingerprint, &r.policy_bundle_sha)),
-                None,
-            )?;
+            insert_pending(tx, request)?;
             Ok(End::Commit(RequestRecorded::Created))
         })
     }
@@ -2902,6 +3339,63 @@ impl SqliteLedger {
         self.audited(result)
     }
 
+    /// Read the committed first-administrator audit sequence for an exact subject.
+    /// Takes the normal exclusive lock without advancing the owner epoch.
+    /// This observes the historical enrollment only. It conveys no current authority.
+    pub fn bootstrap_sequence(
+        path: &std::path::Path,
+        subject: &SubjectId,
+    ) -> Result<Option<i64>, StoreError> {
+        Self::read_bootstrap_sequence(path, subject, |conn| {
+            super::verify_production(conn).map(drop)
+        })
+    }
+
+    /// Reconcile a stopped, explicitly provisioned governed waiver ledger after
+    /// an interrupted first-administrator ceremony.
+    pub fn governed_waiver_bootstrap_sequence(
+        path: &std::path::Path,
+        subject: &SubjectId,
+    ) -> Result<Option<i64>, StoreError> {
+        Self::read_bootstrap_sequence(path, subject, |conn| {
+            super::verify(
+                conn,
+                &super::waiver_schema(super::SCHEMA)?,
+                super::GOVERNED_WAIVER_SCHEMA_VERSION,
+            )
+        })
+    }
+
+    fn read_bootstrap_sequence(
+        path: &std::path::Path,
+        subject: &SubjectId,
+        verify_profile: impl FnOnce(&rusqlite::Connection) -> Result<(), StoreError>,
+    ) -> Result<Option<i64>, StoreError> {
+        if !subject.is_well_formed() {
+            return Ok(None);
+        }
+        let canonical = existing_identity(path)?;
+        let _lock = take_ownership(&canonical)?;
+        let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        verify_profile(&conn)?;
+        conn.query_row(
+            "SELECT s.seq FROM ledger_sequence s JOIN approval_events e ON e.ledger_seq = s.seq
+                 WHERE s.kind = 'bootstrap' AND e.kind = 'bootstrap'
+                   AND s.reference = ?1 AND e.target_id = ?1
+                   AND e.tenant_id = ?2 AND e.project_id = ?2
+                   AND e.actor_issuer = ?3 AND e.actor_subject = ?4",
+            (
+                NewEnrollment::target_id_for(subject),
+                GLOBAL_SCOPE,
+                BOOTSTRAP_ISSUER,
+                BOOTSTRAP_SUBJECT,
+            ),
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| unavailable("bootstrap readback", code_name(&error)))
+    }
+
     /// The bootstrap enrollment of the first administrator
     /// (docs/implementation/M4-ENROLLMENT-CEREMONY.md section 2), reachable only through
     /// [`BootstrapSession::bootstrap`]: never from agent ingress, the serving ledger or the
@@ -3051,7 +3545,31 @@ pub struct BootstrapSession {
 impl BootstrapSession {
     /// Open the ledger at `path` for its bootstrap (struct documentation).
     pub fn open(path: &std::path::Path) -> Result<Result<BootstrapSession, Refusal>, StoreError> {
-        let ledger = SqliteLedger::open(path)?;
+        Self::from_owned_ledger(SqliteLedger::open(path)?)
+    }
+
+    /// Open an explicitly provisioned D-053 disposable ledger for bootstrap.
+    pub fn open_waiver_lab(
+        path: &std::path::Path,
+    ) -> Result<Result<BootstrapSession, Refusal>, StoreError> {
+        Self::from_owned_ledger(SqliteLedger::open_waiver_lab(path)?)
+    }
+
+    /// Bootstrap a newly provisioned governed waiver owner through its human registration ceremony.
+    pub fn open_governed_waivers(
+        path: &std::path::Path,
+    ) -> Result<Result<BootstrapSession, Refusal>, StoreError> {
+        Self::from_owned_ledger(SqliteLedger::open_governed_waivers(path)?)
+    }
+
+    /// Open a disposable quorum ledger for its separately mandatory human enrollment.
+    pub fn open_quorum_lab(
+        path: &std::path::Path,
+    ) -> Result<Result<BootstrapSession, Refusal>, StoreError> {
+        Self::from_owned_ledger(SqliteLedger::open_quorum_lab(path)?)
+    }
+
+    fn from_owned_ledger(ledger: SqliteLedger) -> Result<Result<Self, Refusal>, StoreError> {
         let used = {
             let inner = ledger.lock("read")?;
             bootstrapped(&inner.conn).map_err(|e| unavailable("read", code_name(&e)))?
@@ -3072,6 +3590,16 @@ impl BootstrapSession {
         Ok(BootstrapSession {
             ledger: self.ledger.with_approval_channel(channel)?,
         })
+    }
+
+    /// Start the host clock against the exclusively owned ledger's persisted floor.
+    pub fn start_host_clock(
+        &self,
+    ) -> Result<writ_broker::clock::HostClock, writ_broker::clock::ClockError> {
+        use writ_broker::clock::{Boottime, HostClock, SystemWall};
+
+        let mut store: &SqliteLedger = &self.ledger;
+        HostClock::start(SystemWall, Boottime, &mut store)
     }
 
     /// Trusted time for this session's operations (raises the ledger's persisted floor).
@@ -3115,7 +3643,297 @@ impl RegistrationLedger for BootstrapSession {
     }
 }
 
+impl SqliteLedger {
+    fn supports_ceremony(&self, op: &CeremonyOp, waiver: Option<&WaiverIntent<'_>>) -> bool {
+        match op {
+            CeremonyOp::Waive { .. } => {
+                self.waivers_enabled()
+                    && waiver.is_some_and(|intent| {
+                        !self.governed_waivers || (intent.governed() && intent.is_managed())
+                    })
+            }
+            CeremonyOp::Revoke {
+                target: RevocationTarget::Waiver(_),
+                ..
+            }
+            | CeremonyOp::RoleChange {
+                change:
+                    RoleChange::Grant {
+                        permission: Permission::WaiverAuthority,
+                        ..
+                    },
+            } => self.waivers_enabled(),
+            CeremonyOp::Enroll { enrollment, .. } => {
+                self.waivers_enabled()
+                    || enrollment
+                        .roles
+                        .iter()
+                        .all(|r| r.permission != Permission::WaiverAuthority)
+            }
+            _ => true,
+        }
+    }
+
+    /// Begin a delegated approval with the configured human verifier after
+    /// authenticating the entire current lineage inside challenge issuance.
+    pub fn begin_delegated_approval(
+        &self,
+        begin: &CeremonyBegin<'_>,
+        proof: &crate::delegation_authority::CeremonyProof<'_>,
+    ) -> Result<Result<IssuedChallenge, Refusal>, TxFailure> {
+        if !matches!(begin.op, CeremonyOp::Approve { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.begin_ceremony_for(
+            begin,
+            None,
+            Some(LiveProof::Approval(proof)),
+            |issued, _, _| Ok(issued),
+        )
+    }
+
+    /// Complete the issued challenge using its authenticated human subject;
+    /// recheck the issuer, signed request and each linked identity at commit.
+    pub fn finish_delegated_approval(
+        &self,
+        finish: &CeremonyFinish<'_>,
+        proof: &crate::delegation_authority::CeremonyProof<'_>,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
+        if !matches!(finish.op, CeremonyOp::Approve { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.finish_ceremony_for(finish, None, Some(LiveProof::Approval(proof)))
+    }
+
+    /// Issue a human signoff challenge for every governed source in the ledger.
+    pub fn begin_delegated_signoff(
+        &self,
+        begin: &CeremonyBegin<'_>,
+        proofs: &crate::delegation_authority::SignoffProofs<'_>,
+    ) -> Result<Result<(IssuedChallenge, Value), Refusal>, TxFailure> {
+        if !matches!(begin.op, CeremonyOp::Signoff { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.begin_ceremony_for(
+            begin,
+            None,
+            Some(LiveProof::Signoff(proofs)),
+            |issued, _, display| Ok((issued, display)),
+        )
+    }
+
+    /// Rebuild the full displayed lineage set before consuming the authenticator assertion.
+    pub fn finish_delegated_signoff(
+        &self,
+        finish: &CeremonyFinish<'_>,
+        proofs: &crate::delegation_authority::SignoffProofs<'_>,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
+        if !matches!(finish.op, CeremonyOp::Signoff { .. }) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        self.finish_ceremony_for(finish, None, Some(LiveProof::Signoff(proofs)))
+    }
+
+    pub(crate) fn begin_ceremony_for<T>(
+        &self,
+        begin: &CeremonyBegin<'_>,
+        waiver: Option<&WaiverIntent<'_>>,
+        proof: Option<LiveProof<'_>>,
+        prepare: impl FnOnce(IssuedChallenge, Option<WaiverBinding>, Value) -> Result<T, BodyError>,
+    ) -> Result<Result<T, Refusal>, TxFailure> {
+        if !self.supports_ceremony(begin.op, waiver) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        // M1: only the configured channel's verifier; none configured, no ceremony.
+        let Some(channel) = self.approval_channel() else {
+            return self.audited(Ok(Err(no_channel())));
+        };
+        let id = random_id("chl")?;
+        let result = self.transact("challenge_issue", |tx| {
+            if let Some(intent) = waiver {
+                if let Err(refusal) = intent.reauthorize_management() {
+                    return Ok(End::Rollback(Err(refusal)));
+                }
+            }
+            match begin_in(tx, begin, &id, channel, waiver, proof)? {
+                Ok((issued, context, display)) => {
+                    Ok(End::Commit(Ok(prepare(issued, context, display)?)))
+                }
+                Err(refusal) => Ok(End::Rollback(Err(refusal))),
+            }
+        });
+        // An anonymous read-session begin has the broker's global scope. Only
+        // a plain pre-issuance denial can enter this expiry stream. Record
+        // its owner-observed time with the denial; never reconstruct it from
+        // an adjacent event or a client-supplied subject or scope.
+        if matches!(begin.op, CeremonyOp::ReadSession { .. })
+            && matches!(&result, Ok(Err(reason)) if *reason == ap(ApprovalCode::PermissionMissing))
+        {
+            let _ = self.write("audit", |tx| {
+                tx.execute(
+                    "INSERT INTO audit_refusals (code) VALUES ('PERMISSION_MISSING')",
+                    [],
+                )?;
+                let seq = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO meta VALUES (?1, ?2)",
+                    (
+                        format!("read-session-begin-denial-v1/{seq}"),
+                        begin.now.at().to_string(),
+                    ),
+                )?;
+                Ok(())
+            });
+            return result;
+        }
+        self.audited(result)
+    }
+
+    pub(crate) fn finish_ceremony_for(
+        &self,
+        finish: &CeremonyFinish<'_>,
+        waiver: Option<&WaiverIntent<'_>>,
+        proof: Option<LiveProof<'_>>,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
+        if !self.supports_ceremony(finish.op, waiver) {
+            return self.audited(Ok(Err(challenge_refused(
+                ChallengeRefusal::OperationMismatch,
+            ))));
+        }
+        // M1: without a configured channel nothing is verified and nothing is burnt (the
+        // challenge stays issued, single use and expiring).
+        let Some(channel) = self.approval_channel() else {
+            return self.audited(Ok(Err(no_channel())));
+        };
+        let result = self.transact("ceremony", |tx| {
+            if let Some(intent) = waiver {
+                if let Err(refusal) = intent.reauthorize_management() {
+                    return Ok(End::Rollback(Err(refusal)));
+                }
+            }
+            // X4 (S6): the ceremony body runs inside a savepoint; a refusal undoes the body
+            // and, when it identified an issued challenge, burns that challenge in this same
+            // transaction (status `refused` with the code). The burn commits with the refusal;
+            // if that commit fails or its outcome is unknown the answer is the storage failure
+            // (fail closed), and the next ceremony reads the stored status again.
+            tx.execute_batch("SAVEPOINT ceremony_body")?;
+            match finish_in(tx, finish, channel, waiver, proof)? {
+                Ok(outcome) if outcome.replayed => Ok(End::Rollback(Ok(outcome))),
+                Ok(outcome) => {
+                    tx.execute_batch("RELEASE ceremony_body")?;
+                    Ok(End::Commit(Ok(outcome)))
+                }
+                Err(refusal) => {
+                    tx.execute_batch("ROLLBACK TO ceremony_body; RELEASE ceremony_body")?;
+                    // A challenge expired on trusted time is already unusable (time never moves
+                    // back past the persisted floor); the `expire` step marks it.
+                    // L6: a verifier that reports itself unavailable is a transient outage,
+                    // not a terminal refusal; the challenge stays issued (single use and
+                    // expiring all the same).
+                    // A managed request may present the wrong challenge id or lose its
+                    // management grant during the attempt. Its refusal leaves evidence untouched.
+                    if waiver.is_some_and(WaiverIntent::is_managed)
+                        || refusal == challenge_refused(ChallengeRefusal::Expired)
+                        || refusal == no_channel()
+                    {
+                        return Ok(End::Rollback(Err(refusal)));
+                    }
+                    let burned = tx.execute(
+                        "UPDATE challenges SET status = 'refused', refusal_code = ?2 \
+                         WHERE challenge_id = ?1 AND status = 'issued'",
+                        (finish.challenge_id, refusal.code()),
+                    )?;
+                    Ok(if burned == 1 {
+                        End::Commit(Err(refusal))
+                    } else {
+                        End::Rollback(Err(refusal))
+                    })
+                }
+            }
+        });
+        self.audited(result)
+    }
+}
+
+// Both ordered primary keys are nonempty TEXT. The keyset cursor advances across still-live
+// rows as well as changed ones, inside the same fenced expiry transaction.
+fn visit_expiry_pages<T>(
+    tx: &Transaction<'_>,
+    select: &str,
+    decode: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    mut visit: impl FnMut(String, T) -> Result<(), BodyError>,
+) -> Result<(), BodyError> {
+    const PAGE_ROWS: i64 = 64;
+    let mut statement = tx.prepare(select)?;
+    let mut after = String::new();
+    loop {
+        let page = statement
+            .query_map((&after, PAGE_ROWS), |r| {
+                Ok((r.get::<_, String>(0)?, decode(r)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let Some((last_id, _)) = page.last() else {
+            return Ok(());
+        };
+        after.clone_from(last_id);
+        for (id, row) in page {
+            visit(id, row)?;
+        }
+    }
+}
+
 impl ApprovalLedger for SqliteLedger {
+    fn with_anonymous_login<T>(&self, work: impl FnOnce() -> T) -> Result<Option<T>, StoreError> {
+        let inner = self.lock("read")?;
+        let limit: Option<String> = inner
+            .conn
+            .query_row(
+                "SELECT value FROM meta WHERE key='anonymous_login_storage_bytes'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| unavailable("read", code_name(&e)))?;
+        let Some(limit) = limit else {
+            drop(inner);
+            return Ok(Some(work()));
+        };
+        let invalid = || unavailable("read", "login_storage");
+        let limit = limit
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or_else(invalid)?;
+        let path = inner.conn.path().ok_or_else(invalid)?.to_owned();
+        drop(inner);
+        // Every listener using this owner shares one admission lock. Normal
+        // authenticated ceremonies use the ledger directly and do not wait on it.
+        let _admission = self.anonymous_login.lock().map_err(|_| invalid())?;
+        // Include uncheckpointed WAL, shared memory and any rollback journal.
+        // File lengths are conservative even if the filesystem has sparse pages.
+        let mut bytes = 0_u64;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            match std::fs::symlink_metadata(format!("{path}{suffix}")) {
+                Ok(meta) if meta.is_file() => {
+                    bytes = bytes.checked_add(meta.len()).ok_or_else(invalid)?;
+                }
+                Err(e) if !suffix.is_empty() && e.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return Err(invalid()),
+            }
+        }
+        Ok((bytes < limit).then(work))
+    }
+
     fn approval_request(
         &self,
         request_id: &str,
@@ -3143,61 +3961,67 @@ impl ApprovalLedger for SqliteLedger {
                     }
                 }
             };
-            let pending: Vec<(String, String, String, String)> = tx
-                .prepare(
-                    "SELECT request_id, tenant_id, project_id, expires_at FROM approval_requests \
-                     WHERE status = 'pending' ORDER BY request_id",
-                )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, tenant, project, expires) in pending {
-                if now < ts(&expires)? {
-                    continue;
-                }
-                let s = sequenced(tx)?;
-                let changed = tx.execute(
-                    "UPDATE approval_requests SET status = 'expired' \
-                     WHERE request_id = ?1 AND status = 'pending'",
-                    [&id],
-                )?;
-                if changed != 1 {
-                    return Err(BodyError::StateConflict);
-                }
-                approval_event(
-                    tx,
-                    "expired",
-                    &id,
-                    &tenant,
-                    &project,
-                    None,
-                    None,
-                    None,
-                    now,
-                    None,
-                    None,
-                    Some(s),
-                )?;
-                out.requests += 1;
-            }
-            let issued: Vec<(String, String)> = tx
-                .prepare(
-                    "SELECT challenge_id, expires_at FROM challenges WHERE status = 'issued' \
-                     ORDER BY challenge_id",
-                )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id, expires) in issued {
-                if now < ts(&expires)? {
-                    continue;
-                }
-                sequenced(tx)?;
-                tx.execute(
-                    "UPDATE challenges SET status = 'expired' WHERE challenge_id = ?1 \
-                     AND status = 'issued'",
-                    [&id],
-                )?;
-                out.challenges += 1;
-            }
+            visit_expiry_pages(
+                tx,
+                "SELECT request_id, tenant_id, project_id, expires_at FROM approval_requests \
+                 WHERE status = 'pending' AND request_id > ?1 ORDER BY request_id LIMIT ?2",
+                |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+                |id, (tenant, project, expires)| {
+                    if now < ts(&expires)? {
+                        return Ok(());
+                    }
+                    let s = sequenced(tx)?;
+                    let changed = tx.execute(
+                        "UPDATE approval_requests SET status = 'expired' \
+                         WHERE request_id = ?1 AND status = 'pending'",
+                        [&id],
+                    )?;
+                    if changed != 1 {
+                        return Err(BodyError::StateConflict);
+                    }
+                    approval_event(
+                        tx,
+                        "expired",
+                        &id,
+                        &tenant,
+                        &project,
+                        None,
+                        None,
+                        None,
+                        now,
+                        None,
+                        None,
+                        Some(s),
+                    )?;
+                    out.requests += 1;
+                    Ok(())
+                },
+            )?;
+            visit_expiry_pages(
+                tx,
+                "SELECT challenge_id, expires_at FROM challenges WHERE status = 'issued' \
+                 AND challenge_id > ?1 ORDER BY challenge_id LIMIT ?2",
+                |r| r.get::<_, String>(1),
+                |id, expires| {
+                    if now < ts(&expires)? {
+                        return Ok(());
+                    }
+                    sequenced(tx)?;
+                    tx.execute(
+                        "UPDATE challenges SET status = 'expired' WHERE challenge_id = ?1 \
+                         AND status = 'issued'",
+                        [&id],
+                    )?;
+                    out.challenges += 1;
+                    Ok(())
+                },
+            )?;
             Ok(End::Commit(out))
         })
     }
@@ -3206,65 +4030,14 @@ impl ApprovalLedger for SqliteLedger {
         &self,
         begin: &CeremonyBegin<'_>,
     ) -> Result<Result<IssuedChallenge, Refusal>, TxFailure> {
-        // M1: only the configured channel's verifier; none configured, no ceremony.
-        let Some(channel) = self.approval_channel() else {
-            return self.audited(Ok(Err(no_channel())));
-        };
-        let id = random_id("chl")?;
-        let result = self.transact("challenge_issue", |tx| {
-            Ok(end(begin_in(tx, begin, &id, channel)?, |_| false))
-        });
-        self.audited(result)
+        self.begin_ceremony_for(begin, None, None, |issued, _, _| Ok(issued))
     }
 
     fn finish_ceremony(
         &self,
         finish: &CeremonyFinish<'_>,
     ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure> {
-        // M1: without a configured channel nothing is verified and nothing is burnt (the
-        // challenge stays issued, single use and expiring).
-        let Some(channel) = self.approval_channel() else {
-            return self.audited(Ok(Err(no_channel())));
-        };
-        let result = self.transact("ceremony", |tx| {
-            // X4 (S6): the ceremony body runs inside a savepoint; a refusal undoes the body
-            // and, when it identified an issued challenge, burns that challenge in this same
-            // transaction (status `refused` with the code). The burn commits with the refusal;
-            // if that commit fails or its outcome is unknown the answer is the storage failure
-            // (fail closed), and the next ceremony reads the stored status again.
-            tx.execute_batch("SAVEPOINT ceremony_body")?;
-            match finish_in(tx, finish, channel)? {
-                Ok(outcome) if outcome.replayed => Ok(End::Rollback(Ok(outcome))),
-                Ok(outcome) => {
-                    tx.execute_batch("RELEASE ceremony_body")?;
-                    Ok(End::Commit(Ok(outcome)))
-                }
-                Err(refusal) => {
-                    tx.execute_batch("ROLLBACK TO ceremony_body; RELEASE ceremony_body")?;
-                    // A challenge expired on trusted time is already unusable (time never moves
-                    // back past the persisted floor); the `expire` step marks it.
-                    // L6: a verifier that reports itself unavailable is a transient outage,
-                    // not a terminal refusal; the challenge stays issued (single use and
-                    // expiring all the same).
-                    if refusal == challenge_refused(ChallengeRefusal::Expired)
-                        || refusal == no_channel()
-                    {
-                        return Ok(End::Rollback(Err(refusal)));
-                    }
-                    let burned = tx.execute(
-                        "UPDATE challenges SET status = 'refused', refusal_code = ?2 \
-                         WHERE challenge_id = ?1 AND status = 'issued'",
-                        (finish.challenge_id, refusal.code()),
-                    )?;
-                    Ok(if burned == 1 {
-                        End::Commit(Err(refusal))
-                    } else {
-                        End::Rollback(Err(refusal))
-                    })
-                }
-            }
-        });
-        self.audited(result)
+        self.finish_ceremony_for(finish, None, None)
     }
 
     fn signoff(&self, signoff_id: &str) -> Result<Option<SignoffState>, StoreError> {
@@ -3294,6 +4067,11 @@ impl ApprovalLedger for SqliteLedger {
         &self,
         read: &RecordRead<'_>,
     ) -> Result<Result<RecordView, ReadRefused>, StoreError> {
+        if let ReadTarget::Ceremony(op) = read.target {
+            if !self.supports_ceremony(op, None) {
+                return Ok(Err(ReadRefused));
+            }
+        }
         let inner = self.lock("read")?;
         // M1: a session is valid only under the configured channel it was opened with.
         let Some(channel) = self.approval_channel() else {
@@ -3345,7 +4123,8 @@ impl SqliteLedger {
                 &inner.conn,
                 op,
                 SignoffExpiry::Compute(now.at()),
-                rp.as_ref()
+                rp.as_ref(),
+                None
             )?);
             Ok(Ok(displayed(t)?))
         };
@@ -3482,6 +4261,53 @@ fn read_in(
             .optional()
     };
     match read.target {
+        ReadTarget::ApprovalInbox { after } => {
+            if !holds_somewhere(Permission::Approver) {
+                return refused();
+            }
+            let scopes = Value::Arr(
+                rows.assignments
+                    .iter()
+                    .filter(|a| {
+                        a.kind == PrincipalKind::Human
+                            && a.permission == Permission::Approver
+                            && a.active_at(now)
+                    })
+                    .map(|a| Value::Arr(vec![json::s(&a.tenant_id), json::s(&a.project_id)]))
+                    .collect(),
+            )
+            .to_json_text();
+            // Apply scope containment before the page bound. Re-authorize the actual stored context below.
+            let mut stmt = conn.prepare("SELECT r.request_id FROM approval_requests r
+                WHERE r.status='pending' AND r.request_id>?1 AND EXISTS (
+                    SELECT 1 FROM json_each(?2) s WHERE
+                      (s.value->>0='*' AND s.value->>1='*')
+                      OR (s.value->>0=r.tenant_id AND (s.value->>1=r.project_id OR (s.value->>1='*' AND s.value->>0<>'*'))))
+                ORDER BY r.request_id LIMIT 51")?;
+            let mut ids = stmt
+                .query_map(rusqlite::params![after, scopes], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let next = if ids.len() == 51 {
+                ids.pop();
+                ids.last().cloned()
+            } else {
+                None
+            };
+            let mut requests = Vec::new();
+            for id in ids {
+                let (request, status) = load_request(conn, &id)?.ok_or(BodyError::Integrity)?;
+                let fields = request.fields();
+                if status != ApprovalStatus::Pending
+                    || !holds(Permission::Approver, &fields.tenant_id, &fields.project_id)
+                {
+                    return Err(BodyError::Integrity);
+                }
+                if fields.created_at <= now && now < fields.expires_at {
+                    requests.push(request);
+                }
+            }
+            Ok(Ok(RecordView::ApprovalInbox { requests, next }))
+        }
         ReadTarget::Form { permission } => {
             if !holds_somewhere(*permission) {
                 return refused();
@@ -3533,7 +4359,7 @@ fn read_in(
                 parties: Default::default(),
                 requested_expires_at: None,
             };
-            let Ok(first) = target(conn, &op, SignoffExpiry::Compute(now), Some(rp))? else {
+            let Ok(first) = target(conn, &op, SignoffExpiry::Compute(now), Some(rp), None)? else {
                 return refused();
             };
             let TargetKind::Signoff { expires_at, .. } = &first.kind else {
@@ -3546,7 +4372,7 @@ fn read_in(
             {
                 *requested_expires_at = Some(*expires_at);
             }
-            let Ok(t) = target(conn, &op, SignoffExpiry::Compute(now), Some(rp))? else {
+            let Ok(t) = target(conn, &op, SignoffExpiry::Compute(now), Some(rp), None)? else {
                 return refused();
             };
             if t.binding.context_fingerprint != first.binding.context_fingerprint
@@ -3562,7 +4388,7 @@ fn read_in(
         ReadTarget::Ceremony(op) => {
             let needed: &[Permission] = match &**op {
                 // A login is never a readable target.
-                CeremonyOp::ReadSession { .. } => return refused(),
+                CeremonyOp::ReadSession { .. } | CeremonyOp::Waive { .. } => return refused(),
                 // D-043 Y2: a registration start is read only by the operator it names.
                 CeremonyOp::RegistrationStart { operator, .. } if operator != s.subject() => {
                     return refused()
@@ -3578,7 +4404,7 @@ fn read_in(
             if !needed.iter().any(|p| holds_somewhere(*p)) {
                 return refused();
             }
-            let Ok(t) = target(conn, op, SignoffExpiry::Compute(now), Some(rp))? else {
+            let Ok(t) = target(conn, op, SignoffExpiry::Compute(now), Some(rp), None)? else {
                 return refused();
             };
             if rows.select(&t, now).is_err() {

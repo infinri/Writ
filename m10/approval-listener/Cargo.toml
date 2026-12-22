@@ -1,0 +1,23 @@
+[package]
+name = "writ-postgres-approval-listener"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[dependencies]
+writ-approval = { path = "../../approval" }
+writ-broker = { path = "../../broker" }
+writ-ledger-postgres = { path = "../postgres" }
+postgres = "=0.19.15"
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "signal"] }
+
+[patch.crates-io]
+serde_with = { path = "../../vendor/serde_with" }
+
+[lints.rust]
+unsafe_code = "forbid"

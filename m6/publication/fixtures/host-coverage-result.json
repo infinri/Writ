@@ -1,0 +1,11 @@
+{
+  "version": "writ-fixture-test-result/1",
+  "profile": "fixture-host/fixture-1.0/schema-fixture",
+  "implementation_digest": "sha256:b38adb849fc9584a93a3cf0b54efa3d144983a0541e7abcc761eae84bfbb3c29",
+  "passed": [
+    "both_advisory_paths_project_paired_fixture_inputs",
+    "embedded_advisory_claims_do_not_change_projection",
+    "test_drafts_and_examples",
+    "test_coverage_for_no_interceptor_cannot_claim_observation_or_prevention"
+  ]
+}

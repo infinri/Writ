@@ -474,6 +474,48 @@ fn a_conflict_committed_between_the_use_time_decision_and_the_transaction_is_det
 }
 
 #[test]
+fn scoped_transition_refusal_preserves_decision_without_admitting_claims() {
+    let m = M::ready("scoped-transition-refusal");
+    let denied = accept("denied", 0, "claimed", "snap-1", &sha('b'));
+    assert_eq!(
+        m.promote(&denied),
+        Err(Refusal::RevisionConflict(ConflictStage::UseTimeDecision))
+    );
+    let (code, metadata): (String, String) = m.ledger.db().conn.query_row(
+        "SELECT a.code, m.value FROM audit_refusals a JOIN meta m ON m.key = 'workflow-transition-refusal-v1/' || a.seq",
+        [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let fields = parse(&metadata);
+    assert_eq!(code, "REVISION_CONFLICT");
+    for (key, expected) in [
+        ("tenant_id", T),
+        ("project_id", P),
+        ("workflow_id", "wf-1"),
+        ("request_id", "req-denied"),
+        (
+            "request_fingerprint",
+            verify(&denied).fingerprint().as_str(),
+        ),
+        ("decision_status", "invalid"),
+        ("decision_reason", "STATE_REVISION_CONFLICT"),
+        ("from_state", "verifying"),
+        ("to_state", "accepted"),
+        ("outcome", "refused"),
+    ] {
+        assert_eq!(fields.get(key), Some(&json::s(expected)), "{key}");
+    }
+    assert_eq!(fields.get("revision"), Some(&Value::Int(1)));
+    assert_eq!(fields.get("record_id"), Some(&Value::Null));
+    assert_eq!(fields.get("grant_presented"), Some(&Value::Bool(false)));
+    let cross_tenant = set(&denied, &["tenant_id"], json::s(B));
+    assert_eq!(m.promote(&cross_tenant), Err(Refusal::RequestScopeMismatch));
+    assert_eq!(audited(&m.ledger, "REQUEST_SCOPE_MISMATCH"), 1);
+    assert_eq!(
+        m.one("SELECT count(*) FROM meta WHERE key GLOB 'workflow-transition-refusal-v1/*'"),
+        1
+    );
+}
+
+#[test]
 fn durable_receipt_replay_precedes_re_evaluation_of_a_committed_promotion() {
     let m = M::ready("replay-first");
     assert_eq!(m.promote(&accept1("k1", 1)), Ok(committed(2)));

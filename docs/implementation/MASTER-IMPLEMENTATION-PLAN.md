@@ -163,6 +163,10 @@ Memory types: user-approved durable preference, project decision, tool outcome, 
 
 ## 10. Implementation program and acceptance
 
+The owner approved scoped parallel development in [D-051](DECISION-LOG.md#d-051--parallel-development-sequencing-owner-approved) against the [reviewed sequencing amendment](https://github.com/infinri/Writ/blob/705f7bc/docs/implementation/Writ-V2-sequencing-amendment.md). M5a and already authorized M5b work continue. Isolated M6 registry, policy and acceptance-policy work, M7 retrieval and evidence-catalog work, M8 provenance, scope, consent and graph-port work, and M9 local operations and Control Center work may proceed in parallel. M10 synthetic transaction work can start once the consumed contracts are identified or represented by explicit test doubles. M12 migration-fixture work can start once its applicable contracts are identified. The [custom package workload](../../m11/README.md#shared-m11-scope) scopes the shared M11 implementation. Additional managed orchestration and executable plugins require workload justification and separate owner approval. [Current amendment and dependency graph](Writ-V2-sequencing-amendment.md)
+
+Early work and conventional tests use synthetic or approved sanitized inputs. Protected integration requires verified consumed foundations. All milestone exits in this table and the existing production release gates continue to apply, including the M5 readiness and publication gates.
+
 | Milestone | Deliverable | Blocking gate |
 |---|---|---|
 | **M0 — audit and cross-domain contracts** | Source census, 52 hooks, 288-rule disposition, V1 corpus; TaskSpec/Artifact/Evidence; coding/research/review task fixtures; ModelAdapter/CapabilityPack schemas | Security inventory and provider/domain-neutral fixtures verified without real model credentials |
@@ -176,7 +180,7 @@ Memory types: user-approved durable preference, project decision, tool outcome, 
 | **M8 — Recall & Neo4j** | Provenance schema, scoped memory, graph adapter, import/reconcile | Isolation, stale/contradictory evidence handling, round-trip and integrity tests |
 | **M9 — operations** | Local installer, config, auth, backups, audit verification and OTel | Crash recovery, interrupted update, lost network and corrupted index drills |
 | **M10 — enterprise profile** | Postgres HA configuration, tenant isolation, throttling and horizontal workers | Load/chaos/resource quota tests; explicit SLOs and total cost benchmark |
-| **M11 — optional orchestration & plugins** | Writ-managed AgentRunner/CapPack activation as workload-driven, plus Temporal/Restate/WASM pilot only if required | Same task/evaluation schemas operate across providers/domains; isolated failure cannot alter kernel |
+| **M11 — package execution and optional orchestration** | Shared signed package execution for scoped retrieval. Managed scheduling and executable plugins require separate workload justification. | Custom package installs on Core, returns a schema-checked artifact and recovers its receipt. Any additional provider or plugin must meet the existing parity and isolation gates. |
 | **M12 — release & cutover** | Migration tooling, read-only V1 export, V2 import, dual comparison, rollback | Signed sign-off; safety tests green; no outstanding P0 defects; documented revert |
 
 No milestone may claim 'done' because a document exists. Gate requires running code and recorded evidence.
@@ -236,7 +240,7 @@ Details and gates: [implementation plan](../control-center/implementation-plan.m
 
 ## 18. Acceptance Gate Integrity (normative requirement; design proposed)
 
-Owner direction 2026-11-06 ([D-016](DECISION-LOG.md)): Writ makes authorization **and acceptance** requirements enforceable outside the model's reasoning. Two mandatory boundaries in Governed Execution mode: the Action Authorization Gate (kernel plus broker, existing design) and the Acceptance and Promotion Gate (acceptance service plus transition service). The kernel stays the only permission authority. Specification and proposed design: [acceptance gate integrity](../architecture/acceptance-gate-integrity.md), [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md).
+Owner direction 2026-11-06 ([D-016](DECISION-LOG.md)): Writ makes authorization **and acceptance** requirements enforceable outside the model's reasoning. Two mandatory boundaries in Governed Execution mode: the Action Authorization Gate (kernel plus broker, existing design) and the Acceptance and Promotion Gate (acceptance service plus transition service). The kernel stays the only permission authority. Accepted design (D-066): [acceptance gate integrity](../architecture/acceptance-gate-integrity.md), [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md).
 
 | Milestone | Added scope |
 |---|---|
@@ -258,4 +262,4 @@ Owner-authorized direction (2026-11-10, America/Chicago): [enterprise readiness]
 
 Self-hosted release requires the applicable security gates and a documented customer assurance package. A hosted/managed offering additionally needs a defined service boundary, assigned operational controls and an owner-approved assurance plan informed by a qualified CPA and customer commitments. Type I and Type II reports concern the defined organization's service controls; customers do not inherit or complete a Writ-operated service's examination. No SOC 2 report or certification claim is authorized by this plan.
 
-Detailed acceptance evidence, responsibility allocation, control-register requirements and staged release gates are in the readiness plan. ADR-0002 ACCEPTED (Rust, trusted kernel and broker only), ADR-0008 APPROVED IN PRINCIPLE, and production/release NO-GO. Documentation is not implementation or attestation.
+Detailed acceptance evidence, responsibility allocation, control-register requirements and staged release gates are in the readiness plan. ADR-0002 ACCEPTED (Rust, trusted kernel and broker only), ADR-0008 ACCEPTED at demonstrated design scope (D-066), and production/release NO-GO. Documentation is not implementation or attestation.

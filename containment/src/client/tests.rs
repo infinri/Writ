@@ -58,9 +58,10 @@ enum Act {
         out: Vec<u8>,
         edit: fn(&mut Finished),
     },
-    /// `started`, then wait for `cancel` from `writ`; then `finished` (reason `cancelled`,
-    /// verified empty) when `finish`, else close the connection.
+    /// Optionally send `started`, then wait for `cancel` from `writ`. Send `finished` (reason
+    /// `cancelled`, verified empty) when `finish`, else close the connection.
     AwaitCancel {
+        started: bool,
         finish: bool,
     },
 }
@@ -81,17 +82,12 @@ fn fake(listener: UnixListener, act: Act) -> thread::JoinHandle<Option<Request>>
             _ => pinned(),
         };
         ctl(&mut c, &hello.to_value());
+        c.set_nonblocking(true).unwrap();
+        let payload =
+            crate::launcher::read_request(&c, Instant::now() + Duration::from_secs(5)).ok()?;
+        c.set_nonblocking(false).unwrap();
         let mut dec = Decoder::new(false);
         let mut buf = [0u8; 65536];
-        let payload = loop {
-            let n = match c.read(&mut buf) {
-                Ok(0) | Err(_) => return None,
-                Ok(n) => n,
-            };
-            if let Some(Frame::Control(p)) = dec.feed(&buf[..n]).unwrap().into_iter().next() {
-                break p;
-            }
-        };
         let req = protocol::parse_request(
             &payload,
             &protocol::RequestBounds {
@@ -110,8 +106,10 @@ fn fake(listener: UnixListener, act: Act) -> thread::JoinHandle<Option<Request>>
             Act::Lost => {
                 ctl(&mut c, &protocol::started(&req.job_id));
             }
-            Act::AwaitCancel { finish } => {
-                ctl(&mut c, &protocol::started(&req.job_id));
+            Act::AwaitCancel { started, finish } => {
+                if started {
+                    ctl(&mut c, &protocol::started(&req.job_id));
+                }
                 let cancelled = loop {
                     let n = match c.read(&mut buf) {
                         Ok(0) | Err(_) => break false,
@@ -139,7 +137,7 @@ fn fake(listener: UnixListener, act: Act) -> thread::JoinHandle<Option<Request>>
                         memory_events: [0; 3],
                         pids_max_events: 0,
                         cpu_usage_usec: 10,
-                        output_bytes: [0, 0],
+                        output_bytes: if started { [0, 0] } else { [0, 3] },
                         digests: ResultDigests {
                             bwrap: d('3'),
                             bwrap_profile: d('4'),
@@ -400,7 +398,13 @@ fn no_launcher_is_not_run() {
 fn the_termination_token_cancels_a_running_job_through_the_launcher() {
     let (mut r, l) = rig();
     r.cfg.slack = Duration::from_secs(30);
-    let h = fake(l, Act::AwaitCancel { finish: true });
+    let h = fake(
+        l,
+        Act::AwaitCancel {
+            started: true,
+            finish: true,
+        },
+    );
     let ready = Ready::new(true);
     let token = Arc::new(AtomicBool::new(false));
     let setter = {
@@ -423,9 +427,33 @@ fn the_termination_token_cancels_a_running_job_through_the_launcher() {
 }
 
 #[test]
+fn a_verified_cancel_before_start_reports_shutdown() {
+    let (r, l) = rig();
+    let h = fake(
+        l,
+        Act::AwaitCancel {
+            started: false,
+            finish: true,
+        },
+    );
+    let ready = Ready::new(true);
+    let token = Arc::new(AtomicBool::new(true));
+    let sb = LauncherSandbox::new(r.cfg.clone(), &ready).with_termination(token);
+    assert_eq!(run_with(&r, sb), Err(JobFailure::TerminatedShutdown));
+    assert!(h.join().unwrap().is_some(), "the launcher received cancel");
+    assert!(ready.verified());
+}
+
+#[test]
 fn a_cancel_without_a_result_stays_uncertain() {
     let (r, l) = rig();
-    let _h = fake(l, Act::AwaitCancel { finish: false });
+    let _h = fake(
+        l,
+        Act::AwaitCancel {
+            started: true,
+            finish: false,
+        },
+    );
     let ready = Ready::new(true);
     let token = Arc::new(AtomicBool::new(true));
     let sb = LauncherSandbox::new(r.cfg.clone(), &ready).with_termination(token);

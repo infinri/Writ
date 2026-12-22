@@ -2,14 +2,22 @@
 
 #![forbid(unsafe_code)]
 
+extern crate writ_kernel;
+
 mod claude;
 mod cli;
+#[path = "../../persistence/sqlite/src/delegation/mod.rs"]
+pub mod delegation;
+mod outcome;
 
 use writ_kernel::json::{self, Map, Value};
-use writ_rpc::frame::MAX_CONTROL_BYTES;
+use writ_rpc::{effect::CreateWrite, frame::MAX_CONTROL_BYTES};
 
-pub use claude::{claude_observation, claude_protected_write};
-pub use cli::{cli_observation, cli_protected_write};
+pub use claude::{
+    claude_observation, claude_protected_write, read_claude_hook, valid_claude_root, HookReadError,
+};
+pub use cli::{cli_create_command, cli_observation, cli_protected_write, CreateCommand};
+pub use outcome::{AdapterRefusal, BrokerStatus, HostOutcome, Mode};
 
 const MAX_TARGET_BYTES: usize = 4096;
 const MAX_TARGET_DEPTH: usize = 64;
@@ -36,6 +44,21 @@ pub struct CreateProposal {
     pub snapshot_id: String,
     pub manifest_digest: String,
     pub content_digest: String,
+}
+
+impl CreateProposal {
+    /// Borrow this normalized proposal for an authenticated transport exchange.
+    /// The caller supplies the correlation key and the wire codec validates it.
+    pub fn request<'a>(&'a self, idempotency_key: &'a str) -> CreateWrite<'a> {
+        CreateWrite {
+            relative_path: &self.relative_path,
+            source_path: &self.source_path,
+            snapshot_id: &self.snapshot_id,
+            manifest_digest: &self.manifest_digest,
+            content_digest: &self.content_digest,
+            idempotency_key,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +95,11 @@ fn snapshot_id_has_storage_shape(id: &str) -> bool {
 }
 
 fn snapshot_source_has_storage_shape(path: &str) -> bool {
-    path.bytes().all(|ch| (0x20..=0x7e).contains(&ch))
+    path.len() <= MAX_TARGET_BYTES
+        && path.split('/').count() <= MAX_TARGET_DEPTH
+        && path
+            .bytes()
+            .all(|ch| (0x20..=0x7e).contains(&ch) && ch != b'\\')
         && path.split('/').all(|component| {
             !matches!(component, "" | "." | "..") && component.len() <= MAX_COMPONENT_BYTES
         })

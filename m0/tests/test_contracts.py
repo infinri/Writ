@@ -14,6 +14,8 @@ EXPECTED_SCHEMAS = {
     "model-capabilities", "model-request", "model-event", "capability-pack", "task-spec",
     "artifact", "evidence", "evaluation-record",
     "principal-proof", "approval-grant", "broker-permit", "policy-bundle",
+    "authenticated-acceptance-record-1", "authenticated-acceptance-record-2",
+    "evaluator-registry-entry", "runner-attestation",
 }
 TASKS = ["code-review", "research", "document-review"]
 CODE_ONLY_FIELDS = {"repository", "repo", "diff", "pull_request", "pr", "file_path", "commit", "branch"}

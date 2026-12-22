@@ -24,15 +24,12 @@ ev=$(evidence_dir teardown)
 cp "$WRIT_STATE_FILE" "$ev/state-before.txt"
 agent_user=$(state_setting agent_user)
 cp "$WRIT_STATE_FILE" "$ev/state-copy.txt"
-state_setting() {
-  awk -v k="$1" '$1 == "setting" && $2 == k { print $3 }' "$ev/state-copy.txt" | tail -n 1
-}
 
 for unit in $(systemctl list-units --all --plain --no-legend 'writ-probe-*' 'writ-placeholder-*' 'writ-job-launcher@*' 'writ-escape-*' | awk '{print $1}'); do
   systemctl stop "$unit" || true
 done
 
-tac "$WRIT_STATE_FILE" | while read -r kind path extra; do
+tac "$ev/state-copy.txt" | while read -r kind path extra; do
   case "$kind" in
     setting|unit|user|group|package|enable) ;;
     *)
@@ -48,12 +45,15 @@ tac "$WRIT_STATE_FILE" | while read -r kind path extra; do
           case "$path" in /etc/systemd/system/*) systemctl daemon-reload || true ;; esac ;;
     unit)
       case "$path" in
-        writ.service) systemctl disable --now "$path" 2>/dev/null || true ;;  # service-install.sh (M5a-04)
+        writ.service)
+          if [ -f "/etc/systemd/system/$path" ]; then systemctl disable --now "$path" 2>/dev/null || true; fi ;;
         writ-job-launcher.socket|writ-job-launcher@.service|writ-jobs.slice|\
         writ-host.socket|writ-admin.socket|writ-approval.socket)
-          systemctl disable --now "$path" 2>/dev/null || true
-          rm -f -- "/etc/systemd/system/$path"
-          systemctl daemon-reload ;;
+          if [ -f "/etc/systemd/system/$path" ]; then
+            systemctl disable --now "$path" 2>/dev/null || true
+            rm -f -- "/etc/systemd/system/$path"
+            systemctl daemon-reload
+          fi ;;
         *) echo "refusing to stop unexpected unit $path" >&2 ;;
       esac ;;
     mount) if mountpoint -q "$path"; then umount "$path"; fi ;;
@@ -72,7 +72,12 @@ tac "$WRIT_STATE_FILE" | while read -r kind path extra; do
           fi ;;
         *) echo "no recorded core_pattern to restore ($extra)" >&2 ;;
       esac ;;
-    enable) systemctl enable --now "$path" || true ;;
+    enable)
+      if [ "$extra" = inactive ]; then
+        systemctl enable "$path" || true
+      else
+        systemctl enable --now "$path" || true
+      fi ;;
     apparmor)
       if [ -f "$path" ]; then apparmor_parser -R "$path" || true; fi
       rm -f -- "$path" ;;
@@ -82,30 +87,37 @@ tac "$WRIT_STATE_FILE" | while read -r kind path extra; do
         # writ's home is /var/lib/writ (removed above); the agent user's home was created by setup.
         if [ "$path" = "$agent_user" ]; then userdel --remove "$path"; else userdel "$path"; fi
       fi ;;
-    group) if getent group "$path" >/dev/null; then groupdel "$path"; fi ;;
+    group) ;; # Removed after all recorded users, including for older setup journals.
     package) DEBIAN_FRONTEND=noninteractive apt-get purge -y "$path" ;;
     *) echo "unknown state entry: $kind $path" >&2 ;;
   esac
 done
-rm -f -- "$WRIT_STATE_FILE"
+
+awk '$1 == "group" { print $2 }' "$ev/state-copy.txt" | while read -r group; do
+  if getent group "$group" >/dev/null; then groupdel "$group"; fi
+done
 
 {
   for p in /var/lib/writ /etc/writ /run/writ /srv/writ /etc/tmpfiles.d/writ.conf "$WRIT_LIBEXEC" "$WRIT_APPARMOR_PROFILE" \
            /etc/writ-launcher /var/lib/writ-jobs /var/lib/writ-jobs.img /usr/lib/writ-runtime /run/writ-launcher \
            /etc/tmpfiles.d/writ-launcher.conf /etc/systemd/system/writ-job-launcher.socket \
-           /etc/systemd/system/writ-job-launcher@.service /etc/systemd/system/writ-jobs.slice /etc/sysctl.d/60-writ-core.conf /etc/systemd/system/writ.service; do
-    if [ -e "$p" ]; then echo "LEFT $p"; else echo "removed $p"; fi
+           /etc/systemd/system/writ-job-launcher@.service /etc/systemd/system/writ-jobs.slice /etc/sysctl.d/60-writ-core.conf \
+           /etc/systemd/system/writ.service /etc/systemd/system/writ-host.socket \
+           /etc/systemd/system/writ-admin.socket /etc/systemd/system/writ-approval.socket; do
+    if [ -e "$p" ] || [ -L "$p" ]; then echo "LEFT $p"; else echo "removed $p"; fi
   done
   if grep -q '^writ-bwrap ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then echo "LEFT apparmor profile writ-bwrap"; else echo "removed apparmor profile writ-bwrap"; fi
   if grep -q '^writ-job-child ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then echo "LEFT apparmor profile writ-job-child"; else echo "removed apparmor profile writ-job-child"; fi
   if grep -q '/var/lib/writ-jobs' /etc/fstab; then echo "LEFT fstab line /var/lib/writ-jobs"; else echo "removed fstab line /var/lib/writ-jobs"; fi
-  job_user=$(state_setting job_user)
-  for u in writ "$agent_user" ${job_user:+"$job_user"}; do
-    if getent passwd "$u" >/dev/null; then echo "LEFT user $u"; else echo "removed user $u"; fi
-  done
-  for g in writ writ-agents; do
-    if getent group "$g" >/dev/null; then echo "LEFT group $g"; else echo "removed group $g"; fi
-  done
+  while read -r kind name extra; do
+    case "$kind" in
+      user) database=passwd ;;
+      group) database=group ;;
+      *) continue ;;
+    esac
+    if getent "$database" "$name" >/dev/null; then echo "LEFT $kind $name"; else echo "removed $kind $name"; fi
+  done < "$ev/state-copy.txt"
 } | tee "$ev/after.txt"
 ! grep -q '^LEFT' "$ev/after.txt" || { echo "teardown incomplete; roll the VM back to its snapshot" >&2; exit 1; }
+rm -f -- "$WRIT_STATE_FILE"
 echo "teardown complete; evidence in $ev"

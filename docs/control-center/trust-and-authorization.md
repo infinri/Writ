@@ -1,6 +1,6 @@
 # Control Center: trust boundaries and authorization rules
 
-**Status: PLANNED.** Design target; nothing implemented. Extends the [threat model](../security/threat-model.md) and [authorization and approvals](../architecture/authorization-and-approvals.md).
+**Status: PARTIAL.** The [disposable policy API](../../m6/management/README.md) exercises configured management-realm authentication and scoped Viewer, Policy author and Policy publisher grants. The separate D-051 publisher ceremony binds the exact managed intent, and the registry rechecks it at commit. Production identity, the broader role model and service integration remain design targets. Extends the [threat model](../security/threat-model.md) and [authorization and approvals](../architecture/authorization-and-approvals.md).
 
 ## Trust boundaries
 
@@ -41,6 +41,10 @@ Built-in roles for the local beta. Custom roles are enterprise (CC-AD11).
 | Installation admin | Users, roles, keys (metadata), settings, backups, restores, migrations, tenants and projects | Read secret values; delete security audit records; disable audit |
 
 Local single-user installs may hold several roles; conflicting-role actions (for example author and publisher) then require an explicit acknowledgment that is audited. Enterprise installs can make separation of duties mandatory (CC-R06).
+
+The disposable D-056 evaluator operations require a scoped management Publisher and a separate D-052 human publication or revocation presentation. The scoped Waiver Operator grant permits routing requests and ceremonies to the D-053 approval service. The owner checks the approver's current human role, exact context and separation rules independently. Scoped management readers can inspect owner history.
+
+The D-058 custom-contract registry permits scoped readers to browse, inspect and validate. A scoped human Policy Author can create a custom draft. A scoped human Publisher can preview or change a published lifecycle state. Mutations pin the current management grant through the owning commit. Publication, deprecation and retirement also require a fresh human presentation for `writ-human-custom-contract-admin/1`. The owner binds the operation, tenant, project, subject, version, schema digest, revision and applicable confirmation and replacement. Recovery is scoped to the original subject and requires a current authorized human role.
 
 ## Authorization rules for administrative changes
 

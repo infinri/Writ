@@ -1,6 +1,6 @@
 # Contributing to Writ V2
 
-Writ V2 is being rebuilt on a clean architecture while V1 remains on main. Before writing production code, read [the implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md), [architecture](docs/architecture/architecture.md), and [security invariants](docs/security/invariants.md).
+Core and domain packages develop independently. The proposed public development line is `main`, with V1 maintenance on `release/1.x`. [Branch and release plan](docs/implementation/V2-PUBLIC-DEVELOPMENT.md) Before writing production code, read [the implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md), [architecture](docs/architecture/architecture.md), and [security invariants](docs/security/invariants.md).
 
 ## Development rules
 
@@ -20,7 +20,7 @@ Provide: scope and milestone, design references, concrete tests, benchmark impli
 
 ## V1 artifacts
 
-The old docs are accessible through main and Git history. Do not copy V1 acceptance criteria blindly; classify each as retain, redesign, discard or research before bringing it forward.
+The tagged V1 releases retain the original documentation. Do not copy V1 acceptance criteria blindly; classify each as retain, redesign, discard or research before bringing it forward.
 
 ## Domain-neutral requirements
 

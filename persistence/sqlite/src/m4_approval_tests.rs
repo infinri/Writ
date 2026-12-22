@@ -26,7 +26,7 @@ use writ_broker::human::{
     VerifiedRegistration, VerifierError, ES256,
 };
 use writ_broker::refusal::Refusal;
-use writ_broker::store::{ExecuteLedger, StoreError, TxStage};
+use writ_broker::store::{ExecuteLedger, LedgerStore, StoreError, TxStage};
 use writ_broker::writ_kernel::json::{self, Value};
 
 use super::execute_tests::World;
@@ -121,7 +121,10 @@ impl M4 {
     /// A fresh ledger with the bootstrap administrator `root`, approver `alice` and
     /// revoker `carol` in (fixture-tenant, fixture-project).
     pub(crate) fn new(name: &str) -> M4 {
-        let mut w = World::new(&format!("m4-{name}"));
+        Self::from_world(World::new(&format!("m4-{name}")))
+    }
+
+    fn from_world(mut w: World) -> M4 {
         let v = Arc::new(TestVerifier::default());
         // The bootstrap runs through its own entry point, which owns the ledger file
         // exclusively: release the world's ownership for it, then take it back.
@@ -1218,6 +1221,10 @@ fn bootstrap_is_exclusive_against_service_and_happens_once() {
         BootstrapSession::open(&path),
         Err(StoreError::OwnedElsewhere)
     ));
+    assert!(matches!(
+        SqliteLedger::bootstrap_sequence(&path, &root()),
+        Err(StoreError::OwnedElsewhere)
+    ));
     // The serving ledger never registers for a bootstrap or before one.
     let early = session_register(
         &service,
@@ -1230,6 +1237,10 @@ fn bootstrap_is_exclusive_against_service_and_happens_once() {
     );
     assert_eq!(early, Err(ap(ApprovalCode::EnrollmentUnsupported)));
     drop(service);
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &root()).unwrap(),
+        None
+    );
     // While a bootstrap session owns it, the service cannot open it.
     let session = match BootstrapSession::open(&path) {
         Ok(Ok(s)) => s.with_approval_channel(channel_of(&v)).unwrap(),
@@ -1275,7 +1286,25 @@ fn bootstrap_is_exclusive_against_service_and_happens_once() {
         count("SELECT count(*) FROM approval_events WHERE kind = 'bootstrap'"),
         1
     );
+    let previous_epoch = l.owner_epoch();
     drop(l);
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &root()).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &human("someone-else")).unwrap(),
+        None
+    );
+    let substituted = SubjectId::new("another-issuer", &root().subject);
+    assert_eq!(
+        SqliteLedger::bootstrap_sequence(&path, &substituted).unwrap(),
+        None
+    );
+    assert_eq!(
+        SqliteLedger::open(&path).unwrap().owner_epoch(),
+        previous_epoch + 1
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1319,6 +1348,68 @@ fn a_grant_revoked_before_reservation_is_never_used() {
     assert_eq!(m.count("SELECT count(*) FROM revocations"), 1);
 }
 
+pub(crate) fn require_session_lineage(ledger: &SqliteLedger, realm: &str) {
+    ledger
+        .db()
+        .conn
+        .execute(
+            "INSERT INTO delegation_authorities
+        (tenant,project,ledger,issuer,realm,generation,writer_key,ingress_key,revision,history)
+        VALUES(?1,?2,?3,'lifecycle',?4,1,'ingress/writer','ingress/adapter',0,?5)",
+            rusqlite::params![
+                T,
+                P,
+                ledger.ledger_id().as_str(),
+                realm,
+                writ_broker::writ_kernel::json::Digest::of_bytes(b"head").as_str()
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn governed_realm_refuses_unavailable_context_at_approval_reserve_and_dispatch() {
+    let m = M4::new("governed-separation");
+    let pending = CeremonyOp::Approve {
+        request_id: m.ask("pending", 1),
+    };
+    let approved = m.approved("unreserved", 2).1;
+    let reserved = m.approved("reserved", 3).1;
+    let b = m.w.broker();
+    b.grants()
+        .reserve(&verify(&action("reserved", 3)), revision(), Some(&reserved))
+        .unwrap();
+    let alice = human("alice");
+    let before = m.begin(&alice, &pending, "before-admission").unwrap();
+    require_session_lineage(m.l(), ADAPTER);
+    let refusal = ap(ApprovalCode::SeparationViolated);
+    assert_eq!(
+        m.begin(&alice, &pending, "after-admission"),
+        Err(refusal.clone())
+    );
+    assert_eq!(
+        m.finish(
+            &pending,
+            &before.challenge_id,
+            &ok(&alice),
+            "before-admission"
+        ),
+        Err(refusal.clone())
+    );
+    assert_eq!(
+        m.exec(&action("unreserved", 2), Some(&approved)).result,
+        Err(refusal.clone())
+    );
+    assert_eq!(uses(m.l(), approved.as_str()), Some(0));
+    assert_eq!(m.receipt("unreserved"), None);
+    assert_eq!(
+        m.exec(&action("reserved", 3), Some(&reserved)).result,
+        Err(refusal)
+    );
+    assert_eq!(uses(m.l(), reserved.as_str()), Some(1));
+    assert_eq!(m.receipt("reserved").as_deref(), Some("reserved"));
+    assert_eq!(m.count("SELECT count(*) FROM receipt_permits"), 0);
+}
 #[test]
 fn a_grant_revoked_between_reserve_and_dispatch_keeps_the_reservation_and_its_use() {
     let m = M4::new("revoke-reserved");
@@ -2012,9 +2103,12 @@ fn the_upgrade_from_writ_ledger_5_marks_every_pre_m4_grant_and_keeps_all_history
     let id = ledger.ledger_id().clone();
     drop(effects);
     drop(ledger);
-    // Turn it into an exact writ-ledger-5 ledger (drop the writ-ledger-6 tables).
+    // Turn it into an exact writ-ledger-5 ledger by removing later tables.
     let c = rusqlite::Connection::open(&path).unwrap();
     for t in [
+        "delegation_events",
+        "delegation_scopes",
+        "delegation_authorities",
         "key_revocations",
         "key_registry",
         "approval_events",
@@ -2655,4 +2749,726 @@ fn y2_a_registration_row_is_created_only_by_an_authenticated_operator_start_cere
             "st-en"
         )
         .is_ok());
+}
+
+#[test]
+#[cfg(unix)]
+fn staged_collision_successor_needs_a_fresh_bound_ceremony_and_exact_use() {
+    exercise_collision_successor(false);
+    exercise_collision_successor(true);
+}
+
+#[cfg(unix)]
+fn exercise_collision_successor(revoke_before_dispatch: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+    use std::process::Command;
+
+    use writ_broker::approval_store::{ReadTarget, RecordView};
+    let mut m = if revoke_before_dispatch {
+        M4::from_world(World::with_ledger("collision-revoked-v6", |path| {
+            SqliteLedger::create_with_schema(path, super::SCHEMA_V6, super::SCHEMA_VERSION_V6)
+        }))
+    } else {
+        M4::new("collision-success-v7")
+    };
+    let original_request = m.ask("historical", 64);
+    let original_op = CeremonyOp::Approve {
+        request_id: original_request.clone(),
+    };
+    let legacy = approval_grant_label(&original_request).unwrap();
+    {
+        use writ_broker::grants::{GrantBinding, Verdict};
+        let (request, _) = m.l().approval_request(&original_request).unwrap().unwrap();
+        let binding = GrantBinding::for_approval_request(&request, Verdict::Approved)
+            .canonical_text()
+            .unwrap();
+        let inner = m.l().db();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO grants VALUES (?1,?2,?3,0,1,0)",
+                (
+                    legacy.as_str(),
+                    binding,
+                    now().plus_seconds(1200).unix_seconds(),
+                ),
+            )
+            .unwrap();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO legacy_grants VALUES (?1,'writ-ledger-5')",
+                [legacy.as_str()],
+            )
+            .unwrap();
+    }
+    let alice = human("alice");
+    let refused = m.begin(&alice, &original_op, "first").unwrap();
+    assert_eq!(
+        m.finish(&original_op, &refused.challenge_id, &ok(&alice), "first"),
+        Err(Refusal::GrantRefInUse)
+    );
+    let source = m.w.dir.join("ledger.db");
+    let placeholder = SqliteLedger::create(&m.w.dir.join("stopped.db")).unwrap();
+    drop(std::mem::replace(&mut m.w.ledger, placeholder));
+
+    let private = m.w.dir.join("stage");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let archive = private.join("stage.tar");
+    let candidate = private.join(if revoke_before_dispatch {
+        "review%3F?#.sqlite"
+    } else {
+        "review.sqlite"
+    });
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let preflight = Command::new("python3")
+        .arg("-B")
+        .arg(root.join("m10/storage-fixtures/sqlite_preflight.py"))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(preflight.status.success());
+    let census = json::parse(&preflight.stdout).unwrap();
+    let expected_revision = if revoke_before_dispatch {
+        super::SCHEMA_VERSION_V6
+    } else {
+        super::SCHEMA_VERSION
+    };
+    assert_eq!(
+        census.get("source_revision").and_then(Value::as_str),
+        Some(expected_revision)
+    );
+    let source_rows = census
+        .get("source_rows_sha256")
+        .and_then(Value::as_str)
+        .unwrap();
+    let fresh = action("successor", 64);
+    let sealed = verify(&fresh);
+    let fingerprint = sealed.fingerprint().as_str();
+    let script = root.join("m12/migration-fixtures/stage_legacy_collision.py");
+    let run = |args: &[&str]| {
+        let result = Command::new("python3")
+            .arg("-B")
+            .arg(&script)
+            .args(args)
+            .args([
+                "--expected-source-rows",
+                source_rows,
+                "--tenant",
+                T,
+                "--project",
+                P,
+                "--request-id",
+                &original_request,
+                "--challenge-id",
+                &refused.challenge_id,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run(&["stage", source.to_str().unwrap(), archive.to_str().unwrap()]);
+    let prepare = || {
+        run(&[
+            "prepare-review",
+            archive.to_str().unwrap(),
+            candidate.to_str().unwrap(),
+            "--successor-fingerprint",
+            fingerprint,
+        ])
+    };
+    prepare();
+    let initial = std::fs::read(&candidate).unwrap();
+    let offline = |project| {
+        SqliteLedger::inspect_collision_review_request_id(
+            &candidate,
+            T,
+            project,
+            &original_request,
+            fingerprint,
+        )
+    };
+    assert_eq!(offline(P).unwrap(), None);
+    assert_eq!(std::fs::read(&candidate).unwrap(), initial);
+    assert!(!super::sidecar(&candidate, "-wal").exists());
+    assert!(!super::sidecar(&candidate, "-shm").exists());
+    prepare();
+    assert!(SqliteLedger::open(&candidate).is_err());
+    let open = || {
+        SqliteLedger::open_collision_review(&candidate)
+            .unwrap()
+            .with_approval_channel(channel_of(&m.v))
+            .unwrap()
+    };
+    m.w.ledger = open();
+    assert_eq!(offline(P), Err(StoreError::OwnedElsewhere));
+    assert!(m
+        .l()
+        .collision_review_request_id(T, P, &original_request, fingerprint)
+        .unwrap()
+        .is_none());
+
+    // Pin a pre-submission reader. When the writer closes, SQLite cannot
+    // checkpoint the successor yet. Abrupt reader exit leaves the authentic
+    // committed WAL for the standalone lookup and restarted broker.
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let mut reader = Command::new("python3")
+        .args([
+            "-B",
+            "-c",
+            r#"
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('BEGIN')
+db.execute('SELECT count(*) FROM approval_requests').fetchone()
+print('pinned', flush=True)
+sys.stdin.read(1)
+os._exit(0)
+"#,
+        ])
+        .arg(&candidate)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(reader.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "pinned\n");
+    assert_eq!(m.exec(&fresh, None).result, Err(Refusal::ApprovalRequired));
+    let successor = m
+        .l()
+        .collision_review_request_id(T, P, &original_request, fingerprint)
+        .unwrap()
+        .unwrap();
+    let spare = SqliteLedger::create(&m.w.dir.join("lookup-stop.db")).unwrap();
+    drop(std::mem::replace(&mut m.w.ledger, spare));
+    drop(reader.stdin.take());
+    assert!(reader.wait().unwrap().success());
+    let wal = super::sidecar(&candidate, "-wal");
+    let before_wal = std::fs::read(&wal).unwrap();
+    assert!(before_wal.len() > 32);
+    let before_main = std::fs::read(&candidate).unwrap();
+    assert_eq!(offline("other-project").unwrap(), None);
+    assert_eq!(offline(P).unwrap().as_deref(), Some(successor.as_str()));
+    assert_eq!(std::fs::read(&candidate).unwrap(), before_main);
+    assert_eq!(std::fs::read(&wal).unwrap(), before_wal);
+    m.w.ledger = open();
+    assert!(m
+        .l()
+        .collision_review_request_id(T, P, &original_request, "different-fingerprint")
+        .unwrap()
+        .is_none());
+    let session = super::d044_tests::login(&m, &alice, "review-page");
+    let target = ReadTarget::ApprovalRequest {
+        request_id: successor.clone(),
+    };
+    let RecordView::ApprovalRequest { request, status } =
+        super::d044_tests::read(&m, &session, target).unwrap()
+    else {
+        panic!("expected the successor's approval page");
+    };
+    assert_eq!(status, ApprovalStatus::Pending);
+    assert_eq!(
+        request.recovery_kernel_reference(),
+        Some(original_request.as_str())
+    );
+    assert_eq!(request.fields().request_fingerprint, fingerprint);
+    let op = CeremonyOp::Approve {
+        request_id: successor.clone(),
+    };
+    let new_challenge = m.begin(&alice, &op, "fresh").unwrap();
+    assert_eq!(
+        m.finish(&original_op, &refused.challenge_id, &ok(&alice), "first"),
+        Err(challenge(ChallengeRefusal::Consumed))
+    );
+    assert_eq!(
+        m.challenge_status(&refused.challenge_id),
+        "refused GRANT_REF_IN_USE"
+    );
+    m.l().inject(
+        "ceremony",
+        fault::Stage::Commit,
+        rusqlite::ffi::SQLITE_IOERR,
+    );
+    let lost = m
+        .l()
+        .finish_ceremony(&CeremonyFinish {
+            op: &op,
+            challenge_id: &new_challenge.challenge_id,
+            response: ok(&alice).as_bytes(),
+            idempotency_key: "fresh",
+            now: m.now(),
+        })
+        .unwrap_err();
+    assert!(lost.outcome_unknown);
+    let finish = || {
+        m.finish(&op, &new_challenge.challenge_id, &ok(&alice), "fresh")
+            .unwrap()
+    };
+    let outcomes = thread::scope(|threads| {
+        let first = threads.spawn(finish);
+        let second = threads.spawn(finish);
+        [first.join().unwrap(), second.join().unwrap()]
+    });
+    assert_eq!(
+        outcomes.iter().filter(|outcome| !outcome.replayed).count(),
+        1
+    );
+    let grant = approval_grant_label(&successor).unwrap();
+    assert!(outcomes.iter().all(|outcome| outcome.result
+        == CeremonyResult::Approved {
+            grant: grant.clone()
+        }));
+    assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 1);
+    assert_eq!(
+        m.exec(&fresh, Some(&legacy)).result,
+        Err(Refusal::LedgerUnavailable(StoreError::Unavailable {
+            category: "transaction reserve".into(),
+            code: "provenance".into(),
+        }))
+    );
+    assert_eq!(uses(m.l(), legacy.as_str()), Some(0));
+    assert_eq!(
+        m.exec(&action("another", 64), Some(&grant)).result,
+        Err(Refusal::GrantMismatch)
+    );
+    if revoke_before_dispatch {
+        assert_eq!(
+            m.w.broker()
+                .grants()
+                .reserve(&sealed, revision(), Some(&grant)),
+            Ok(ReserveOutcome::Reserved)
+        );
+        m.revoke(
+            &human("carol"),
+            RevocationTarget::Grant(grant.as_str().into()),
+            "withdraw",
+        )
+        .unwrap();
+        assert_eq!(
+            m.exec(&fresh, Some(&grant)).result,
+            Err(ap(ApprovalCode::GrantRevoked))
+        );
+        assert_eq!(m.count("SELECT count(*) FROM receipt_permits"), 0);
+        assert_eq!(uses(m.l(), legacy.as_str()), Some(0));
+        return;
+    }
+    assert_eq!(
+        m.exec(&fresh, Some(&grant)).result,
+        Ok(Executed::EffectCompleted)
+    );
+    assert_eq!(
+        m.exec(&fresh, Some(&grant)).result,
+        Ok(Executed::Replayed(Replay::EffectCompleted))
+    );
+    assert_eq!(uses(m.l(), grant.as_str()), Some(1));
+    assert_eq!(m.status(&original_request), ApprovalStatus::Pending);
+}
+
+#[test]
+fn attested_pending_request_rechecks_lineage_in_both_human_ceremony_transactions() {
+    use crate::delegation::lifecycle::{Row, Transition};
+    use crate::delegation::{SessionBinding, SessionRef, SessionScope};
+    use crate::delegation_authority::{Authority, CeremonyProof, Evidence, Head, Preparation};
+    use writ_broker::ingress::Seal;
+    use writ_broker::keys::{
+        IngressKey, KeyId, KeyPurpose, KeyRegistry, KeyValidity, Material, MemoryKeySource,
+    };
+
+    let m = M4::new("attested-approval");
+    let mut ledger = m.l();
+    let writer = KeyId::parse("ingress/lifecycle").unwrap();
+    let adapter = KeyId::parse("ingress/host").unwrap();
+    let at = m.now();
+    let mut keys = MemoryKeySource::new(60);
+    for (id, byte) in [(&writer, 1), (&adapter, 2)] {
+        let material = Material::new(KeyPurpose::Ingress, vec![byte; 32]).unwrap();
+        ledger
+            .admit(id, KeyPurpose::Ingress, material.digest())
+            .unwrap();
+        keys.insert(
+            id.clone(),
+            material,
+            KeyValidity::new(at.at().plus_seconds(-1200), at.at().plus_seconds(1200)).unwrap(),
+        );
+    }
+    let scope = SessionScope {
+        tenant: T,
+        project: P,
+    };
+    let authority = Authority {
+        ledger: ledger.ledger_id().as_str(),
+        issuer: "lifecycle",
+        realm: ADAPTER,
+        generation: 1,
+        scope,
+        key: &writer,
+        ingress_key: &adapter,
+    };
+    let sign = |value: &Value| {
+        Seal::create_keyed(
+            value,
+            authority.issuer,
+            &writer,
+            &IngressKey::from_bytes(vec![1; 32]).unwrap(),
+        )
+        .unwrap()
+        .to_value()
+    };
+    let initial = Head {
+        revision: 0,
+        history: authority.empty_history().unwrap(),
+    };
+    ledger
+        .db()
+        .conn
+        .execute(
+            "INSERT INTO delegation_authorities VALUES(?1,?2,?3,'lifecycle',?4,1,?5,?6,0,?7)",
+            rusqlite::params![
+                T,
+                P,
+                authority.ledger,
+                ADAPTER,
+                writer.as_str(),
+                adapter.as_str(),
+                initial.history.as_str()
+            ],
+        )
+        .unwrap();
+    let write = |prev: &Head, transition| {
+        let row = Row {
+            scope,
+            revision: prev.revision + 1,
+            transition,
+        };
+        let head = Head {
+            revision: row.revision,
+            history: authority.next_history(prev, row).unwrap(),
+        };
+        let seal = sign(&authority.head_document(&head).unwrap());
+        ledger
+            .record_session_event(&authority, &keys, &at, prev, row, &seal)
+            .unwrap()
+            .unwrap();
+        (head, seal)
+    };
+    let root = SessionBinding {
+        scope,
+        session: SessionRef {
+            id: "root",
+            generation: 1,
+        },
+        principal: "upstream",
+        agent: "parent",
+    };
+    let child = SessionBinding {
+        scope,
+        session: SessionRef {
+            id: "session-1",
+            generation: 1,
+        },
+        principal: "agent:claude-session-1",
+        agent: "child",
+    };
+    let (prior, _) = write(
+        &initial,
+        Transition::Open {
+            binding: root,
+            parent: None,
+        },
+    );
+    let (current, head_seal) = write(
+        &prior,
+        Transition::Open {
+            binding: child,
+            parent: Some(root.session),
+        },
+    );
+    let prepare = |key, n| {
+        ledger
+            .prepare_session_request(
+                &authority,
+                &keys,
+                &at,
+                Preparation {
+                    connection: child,
+                    current: &current,
+                    head_seal: &head_seal,
+                    base: set(&action(key, n), &["expected_state_revision"], Value::Null),
+                },
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    for (n, key) in [
+        (1, "approved"),
+        (2, "invalid-after-begin"),
+        (3, "retired-after-reserve"),
+    ] {
+        let prepared = prepare(key, n);
+        let seal = sign(&prepared.attestation);
+        let evidence = Evidence {
+            connection: child,
+            members: prepared.envelope.get("members").unwrap(),
+            request: prepared.envelope.get("action_request").unwrap(),
+            current: &current,
+            head_seal: &head_seal,
+            request_seal: &seal,
+            ingress_seal: &prepared.ingress_seal,
+        };
+        let proof = CeremonyProof {
+            authority: &authority,
+            keys: &keys,
+            evidence: &evidence,
+        };
+        let request_id = ledger
+            .record_delegated_approval(&authority, &keys, at, &m.w.active.shared(), &evidence)
+            .unwrap()
+            .unwrap();
+        let op = CeremonyOp::Approve {
+            request_id: request_id.clone(),
+        };
+        let alice = human("alice");
+        let begin = CeremonyBegin {
+            op: &op,
+            subject: &alice,
+            idempotency_key: key,
+            now: at,
+        };
+        assert_eq!(
+            ledger.begin_ceremony(&begin).unwrap(),
+            Err(ap(ApprovalCode::SeparationViolated))
+        );
+        for member in [root.principal, root.agent, child.principal, child.agent] {
+            let args = (&alice.issuer, &alice.subject, ADAPTER, member);
+            ledger
+                .db()
+                .conn
+                .execute("INSERT INTO enrollment_links VALUES(?1,?2,?3,?4)", args)
+                .unwrap();
+            assert_eq!(
+                ledger.begin_delegated_approval(&begin, &proof).unwrap(),
+                Err(ap(ApprovalCode::SeparationViolated))
+            );
+            ledger.db().conn.execute(
+                "DELETE FROM enrollment_links WHERE issuer=?1 AND subject=?2 AND linked_issuer=?3 AND linked_subject=?4", args
+            ).unwrap();
+        }
+        let issued = ledger
+            .begin_delegated_approval(&begin, &proof)
+            .unwrap()
+            .unwrap();
+        let response = ok(&alice);
+        let finish = CeremonyFinish {
+            op: &op,
+            challenge_id: &issued.challenge_id,
+            response: response.as_bytes(),
+            idempotency_key: key,
+            now: at,
+        };
+        if n != 2 {
+            let approved = ledger
+                .finish_delegated_approval(&finish, &proof)
+                .unwrap()
+                .unwrap();
+            let CeremonyResult::Approved { grant } = approved.result else {
+                panic!("no approved grant")
+            };
+            assert_eq!(
+                ledger.approval_request(&request_id).unwrap().unwrap().1,
+                ApprovalStatus::Approved
+            );
+            assert!(
+                ledger
+                    .finish_delegated_approval(&finish, &proof)
+                    .unwrap()
+                    .unwrap()
+                    .replayed
+            );
+            if n == 1 {
+                let broker = m.w.broker();
+                let parent_base = set(
+                    &set(
+                        &set(
+                            &action("parent", n),
+                            &["session_id"],
+                            json::s(root.session.id),
+                        ),
+                        &["principal", "id"],
+                        json::s(root.principal),
+                    ),
+                    &["expected_state_revision"],
+                    Value::Null,
+                );
+                let parent_request = ledger
+                    .prepare_session_request(
+                        &authority,
+                        &keys,
+                        &at,
+                        Preparation {
+                            connection: root,
+                            current: &current,
+                            head_seal: &head_seal,
+                            base: parent_base,
+                        },
+                        std::time::Duration::from_secs(30),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let parent_evidence = Evidence {
+                    connection: root,
+                    members: parent_request.envelope.get("members").unwrap(),
+                    request: parent_request.envelope.get("action_request").unwrap(),
+                    current: &current,
+                    head_seal: &head_seal,
+                    request_seal: &sign(&parent_request.attestation),
+                    ingress_seal: &parent_request.ingress_seal,
+                };
+                let parent_proof = CeremonyProof {
+                    authority: &authority,
+                    keys: &keys,
+                    evidence: &parent_evidence,
+                };
+                let parent_id = ledger
+                    .record_delegated_approval(
+                        &authority,
+                        &keys,
+                        at,
+                        &m.w.active.shared(),
+                        &parent_evidence,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let parent_op = CeremonyOp::Approve {
+                    request_id: parent_id,
+                };
+                let challenge = ledger
+                    .begin_delegated_approval(
+                        &CeremonyBegin {
+                            op: &parent_op,
+                            idempotency_key: "parent",
+                            ..begin
+                        },
+                        &parent_proof,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let decision = ledger
+                    .finish_delegated_approval(
+                        &CeremonyFinish {
+                            op: &parent_op,
+                            challenge_id: &challenge.challenge_id,
+                            idempotency_key: "parent",
+                            ..finish
+                        },
+                        &parent_proof,
+                    )
+                    .unwrap()
+                    .unwrap();
+                let CeremonyResult::Approved {
+                    grant: parent_grant,
+                } = decision.result
+                else {
+                    panic!("missing parent grant")
+                };
+                assert_eq!(
+                    broker.execute_delegated(&proof, &parent_grant).result,
+                    Err(Refusal::GrantMismatch)
+                );
+                assert_eq!(uses(ledger, parent_grant.as_str()), Some(0));
+                let effect = broker.execute_delegated(&proof, &grant);
+                assert_eq!(effect.result, Ok(Executed::EffectCompleted));
+                let permit = effect.permit.unwrap();
+                assert_eq!(
+                    permit.request_fingerprint(),
+                    prepared
+                        .attestation
+                        .get("request")
+                        .unwrap()
+                        .as_str()
+                        .unwrap()
+                );
+                assert_eq!(
+                    broker.present_permit(&permit, &prepared.envelope),
+                    Refusal::PermitReplayed
+                );
+                assert_eq!(
+                    broker.present_permit(&permit, evidence.request),
+                    Refusal::PermitRequestMismatch
+                );
+                assert_eq!(
+                    broker.execute_delegated(&proof, &grant).result,
+                    Ok(Executed::Replayed(Replay::EffectCompleted))
+                );
+                assert_eq!(uses(ledger, grant.as_str()), Some(1));
+            } else {
+                struct Interrupt<'a>(&'a (dyn Fn() + Sync), &'a crate::grant_tests::TestClock);
+                impl writ_broker::clock::EffectiveClock for Interrupt<'_> {
+                    fn read(
+                        &self,
+                    ) -> Result<writ_broker::clock::Reading, writ_broker::clock::ClockError>
+                    {
+                        (self.0)();
+                        self.1.read()
+                    }
+                }
+                let closed = std::sync::atomic::AtomicBool::new(false);
+                let retire = || {
+                    if ledger.receipt_status(T, key).unwrap().as_deref() == Some("reserved")
+                        && !closed.swap(true, Ordering::SeqCst)
+                    {
+                        write(&current, Transition::Close(root.session));
+                    }
+                };
+                let clock = Interrupt(&retire, &m.w.clock);
+                let broker = writ_broker::execute::Broker::new(
+                    &m.w.active,
+                    &clock,
+                    ledger,
+                    &m.w.effects,
+                    &m.w.key,
+                );
+                assert_eq!(
+                    broker.execute_delegated(&proof, &grant).result,
+                    Err(ap(ApprovalCode::SeparationViolated))
+                );
+                assert_eq!(
+                    ledger.receipt_status(T, key).unwrap().as_deref(),
+                    Some("reserved")
+                );
+                assert!(closed.load(Ordering::SeqCst));
+                assert_eq!(uses(ledger, grant.as_str()), Some(1));
+            }
+        } else {
+            let wrong = Evidence {
+                request_seal: evidence.ingress_seal,
+                ..evidence
+            };
+            let other_proof = CeremonyProof {
+                evidence: &wrong,
+                ..proof
+            };
+            assert_eq!(
+                ledger
+                    .finish_delegated_approval(&finish, &other_proof)
+                    .unwrap(),
+                Err(ap(ApprovalCode::SeparationViolated))
+            );
+            assert_eq!(
+                ledger.approval_request(&request_id).unwrap().unwrap().1,
+                ApprovalStatus::Pending
+            );
+            assert_eq!(m.count("SELECT count(*) FROM approval_grants"), 2);
+        }
+    }
 }

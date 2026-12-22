@@ -1,0 +1,311 @@
+{
+  "platform": "Linux-7.0.14-x86_64-with-glibc2.41",
+  "python": "3.14.10",
+  "chromedriver": "ChromeDriver 156.0.8078.79 (a21ce95c24ce3964416f09ae1862f53f319eb4d0-refs/branch-heads/8078@{#1704})",
+  "runner_sha256": "18d5f15f74daab1df892e666128791f0af4f3618ebca10eb349e1ce837ddb88d",
+  "modes": {
+    "server": {
+      "browser_version": "156.0.8078.79",
+      "package_lifecycle": {
+        "archive_bytes": 12410,
+        "installed_bytes": 34203,
+        "prior_file_sha256": {
+          "ui_comparison.py": "f6a17a832d074f967edab01d95f6bb480d6ac9e5e419d107f812ab636b52584a",
+          "backup_fixture.py": "5d951f0ec4078cde63b6d7b41f20175b496a36e5ebf942416e84b9aac9ad5fc8",
+          "restore_workflow.py": "572fb56c67454f2587ce13c399d19c2206dcea4d9d5483dafae622cd13dc00d2",
+          "restore_preview.py": "63d6c78812524d350057072a679f8e3783ba49382d27cd2523313a7cfd88a423",
+          "operations_fixture.py": "fa7eb136db30b36e0768748680bc8862c9c773540af38d73159b19f1d4430ea4",
+          "install_fixture.py": "0f716d509c03642eaa935ab3841395406347b10f8b33ae8d25c112aad07fa27c",
+          "ui_assets/server.js": "a016d00ca94a360e266c36945af690e06f0ce42743f6bdffbfd324f1cbf07360",
+          "ui_assets/common.css": "1f6a802709c48e4e75acc7c903534cfff2b0b4578395d7d8ce0a07845c6b9a27"
+        },
+        "same_origin_same_profile_release_sequence": [
+          {
+            "release": "release-1",
+            "activation_to_view_ms": 510.55
+          },
+          {
+            "release": "release-2",
+            "activation_to_view_ms": 430.65
+          },
+          {
+            "release": "release-1",
+            "activation_to_view_ms": 374.33
+          }
+        ]
+      },
+      "chromium_page_zoom_percent": 200,
+      "shared_source_bytes": 33699,
+      "mode_asset_bytes": 458,
+      "fixture_rss_bytes_median": 27373568,
+      "browser_tree_rss_bytes_median": 870510592,
+      "peak_rss": {
+        "poll_interval_ms": 20,
+        "samples": [
+          {
+            "fixture_bytes": 27287552,
+            "browser_tree_bytes": 958865408,
+            "sample_count": 64
+          },
+          {
+            "fixture_bytes": 27295744,
+            "browser_tree_bytes": 953323520,
+            "sample_count": 58
+          },
+          {
+            "fixture_bytes": 27590656,
+            "browser_tree_bytes": 977932288,
+            "sample_count": 57
+          },
+          {
+            "fixture_bytes": 27373568,
+            "browser_tree_bytes": 974135296,
+            "sample_count": 65
+          },
+          {
+            "fixture_bytes": 27398144,
+            "browser_tree_bytes": 938045440,
+            "sample_count": 57
+          }
+        ],
+        "fixture_bytes_max": 27590656,
+        "browser_tree_bytes_max": 977932288
+      },
+      "samples": {
+        "fixture_startup_ms": [
+          222.81,
+          335.01,
+          311.63,
+          248.57,
+          282.46
+        ],
+        "browser_startup_and_initial_render_ms": [
+          1177.18,
+          1066.49,
+          1074.03,
+          1192.07,
+          1039.51
+        ],
+        "audit_navigation_ms": [
+          126.26,
+          84.55,
+          94.02,
+          126.55,
+          108.86
+        ]
+      },
+      "median_ms": {
+        "fixture_startup_ms": 282.46,
+        "browser_startup_and_initial_render_ms": 1074.03,
+        "audit_navigation_ms": 108.86
+      },
+      "p95_ms": {
+        "fixture_startup_ms": 335.01,
+        "browser_startup_and_initial_render_ms": 1192.07,
+        "audit_navigation_ms": 126.55
+      }
+    },
+    "client": {
+      "browser_version": "156.0.8078.79",
+      "package_lifecycle": {
+        "archive_bytes": 12865,
+        "installed_bytes": 35320,
+        "prior_file_sha256": {
+          "ui_comparison.py": "f6a17a832d074f967edab01d95f6bb480d6ac9e5e419d107f812ab636b52584a",
+          "backup_fixture.py": "5d951f0ec4078cde63b6d7b41f20175b496a36e5ebf942416e84b9aac9ad5fc8",
+          "restore_workflow.py": "572fb56c67454f2587ce13c399d19c2206dcea4d9d5483dafae622cd13dc00d2",
+          "restore_preview.py": "63d6c78812524d350057072a679f8e3783ba49382d27cd2523313a7cfd88a423",
+          "operations_fixture.py": "fa7eb136db30b36e0768748680bc8862c9c773540af38d73159b19f1d4430ea4",
+          "install_fixture.py": "0f716d509c03642eaa935ab3841395406347b10f8b33ae8d25c112aad07fa27c",
+          "ui_assets/common.css": "1f6a802709c48e4e75acc7c903534cfff2b0b4578395d7d8ce0a07845c6b9a27",
+          "ui_assets/client.js": "c7bdf6d39c4142543efaa567e6ae084f9778e41b47002fb5f58f6e1f58f28b37"
+        },
+        "same_origin_same_profile_release_sequence": [
+          {
+            "release": "release-1",
+            "activation_to_view_ms": 438.08
+          },
+          {
+            "release": "release-2",
+            "activation_to_view_ms": 382.32
+          },
+          {
+            "release": "release-1",
+            "activation_to_view_ms": 281.92
+          }
+        ]
+      },
+      "chromium_page_zoom_percent": 200,
+      "shared_source_bytes": 33699,
+      "mode_asset_bytes": 1575,
+      "fixture_rss_bytes_median": 27308032,
+      "browser_tree_rss_bytes_median": 871550976,
+      "peak_rss": {
+        "poll_interval_ms": 20,
+        "samples": [
+          {
+            "fixture_bytes": 27308032,
+            "browser_tree_bytes": 951287808,
+            "sample_count": 49
+          },
+          {
+            "fixture_bytes": 27299840,
+            "browser_tree_bytes": 949370880,
+            "sample_count": 55
+          },
+          {
+            "fixture_bytes": 27271168,
+            "browser_tree_bytes": 941703168,
+            "sample_count": 49
+          },
+          {
+            "fixture_bytes": 27471872,
+            "browser_tree_bytes": 976502784,
+            "sample_count": 51
+          },
+          {
+            "fixture_bytes": 27471872,
+            "browser_tree_bytes": 960987136,
+            "sample_count": 45
+          }
+        ],
+        "fixture_bytes_max": 27471872,
+        "browser_tree_bytes_max": 976502784
+      },
+      "samples": {
+        "fixture_startup_ms": [
+          276.86,
+          224.41,
+          294.96,
+          243.28,
+          211.48
+        ],
+        "browser_startup_and_initial_render_ms": [
+          858.79,
+          1012.49,
+          898.37,
+          1067.08,
+          835.57
+        ],
+        "audit_navigation_ms": [
+          111.86,
+          93.75,
+          112.49,
+          74.63,
+          87.29
+        ]
+      },
+      "median_ms": {
+        "fixture_startup_ms": 243.28,
+        "browser_startup_and_initial_render_ms": 898.37,
+        "audit_navigation_ms": 93.75
+      },
+      "p95_ms": {
+        "fixture_startup_ms": 294.96,
+        "browser_startup_and_initial_render_ms": 1067.08,
+        "audit_navigation_ms": 112.49
+      }
+    },
+    "hybrid": {
+      "browser_version": "156.0.8078.79",
+      "package_lifecycle": {
+        "archive_bytes": 12817,
+        "installed_bytes": 35100,
+        "prior_file_sha256": {
+          "ui_comparison.py": "f6a17a832d074f967edab01d95f6bb480d6ac9e5e419d107f812ab636b52584a",
+          "backup_fixture.py": "5d951f0ec4078cde63b6d7b41f20175b496a36e5ebf942416e84b9aac9ad5fc8",
+          "restore_workflow.py": "572fb56c67454f2587ce13c399d19c2206dcea4d9d5483dafae622cd13dc00d2",
+          "restore_preview.py": "63d6c78812524d350057072a679f8e3783ba49382d27cd2523313a7cfd88a423",
+          "operations_fixture.py": "fa7eb136db30b36e0768748680bc8862c9c773540af38d73159b19f1d4430ea4",
+          "install_fixture.py": "0f716d509c03642eaa935ab3841395406347b10f8b33ae8d25c112aad07fa27c",
+          "ui_assets/hybrid.js": "eb732aeeb84418d2f6e5b3a9bcbdbc0a99280817e7784ee1bac291a7f038b0ae",
+          "ui_assets/common.css": "1f6a802709c48e4e75acc7c903534cfff2b0b4578395d7d8ce0a07845c6b9a27"
+        },
+        "same_origin_same_profile_release_sequence": [
+          {
+            "release": "release-1",
+            "activation_to_view_ms": 445.34
+          },
+          {
+            "release": "release-2",
+            "activation_to_view_ms": 263.14
+          },
+          {
+            "release": "release-1",
+            "activation_to_view_ms": 297.84
+          }
+        ]
+      },
+      "chromium_page_zoom_percent": 200,
+      "shared_source_bytes": 33699,
+      "mode_asset_bytes": 1355,
+      "fixture_rss_bytes_median": 27459584,
+      "browser_tree_rss_bytes_median": 871424000,
+      "peak_rss": {
+        "poll_interval_ms": 20,
+        "samples": [
+          {
+            "fixture_bytes": 27537408,
+            "browser_tree_bytes": 930664448,
+            "sample_count": 58
+          },
+          {
+            "fixture_bytes": 27361280,
+            "browser_tree_bytes": 977018880,
+            "sample_count": 64
+          },
+          {
+            "fixture_bytes": 27459584,
+            "browser_tree_bytes": 924823552,
+            "sample_count": 48
+          },
+          {
+            "fixture_bytes": 27541504,
+            "browser_tree_bytes": 950358016,
+            "sample_count": 51
+          },
+          {
+            "fixture_bytes": 27406336,
+            "browser_tree_bytes": 983048192,
+            "sample_count": 56
+          }
+        ],
+        "fixture_bytes_max": 27541504,
+        "browser_tree_bytes_max": 983048192
+      },
+      "samples": {
+        "fixture_startup_ms": [
+          363.54,
+          300.41,
+          265.99,
+          311.88,
+          206.28
+        ],
+        "browser_startup_and_initial_render_ms": [
+          1099.47,
+          1236.66,
+          891.47,
+          984.19,
+          1082.18
+        ],
+        "audit_navigation_ms": [
+          53.02,
+          52.49,
+          62.81,
+          48.46,
+          41.04
+        ]
+      },
+      "median_ms": {
+        "fixture_startup_ms": 300.41,
+        "browser_startup_and_initial_render_ms": 1082.18,
+        "audit_navigation_ms": 52.49
+      },
+      "p95_ms": {
+        "fixture_startup_ms": 363.54,
+        "browser_startup_and_initial_render_ms": 1236.66,
+        "audit_navigation_ms": 62.81
+      }
+    }
+  }
+}

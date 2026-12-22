@@ -1,6 +1,6 @@
 # Acceptance Gate Integrity
 
-**Status:** requirement ACCEPTED as a core architectural requirement (owner direction 2026-11-06, [D-016](../implementation/DECISION-LOG.md)); design **APPROVED IN PRINCIPLE** by the owner 2026-11-07, not ACCEPTED until sections 6a and 12a are reviewed ([ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md)). Documentation only. Section 12 separates what the M0 reference harness does from what is not implemented.
+**Status:** Core requirement accepted under D-016. The owner accepted the corrected design at demonstrated design scope on 2026-12-12 under D-066. Sections 6a and 12a define the immutable snapshot and guarantee levels. Real-host claims require their original independent qualification evidence. [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md)
 
 **Objective.** Writ acts as an independent authority for governed AI execution and verified workflow acceptance. The AI proposes actions and produces work; it cannot authorize its own execution, invent independent verification, or promote incomplete work across protected boundaries.
 

@@ -1,0 +1,20 @@
+[Unit]
+Description=Publish pending status for Writ M5a-12 attempt %i
+
+[Service]
+Type=oneshot
+User=writ-publisher
+Group=writ-publisher
+SupplementaryGroups=writ-ci-ledger
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/writ-ci-host
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+LoadCredential=publisher-client-id:/var/lib/writ-publisher/publisher-client-id
+LoadCredential=publisher.pem:/var/lib/writ-publisher/publisher.pem
+ExecStart=/usr/bin/python3 -EBs /opt/writ-ci-host/host-supervised/publish_status.py %i --state pending
+TimeoutStartSec=240

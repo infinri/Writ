@@ -1,0 +1,20 @@
+[Unit]
+Description=Independently observe destruction of Writ M5a-12 attempt %i
+
+[Service]
+Type=oneshot
+User=writ-ci-observer
+Group=writ-ci-observer
+SupplementaryGroups=writ-ci-storage
+UMask=0027
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+LoadCredential=observer-key:/etc/writ-ci-observer/observer-key
+ReadWritePaths=/var/lib/writ-ci-observer/receipts
+ExecStart=/usr/bin/python3 -EBs /opt/writ-ci-host/host-supervised/vm_backend.py observe %i
+TimeoutStartSec=20

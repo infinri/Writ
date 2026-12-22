@@ -102,9 +102,9 @@ impl VerifierCapability {
 }
 
 /// Capability to reconstruct stored rows (`from_stored`) and enrollment
-/// records. Allowed only in the SQLite ledger (`persistence/sqlite/src`) and
-/// in test code; enforced by `broker/tests/trusted_constructors.rs`. Not
-/// `Clone`.
+/// records. D-042 and D-066 restrict production construction to the SQLite
+/// ledger and the PostgreSQL M4 ceremony module. The trusted-constructor
+/// check enforces those paths and its explicit test-code allowance.
 ///
 /// ```compile_fail
 /// use writ_broker::human::LedgerCapability;
@@ -193,6 +193,8 @@ pub enum Permission {
     Approver,
     /// Sign off human acceptance criteria.
     SignoffAuthority,
+    /// Approve scoped waivers of eligible acceptance criteria.
+    WaiverAuthority,
     /// Administer workflows, policies, registry and enrollment.
     Operator,
     /// Revoke grants, signoffs, credentials, subjects or roles.

@@ -290,6 +290,7 @@ pub enum EffectResult {
 ///
 /// ```compile_fail,E0451
 /// let _ = writ_broker::effects::VerifiedEffect {
+///     key_id: None,
 ///     permit_id: String::new(),
 ///     request_fingerprint: String::new(),
 ///     tenant_id: String::new(),
@@ -299,6 +300,7 @@ pub enum EffectResult {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedEffect {
+    key_id: Option<String>,
     permit_id: String,
     request_fingerprint: String,
     tenant_id: String,
@@ -319,12 +321,18 @@ impl VerifiedEffect {
                 .ok_or(Refusal::PermitInvalid)
         };
         Ok(VerifiedEffect {
+            key_id: permit.key_id,
             tenant_id: text("tenant_id")?,
             idempotency_key: text("idempotency_key")?,
             permit_id: permit.permit_id,
             request_fingerprint: permit.request_fingerprint,
             request: request.clone(),
         })
+    }
+
+    /// The authenticated J-3 permit key ID. Static local permits have no key ID.
+    pub fn key_id(&self) -> Option<&str> {
+        self.key_id.as_deref()
     }
 
     /// The permit id to record as consumed.

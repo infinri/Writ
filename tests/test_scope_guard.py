@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from tests._scope import DEFAULT_IGNORE, ScopeError, Universe, scan, shell_file
-from tests.test_session_identity_no_fallback import SCAN_ROOTS, SHELL_UNIVERSE, SYNTHETIC
+from tests._scope import DEFAULT_IGNORE, SCAN_ROOTS, SHELL_UNIVERSE, ScopeError, Universe, scan, shell_file
+from tests.test_session_identity_no_fallback import SYNTHETIC
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -184,7 +184,7 @@ class TestAgainstTheRealRepoLayout:
     """Instance 1, reconstructed against the layout it actually happened in.
 
     The tests above prove the guard works on a tree built to make it work. These prove the
-    declaration in test_session_identity_no_fallback.py is a real one: that the universe
+    declaration in tests/_scope.py is a real one: that the universe
     matches this repo today, and that the exact scope the fallbacks walked past is rejected.
     """
 
@@ -212,7 +212,7 @@ class TestAgainstTheRealRepoLayout:
 
     def test_the_declared_universe_still_holds_for_this_repo(self) -> None:
         """The one assertion that will age: it fails the day a shell file lands in a
-        seventh directory, which is the day the declaration would otherwise go stale."""
+        new shell tree, which is the day the declaration would otherwise go stale."""
         stragglers = sorted(str(p.relative_to(REPO)) for p in SHELL_UNIVERSE.stragglers())
         assert stragglers == [], (
             f"shell files live outside the declared universe {list(SHELL_UNIVERSE.dirs)}: "

@@ -1,0 +1,111 @@
+{
+  "platform": "Linux-7.0.14-x86_64-with-glibc2.41",
+  "python": "3.14.10",
+  "modes": {
+    "server": {
+      "browser_version": "156.0.8078.79",
+      "shared_source_bytes": 33699,
+      "mode_asset_bytes": 431,
+      "fixture_rss_bytes_median": 26927104,
+      "browser_tree_rss_bytes_median": 875999232,
+      "samples": {
+        "fixture_startup_ms": [
+          180.92,
+          155.17,
+          154.61,
+          154.3,
+          157.47
+        ],
+        "browser_startup_and_initial_render_ms": [
+          819.47,
+          761.15,
+          664.08,
+          660.05,
+          748.13
+        ],
+        "audit_navigation_ms": [
+          56.22,
+          59.47,
+          72.08,
+          81.22,
+          65.13
+        ]
+      },
+      "median_ms": {
+        "fixture_startup_ms": 155.17,
+        "browser_startup_and_initial_render_ms": 748.13,
+        "audit_navigation_ms": 65.13
+      }
+    },
+    "client": {
+      "browser_version": "156.0.8078.79",
+      "shared_source_bytes": 33699,
+      "mode_asset_bytes": 1548,
+      "fixture_rss_bytes_median": 26927104,
+      "browser_tree_rss_bytes_median": 874901504,
+      "samples": {
+        "fixture_startup_ms": [
+          169.69,
+          146.51,
+          145.17,
+          156.22,
+          144.06
+        ],
+        "browser_startup_and_initial_render_ms": [
+          719.88,
+          596.98,
+          555.49,
+          582.0,
+          573.01
+        ],
+        "audit_navigation_ms": [
+          61.52,
+          63.34,
+          58.97,
+          57.44,
+          60.42
+        ]
+      },
+      "median_ms": {
+        "fixture_startup_ms": 146.51,
+        "browser_startup_and_initial_render_ms": 582.0,
+        "audit_navigation_ms": 60.42
+      }
+    },
+    "hybrid": {
+      "browser_version": "156.0.8078.79",
+      "shared_source_bytes": 33699,
+      "mode_asset_bytes": 1328,
+      "fixture_rss_bytes_median": 27017216,
+      "browser_tree_rss_bytes_median": 863735808,
+      "samples": {
+        "fixture_startup_ms": [
+          144.5,
+          145.62,
+          144.33,
+          134.67,
+          146.94
+        ],
+        "browser_startup_and_initial_render_ms": [
+          625.3,
+          589.83,
+          564.53,
+          552.07,
+          577.33
+        ],
+        "audit_navigation_ms": [
+          35.74,
+          32.15,
+          24.66,
+          32.24,
+          36.71
+        ]
+      },
+      "median_ms": {
+        "fixture_startup_ms": 144.5,
+        "browser_startup_and_initial_render_ms": 577.33,
+        "audit_navigation_ms": 32.24
+      }
+    }
+  }
+}

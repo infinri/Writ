@@ -731,6 +731,8 @@ async fn route(state: &State, req: Request<Incoming>) -> Response<Full> {
             // LOW-1: every other page uses a session; it is served only to a navigation
             // from this origin or a direct one (address bar, bookmark).
             _ if !page_fetch_site(&parts.headers) => refused(StatusCode::FORBIDDEN, "fetch site"),
+            "/approval-settings" => approval_settings(state, token),
+            "/inbox" => inbox(state, token, String::new()),
             "/revoke" => form(state, token, page::FormKind::Revoke),
             "/role" => form(state, token, page::FormKind::Role),
             "/enroll" => form(state, token, page::FormKind::Enroll),
@@ -740,7 +742,17 @@ async fn route(state: &State, req: Request<Incoming>) -> Response<Full> {
             "/view" if !same_origin(&parts.headers) => refused(StatusCode::FORBIDDEN, "fetch site"),
             "/view" => shown_view(state, token),
             _ => {
-                if let Some(id) = path.strip_prefix("/request/") {
+                if let Some(raw) = path.strip_prefix("/inbox/page/") {
+                    match page::inbox_id(raw) {
+                        Some(after) => inbox(state, token, after),
+                        None => not_found(),
+                    }
+                } else if let Some(raw) = path.strip_prefix("/inbox/request/") {
+                    match page::inbox_id(raw) {
+                        Some(id) => view_id(state, token, id),
+                        None => not_found(),
+                    }
+                } else if let Some(id) = path.strip_prefix("/request/") {
                     view(state, token, id)
                 } else if let Some(id) = path.strip_prefix("/signoff/") {
                     signoff_view(state, token, id)
@@ -1450,15 +1462,59 @@ fn login_finish<'a>(
     )
 }
 
+/// The local operator's effective policy, through the established operator read-session boundary.
+fn approval_settings(state: &State, token: Option<&str>) -> Response<Full> {
+    let Some((read, _)) = authed_get(state, token) else {
+        return not_found();
+    };
+    match state.backend.read(
+        &read,
+        &ReadTarget::Form {
+            permission: Permission::Operator,
+        },
+    ) {
+        Ok(Ok(RecordView::Permitted)) => html(
+            StatusCode::OK,
+            page::approval_settings(session_ttl(state).as_secs()),
+        ),
+        Ok(_) => not_found(),
+        Err(Unavailable) => unavailable(),
+    }
+}
+
+/// The inbox uses the same single, live session/credential/role read as the decision page.
+fn inbox(state: &State, token: Option<&str>, after: String) -> Response<Full> {
+    let Some((read, _)) = authed_get(state, token) else {
+        return not_found();
+    };
+    match state
+        .backend
+        .read(&read, &ReadTarget::ApprovalInbox { after })
+    {
+        Ok(Ok(RecordView::ApprovalInbox { requests, next })) => {
+            html(StatusCode::OK, page::inbox(&requests, next.as_deref()))
+        }
+        Ok(_) => not_found(),
+        Err(Unavailable) => unavailable(),
+    }
+}
+
 /// GET `/request/<id>`: the stored, fingerprint-covered context of an approval request the
 /// session's subject may decide (Z3: the ledger's protected read), displayed in the
 /// session.
 fn view(state: &State, token: Option<&str>, raw_id: &str) -> Response<Full> {
-    let Some((read, csrf)) = authed_get(state, token) else {
+    if authed_get(state, token).is_none() {
         return not_found();
-    };
+    }
     let Some(id) = page::path_segment(raw_id) else {
         return refused(StatusCode::BAD_REQUEST, "request id");
+    };
+    view_id(state, token, id)
+}
+
+fn view_id(state: &State, token: Option<&str>, id: String) -> Response<Full> {
+    let Some((read, csrf)) = authed_get(state, token) else {
+        return not_found();
     };
     let target = ReadTarget::ApprovalRequest {
         request_id: id.clone(),
@@ -1496,6 +1552,7 @@ fn title(op: &CeremonyOp) -> &'static str {
         CeremonyOp::Approve { .. } | CeremonyOp::Deny { .. } => "Approval request",
         CeremonyOp::Revoke { .. } => "Revocation",
         CeremonyOp::Signoff { .. } => "Signoff",
+        CeremonyOp::Waive { .. } => "Waiver",
         CeremonyOp::Enroll { .. } => "Enrollment",
         CeremonyOp::RoleChange { .. } => "Role change",
         CeremonyOp::RegistrationStart { .. } => "Registration start",
@@ -1727,7 +1784,7 @@ fn begin<'a>(
             context.binding.context_fingerprint.as_str().to_string()
         }
         // Z3, L1: one generic refusal.
-        Ok(Err(_) | Ok(RecordView::Permitted)) => {
+        Ok(Err(_) | Ok(RecordView::Permitted | RecordView::ApprovalInbox { .. })) => {
             return release(refused(StatusCode::FORBIDDEN, "refused"))
         }
         Err(Unavailable) => return release(unavailable()),
@@ -1740,7 +1797,10 @@ fn begin<'a>(
     if actor.as_ref().is_some_and(|a| a != &subject) {
         return release(refused(StatusCode::FORBIDDEN, "refused"));
     }
-    let issued = match state.backend.begin(&op, &subject, &idempotency_key) {
+    let issued = match state
+        .backend
+        .begin_displayed(&op, &subject, &idempotency_key, &current)
+    {
         Ok(Ok(issued)) => issued,
         // L1: one generic refusal; the specific code is in the ledger's refusal audit.
         Ok(Err(_)) => return release(refused(StatusCode::FORBIDDEN, "refused")),
@@ -1866,6 +1926,7 @@ fn finish<'a>(
                 CeremonyResult::Denied => "denied",
                 CeremonyResult::Revoked { .. } => "revoked",
                 CeremonyResult::SignedOff { .. } => "signed off",
+                CeremonyResult::Waived { .. } => "waived",
                 CeremonyResult::Enrolled { .. } => "enrolled",
                 CeremonyResult::RoleChanged { .. } => "role changed",
                 CeremonyResult::RegistrationStarted { .. } => "registration started",
@@ -1958,6 +2019,7 @@ fn form_op<'a>(
             let target = match field("target_kind") {
                 Some("grant") => RevocationTarget::Grant(target()?.to_string()),
                 Some("signoff") => RevocationTarget::Signoff(target()?.to_string()),
+                Some("waiver") => RevocationTarget::Waiver(target()?.to_string()),
                 Some("credential") => RevocationTarget::Credential(target()?.to_string()),
                 Some("subject") => RevocationTarget::Subject(SubjectId::new(issuer(), target()?)),
                 Some("role") => RevocationTarget::Role(target()?.to_string()),

@@ -167,6 +167,80 @@ fn head(title: &str) -> String {
     )
 }
 
+// Hex encodes arbitrarily shaped stored request IDs without allowing them to alter path, query or fragment.
+fn id_segment(id: &str) -> String {
+    id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn inbox_id(raw: &str) -> Option<String> {
+    if raw.is_empty() || !raw.len().is_multiple_of(2) || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = (0..raw.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&raw[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Render a bounded, ledger-authorized inbox and links to the original decision ceremony.
+pub(crate) fn inbox(
+    requests: &[writ_broker::approval::ApprovalRequest],
+    next: Option<&str>,
+) -> String {
+    let mut body = head("Approval inbox");
+    body.push_str("<main><h1>Approval inbox</h1>");
+    if requests.is_empty() {
+        body.push_str("<p>No current requests on this page.</p>");
+    }
+    for request in requests {
+        let f = request.fields();
+        body.push_str(&format!(
+            "<article><h2><a href=\"/inbox/request/{}\">{}</a></h2>\
+            <dl><dt>Requester</dt><dd>{} / {}</dd><dt>Scope</dt><dd>{} / {}</dd>\
+            <dt>Action</dt><dd>{}</dd><dt>Canonical target</dt><dd>{}</dd>\
+            <dt>Operation digest</dt><dd>{}</dd><dt>Policy bundle</dt><dd>{}</dd>\
+            <dt>Requested capabilities</dt><dd>{}</dd><dt>Risk notes (requester supplied)</dt><dd>{}</dd><dt>Expires</dt><dd>{}</dd></dl></article>",
+            id_segment(request.request_id()),
+            escape(request.request_id()),
+            escape(&f.requester.issuer),
+            escape(&f.requester.subject),
+            escape(&f.tenant_id),
+            escape(&f.project_id),
+            escape(&f.action_kind),
+            escape(&f.canonical_resource_id),
+            escape(&f.action_digest),
+            escape(&f.policy_bundle_sha),
+            escape(&f.capabilities.join(", ")),
+            f.action.get("attributes").and_then(|a| a.get("risk_notes")).map(render_value).unwrap_or_else(||"None recorded".into()),
+            escape(&f.expires_at.to_string())
+        ));
+    }
+    if let Some(id) = next {
+        body.push_str(&format!(
+            "<a href=\"/inbox/page/{}\">Next page</a>",
+            id_segment(id)
+        ));
+    }
+    body.push_str("<p><a href=\"/revoke\">Revoke a grant</a></p></main></body></html>");
+    body
+}
+
+/// Effective local WebAuthn settings from the same policy constants used by issuance and expiry.
+pub(crate) fn approval_settings(session_seconds: u64) -> String {
+    use writ_broker::approval::CHALLENGE_TTL_SECONDS;
+    use writ_broker::approval_store::{APPROVAL_GRANT_TTL_SECONDS, APPROVAL_REQUEST_TTL_SECONDS};
+    format!("{}<main><h1>Approval settings</h1><dl>\
+        <dt>Authentication</dt><dd>WebAuthn with user verification for every decision</dd>\
+        <dt>Read session lifetime</dt><dd>{session_seconds} seconds</dd>\
+        <dt>Maximum challenge lifetime</dt><dd>{CHALLENGE_TTL_SECONDS} seconds, capped by target expiry</dd>\
+        <dt>Approval request default</dt><dd>{APPROVAL_REQUEST_TTL_SECONDS} seconds, capped by the request deadline</dd>\
+        <dt>Approval grant default</dt><dd>{APPROVAL_GRANT_TTL_SECONDS} seconds</dd></dl>\
+        <p><a href=\"/role\">Manage scoped approver assignments</a></p>\
+        <p><a href=\"/enroll\">Enroll a local authenticator</a></p></main></body></html>",head("Approval settings"))
+}
+
 /// The landing page (D-044 Z4): the login form only. It shows no record, no record
 /// existence and no session data; signing in opens an authenticated read session.
 pub fn landing_page() -> String {
@@ -229,7 +303,7 @@ pub fn target_page(d: &Target<'_>) -> String {
 /// Which operator form a form page carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormKind {
-    /// Revoke a grant, signoff, credential, subject or role assignment.
+    /// Revoke a grant, signoff, waiver, credential, subject or role assignment.
     Revoke,
     /// Grant or revoke one role assignment.
     Role,
@@ -241,6 +315,7 @@ const REVOKE_FORM: &str = "<form id=\"prepare\">\
 <input type=\"hidden\" name=\"operation\" value=\"revoke\">\
 <label>Target kind <select name=\"target_kind\">\
 <option value=\"grant\">grant</option><option value=\"signoff\">signoff</option>\
+<option value=\"waiver\">waiver (waiver ledger)</option>\
 <option value=\"credential\">credential</option><option value=\"subject\">subject</option>\
 <option value=\"role\">role</option></select></label>\
 <label>Target issuer (subject only) <input name=\"target_issuer\"></label>\
@@ -257,6 +332,7 @@ const ROLE_FORM: &str = "<form id=\"prepare\">\
 <label>Permission (grant) <select name=\"permission\">\
 <option value=\"approver\">approver</option>\
 <option value=\"signoff_authority\">signoff_authority</option>\
+<option value=\"waiver_authority\">waiver_authority (waiver ledger)</option>\
 <option value=\"operator\">operator</option><option value=\"revoker\">revoker</option>\
 </select></label>\
 <label>Tenant (grant) <input name=\"tenant_id\"></label>\
@@ -368,6 +444,20 @@ pub const SCRIPT: &str = r#""use strict";
   const page = document.getElementById("page");
   if (!page) { return; }
   const out = document.getElementById("result");
+  let pending = false;
+  const singleFlight = (action) => async (event) => {
+    event.preventDefault();
+    if (pending) { return; }
+    pending = true;
+    const control = event.currentTarget;
+    control.setAttribute("aria-busy", "true");
+    try {
+      await action(event);
+    } finally {
+      control.removeAttribute("aria-busy");
+      pending = false;
+    }
+  };
   const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const unb64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -401,8 +491,7 @@ pub const SCRIPT: &str = r#""use strict";
   // `read`; it never authorizes a change). The server rotates the session token.
   const login = document.getElementById("login");
   if (login) {
-    login.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    login.addEventListener("submit", singleFlight(async () => {
       out.textContent = "";
       try {
         const begun = await post("/login/begin", { subject: login.elements.subject.value });
@@ -413,20 +502,41 @@ pub const SCRIPT: &str = r#""use strict";
         });
         if (done.csrf) { page.dataset.csrf = done.csrf; }
         out.textContent = done.result || done.error || "refused";
+        if (done.csrf && done.result === "signed in") {
+          const inbox = document.createElement("a");
+          inbox.href = "/inbox";
+          inbox.textContent = "Approval inbox";
+          const revoke = document.createElement("a");
+          revoke.href = "/revoke";
+          revoke.textContent = "Revoke a grant";
+          let navigation = document.getElementById("approval-navigation");
+          if (!navigation) {
+            navigation = document.createElement("nav");
+            navigation.id = "approval-navigation";
+            out.after(navigation);
+          }
+          const settings = document.createElement("a");
+          settings.href = "/approval-settings";
+          settings.textContent = "Approval settings";
+          navigation.replaceChildren(inbox, " · ", revoke, " · ", settings);
+        }
       } catch (e) {
         out.textContent = "The authenticator did not complete the sign-in.";
       }
-    });
+    }));
   }
   const prepare = document.getElementById("prepare");
   if (prepare) {
-    prepare.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    prepare.addEventListener("submit", singleFlight(async () => {
       out.textContent = "";
-      const done = await post("/prepare", fieldsOf(prepare));
-      if (done.view) { window.location.assign(done.view); return; }
-      out.textContent = done.error || "refused";
-    });
+      try {
+        const done = await post("/prepare", fieldsOf(prepare));
+        if (done.view) { window.location.assign(done.view); return; }
+        out.textContent = done.error || "refused";
+      } catch (e) {
+        out.textContent = "The browser could not prepare the request.";
+      }
+    }));
   }
   // D-043 Y2: after the operator's start ceremony, the new person registers a passkey
   // (a separate action, so the new person's authenticator is the one in use), then the
@@ -434,11 +544,11 @@ pub const SCRIPT: &str = r#""use strict";
   let started = null;
   const registerNew = document.getElementById("register-new");
   if (registerNew) {
-    registerNew.addEventListener("click", async () => {
+    registerNew.addEventListener("click", singleFlight(async () => {
       out.textContent = "";
       if (!started) { return; }
       try {
-        const pk = started.options.publicKey;
+        const pk = structuredClone(started.options.publicKey);
         pk.challenge = unb64(pk.challenge);
         pk.user.id = unb64(pk.user.id);
         (pk.excludeCredentials || []).forEach((c) => { c.id = unb64(c.id); });
@@ -462,12 +572,11 @@ pub const SCRIPT: &str = r#""use strict";
       } catch (e) {
         out.textContent = "The authenticator did not complete the registration.";
       }
-    });
+    }));
   }
   const form = document.getElementById("decide");
   if (!form) { return; }
-  form.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  form.addEventListener("submit", singleFlight(async (event) => {
     out.textContent = "";
     try {
       const fields = {
@@ -489,7 +598,7 @@ pub const SCRIPT: &str = r#""use strict";
     } catch (e) {
       out.textContent = "The authenticator did not complete the ceremony.";
     }
-  });
+  }));
 })();
 "#;
 

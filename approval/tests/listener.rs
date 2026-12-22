@@ -276,6 +276,9 @@ impl Fake {
             CeremonyOp::Signoff { binding, .. } => CeremonyResult::SignedOff {
                 signoff_id: binding.signoff_id.clone(),
             },
+            CeremonyOp::Waive { .. } => {
+                return Ok(Err(Refusal::Approval(ApprovalCode::WaiverUnknown)))
+            }
             CeremonyOp::Enroll { enrollment, .. } => CeremonyResult::Enrolled {
                 subject: enrollment.subject.clone(),
             },
@@ -316,6 +319,7 @@ impl Fake {
         let (context, operation, target_id) = match op {
             CeremonyOp::Approve { .. }
             | CeremonyOp::Deny { .. }
+            | CeremonyOp::Waive { .. }
             | CeremonyOp::ReadSession { .. } => {
                 return Ok(Err(Refusal::Approval(ApprovalCode::RequestUnknown)))
             }
@@ -462,6 +466,10 @@ impl Backend for Fake {
             return Ok(Err(ReadRefused));
         }
         Ok(match target {
+            ReadTarget::ApprovalInbox { .. } => Ok(RecordView::ApprovalInbox {
+                requests: Vec::new(),
+                next: None,
+            }),
             ReadTarget::ApprovalRequest { request_id } => match self.request(request_id)? {
                 Some((request, status)) => Ok(RecordView::ApprovalRequest {
                     request: Box::new(request),
@@ -1426,6 +1434,12 @@ fn the_revoke_page_covers_every_target_kind() {
             RevocationTarget::Signoff("so-1".into()),
         ),
         (
+            "waiver",
+            "",
+            "waiver-id",
+            RevocationTarget::Waiver("waiver-id".into()),
+        ),
+        (
             "credential",
             "",
             "cred-x",
@@ -2239,7 +2253,22 @@ fn low3_operator_forms_need_the_live_permission() {
     let (mallory, _) = s.login(NO_ROLES);
     let (dave, _) = s.login("dave");
     s.fake.revoke("dave");
-    for path in ["/revoke", "/role", "/enroll"] {
+    let settings = s.get_as("/approval-settings", &root);
+    for expected in [
+        "WebAuthn with user verification for every decision",
+        &format!(
+            "{} seconds, capped by target expiry",
+            writ_broker::approval::CHALLENGE_TTL_SECONDS
+        ),
+        &format!(
+            "{} seconds, capped by the request deadline",
+            writ_broker::approval_store::APPROVAL_REQUEST_TTL_SECONDS
+        ),
+        "Manage scoped approver assignments",
+    ] {
+        assert!(body_of(&settings).contains(expected), "{expected}");
+    }
+    for path in ["/revoke", "/role", "/enroll", "/approval-settings"] {
         assert_eq!(status(&s.get_as(path, &root)), 200, "{path}");
         for cookie in [&mallory, &dave] {
             let r = s.get_as(path, cookie);
@@ -2266,6 +2295,7 @@ fn z3_anonymous_guessed_out_of_scope_revoked_and_expired_reads_are_refused_ident
         "/request/nope",
         "/signoff/so-1",
         "/signoff/so-x",
+        "/approval-settings",
         "/revoke",
         "/role",
         "/enroll",

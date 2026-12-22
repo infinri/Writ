@@ -142,6 +142,8 @@ pub struct ServiceConfig {
     pub drain: std::time::Duration,
     /// The start-time sweep (`containment`), when configured.
     pub sweep: Option<SweepConfig>,
+    /// Protected runner settings. Absent means execution is disabled.
+    pub runner: Option<PathBuf>,
 }
 
 /// Why a configuration was refused.
@@ -322,6 +324,7 @@ impl ServiceConfig {
                 "deployment",
                 "shutdown",
                 "containment",
+                "runner",
             ],
             "configuration",
         )?;
@@ -518,6 +521,10 @@ impl ServiceConfig {
             host_socket_gid,
             drain,
             sweep,
+            runner: m
+                .get("runner")
+                .map(|p| abs_path(Some(p), "runner"))
+                .transpose()?,
         };
         config.validate()?;
         config.complete_plan()?;
@@ -575,10 +582,25 @@ impl ServiceConfig {
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             return err("too large");
         }
-        ServiceConfig::parse(&bytes)
+        let config = ServiceConfig::parse(&bytes)?;
+        if config.runner.is_none() {
+            return Ok(config);
+        }
+        let trusted =
+            crate::runner_inputs::read_operator_file(path, MAX_CONFIG_BYTES).ok_or_else(|| {
+                ConfigError("runner requires a protected service configuration".into())
+            })?;
+        ServiceConfig::parse(&trusted)
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if self.runner.is_some()
+            && (!self.socket_activation || self.deployment.is_none() || self.sweep.is_none())
+        {
+            return err(
+                "runner requires socket activation, deployment proof and containment sweep",
+            );
+        }
         if self.service_uid == 0 || self.service_gid == 0 {
             return err("service uid or gid 0");
         }

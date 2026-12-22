@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use writ_kernel::decision::{in_scope, is_canonical_resource_id};
-use writ_kernel::ids::{is_digest, is_id, is_name};
+use writ_kernel::ids::{is_digest, is_id, is_name, is_snapshot_id};
 use writ_kernel::json::{Map, Value};
 use writ_kernel::time::Timestamp;
 use writ_kernel::transition::workflow_id;
@@ -55,6 +55,8 @@ pub enum Contract {
     RegistryEntry,
     /// `runner-attestation/1`.
     RunnerAttestation,
+    /// Attempt-bound evaluator evidence.
+    QuorumAttestation,
     /// `evaluation-record-scope/1`.
     EvaluationRecordScope,
 }
@@ -65,6 +67,7 @@ impl Contract {
         match self {
             Contract::RegistryEntry => "evaluator-registry-entry/1",
             Contract::RunnerAttestation => "runner-attestation/1",
+            Contract::QuorumAttestation => "runner-attestation/2",
             Contract::EvaluationRecordScope => "evaluation-record-scope/1",
         }
     }
@@ -199,6 +202,7 @@ impl std::error::Error for ContractError {}
 enum Kind {
     Const(&'static str),
     Id,
+    SnapshotId,
     Name,
     Version,
     Digest,
@@ -290,7 +294,7 @@ const RUNNER_ATTESTATION: &[Field] = &[
     req("task_id", Kind::Id),
     req("workflow_id", Kind::Name),
     req("transition", Kind::Object(TRANSITION)),
-    req("artifact_snapshot_id", Kind::Id),
+    req("artifact_snapshot_id", Kind::SnapshotId),
     req("artifact_digest", Kind::Digest),
     req("canonical_target", Kind::Target),
     req("acceptance_policy_id", Kind::Id),
@@ -331,7 +335,7 @@ const EVALUATION_RECORD_SCOPE: &[Field] = &[
     req("task_id", Kind::Id),
     req("workflow_id", Kind::Name),
     req("transition", Kind::Object(TRANSITION)),
-    req("artifact_snapshot_id", Kind::Id),
+    req("artifact_snapshot_id", Kind::SnapshotId),
     req("artifact_digest", Kind::Digest),
     req("canonical_target", Kind::Target),
     req("acceptance_policy_id", Kind::Id),
@@ -355,7 +359,7 @@ const EVALUATION_RECORD_SCOPE: &[Field] = &[
 ];
 
 /// `^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$`: evaluator and acceptance policy versions.
-fn is_version(s: &str) -> bool {
+pub(crate) fn is_version(s: &str) -> bool {
     match s.as_bytes().split_first() {
         Some((first, tail)) => {
             s.len() <= 64
@@ -518,6 +522,7 @@ impl Checker {
                 }
             }
             Kind::Id => self.pattern(value, path, is_id, Rule::InvalidId),
+            Kind::SnapshotId => self.pattern(value, path, is_snapshot_id, Rule::InvalidId),
             Kind::Name => self.pattern(value, path, is_name, Rule::InvalidName),
             Kind::Version => self.pattern(value, path, is_version, Rule::InvalidVersion),
             Kind::Digest => self.pattern(value, path, is_digest, Rule::InvalidDigest),
@@ -671,7 +676,57 @@ impl RunnerAttestation {
         let c = Checker {
             contract: Contract::RunnerAttestation,
         };
-        let m = c.object(value, "", RUNNER_ATTESTATION)?;
+        Self::validate_fields(value, now, &c, RUNNER_ATTESTATION)
+    }
+
+    /// Validate the attempt-bound contribution, with a command pair only when
+    /// supplied by its evaluator registration. The broker checks that binding.
+    pub fn validate_quorum(
+        value: &Value,
+        now: Timestamp,
+    ) -> Result<RunnerAttestation, ContractError> {
+        let c = Checker {
+            contract: Contract::QuorumAttestation,
+        };
+        let mut fields = RUNNER_ATTESTATION.to_vec();
+        for field in &mut fields {
+            match field.name {
+                "contract_version" => field.kind = Kind::Const("runner-attestation/2"),
+                "command_id" | "command_digest" => field.required = false,
+                _ => (),
+            }
+        }
+        fields.extend([
+            req("attempt_id", Kind::Id),
+            req("verdict", Kind::Enum(&["pass", "fail", "abstain"])),
+        ]);
+        if value.get("command_id").is_some() != value.get("command_digest").is_some() {
+            return Err(c.fail("command_id", Rule::MissingMember));
+        }
+        if value.get("verdict").and_then(Value::as_str) == Some("pass")
+            && value.get("exit_status").and_then(Value::as_int) != Some(0)
+        {
+            return Err(c.fail("exit_status", Rule::OutOfRange));
+        }
+        for field in ["input_digests", "evidence_digests"] {
+            if value
+                .get(field)
+                .and_then(Value::as_arr)
+                .is_some_and(|a| a.len() > 64)
+            {
+                return Err(c.fail(field, Rule::OutOfRange));
+            }
+        }
+        Self::validate_fields(value, now, &c, &fields)
+    }
+
+    fn validate_fields(
+        value: &Value,
+        now: Timestamp,
+        c: &Checker,
+        fields: &[Field],
+    ) -> Result<RunnerAttestation, ContractError> {
+        let m = c.object(value, "", fields)?;
         c.target_binding(m)?;
         c.not_after(m, "started_at", "finished_at", Rule::StartedAfterFinished)?;
         c.not_after(
@@ -1005,6 +1060,31 @@ mod tests {
         assert_eq!(entry_rule(&same), Ok(()));
         let after = with(&revoked, &["revoked_at"], json::s("2026-11-08T00:00:00Z"));
         assert_eq!(entry_rule(&after), Ok(()));
+    }
+
+    #[test]
+    fn content_derived_snapshot_ids_validate_only_as_artifact_ids() {
+        let snapshot = format!("snap-{}", "a1".repeat(32));
+        let bound_attestation = with(
+            &attestation(),
+            &["artifact_snapshot_id"],
+            json::s(&snapshot),
+        );
+        let bound_record = with(&record(), &["artifact_snapshot_id"], json::s(&snapshot));
+        assert_eq!(attestation_rule(&bound_attestation), Ok(()));
+        assert_eq!(record_rule(&bound_record), Ok(()));
+        assert_eq!(
+            attestation_rule(&with(&bound_attestation, &["task_id"], json::s(&snapshot))),
+            err("task_id", Rule::InvalidId)
+        );
+        assert_eq!(
+            record_rule(&with(
+                &bound_record,
+                &["artifact_snapshot_id"],
+                json::s(&format!("snap-{}", "g".repeat(64))),
+            )),
+            err("artifact_snapshot_id", Rule::InvalidId)
+        );
     }
 
     #[test]

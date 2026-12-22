@@ -785,6 +785,52 @@ fn a_signoff_request_needs_a_v2_record_naming_a_signoff_and_writes_no_authority(
 // M4-06: use-time verification and atomic consumption.
 
 #[test]
+fn governed_realm_refuses_an_unbound_signoff_at_issue_and_promotion() {
+    let w = W::new("governed-signoff", vec![]);
+    signed(&w, "sara").unwrap();
+    crate::m4_approval_tests::require_session_lineage(&w.ledger, ADAPTER);
+    assert_eq!(
+        w.promote(&accept("late", 1, "acc-1")),
+        Err(ap(ApprovalCode::SeparationViolated))
+    );
+    assert!(!w.ledger.signoff("so-1").unwrap().unwrap().consumed);
+    assert_eq!(w.state().1, 1);
+
+    // A request contributed by the governed realm still requires its chain
+    // when a separately authenticated adapter later presents the transition.
+    let w = W::new("governed-signoff-mixed", vec![]);
+    signed(&w, "sara").unwrap();
+    let other = "writ-host-adapter:other";
+    let request = set(
+        &accept("cross-realm", 1, "acc-1"),
+        &["principal", "verified_by"],
+        json::s(other),
+    );
+    let key = writ_broker::keys::IngressKey::from_bytes(vec![0x41; 32]).unwrap();
+    let seal = writ_broker::ingress::Seal::create(&request, other, &key)
+        .unwrap()
+        .to_value();
+    let mut keys = writ_broker::keys::MemoryKeyRing::new();
+    keys.register(other, key);
+    let verified = writ_broker::ingress::verify_ingress(&request, Some(&seal), &keys).unwrap();
+    w.broker().request_signoff(&w.trust(), &verified).unwrap();
+    crate::m4_approval_tests::require_session_lineage(&w.ledger, other);
+    assert_eq!(
+        w.promote(&accept("late", 1, "acc-1")),
+        Err(ap(ApprovalCode::SeparationViolated))
+    );
+    assert!(!w.ledger.signoff("so-1").unwrap().unwrap().consumed);
+    assert_eq!(w.state().1, 1);
+
+    let w = W::new("governed-signoff-pending", vec![]);
+    crate::m4_approval_tests::require_session_lineage(&w.ledger, ADAPTER);
+    assert_eq!(
+        signed(&w, "sara"),
+        Err(ap(ApprovalCode::SeparationViolated))
+    );
+    assert!(w.ledger.signoff("so-1").unwrap().is_none());
+}
+#[test]
 fn a_valid_signoff_is_consumed_atomically_with_the_promotion_and_retries_replay() {
     let w = W::new("m406-commit", vec![]);
     signed(&w, "sara").unwrap();
@@ -1259,6 +1305,9 @@ fn sc12_refused_invalid_binding_consumes_nothing_then_the_same_key_succeeds() {
         w.count("SELECT count(*) FROM promotion_receipts WHERE idempotency_key = 'k-sc12'"),
         0
     );
+    let audit_sql = "SELECT (SELECT value FROM meta JOIN promotion_receipts
+        ON meta.key = 'workflow-promotion-audit-v1/' || receipt_id
+        WHERE idempotency_key = 'k-sc12')";
     let refusals = w.count("SELECT count(*) FROM audit_refusals");
     // Invalid binding: the request's acceptance attributes name another snapshot than the
     // trusted record acc-1 binds.
@@ -1278,6 +1327,7 @@ fn sc12_refused_invalid_binding_consumes_nothing_then_the_same_key_succeeds() {
     let signoff_after = w.ledger.signoff("so-1").unwrap().unwrap();
     assert_eq!(signoff_after, signoff_before);
     assert!(!signoff_after.consumed);
+    assert_eq!(w.text(audit_sql), None);
     // The corrected request with the same key commits and consumes exactly once.
     assert_eq!(w.promote(&accept("k-sc12", 1, "acc-1")), Ok(committed(2)));
     assert_eq!(w.state(), ("accepted".into(), 2));
@@ -1293,6 +1343,46 @@ fn sc12_refused_invalid_binding_consumes_nothing_then_the_same_key_succeeds() {
         w.count("SELECT count(*) FROM consumed_records WHERE acceptance_record_id = 'acc-1'"),
         1
     );
+    let raw = w.text(audit_sql).unwrap();
+    let audit = parse(&raw);
+    let request = accept("k-sc12", 1, "acc-1");
+    assert_eq!(audit.get("record"), Some(&json::s("acc-1")));
+    assert_eq!(
+        audit.get("authorization_policy"),
+        Some(&json::s(bundle().sha.as_str()))
+    );
+    assert_eq!(audit.get("grant_sha256"), Some(&Value::Null));
+    let criteria = audit.get("criteria").and_then(Value::as_arr).unwrap();
+    assert_eq!(criteria.len(), 3);
+    for (id, evaluator, trust, attestation, signoff) in [
+        ("build", "ci-runner", "M", Some("att-1"), None),
+        ("docs", "doc-check", "E", None, None),
+        ("signoff", "approval-service", "H", None, Some("so-1")),
+    ] {
+        let row = criteria
+            .iter()
+            .find(|c| c.get("criterion") == Some(&json::s(id)))
+            .unwrap();
+        assert_eq!(row.get("evaluation"), Some(&json::s(&format!("eval-{id}"))));
+        assert_eq!(row.get("evaluator"), Some(&json::s(evaluator)));
+        assert_eq!(row.get("trust"), Some(&json::s(trust)));
+        assert_eq!(row.get("reported_mandatory"), Some(&Value::Bool(true)));
+        assert_eq!(row.get("reported_result"), Some(&json::s("pass")));
+        assert_eq!(
+            row.get("attestation"),
+            Some(&attestation.map_or(Value::Null, json::s))
+        );
+        assert_eq!(
+            row.get("signoff"),
+            Some(&signoff.map_or(Value::Null, json::s))
+        );
+        assert_eq!(row.get("resolved_evidence"), Some(&Value::Arr(vec![])));
+    }
+    assert!(matches!(
+        w.promote(&request),
+        Ok(PromotionOutcome::Replayed { revision: 2, .. })
+    ));
+    assert_eq!(w.text(audit_sql).as_deref(), Some(raw.as_str()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1775,4 +1865,493 @@ fn z3_the_signoff_read_needs_a_read_session_and_signoff_authority_in_scope() {
         .unwrap();
     // Signed: no longer pending, so no longer readable as a pending signoff.
     assert_eq!(read(&sara, "so-1"), Err(ReadRefused));
+}
+
+#[test]
+fn authenticated_signoff_covers_all_source_requests_at_issue_and_consumption() {
+    exercise_authenticated_signoff(SignoffChange::None);
+}
+
+#[test]
+fn closing_an_ancestor_after_signing_preserves_only_the_committed_ceremony() {
+    exercise_authenticated_signoff(SignoffChange::CloseAncestor);
+}
+
+#[test]
+fn registering_a_new_authenticated_source_after_signing_refuses_consumption() {
+    exercise_authenticated_signoff(SignoffChange::AddSource);
+}
+
+#[test]
+fn a_separately_keyed_presenter_can_consume_the_verified_contributors_signoff() {
+    exercise_authenticated_signoff(SignoffChange::SeparatePresenter);
+}
+
+enum SignoffChange {
+    SeparatePresenter,
+    None,
+    CloseAncestor,
+    AddSource,
+}
+
+fn exercise_authenticated_signoff(change: SignoffChange) {
+    use crate::delegation::lifecycle::{Row, Transition};
+    use crate::delegation::{SessionBinding, SessionRef, SessionScope};
+    use crate::delegation_authority::{
+        Authority, CeremonyProof, Evidence, Head, Preparation, SignoffProofs,
+    };
+    use writ_broker::ingress::Seal;
+    use writ_broker::keys::{
+        IngressKey, KeyId, KeyPurpose, KeyRegistry, KeyValidity, Material, MemoryKeySource,
+    };
+
+    let case = match change {
+        SignoffChange::SeparatePresenter => "signed-source-independent-presenter",
+        SignoffChange::None => "signed-sources",
+        SignoffChange::CloseAncestor => "signed-source-closed",
+        SignoffChange::AddSource => "signed-source-added",
+    };
+    let mut w = W::new(case, vec![]);
+    let mut ledger = &w.ledger;
+    let writer = KeyId::parse("ingress/lifecycle").unwrap();
+    let adapter = KeyId::parse("ingress/host").unwrap();
+    let independent = KeyId::parse("ingress/second-host").unwrap();
+    let scope = SessionScope {
+        tenant: T,
+        project: P,
+    };
+    let now = w.now();
+    let mut keys = MemoryKeySource::new(60);
+    for (id, byte) in [(&writer, 1), (&adapter, 2), (&independent, 3)] {
+        let material = Material::new(KeyPurpose::Ingress, vec![byte; 32]).unwrap();
+        ledger
+            .admit(id, KeyPurpose::Ingress, material.digest())
+            .unwrap();
+        keys.insert(
+            id.clone(),
+            material,
+            KeyValidity::new(now.at().plus_seconds(-1200), now.at().plus_seconds(1200)).unwrap(),
+        );
+    }
+    let ledger_id = ledger.ledger_id().as_str().to_owned();
+    let auth = Authority {
+        ledger: &ledger_id,
+        issuer: "lifecycle",
+        realm: ADAPTER,
+        generation: 1,
+        scope,
+        key: &writer,
+        ingress_key: &adapter,
+    };
+    let sign = |v: &Value| {
+        Seal::create_keyed(
+            v,
+            auth.issuer,
+            &writer,
+            &IngressKey::from_bytes(vec![1; 32]).unwrap(),
+        )
+        .unwrap()
+        .to_value()
+    };
+    let mut head = Head {
+        revision: 0,
+        history: auth.empty_history().unwrap(),
+    };
+    ledger
+        .db()
+        .conn
+        .execute(
+            "INSERT INTO delegation_authorities VALUES (?1,?2,?3,'lifecycle',?4,1,?5,?6,0,?7)",
+            rusqlite::params![
+                T,
+                P,
+                auth.ledger,
+                ADAPTER,
+                writer.as_str(),
+                adapter.as_str(),
+                head.history.as_str()
+            ],
+        )
+        .unwrap();
+    let root = SessionBinding {
+        scope,
+        session: SessionRef {
+            id: "upstream",
+            generation: 1,
+        },
+        principal: "agent:upstream",
+        agent: "parent",
+    };
+    let child = SessionBinding {
+        scope,
+        session: SessionRef {
+            id: "session-1",
+            generation: 1,
+        },
+        principal: "agent:session-1",
+        agent: "child",
+    };
+    for transition in [
+        Transition::Open {
+            binding: root,
+            parent: None,
+        },
+        Transition::Open {
+            binding: child,
+            parent: Some(root.session),
+        },
+    ] {
+        let row = Row {
+            scope,
+            revision: head.revision + 1,
+            transition,
+        };
+        let next = Head {
+            revision: row.revision,
+            history: auth.next_history(&head, row).unwrap(),
+        };
+        head = ledger
+            .record_session_event(
+                &auth,
+                &keys,
+                &now,
+                &head,
+                row,
+                &sign(&auth.head_document(&next).unwrap()),
+            )
+            .unwrap()
+            .unwrap();
+    }
+    let head_seal = sign(&auth.head_document(&head).unwrap());
+    let mut documents = Vec::new();
+    for (key, connection, effect) in [
+        ("source-root", root, false),
+        ("source-child", child, false),
+        ("file-write", child, true),
+        ("late-source", child, false),
+    ] {
+        let base = if effect {
+            set(
+                &super::grant_tests::file_write(key),
+                &["principal", "id"],
+                json::s(connection.principal),
+            )
+        } else {
+            accept_as(key, 1, "acc-1", connection.principal)
+        };
+        let raw = set(&base, &["session_id"], json::s(connection.session.id));
+        let prepared = ledger
+            .prepare_session_request(
+                &auth,
+                &keys,
+                &now,
+                Preparation {
+                    connection,
+                    current: &head,
+                    head_seal: &head_seal,
+                    base: raw,
+                },
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap()
+            .unwrap();
+        let signature = sign(&prepared.attestation);
+        documents.push((prepared, signature, connection));
+    }
+    let evidence: Vec<_> = documents
+        .iter()
+        .map(|(p, signature, c)| Evidence {
+            connection: *c,
+            members: p.envelope.get("members").unwrap(),
+            request: p.envelope.get("action_request").unwrap(),
+            current: &head,
+            head_seal: &head_seal,
+            request_seal: signature,
+            ingress_seal: &p.ingress_seal,
+        })
+        .collect();
+    let sources: Vec<_> = evidence
+        .iter()
+        .map(|e| CeremonyProof {
+            authority: &auth,
+            keys: &keys,
+            evidence: e,
+        })
+        .collect();
+    let broker = w.broker();
+    let trust = w.trust();
+    assert_eq!(
+        broker.request_delegated_signoff(&trust, &sources[2]),
+        Err(Refusal::RequestScopeMismatch)
+    );
+    assert_eq!(w.count("SELECT count(*) FROM signoff_requests"), 0);
+    assert_eq!(w.count("SELECT count(*) FROM grant_uses"), 0);
+    untouched(&w, "file-write");
+    for source in &sources[..2] {
+        assert_eq!(
+            broker.request_delegated_signoff(&trust, source).unwrap(),
+            vec!["so-1"]
+        );
+    }
+    let groups = [SignoffProofs {
+        signoff_id: "so-1",
+        sources: &sources[..2],
+    }];
+    let incomplete = SignoffProofs {
+        signoff_id: "so-1",
+        sources: &sources[..1],
+    };
+    let signer = human("sara");
+    let op = signoff_op(binding("so-1", "acc-1", 1), vec![]);
+    let begin = CeremonyBegin {
+        op: &op,
+        subject: &signer,
+        idempotency_key: "sign",
+        now,
+    };
+    for member in [root.principal, root.agent, child.principal, child.agent] {
+        let args = (&signer.issuer, &signer.subject, ADAPTER, member);
+        ledger
+            .db()
+            .conn
+            .execute("INSERT INTO enrollment_links VALUES(?1,?2,?3,?4)", args)
+            .unwrap();
+        assert!(matches!(
+            ledger.begin_delegated_signoff(&begin, &groups[0]).unwrap(),
+            Err(Refusal::Approval(ApprovalCode::SeparationViolated))
+        ));
+        ledger.db().conn.execute(
+            "DELETE FROM enrollment_links WHERE issuer=?1 AND subject=?2 AND linked_issuer=?3 AND linked_subject=?4", args,
+        ).unwrap();
+    }
+    assert!(ledger.begin_ceremony(&begin).unwrap().is_err());
+    assert!(ledger
+        .begin_delegated_signoff(&begin, &incomplete)
+        .unwrap()
+        .is_err());
+    for (key, proofs, response) in [
+        ("missing-source", &incomplete, b"ok:cred-sara".as_slice()),
+        ("invalid-authenticator", &groups[0], b"wrong".as_slice()),
+    ] {
+        let (issued, _) = ledger
+            .begin_delegated_signoff(
+                &CeremonyBegin {
+                    idempotency_key: key,
+                    ..begin
+                },
+                &groups[0],
+            )
+            .unwrap()
+            .unwrap();
+        let finish = CeremonyFinish {
+            op: &op,
+            challenge_id: &issued.challenge_id,
+            response,
+            idempotency_key: key,
+            now,
+        };
+        assert!(ledger
+            .finish_delegated_signoff(&finish, proofs)
+            .unwrap()
+            .is_err());
+        assert_eq!(w.count("SELECT count(*) FROM signoffs"), 0);
+    }
+    let (issued, display) = ledger
+        .begin_delegated_signoff(&begin, &groups[0])
+        .unwrap()
+        .unwrap();
+    let displayed = display
+        .get("excluded")
+        .unwrap()
+        .get("delegation_chain")
+        .unwrap()
+        .get("sources")
+        .unwrap()
+        .as_obj()
+        .unwrap();
+    assert_eq!(displayed.len(), 2);
+    let stored_fingerprint: String = ledger
+        .db()
+        .conn
+        .query_row(
+            "SELECT context_fingerprint FROM challenges WHERE challenge_id=?1",
+            [&issued.challenge_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        stored_fingerprint,
+        writ_broker::approval::context_fingerprint(&display)
+            .unwrap()
+            .as_str()
+    );
+    for (prepared, _, _) in &documents[..2] {
+        assert!(displayed.contains_key(
+            prepared
+                .attestation
+                .get("request")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        ));
+    }
+    let finish = CeremonyFinish {
+        op: &op,
+        challenge_id: &issued.challenge_id,
+        response: b"ok:cred-sara",
+        idempotency_key: "sign",
+        now,
+    };
+    let signed = ledger
+        .finish_delegated_signoff(&finish, &groups[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        display,
+        ledger.signoff("so-1").unwrap().unwrap().signoff.context()
+    );
+    match change {
+        SignoffChange::CloseAncestor => {
+            let row = Row {
+                scope,
+                revision: head.revision + 1,
+                transition: Transition::Close(root.session),
+            };
+            let next = Head {
+                revision: row.revision,
+                history: auth.next_history(&head, row).unwrap(),
+            };
+            ledger
+                .record_session_event(
+                    &auth,
+                    &keys,
+                    &now,
+                    &head,
+                    row,
+                    &sign(&auth.head_document(&next).unwrap()),
+                )
+                .unwrap()
+                .unwrap();
+            assert!(broker
+                .promote_delegated(&trust, &sources[1], &groups, None)
+                .result
+                .is_err());
+            untouched(&w, "source-child");
+            assert!(ledger
+                .finish_delegated_signoff(&finish, &incomplete)
+                .unwrap()
+                .is_err());
+            w.reopen();
+            let replay = w
+                .ledger
+                .finish_delegated_signoff(&finish, &groups[0])
+                .unwrap()
+                .unwrap();
+            assert!(replay.replayed);
+            assert_eq!(replay.result, signed.result);
+            assert_eq!(replay.ledger_seq, signed.ledger_seq);
+            return;
+        }
+        SignoffChange::AddSource => {
+            broker
+                .request_delegated_signoff(&trust, &sources[3])
+                .unwrap();
+            let all = [&sources[0], &sources[1], &sources[3]].map(|p| CeremonyProof {
+                authority: p.authority,
+                keys: p.keys,
+                evidence: p.evidence,
+            });
+            let changed = [SignoffProofs {
+                signoff_id: "so-1",
+                sources: &all,
+            }];
+            for supplied in [&groups[..], &changed] {
+                assert!(broker
+                    .promote_delegated(&trust, &sources[1], supplied, None)
+                    .result
+                    .is_err());
+            }
+            untouched(&w, "source-child");
+            return;
+        }
+        SignoffChange::SeparatePresenter => {
+            let raw = accept_as("independent-presenter", 1, "acc-1", "peer-review");
+            let historic = verify(&raw);
+            assert!(broker
+                .promote_with_signoff_lineages(&trust, &historic, &groups, None)
+                .result
+                .is_err());
+            let realm = "second-host";
+            let raw = set(&raw, &["principal", "verified_by"], json::s(realm));
+            let signature = Seal::create_keyed(
+                &raw,
+                realm,
+                &independent,
+                &IngressKey::from_bytes(vec![3; 32]).unwrap(),
+            )
+            .unwrap()
+            .to_value();
+            let mut bindings = writ_broker::ingress::IngressBindings::new();
+            assert!(bindings.bind(realm, independent.clone()));
+            let verified = writ_broker::ingress::verify_ingress_keyed(
+                &raw,
+                Some(&signature),
+                &keys,
+                &bindings,
+                now.at(),
+            )
+            .unwrap();
+            assert!(broker
+                .promote_with_signoff_lineages(&trust, &verified, &groups, None)
+                .result
+                .is_err());
+            let fixture = parse(include_str!(
+                "../../../m1/fixtures/transition/m1-transition.bundle.json"
+            ));
+            let configured = set(
+                &fixture,
+                &["trusted_principal_issuers"],
+                Value::Arr(vec![json::s(ADAPTER), json::s(realm)]),
+            );
+            w.active
+                .activate(PolicyState::loaded(load_bundle(&configured).unwrap()));
+            let promotion = broker.promote_with_signoff_lineages(&trust, &verified, &groups, None);
+            assert_eq!(promotion.result, Ok(committed(2)));
+            assert!(ledger.signoff("so-1").unwrap().unwrap().consumed);
+            return;
+        }
+        SignoffChange::None => {}
+    }
+    assert!(broker
+        .promote_delegated(&trust, &sources[1], &[], None)
+        .result
+        .is_err());
+    ledger
+        .db()
+        .conn
+        .execute(
+            "INSERT INTO enrollment_links VALUES(?1,?2,?3,'parent')",
+            (&signer.issuer, &signer.subject, ADAPTER),
+        )
+        .unwrap();
+    assert!(broker
+        .promote_delegated(&trust, &sources[1], &groups, None)
+        .result
+        .is_err());
+    assert!(!ledger.signoff("so-1").unwrap().unwrap().consumed);
+    ledger.db().conn.execute(
+        "DELETE FROM enrollment_links WHERE issuer=?1 AND subject=?2 AND linked_issuer=?3 AND linked_subject='parent'",
+        (&signer.issuer, &signer.subject, ADAPTER)
+    ).unwrap();
+    assert_eq!(
+        broker
+            .promote_delegated(&trust, &sources[1], &groups, None)
+            .result,
+        Ok(committed(2))
+    );
+    assert!(ledger.signoff("so-1").unwrap().unwrap().consumed);
+    assert_eq!(
+        w.count("SELECT count(*) FROM consumed_records WHERE acceptance_record_id='acc-1'"),
+        1
+    );
 }

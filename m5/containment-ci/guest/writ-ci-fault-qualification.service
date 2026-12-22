@@ -1,0 +1,16 @@
+[Unit]
+Description=Measure approved M5a-12 controls in the separate fault guest
+ConditionPathExists=/etc/writ-disposable-vm
+After=local-fs.target
+OnFailure=poweroff.target
+
+[Service]
+Type=oneshot
+UMask=0077
+TimeoutStartSec=240
+ExecStartPre=/usr/bin/install -d -m 0700 /run/writ-ci-seed /var/lib/writ-ci
+ExecStartPre=/usr/bin/mount -o ro,nosuid,nodev,noexec LABEL=cidata /run/writ-ci-seed
+ExecStartPre=/usr/bin/install -d -o writ-job -g writ-job -m 0700 /var/lib/writ-ci/job
+ExecStart=/usr/bin/python3 -EBs /opt/writ-ci/guest/fault_qualification.py
+ExecStartPost=/usr/bin/systemctl --no-block poweroff
+ExecStopPost=-/usr/bin/umount /run/writ-ci-seed

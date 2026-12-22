@@ -83,13 +83,12 @@
 //! and effects live in the controlled effect adapter's own store, [`SqliteEffectStore`]
 //! (module `effects`), which is bound to this ledger's [`LedgerId`].
 //!
-//! **Schema versions:** a new ledger is `writ-ledger-6` (`schema.sql`, `schema_v4.sql`,
-//! `schema_v5.sql`, then `schema_v6.sql`, plus a random `ledger_id`). [`SqliteLedger::open`]
-//! accepts only `writ-ledger-6`. [`SqliteLedger::upgrade`] is the explicit operator upgrade of
-//! an exact `writ-ledger-3`, `writ-ledger-4` or `writ-ledger-5` ledger: it adds the missing
+//! **Schema versions:** a new ledger is `writ-ledger-7` (`schema.sql`, `schema_v4.sql`,
+//! `schema_v5.sql`, then the M4 and session journal additions, plus a random `ledger_id`). [`SqliteLedger::open`]
+//! accepts exact versions 6 and 7. D-053 disposable ledgers use an explicit profile. [`SqliteLedger::upgrade`] is the explicit operator upgrade of
+//! an exact version 3, 4, 5 or 6 ledger: it adds the missing
 //! tables in one transaction and keeps every row; grants carried over from `writ-ledger-3` have
-//! no provenance and stay non-executable (D-035 item 5), and every grant that existed before
-//! the upgrade gets the O-14 `legacy_grants` marker (non-executable; nothing rewritten or
+//! no provenance and stay non-executable (D-035 item 5), and every pre-M4 grant gets the O-14 `legacy_grants` marker (non-executable; nothing rewritten or
 //! deleted; reservations, uses and receipts kept, so dispatched or completed receipts keep
 //! reconciliation and replay).
 //!
@@ -149,12 +148,22 @@ use writ_broker::refusal::Refusal;
 use writ_broker::store::Timestamp;
 pub use writ_broker::store::{ExecuteLedger, GrantLedger, LedgerStore, StoreError};
 
+use writ_broker::writ_kernel;
+
+/// Session lineage derived exclusively from a scoped lifecycle snapshot.
+pub mod delegation;
+/// Verify current issuer-bound session history and per-member separation in SQLite.
+pub mod delegation_authority;
+/// Scoped session journal and verification against a separately admitted issuer.
+pub mod delegation_store;
+
 mod approval_store;
 mod effects;
 mod fs_journal;
 mod keys;
 mod runner_store;
 mod snapshots;
+mod waiver_store;
 mod workflow;
 pub use approval_store::BootstrapSession;
 pub use effects::{SqliteEffectStore, EFFECTS_SCHEMA, EFFECTS_SCHEMA_VERSION};
@@ -171,6 +180,10 @@ pub use snapshots::{
     snapshot_id_for, Committed, DeploymentProof, IngestSession, SnapshotError, SnapshotLimits,
     SnapshotRefusal, SqliteSnapshotStore, VerifiedSnapshot, SNAPSHOTS_SCHEMA,
     SNAPSHOTS_SCHEMA_VERSION,
+};
+pub use workflow::{
+    EvaluatorPackSnapshot, EvaluatorRegistryCommit, EvaluatorRegistryReader,
+    EvaluatorRegistryRecord, EvaluatorRegistrySnapshot, PackEvaluatorEntry, ServicePackEvaluators,
 };
 use writ_broker::store::{TxFailure, TxStage};
 
@@ -192,14 +205,67 @@ pub const SCHEMA_V5: &str = concat!(
     include_str!("schema_v5.sql")
 );
 /// The production schema, applied once to a newly created ledger inside one transaction.
-pub const SCHEMA: &str = concat!(
+pub const SCHEMA_V6: &str = concat!(
     include_str!("schema.sql"),
     include_str!("schema_v4.sql"),
     include_str!("schema_v5.sql"),
     include_str!("schema_v6.sql")
 );
-/// The schema version this crate writes and accepts.
-pub const SCHEMA_VERSION: &str = "writ-ledger-6";
+/// Local production schema with co-located authenticated lifecycle state.
+pub const SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    include_str!("schema_v4.sql"),
+    include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
+    include_str!("schema_delegation.sql"),
+    "UPDATE meta SET value='writ-ledger-7' WHERE key='schema_version';"
+);
+/// Current local schema. Creation leaves every lifecycle authority unprovisioned.
+pub const SCHEMA_VERSION: &str = "writ-ledger-7";
+/// Pre-delegation production schema, supported by the ordinary open path.
+pub const SCHEMA_VERSION_V6: &str = "writ-ledger-6";
+const EVALUATOR_LAB_SCHEMA_VERSION: &str = "writ-ledger-6-evaluator-lab";
+const QUORUM_SCHEMA_VERSION: &str = "writ-ledger-quorum-lab/1";
+const QUORUM_SCHEMA: &str = concat!(
+    include_str!("schema.sql"),
+    include_str!("schema_v4.sql"),
+    include_str!("schema_v5.sql"),
+    include_str!("schema_v6.sql"),
+    include_str!("schema_quorum.sql")
+);
+const GOVERNED_WAIVER_SCHEMA_VERSION: &str = "writ-ledger-7-governed-waivers/1";
+const WAIVER_SCHEMA_VERSION: &str = "writ-ledger-waiver-lab/1";
+
+fn waiver_schema(base: &str) -> Result<String, StoreError> {
+    let mut schema = base.to_owned();
+    for (tail, additional) in [
+        (
+            "'read_session', 'key_revocation'",
+            ", 'waiver_request', 'waiver'",
+        ),
+        (
+            "'approver', 'signoff_authority', 'operator', 'revoker'",
+            ", 'waiver_authority'",
+        ),
+        ("'registration_start', 'read_session'", ", 'waive'"),
+        (
+            "'grant', 'signoff', 'credential', 'subject', 'role'",
+            ", 'waiver'",
+        ),
+        (
+            "'role_changed', 'registration_started', 'read_session'",
+            ", 'waiver_requested', 'waived'",
+        ),
+    ] {
+        let constraint = format!("{tail}))");
+        if schema.matches(&constraint).count() != 1 {
+            return Err(unavailable("initialize", "waiver schema"));
+        }
+        schema = schema.replacen(&constraint, &format!("{tail}{additional}))"), 1);
+    }
+    schema.push_str(include_str!("schema_waiver.sql"));
+    Ok(schema)
+}
 /// Older versions [`SqliteLedger::upgrade`] accepts.
 pub const SCHEMA_VERSION_V3: &str = "writ-ledger-3";
 /// See [`SCHEMA_VERSION_V3`].
@@ -239,8 +305,13 @@ pub struct SqliteLedger {
     // Field order matters (no custom Drop): fields drop in declaration order, so the
     // connection closes before the ownership lock is released.
     inner: Mutex<Inner>,
+    anonymous_login: Mutex<()>,
     epoch: u64,
     id: LedgerId,
+    waiver_lab: bool,
+    governed_waivers: bool,
+    quorum_lab: bool,
+    collision_review: bool,
     /// The approval channel configured once for approval service (M1); none: every
     /// ceremony and registration is refused.
     channel: std::sync::OnceLock<writ_broker::human::ApprovalChannel>,
@@ -461,6 +532,15 @@ fn meta_value(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> 
 /// and `version` (with a valid `ledger_id` for `writ-ledger-4`). Any failure is
 /// `initialize schema` (or the SQLite code) and nothing in the file is changed.
 fn verify(conn: &Connection, schema_text: &str, want: &str) -> Result<(), StoreError> {
+    verify_journal_view(conn, schema_text, want, "wal")
+}
+
+fn verify_journal_view(
+    conn: &Connection,
+    schema_text: &str,
+    want: &str,
+    journal_mode: &str,
+) -> Result<(), StoreError> {
     let schema = |_| unavailable("initialize", "schema");
     let sql = |e: rusqlite::Error| unavailable("initialize", code_name(&e));
     let found = schema_objects(conn).map_err(sql)?;
@@ -496,7 +576,7 @@ fn verify(conn: &Connection, schema_text: &str, want: &str) -> Result<(), StoreE
     let mode: String = conn
         .query_row("PRAGMA journal_mode", [], |r| r.get(0))
         .map_err(sql)?;
-    if mode != "wal" {
+    if mode != journal_mode {
         return Err(schema(()));
     }
     let check: String = conn
@@ -539,7 +619,23 @@ fn bump_epoch(conn: &mut Connection) -> Result<u64, StoreError> {
     Ok(next)
 }
 
-fn finish(mut conn: Connection, lock: OwnerLock) -> Result<SqliteLedger, StoreError> {
+fn verify_production(conn: &Connection) -> Result<&'static str, StoreError> {
+    // A missing or damaged meta table falls through to exact schema verification,
+    // which reports the original SQLite or schema error without mutation.
+    let version = meta_value(conn, "schema_version").ok().flatten();
+    let (schema, version) = match version.as_deref() {
+        Some(SCHEMA_VERSION_V6) => (SCHEMA_V6, SCHEMA_VERSION_V6),
+        _ => (SCHEMA, SCHEMA_VERSION),
+    };
+    verify(conn, schema, version)?;
+    Ok(version)
+}
+
+fn finish(
+    mut conn: Connection,
+    lock: OwnerLock,
+    version: &str,
+) -> Result<SqliteLedger, StoreError> {
     conn.execute_batch("PRAGMA synchronous = FULL;")
         .map_err(|e| unavailable("initialize", code_name(&e)))?;
     let id = meta_value(&conn, "ledger_id")
@@ -556,6 +652,11 @@ fn finish(mut conn: Connection, lock: OwnerLock) -> Result<SqliteLedger, StoreEr
         }),
         epoch,
         id,
+        waiver_lab: version == WAIVER_SCHEMA_VERSION,
+        governed_waivers: version == GOVERNED_WAIVER_SCHEMA_VERSION,
+        quorum_lab: version == QUORUM_SCHEMA_VERSION,
+        collision_review: version == "writ-ledger-7-collision-review/1",
+        anonymous_login: Mutex::new(()),
         channel: std::sync::OnceLock::new(),
         _lock: Some(lock),
     })
@@ -649,6 +750,61 @@ impl SqliteLedger {
     /// `-shm` file this call created are removed (S-2); the `.owner` lock file may
     /// remain (empty, harmless).
     pub fn create(path: &Path) -> Result<SqliteLedger, StoreError> {
+        Self::create_with_schema(path, SCHEMA, SCHEMA_VERSION)
+    }
+
+    /// Create an evaluator fixture ledger that ordinary ownership entry points refuse.
+    pub fn create_evaluator_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
+        Self::create_with_schema(path, SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)
+    }
+
+    /// Create a new disposable D-053 waiver ledger using its distinct schema.
+    pub fn create_waiver_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
+        Self::create_with_schema(path, &waiver_schema(SCHEMA_V6)?, WAIVER_SCHEMA_VERSION)
+    }
+
+    /// Create a disposable quorum ledger. Production and older lab profiles retain their schemas.
+    pub fn create_quorum_lab(path: &Path) -> Result<Self, StoreError> {
+        Self::create_with_schema(path, QUORUM_SCHEMA, QUORUM_SCHEMA_VERSION)
+    }
+
+    /// Reopen the exact quorum profile after verifying its schema and identity.
+    pub fn open_quorum_lab(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_schema(path, QUORUM_SCHEMA, QUORUM_SCHEMA_VERSION)
+    }
+
+    pub(crate) fn quorum_lab_enabled(&self) -> bool {
+        self.quorum_lab
+    }
+
+    /// Create an explicitly provisioned waiver-capable ledger. Human authority, policy,
+    /// authenticated ingress and snapshot verification must be supplied by the owner.
+    pub fn create_governed_waivers(path: &Path) -> Result<Self, StoreError> {
+        Self::create_with_schema(
+            path,
+            &waiver_schema(SCHEMA)?,
+            GOVERNED_WAIVER_SCHEMA_VERSION,
+        )
+    }
+
+    /// Open only the exact governed profile. Fixture ledgers fail schema verification.
+    pub fn open_governed_waivers(path: &Path) -> Result<Self, StoreError> {
+        Self::open_with_schema(
+            path,
+            &waiver_schema(SCHEMA)?,
+            GOVERNED_WAIVER_SCHEMA_VERSION,
+        )
+    }
+
+    fn waivers_enabled(&self) -> bool {
+        self.waiver_lab || self.governed_waivers
+    }
+
+    fn create_with_schema(
+        path: &Path,
+        schema: &str,
+        version: &str,
+    ) -> Result<SqliteLedger, StoreError> {
         let canonical = new_identity(path)?;
         let lock = take_ownership(&canonical)?;
         match OpenOptions::new()
@@ -671,13 +827,20 @@ impl SqliteLedger {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| unavailable("initialize", code_name(&e)))?;
-            tx.execute_batch(SCHEMA)
+            tx.execute_batch(schema)
                 .map_err(|e| unavailable("initialize", code_name(&e)))?;
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('ledger_id', ?1)",
                 [LedgerId::random()?.as_str()],
             )
             .map_err(|e| unavailable("initialize", code_name(&e)))?;
+            if version != SCHEMA_VERSION {
+                tx.execute(
+                    "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+                    [version],
+                )
+                .map_err(|e| unavailable("initialize", code_name(&e)))?;
+            }
             tx.commit()
                 .map_err(|e| unavailable("initialize", code_name(&e)))?;
             let mode: String = conn
@@ -688,7 +851,7 @@ impl SqliteLedger {
             }
             Ok(conn)
         })();
-        match result.and_then(|conn| finish(conn, lock)) {
+        match result.and_then(|conn| finish(conn, lock, version)) {
             Ok(ledger) => Ok(ledger),
             Err(e) => {
                 let _ = fs::remove_file(&canonical);
@@ -713,8 +876,99 @@ impl SqliteLedger {
         let canonical = existing_identity(path)?;
         let lock = take_ownership(&canonical)?;
         let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        verify(&conn, SCHEMA, SCHEMA_VERSION)?;
-        finish(conn, lock)
+        let version = verify_production(&conn)?;
+        finish(conn, lock, version)
+    }
+
+    /// Open an explicitly provisioned evaluator fixture ledger.
+    pub fn open_evaluator_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
+        Self::open_with_schema(path, SCHEMA_V6, EVALUATOR_LAB_SCHEMA_VERSION)
+    }
+
+    /// Open an explicitly staged successor review copy. Ordinary serving open
+    /// accepts only approved production revisions.
+    #[cfg(any(test, feature = "legacy-collision-review"))]
+    pub fn open_collision_review(path: &Path) -> Result<Self, StoreError> {
+        let schema = [SCHEMA, include_str!("schema_collision_review.sql")].concat();
+        Self::open_with_schema(path, &schema, "writ-ledger-7-collision-review/1")
+    }
+
+    /// Inspect a stopped review candidate without acquiring a new writer epoch.
+    /// A clean candidate is read immutably after checking its native WAL header.
+    /// Committed frames left by a crashed writer require an ordinary read-only
+    /// WAL reader. Both paths hold the canonical ownership lock until completion.
+    #[cfg(any(test, feature = "legacy-collision-review"))]
+    pub fn inspect_collision_review_request_id(
+        path: &Path,
+        tenant: &str,
+        project: &str,
+        original: &str,
+        fresh_fingerprint: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let canonical = existing_identity(path)?;
+        let _owner = take_ownership(&canonical)?;
+        let mut clean = true;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            match fs::symlink_metadata(sidecar(&canonical, suffix)) {
+                Err(error) if error.kind() == ErrorKind::NotFound => (),
+                Ok(meta) if meta.is_file() && meta.nlink() == 1 => clean = false,
+                _ => return Err(unavailable("read", "ambiguous journal")),
+            }
+        }
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let (conn, mode) = if clean {
+            let mut header = [0; 20];
+            File::open(&canonical)
+                .and_then(|mut db| db.read_exact(&mut header))
+                .map_err(|_| unavailable("read", "io"))?;
+            if &header[..16] != b"SQLite format 3\0" || header[18..20] != [2, 2] {
+                return Err(unavailable("read", "schema"));
+            }
+            // SQLite interprets '?' and '#' in file: URIs, including when the
+            // filesystem accepts non-UTF-8 path bytes.
+            let mut uri = String::from("file:");
+            for &byte in canonical.as_os_str().as_encoded_bytes() {
+                if byte.is_ascii_alphanumeric() || b"/.-_~".contains(&byte) {
+                    uri.push(char::from(byte));
+                } else {
+                    use std::fmt::Write;
+                    write!(&mut uri, "%{byte:02X}").map_err(|_| unavailable("read", "io"))?;
+                }
+            }
+            uri.push_str("?immutable=1&mode=ro");
+            (
+                connect(Path::new(&uri), flags | OpenFlags::SQLITE_OPEN_URI)?,
+                "delete",
+            )
+        } else {
+            (connect(&canonical, flags)?, "wal")
+        };
+        let schema = [SCHEMA, include_str!("schema_collision_review.sql")].concat();
+        verify_journal_view(&conn, &schema, "writ-ledger-7-collision-review/1", mode)?;
+        approval_store::lookup_collision_review_id(
+            &conn,
+            tenant,
+            project,
+            original,
+            fresh_fingerprint,
+        )
+    }
+
+    /// Reopen an explicitly provisioned D-053 disposable ledger.
+    pub fn open_waiver_lab(path: &Path) -> Result<SqliteLedger, StoreError> {
+        Self::open_with_schema(path, &waiver_schema(SCHEMA_V6)?, WAIVER_SCHEMA_VERSION)
+    }
+
+    fn open_with_schema(
+        path: &Path,
+        schema: &str,
+        version: &str,
+    ) -> Result<SqliteLedger, StoreError> {
+        let canonical = existing_identity(path)?;
+        let lock = take_ownership(&canonical)?;
+        let conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        verify(&conn, schema, version)?;
+        finish(conn, lock, version)
     }
 
     /// Configure the approval channel this owned ledger serves (verifier, RP id, origin
@@ -746,8 +1000,7 @@ impl SqliteLedger {
         let _ = self.channel.set(channel);
     }
 
-    /// Explicit operator upgrade of an existing `writ-ledger-3`, `writ-ledger-4` or
-    /// `writ-ledger-5` ledger at `path` to the current schema, then take ownership of it
+    /// Explicit operator upgrade of a version 3, 4, 5 or 6 ledger at `path` to the current schema, then take ownership of it
     /// (D-035 item 5, D-036, D-040 O-14).
     ///
     /// Order: canonical identity; ownership lock; read-only verification of the exact
@@ -759,25 +1012,21 @@ impl SqliteLedger {
     /// recovery), carried-over `dispatched` receipts get no permit number (their
     /// uncertainty is retained by reconciliation), and there are no workflows until an
     /// operator creates them. Every carried-over grant gets the O-14 `legacy_grants`
-    /// marker (never executable again; no approval request, subject or role is invented).
+    /// marker for pre-M4 grants. A version-6 upgrade preserves authenticated M4 grants
+    /// and initializes an empty lifecycle authority table.
     pub fn upgrade(path: &Path) -> Result<SqliteLedger, StoreError> {
         let canonical = existing_identity(path)?;
         let lock = take_ownership(&canonical)?;
         let mut conn = connect(&canonical, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let older = [
-            (SCHEMA_V3, SCHEMA_VERSION_V3),
-            (SCHEMA_V4, SCHEMA_VERSION_V4),
-        ]
-        .into_iter()
-        .find(|(schema, version)| verify(&conn, schema, version).is_ok())
-        .map(|(_, version)| version);
-        let from = match older {
-            Some(version) => version,
-            None => {
-                verify(&conn, SCHEMA_V5, SCHEMA_VERSION_V5)?;
-                SCHEMA_VERSION_V5
-            }
+        let version = meta_value(&conn, "schema_version")
+            .map_err(|e| unavailable("upgrade", code_name(&e)))?;
+        let (schema, from) = match version.as_deref() {
+            Some(SCHEMA_VERSION_V3) => (SCHEMA_V3, SCHEMA_VERSION_V3),
+            Some(SCHEMA_VERSION_V4) => (SCHEMA_V4, SCHEMA_VERSION_V4),
+            Some(SCHEMA_VERSION_V6) => (SCHEMA_V6, SCHEMA_VERSION_V6),
+            _ => (SCHEMA_V5, SCHEMA_VERSION_V5),
         };
+        verify(&conn, schema, from)?;
         let sql = |e: rusqlite::Error| unavailable("upgrade", code_name(&e));
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -790,20 +1039,29 @@ impl SqliteLedger {
             )
             .map_err(sql)?;
         }
-        if from != SCHEMA_VERSION_V5 {
+        if from == SCHEMA_VERSION_V3 || from == SCHEMA_VERSION_V4 {
             tx.execute_batch(SCHEMA_V5_ADDITIONS).map_err(sql)?;
         }
-        tx.execute_batch(SCHEMA_V6_ADDITIONS).map_err(sql)?;
-        // O-14: every grant that exists before M4 becomes non-executable by a marker;
-        // the grant rows, their provenance, uses, reservations and receipts are kept.
+        if from != SCHEMA_VERSION_V6 {
+            tx.execute_batch(SCHEMA_V6_ADDITIONS).map_err(sql)?;
+            // O-14: every grant that exists before M4 becomes non-executable by a marker;
+            // the grant rows, their provenance, uses, reservations and receipts are kept.
+            tx.execute(
+                "INSERT INTO legacy_grants (label, upgraded_from) SELECT label, ?1 FROM grants",
+                [from],
+            )
+            .map_err(sql)?;
+        }
+        tx.execute_batch(include_str!("schema_delegation.sql"))
+            .map_err(sql)?;
         tx.execute(
-            "INSERT INTO legacy_grants (label, upgraded_from) SELECT label, ?1 FROM grants",
-            [from],
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [SCHEMA_VERSION],
         )
         .map_err(sql)?;
         tx.commit().map_err(sql)?;
         verify(&conn, SCHEMA, SCHEMA_VERSION)?;
-        finish(conn, lock)
+        finish(conn, lock, SCHEMA_VERSION)
     }
 
     /// This ledger's identity (bind its effect store to it).
@@ -878,7 +1136,8 @@ impl SqliteLedger {
         let n: i64 = self
             .lock("read")?
             .conn
-            .query_row("SELECT count(*) FROM audit_refusals", [], |r| r.get(0))
+            .query_row("SELECT count(*) + coalesce((SELECT CAST(value AS INTEGER) FROM meta
+                    WHERE key = 'read-session-begin-denial-v1/expired-total'), 0) FROM audit_refusals", [], |r| r.get(0))
             .map_err(|e| unavailable("read", code_name(&e)))?;
         u64::try_from(n).map_err(|_| unavailable("read", "schema"))
     }
@@ -917,6 +1176,38 @@ impl SqliteLedger {
             tx.execute("INSERT INTO audit_refusals (code) VALUES (?1)", [code])
                 .map(|_| ())
         })
+    }
+
+    fn audit_transition(
+        &self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.transact("audit", |tx| {
+            tx.execute(
+                "INSERT INTO audit_refusals (code) VALUES (?1)",
+                [refusal.code()],
+            )?;
+            if let Some((id, digest)) = refusal.seal_key() {
+                if keys::revoked_text_in(tx, id, digest)? {
+                    // A revoked ingress key cannot attribute even a refusal to this scope.
+                    return Ok(End::Commit(()));
+                }
+            }
+            let record_current = match refusal.record_key() {
+                Some((id, digest)) => !keys::revoked_text_in(tx, id, digest)?,
+                None => false,
+            };
+            let metadata =
+                writ_broker::writ_kernel::json::canonical(&refusal.metadata(record_current))
+                    .map_err(|_| BodyError::Integrity)?;
+            let key = format!("workflow-transition-refusal-v1/{}", tx.last_insert_rowid());
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                (key, metadata),
+            )?;
+            Ok(End::Commit(()))
+        })
+        .map_err(StoreError::from)
     }
 
     fn floor(&self) -> Result<Option<Timestamp>, StoreError> {
@@ -977,6 +1268,13 @@ impl LedgerStore for &SqliteLedger {
         self.audit(code)
     }
 
+    fn record_transition_refusal(
+        &mut self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.audit_transition(refusal)
+    }
+
     fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {
         self.floor()
     }
@@ -999,6 +1297,13 @@ impl LedgerStore for SqliteLedger {
         self.audit(code)
     }
 
+    fn record_transition_refusal(
+        &mut self,
+        refusal: &writ_broker::workflow::TransitionRefusal,
+    ) -> Result<(), StoreError> {
+        self.audit_transition(refusal)
+    }
+
     fn time_floor(&self) -> Result<Option<Timestamp>, StoreError> {
         self.floor()
     }
@@ -1012,22 +1317,11 @@ impl LedgerStore for SqliteLedger {
     }
 }
 
-impl GrantLedger for SqliteLedger {
-    /// D-042 X1 (finding S1): `writ-ledger-6` (the only schema this ledger opens) mints
-    /// executable grants only inside its own approval ceremony
-    /// (`ApprovalLedger::finish_ceremony`), so this path refuses every grant, whatever its
-    /// provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) or
-    /// label (`approval/` is reserved for the ceremony). The fenced transaction still runs, so
-    /// ownership and fault semantics are unchanged; it writes nothing.
-    fn insert_grant(&self, grant: &NewGrant) -> Result<GrantInsert, StoreError> {
-        let _ = grant;
-        self.transact("approve", |_tx| Ok(End::Rollback(GrantInsert::Refused)))
-            .map_err(StoreError::from)
-    }
-
-    fn reserve(
+impl SqliteLedger {
+    fn reserve_for(
         &self,
         request: &ReserveRequest<'_>,
+        delegated: Option<(&delegation_authority::CeremonyProof<'_>, Timestamp)>,
     ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure> {
         let key = (request.tenant_id(), request.idempotency_key());
         self.transact("reserve", |tx| {
@@ -1046,6 +1340,13 @@ impl GrantLedger for SqliteLedger {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
+            if let Some((proof, now)) = delegated {
+                if found.as_ref().is_none_or(|(_, _, status)| status == "reserved") {
+                if let Err(reason) = proof.require_grant(tx, request.grant_label(), request.fingerprint(), now)? {
+                    return Ok(End::Rollback(Err(reason)));
+                }
+                }
+            }
             if let Some((fingerprint, grant_label, status)) = found {
                 let status = ReceiptStatus::parse(&status).ok_or(BodyError::Integrity)?;
                 let stored = StoredReceipt {
@@ -1067,8 +1368,15 @@ impl GrantLedger for SqliteLedger {
             if let Err(refusal) = workflow::check_prerequisite(tx, request)? {
                 return Ok(End::Rollback(Err(refusal)));
             }
+            if delegated.is_none() {
+                if let Some((realm,project)) = request.grant_realm_scope() {
+                if delegation_authority::admitted_realm(tx,request.tenant_id(),project)?.as_deref() == Some(realm) {
+                    return Ok(End::Rollback(Err(Refusal::Approval(writ_broker::approval::ApprovalCode::SeparationViolated))));
+                }
+            }
+            }
             if let Some(label) = request.grant_label() {
-                let stored = stored_grant(tx, label)?;
+                let stored = stored_grant_for(tx, label, delegated.map(|_| request.fingerprint()))?;
                 match request.check_grant(stored.as_ref()) {
                     GrantCheck::Consume => {}
                     GrantCheck::Refuse(refusal) => return Ok(End::Rollback(Err(refusal))),
@@ -1102,73 +1410,30 @@ impl GrantLedger for SqliteLedger {
     }
 }
 
-/// The grant `label` with its provenance as read inside a transaction (`None`: no such
-/// grant). An unrepresentable stored expiry is an integrity failure.
-fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, BodyError> {
-    let row: Option<(String, i64, i64, i64, i64)> = tx
-        .query_row(
-            "SELECT binding, expires_s, expires_ns, max_uses, uses FROM grants WHERE label = ?1",
-            [label],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-        )
-        .optional()?;
-    let Some((binding, secs, nanos, max_uses, uses)) = row else {
-        return Ok(None);
-    };
-    let provenance = tx
-        .query_row(
-            "SELECT version, approver_id, approver_issuer, channel, approved_at, verdict, \
-             auth_evidence_ref, request_fingerprint, policy_bundle_sha \
-             FROM grant_provenance WHERE label = ?1",
-            [label],
-            |r| {
-                Ok(StoredProvenance {
-                    version: r.get(0)?,
-                    approver_id: r.get(1)?,
-                    issuer: r.get(2)?,
-                    channel: r.get(3)?,
-                    approved_at: r.get(4)?,
-                    verdict: r.get(5)?,
-                    evidence_ref: r.get(6)?,
-                    request_fingerprint: r.get(7)?,
-                    policy_bundle_sha: r.get(8)?,
-                })
-            },
-        )
-        .optional()?;
-    let marked: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM legacy_grants WHERE label = ?1)",
-        [label],
-        |r| r.get(0),
-    )?;
-    // D-042 X1, X2: executable only with the link the ledger's own ceremony wrote, re-read
-    // inside this transaction (with the approved request's agent).
-    let approval = approval_store::approval_link(tx, label, &binding)?;
-    let legacy = marked || approval.is_none();
-    let revoked = approval_store::grant_revoked(tx, label)?;
-    Ok(Some(StoredGrant {
-        binding,
-        expires_at: u32::try_from(nanos)
-            .ok()
-            .and_then(|n| timestamp_from_parts(secs, n))
-            .ok_or(BodyError::Integrity)?,
-        max_uses,
-        uses,
-        provenance,
-        legacy,
-        revoked,
-        approval,
-    }))
-}
-
-impl ExecuteLedger for SqliteLedger {
-    fn dispatch(
+impl SqliteLedger {
+    fn dispatch_for(
         &self,
         intent: &DispatchIntent<'_>,
+        delegated: Option<(&delegation_authority::CeremonyProof<'_>, Timestamp)>,
     ) -> Result<Result<Dispatched, Refusal>, TxFailure> {
         let key = (intent.tenant_id(), intent.idempotency_key());
         self.transact("dispatch", |tx| {
             // J-3: and again inside T-dispatch; the receipt stays `reserved`.
+            if let Some((proof, now)) = delegated {
+                if let Err(reason) =
+                    proof.require_grant(tx, intent.grant_label(), intent.fingerprint(), now)?
+                {
+                    return Ok(End::Rollback(Err(reason)));
+                }
+            } else if let Some((realm, project)) = intent.grant_realm_scope() {
+                if delegation_authority::admitted_realm(tx, intent.tenant_id(), project)?.as_deref()
+                    == Some(realm)
+                {
+                    return Ok(End::Rollback(Err(Refusal::Approval(
+                        writ_broker::approval::ApprovalCode::SeparationViolated,
+                    ))));
+                }
+            }
             if let Some((id, digest)) = intent.seal_key() {
                 if keys::revoked_in(tx, id, digest)? {
                     return Ok(End::Rollback(Err(Refusal::IngressUnauthenticated)));
@@ -1194,7 +1459,13 @@ impl ExecuteLedger for SqliteLedger {
             let grant_expires_at = match intent.grant_label() {
                 None => None,
                 Some(label) => {
-                    let stored = stored_grant(tx, label)?;
+                    let stored =
+                        stored_grant_for(tx, label, delegated.map(|_| intent.fingerprint()))?;
+                    if let (Some((_, now)), Some(grant)) = (delegated, stored.as_ref()) {
+                        if now >= grant.expires_at {
+                            return Ok(End::Rollback(Err(Refusal::GrantExpired)));
+                        }
+                    }
                     let used: bool = tx.query_row(
                         "SELECT EXISTS (SELECT 1 FROM grant_uses \
                          WHERE label = ?1 AND tenant_id = ?2 AND idempotency_key = ?3)",
@@ -1247,6 +1518,103 @@ impl ExecuteLedger for SqliteLedger {
             })))
         })
     }
+}
+
+impl GrantLedger for SqliteLedger {
+    /// D-042 X1 (finding S1): production ledgers mint
+    /// executable grants only inside its own approval ceremony
+    /// (`ApprovalLedger::finish_ceremony`), so this path refuses every grant, whatever its
+    /// provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) or
+    /// label (`approval/` is reserved for the ceremony). The fenced transaction still runs, so
+    /// ownership and fault semantics are unchanged; it writes nothing.
+    fn insert_grant(&self, grant: &NewGrant) -> Result<GrantInsert, StoreError> {
+        let _ = grant;
+        self.transact("approve", |_tx| Ok(End::Rollback(GrantInsert::Refused)))
+            .map_err(StoreError::from)
+    }
+
+    fn reserve(
+        &self,
+        request: &ReserveRequest<'_>,
+    ) -> Result<Result<ReserveOutcome, Refusal>, TxFailure> {
+        self.reserve_for(request, None)
+    }
+}
+
+/// The grant `label` with its provenance as read inside a transaction (`None`: no such
+/// grant). An unrepresentable stored expiry is an integrity failure.
+fn stored_grant(tx: &Connection, label: &str) -> Result<Option<StoredGrant>, BodyError> {
+    stored_grant_for(tx, label, None)
+}
+
+fn stored_grant_for(
+    tx: &Connection,
+    label: &str,
+    delegated_fingerprint: Option<&str>,
+) -> Result<Option<StoredGrant>, BodyError> {
+    let row: Option<(String, i64, i64, i64, i64)> = tx
+        .query_row(
+            "SELECT binding, expires_s, expires_ns, max_uses, uses FROM grants WHERE label = ?1",
+            [label],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    let Some((binding, secs, nanos, max_uses, uses)) = row else {
+        return Ok(None);
+    };
+    let provenance = tx
+        .query_row(
+            "SELECT version, approver_id, approver_issuer, channel, approved_at, verdict, \
+             auth_evidence_ref, request_fingerprint, policy_bundle_sha \
+             FROM grant_provenance WHERE label = ?1",
+            [label],
+            |r| {
+                Ok(StoredProvenance {
+                    version: r.get(0)?,
+                    approver_id: r.get(1)?,
+                    issuer: r.get(2)?,
+                    channel: r.get(3)?,
+                    approved_at: r.get(4)?,
+                    verdict: r.get(5)?,
+                    evidence_ref: r.get(6)?,
+                    request_fingerprint: r.get(7)?,
+                    policy_bundle_sha: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let marked: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM legacy_grants WHERE label = ?1)",
+        [label],
+        |r| r.get(0),
+    )?;
+    // D-042 X1, X2: executable only with the link the ledger's own ceremony wrote, re-read
+    // inside this transaction (with the approved request's agent).
+    let approval = approval_store::approval_link(tx, label, &binding, delegated_fingerprint)?;
+    let legacy = marked || approval.is_none();
+    let revoked = approval_store::grant_revoked(tx, label)?;
+    Ok(Some(StoredGrant {
+        binding,
+        expires_at: u32::try_from(nanos)
+            .ok()
+            .and_then(|n| timestamp_from_parts(secs, n))
+            .ok_or(BodyError::Integrity)?,
+        max_uses,
+        uses,
+        provenance,
+        legacy,
+        revoked,
+        approval,
+    }))
+}
+
+impl ExecuteLedger for SqliteLedger {
+    fn dispatch(
+        &self,
+        intent: &DispatchIntent<'_>,
+    ) -> Result<Result<Dispatched, Refusal>, TxFailure> {
+        self.dispatch_for(intent, None)
+    }
 
     fn observe_effect(&self, observation: &Observation<'_>) -> Result<(), TxFailure> {
         let receipt = observation.receipt();
@@ -1262,8 +1630,16 @@ impl ExecuteLedger for SqliteLedger {
             let changed = tx.execute(
                 "UPDATE receipts SET status = ?4 \
                  WHERE tenant_id = ?1 AND idempotency_key = ?2 AND fingerprint = ?3 \
-                 AND status = 'dispatched'",
-                (key.0, key.1, receipt.fingerprint(), status),
+                 AND status = 'dispatched' AND EXISTS (SELECT 1 FROM receipt_permits \
+                     WHERE tenant_id = ?1 AND idempotency_key = ?2 AND permit_number = ?5)",
+                (
+                    key.0,
+                    key.1,
+                    receipt.fingerprint(),
+                    status,
+                    i64::try_from(observation.permit_number())
+                        .map_err(|_| BodyError::StateConflict)?,
+                ),
             )?;
             if changed != 1 {
                 return Err(BodyError::StateConflict);
@@ -1750,14 +2126,14 @@ mod tests {
     }
 
     #[test]
-    fn new_ledger_is_writ_ledger_6_with_an_identity_and_without_a_floor() {
+    fn new_ledger_has_the_current_schema_an_identity_and_no_floor() {
         let db = tmp("v4");
         let l = SqliteLedger::create(&db).unwrap();
         assert_eq!(
             meta_value(&l.db().conn, "schema_version")
                 .unwrap()
                 .as_deref(),
-            Some("writ-ledger-6")
+            Some(SCHEMA_VERSION)
         );
         let id = meta_value(&l.db().conn, "ledger_id").unwrap().unwrap();
         assert_eq!(LedgerId::parse(&id).as_ref(), Some(l.ledger_id()));

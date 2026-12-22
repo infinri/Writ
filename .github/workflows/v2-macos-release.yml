@@ -1,0 +1,504 @@
+name: V2 native release staging
+on:
+  push:
+    branches:
+      - v2/architecture-rebuild
+      - main
+  pull_request:
+    branches:
+      - v2/architecture-rebuild
+      - main
+    paths:
+      - 'm12/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'rust-toolchain.toml'
+      - 'service/**'
+      - 'approval/**'
+      - 'vendor/serde_with/**'
+      - 'broker/**'
+      - 'containment/**'
+      - 'hostsys/**'
+      - 'kernel/**'
+      - 'm6/compiler/**'
+      - 'm6/management/**'
+      - 'm7/evidence-catalog/**'
+      - 'm9/management/**'
+      - 'm11/**'
+      - 'scripts/install-v2-core.sh'
+      - 'keys/**'
+      - 'persistence/sqlite/**'
+      - 'rpc/**'
+      - 'm1/tools/install-sqlite.sh'
+      - 'm5/authenticator-trials/verify_readback.py'
+      - 'm5/model-contracts/curl-runtime.py'
+      - '.github/workflows/v2-macos-release.yml'
+permissions:
+  contents: read
+jobs:
+  m12-macos:
+    name: M12 native macOS Intel migration and staging tests
+    if: github.event.repository.private == false
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact source and run native M12 suite
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Source: %s\n' "$GITHUB_SHA"
+          sw_vers
+          uname -m
+          python --version
+          # Use a physical path so staged paths compare exactly on macOS.
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          native_log="$RUNNER_TEMP/writ-native-migration.log"
+          python -B -m unittest discover -v -s m12/migration-fixtures > "$native_log" 2>&1 || {
+            status=$?
+            cat "$native_log"
+            python - "$native_log" <<'PYTHON'
+          import re
+          import sys
+          from pathlib import Path
+
+          log = Path(sys.argv[1]).read_text(errors="replace")
+          cases = re.findall(r"^(?:ERROR|FAIL): (test_[A-Za-z0-9_]{1,160}) ", log, re.MULTILINE)
+          print("::error title=Native migration suite::" + (", ".join(cases[:8]) or "Unittest failed before case summary"))
+          PYTHON
+            exit "$status"
+          }
+          cat "$native_log"
+      - name: Install the native Rust policy compiler and verify its output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          stage="$RUNNER_TEMP/writ-native-install"
+          mkdir -m 700 "$stage" "$stage/bin"
+          installed="$stage/bin/writ-policy-compile"
+          export RUSTUP_TOOLCHAIN=1.99.1
+          python -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" --output "$installed"
+          python -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" --output "$stage/rebuilt"
+          if ! cmp -s "$installed" "$stage/rebuilt"; then
+            shasum -a 256 "$installed" "$stage/rebuilt"
+            dwarfdump --uuid "$installed" "$stage/rebuilt"
+            echo '::error title=Native compiler reproduction::Two clean builds differ.'
+            exit 1
+          fi
+          test "$(lipo -archs "$installed")" = x86_64
+          "$installed" m6/compiler/fixtures/deny.input.json > "$stage/accepted.json" || {
+            python - "$stage/accepted.json" <<'PYTHON'
+          import json
+          import re
+          import sys
+
+          report = json.load(open(sys.argv[1]))
+          codes = [code for code in report.get("diagnostics", []) if re.fullmatch("[A-Z_0-9]{1,80}", code)]
+          print("::error title=Installed policy compiler refused reviewed fixture::" + ",".join(codes[:4]))
+          PYTHON
+            exit 1
+          }
+          status=0
+          "$installed" - </dev/null > "$stage/refused.json" || status=$?
+          test "$status" -eq 1
+          python3 - "$stage" <<'PYTHON'
+          import json
+          from pathlib import Path
+          import sys
+
+          stage = Path(sys.argv[1])
+          seal = json.loads(Path("m6/compiler/fixtures/deny.seal.json").read_bytes())
+          accepted = json.loads((stage / "accepted.json").read_bytes())
+          assert accepted["bundle_digest"] == seal["bundle_digest"]
+          assert accepted["status"] == "accepted_offline"
+          assert accepted["runtime_authority"] is False
+          assert json.loads((stage / "refused.json").read_bytes())["status"] == "refused"
+          PYTHON
+          shasum -a 256 "$installed"
+      - uses: actions/checkout@v4
+        with:
+          ref: 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          path: prior-compiler-source
+          persist-credentials: false
+      - name: Upgrade and roll back the installed native advisory compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior_source="$GITHUB_WORKSPACE/prior-compiler-source"
+          test "$(git -C "$prior_source" rev-parse HEAD)" = 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          prior="$RUNNER_TEMP/prior-native-compiler"
+          RUSTUP_TOOLCHAIN=1.99.1 python -B m12/migration-fixtures/build_policy_compiler.py --repo "$prior_source" \
+            --source-commit 39fbd3fdc33d0b99c49802f016dd6295b937300d --output "$prior"
+          candidate="$RUNNER_TEMP/writ-native-install/bin/writ-policy-compile"
+          test "$(lipo -archs "$prior")" = x86_64
+          prior_digest="$(shasum -a 256 "$prior" | cut -d' ' -f1)"
+          candidate_digest="$(shasum -a 256 "$candidate" | cut -d' ' -f1)"
+          test "$prior_digest" != "$candidate_digest"
+          prefix="$RUNNER_TEMP/compiler-prefix"
+          evidence="$RUNNER_TEMP/compiler-install-evidence"
+          mkdir -m 700 "$prefix" "$evidence"
+          install_compiler() {
+            python -B m12/migration-fixtures/install_policy_compiler.py "$1" --root "$prefix" \
+              --sha256 "$2" --expected-current "$3"
+            test "$(shasum -a 256 "$prefix/writ-policy-compile" | cut -d' ' -f1)" = "$2"
+          }
+          verify_compiler() {
+            local fixtures="$1" step="$2"
+            "$prefix/writ-policy-compile" "$fixtures/deny.input.json" > "$evidence/$step.json"
+            python - "$evidence/$step.json" "$fixtures/deny.seal.json" <<'PYTHON'
+          import json
+          import sys
+
+          output, seal = [json.load(open(path)) for path in sys.argv[1:]]
+          assert output["status"] == "accepted_offline" and output["runtime_authority"] is False
+          assert output["bundle_digest"] == seal["bundle_digest"]
+          PYTHON
+          }
+          install_compiler "$prior" "$prior_digest" empty
+          verify_compiler "$prior_source/m6/compiler/fixtures" prior
+          install_compiler "$candidate" "$candidate_digest" "$prior_digest"
+          verify_compiler m6/compiler/fixtures candidate
+          otool -L "$prefix/writ-policy-compile" > "$evidence/candidate-load-commands.txt"
+          install_compiler "$prior" "$prior_digest" "$candidate_digest"
+          verify_compiler "$prior_source/m6/compiler/fixtures" restored
+          cmp "$evidence/prior.json" "$evidence/restored.json"
+          printf '%s %s\n' 'prior' "$prior_digest" 'candidate' "$candidate_digest" > "$evidence/binary-sha256.txt"
+          git rev-parse HEAD > "$evidence/candidate-source.txt"
+          git -C "$prior_source" rev-parse HEAD > "$evidence/prior-source.txt"
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          . .github/actions/native-checked.sh
+          run_checked "Signed compiler image" python -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior_source" --prior-binary "$prior" \
+            --candidate-repo "$GITHUB_WORKSPACE" --candidate-binary "$candidate" --target x86_64-apple-darwin \
+            --evidence "$evidence/image-drill"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m12-macos-intel-compiler-installation
+          path: ${{ runner.temp }}/compiler-install-evidence/
+          if-no-files-found: error
+  m12-linux:
+    name: M12 Linux ${{ matrix.label }} installed service
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            label: ARM64
+            architecture: aarch64
+            artifact: arm64
+          - runner: ubuntu-24.04
+            label: x86-64
+            architecture: x86_64
+            artifact: x86-64
+    env:
+      NATIVE_ARCH: ${{ matrix.architecture }}
+      NATIVE_TARGET: ${{ matrix.architecture }}-unknown-linux-gnu
+    if: github.event.repository.private == false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify exact source and install the pinned native build inputs
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(uname -m)" = "$NATIVE_ARCH"
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          WRIT_M1_TOOLCHAINS="$RUNNER_TEMP/m1" m1/tools/install-sqlite.sh "$RUNNER_TEMP/dl"
+      - name: Build and inventory the pinned native service
+        id: inventory
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-linux
+        run: |
+          sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
+          export SQLITE3_INCLUDE_DIR="$sqlite/include"
+          export SQLITE3_LIB_DIR="$sqlite/lib"
+          export SQLITE3_STATIC=1
+          export PKG_CONFIG_LIBDIR="$sqlite/lib/pkgconfig"
+          export RUSTUP_TOOLCHAIN=1.99.1
+          target="$NATIVE_TARGET"
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          python3 -B m12/migration-fixtures/service_cargo_bom.py \
+            --target "$target" --source-commit "$GITHUB_SHA" --evidence-dir "$evidence" > /dev/null 2> "$RUNNER_TEMP/writ-native-build.log" || {
+              tail -20 "$RUNNER_TEMP/writ-native-build.log"
+              printf '::error title=Native service inventory::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-build.log")"
+              exit 1
+            }
+          printf 'bom_sha256=%s\n' "$(sha256sum "$evidence/service.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Install the inventoried service and verify durable bootstrap status
+        id: installed
+        shell: bash
+        run: |
+          binary="$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          python3 - "$evidence/service.cdx.json" "$binary" <<'PYTHON'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          manifest, binary = map(Path, sys.argv[1:])
+          with binary.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          if json.loads(manifest.read_bytes())["metadata"]["component"]["hashes"] != [{"alg": "SHA-256", "content": digest}]:
+              raise ValueError("service inventory differs from the installation input")
+          PYTHON
+          python3 -B m12/migration-fixtures/rehearse_service_install.py \
+            "$binary" --architecture "$NATIVE_ARCH" --source-commit "$GITHUB_SHA" --runtime-bom "$evidence/installed.cdx.json" \
+            > "$evidence/installation.log" 2> "$RUNNER_TEMP/writ-native-install.log" || {
+              cat "$RUNNER_TEMP/writ-native-install.log"
+              printf '::error title=Native installation::%s\n' "$(tail -1 "$RUNNER_TEMP/writ-native-install.log")"
+              exit 1
+            }
+          cat "$evidence/installation.log"
+          printf 'bom_sha256=%s\n' "$(sha256sum "$evidence/installed.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Bind and validate the native service distribution SBOM
+        id: distribution
+        shell: bash
+        env:
+          BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
+          INSTALLED_BOM_SHA256: ${{ steps.installed.outputs.bom_sha256 }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          binary="$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
+          python3 -B m12/migration-fixtures/service_distribution_bom.py --binary "$binary" \
+            --source-commit "$GITHUB_SHA" --target "$NATIVE_TARGET" \
+            --build-bom "$evidence/service.cdx.json" --build-sha256 "$BUILD_BOM_SHA256" \
+            --installed-bom "$evidence/installed.cdx.json" --installed-sha256 "$INSTALLED_BOM_SHA256" \
+            > "$RUNNER_TEMP/service-distribution.cdx.json"
+          schema=m12/migration-fixtures/schemas/cyclonedx-1.6/bom-1.6.schema.json
+          printf '%s  %s\n' '1ebcb88a2c845ecb6ff7bee7aeabdff9422cb0347f3d6875b241bd444b7e098f' "$schema" | sha256sum --check
+          if ! /usr/bin/python3 -c 'import jsonschema'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends python3-jsonschema
+          fi
+          /usr/bin/python3 - "$schema" "$evidence/service.cdx.json" "$evidence/installed.cdx.json" \
+            "$RUNNER_TEMP/service-distribution.cdx.json" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          import jsonschema
+
+          schema, *reports = map(Path, sys.argv[1:])
+          validate = jsonschema.Draft7Validator(json.loads(schema.read_bytes())).validate
+          for report in reports:
+              validate(json.loads(report.read_bytes()))
+          PYTHON
+          mv "$RUNNER_TEMP/service-distribution.cdx.json" "$evidence/service-distribution.cdx.json"
+          printf 'sha256=%s\n' "$(sha256sum "$evidence/service-distribution.cdx.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Assemble corresponding Cargo sources and third-party notices for the native build
+        id: notices
+        shell: bash
+        env:
+          BUILD_BOM_SHA256: ${{ steps.inventory.outputs.bom_sha256 }}
+          INSTALLED_BOM_SHA256: ${{ steps.installed.outputs.bom_sha256 }}
+          RUSTUP_TOOLCHAIN: 1.99.1
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          . .github/actions/native-checked.sh
+          run_checked "Native service dependency review" python3 -B kernel/tools/check_deps.py --osv --sbom "$evidence/locked.cdx.json"
+          cache=("${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*)
+          args=()
+          for directory in "${cache[@]}"; do args+=(--crate-dir "$directory"); done
+          run_checked "Native service notices" python3 -B m12/migration-fixtures/service_cargo_notices.py \
+            --repo . --source-commit "$GITHUB_SHA" --build-bom "$evidence/service.cdx.json" \
+            --build-sha256 "$BUILD_BOM_SHA256" --dependency-bom "$evidence/locked.cdx.json" \
+            --dependency-sha256 "$(sha256sum "$evidence/locked.cdx.json" | cut -d' ' -f1)" \
+            --installed-bom "$evidence/installed.cdx.json" --installed-sha256 "$INSTALLED_BOM_SHA256" \
+            --sqlite-source "$RUNNER_TEMP/dl/sqlite-amalgamation-3540100.zip" --rust-sysroot "$(rustc --print sysroot)" \
+            "${args[@]}" --output "$evidence/service-cargo-notices.tar"
+          printf 'sha256=%s\n' "$(sha256sum "$evidence/service-cargo-notices.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Build the native operator tools and offline compiler
+        id: operators
+        shell: bash
+        env:
+          SERVICE_NOTICES: ${{ steps.notices.outputs.sha256 }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/writ-linux
+          RUSTUP_TOOLCHAIN: 1.99.1
+        run: |
+          set -euo pipefail
+          . .github/actions/native-checked.sh
+          run_checked "Native operator source revision" test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          run_checked "Native operator source worktree" git diff --quiet HEAD --
+          sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
+          export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
+          dir="$CARGO_TARGET_DIR/$NATIVE_TARGET/release"
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          for name in writ-legacy-approval-lookup writ-manage-local writ-approval-server; do
+            run_checked "Native inventory for $name" python3 -B m12/migration-fixtures/service_cargo_bom.py --source-commit "$GITHUB_SHA" --target "$NATIVE_TARGET" \
+              --binary "$name" --evidence-dir "$evidence/$name" > /dev/null
+          done
+          run_checked "Native offline compiler inventory" python3 -B m12/migration-fixtures/build_policy_compiler.py --source-commit "$GITHUB_SHA" \
+            --output "$dir/writ-policy-compile" --link-evidence "$evidence/writ-policy-compile"
+          cache=("${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*)
+          args=()
+          for directory in "${cache[@]}"; do args+=(--crate-dir "$directory"); done
+          run_checked "Native operator notices" python3 -B m12/migration-fixtures/operator_notices.py --source-commit "$GITHUB_SHA" --target "$NATIVE_TARGET" \
+            --binaries "$dir" --evidence "$evidence" --service-notices-sha256 "$SERVICE_NOTICES" "${args[@]}" \
+            --output "$evidence/operator-notices.tar"
+          printf 'notices=%s\n' "$(sha256sum "$evidence/operator-notices.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'approval=%s\n' "$(sha256sum "$dir/writ-approval-server" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'management=%s\n' "$(sha256sum "$dir/writ-manage-local" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'lookup=%s\n' "$(sha256sum "$dir/writ-legacy-approval-lookup" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf 'compiler=%s\n' "$(sha256sum "$dir/writ-policy-compile" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Assemble and exercise the unsigned Linux service and operator delivery
+        shell: bash
+        env:
+          LOOKUP: ${{ steps.operators.outputs.lookup }}
+          COMPILER: ${{ steps.operators.outputs.compiler }}
+          MANAGEMENT: ${{ steps.operators.outputs.management }}
+          APPROVAL: ${{ steps.operators.outputs.approval }}
+          OPERATOR_NOTICES: ${{ steps.operators.outputs.notices }}
+          BOM: ${{ steps.distribution.outputs.sha256 }}
+          NOTICES: ${{ steps.notices.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/writ-cargo-evidence"
+          delivery="$RUNNER_TEMP/native-delivery"
+          install="$RUNNER_TEMP/delivery-install"
+          mkdir -m 700 "$delivery" "$install"
+          . .github/actions/native-checked.sh
+          archive="$delivery/writ-service-operators-$NATIVE_TARGET.tar"
+          run_checked "Native delivery assembly" python3 -B m12/migration-fixtures/assemble_linux_delivery.py --source-commit "$GITHUB_SHA" \
+            --target "$NATIVE_TARGET" --binaries "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release" --evidence "$evidence" \
+            --lookup-sha256 "$LOOKUP" --compiler-sha256 "$COMPILER" --management-sha256 "$MANAGEMENT" --approval-sha256 "$APPROVAL" \
+            --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" --operator-notices-sha256 "$OPERATOR_NOTICES" \
+            --output "$archive" > "$delivery/files.json"
+          enterprise="$delivery/writ-enterprise-operators-$NATIVE_TARGET.tar"
+          run_checked "Enterprise delivery assembly" python3 -B m12/migration-fixtures/assemble_linux_delivery.py --profile enterprise --source-commit "$GITHUB_SHA" \
+            --target "$NATIVE_TARGET" --binaries "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release" --evidence "$evidence" \
+            --lookup-sha256 "$LOOKUP" --compiler-sha256 "$COMPILER" --management-sha256 "$MANAGEMENT" --approval-sha256 "$APPROVAL" \
+            --bom-sha256 "$BOM" --notices-sha256 "$NOTICES" --operator-notices-sha256 "$OPERATOR_NOTICES" \
+            --output "$enterprise" > "$delivery/enterprise-files.json"
+          tar -xf "$archive" -C "$install"
+          digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+          run_checked "Native delivery provenance" python3 -B m12/migration-fixtures/distribution_provenance.py --root "$install" --files "$delivery/files.json" \
+            --archive "$archive" --sha256 "$digest" --source-commit "$GITHUB_SHA" --profile local \
+            --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            prepare > "$delivery/assembly.intoto.json"
+          # Conventional signature/readback only. The temporary test key and
+          # signature are destroyed locally and are never release evidence.
+          signed_stage="$RUNNER_TEMP/conventional-native-stage"
+          mkdir -m 700 "$signed_stage"
+          install="$(run_checked "Native delivery signed readback" python3 -B m12/migration-fixtures/test_distribution_provenance.py \
+            --files "$delivery/files.json" --archive "$archive" --statement "$delivery/assembly.intoto.json" \
+            --stage-root "$signed_stage" --target "$NATIVE_TARGET" --sha256 "$digest" --source-commit "$GITHUB_SHA" \
+            --builder "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT")"
+          run_checked "Scan installed operator sources" python3 -B m12/migration-fixtures/scan_profile_sources.py \
+            --root "$install" --files "$delivery/files.json"
+          run_checked "Native delivery file SBOM" python3 -B m12/migration-fixtures/assemble_distribution.py \
+            --root "$install" --files "$delivery/files.json" --inventory-for "$digest" \
+            --created "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" > "$delivery/native-delivery.cdx.json"
+          /usr/bin/python3 - "$delivery/native-delivery.cdx.json" <<'PYTHON'
+          import json
+          import sys
+          from pathlib import Path
+          import jsonschema
+
+          schema = Path("m12/migration-fixtures/schemas/cyclonedx-1.6/bom-1.6.schema.json")
+          jsonschema.Draft7Validator(json.loads(schema.read_bytes())).validate(json.loads(Path(sys.argv[1]).read_bytes()))
+          PYTHON
+          prefix="$RUNNER_TEMP/delivery-compiler-prefix"
+          mkdir -m 700 "$prefix"
+          /usr/bin/python3 -E -s -S -B "$install/m12/migration-fixtures/install_policy_compiler.py" \
+            "$install/bin/writ-policy-compile" --root "$prefix" --sha256 "$COMPILER" --expected-current empty
+          "$prefix/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/delivery-policy.json"
+          /usr/bin/python3 -E -s -S -B "$install/m12/migration-fixtures/stage_legacy_collision.py" prepare-review --help >/dev/null
+          status=0
+          "$install/bin/writ-legacy-approval-lookup" "$install/absent" tenant project request fingerprint \
+            > "$RUNNER_TEMP/lookup.out" 2> "$RUNNER_TEMP/lookup.err" || status=$?
+          test "$status" = 1
+          test ! -s "$RUNNER_TEMP/lookup.out"
+          grep -Fx 'review successor unavailable' "$RUNNER_TEMP/lookup.err"
+          /usr/bin/python3 -E -s -S -B "$install/m9/access_review.py" export --help >/dev/null
+          /usr/bin/python3 -E -s -S -B "$install/m9/knowledge_import.py" --help >/dev/null
+          sqlite="$RUNNER_TEMP/m1/sqlite-3.54.1-r2"
+          export SQLITE3_INCLUDE_DIR="$sqlite/include" SQLITE3_LIB_DIR="$sqlite/lib" SQLITE3_STATIC=1
+          WRIT_TEST_NATIVE_DELIVERY="$install" CARGO_TARGET_DIR="$RUNNER_TEMP/writ-linux" RUSTUP_TOOLCHAIN=1.99.1 \
+            cargo test --locked --manifest-path m9/management/Cargo.toml --test memory_lifecycle --test audit_read --test grant_history --test knowledge_read
+          run_checked "Installed approval channel production contents" approval/browser-tests/check-release-binary.sh "$install/bin/writ-approval-server"
+          status=0
+          "$install/bin/writ-approval-server" > "$RUNNER_TEMP/approval.out" 2> "$RUNNER_TEMP/approval.err" || status=$?
+          test "$status" = 2
+          test ! -s "$RUNNER_TEMP/approval.out"
+          grep -q '^writ-approval-server: configuration refused:' "$RUNNER_TEMP/approval.err"
+          WRIT_TEST_NATIVE_DELIVERY="$install" WRIT_TEST_MANAGEMENT="$install/bin/writ-manage-local" \
+            run_checked "Installed browser management" python3 -B -m unittest discover -s m9 -p test_browser_management.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" WRIT_TEST_MANAGEMENT="$install/bin/writ-manage-local" \
+            run_checked "Installed operations collection and reporting" python3 -B -m unittest discover -s m9 -p test_collect_operations.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed scoped project and account administration" \
+            python3 -B -m unittest discover -s m9 -p test_installation_admin.py -v
+          # The service verifies every key-directory ancestor. Build-runner home
+          # permissions are separate from the disposable installation under test.
+          custody_parent="$(sudo mktemp -d /var/lib/writ-custody.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$custody_parent"
+          trap 'sudo rmdir -- "$custody_parent"' EXIT
+          WRIT_TEST_CUSTODY_PARENT="$custody_parent" WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed scoped key rotation and revocation" \
+            python3 -B -m unittest discover -s m9 -p test_key_custody.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed backup verification and restore staging" \
+            python3 -B -m unittest discover -s m9 -p test_check_backup.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed encrypted recovery" \
+            python3 -B -m unittest discover -s m12/migration-fixtures -p test_recover_local_stores.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed independently encrypted owner recovery" \
+            python3 -B -m unittest discover -s m12/migration-fixtures -p test_owner_recovery.py -v
+          WRIT_TEST_NATIVE_DELIVERY="$install" run_checked "Installed hold-aware compaction" \
+            python3 -B -m unittest discover -s m12/migration-fixtures -p test_compact_local_ceremonies.py -v
+          "$install/bin/writ-manage-local" help > "$RUNNER_TEMP/management-help.html"
+          cmp "$RUNNER_TEMP/management-help.html" "$install/m9/ui_assets/management-help.html"
+          status=0
+          "$install/bin/writ-manage-local" audit "$install/absent-management" "$install/absent-credential" \
+            </dev/null > "$RUNNER_TEMP/management.out" || status=$?
+          test "$status" = 1
+          cmp "$install/bin/writ-serviced" "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-serviced"
+          enterprise_root="$RUNNER_TEMP/enterprise-unpacked"
+          enterprise_stage="$RUNNER_TEMP/enterprise-stage"
+          mkdir -m 700 "$enterprise_root" "$enterprise_stage"
+          tar -xf "$enterprise" -C "$enterprise_root"
+          epin="$(sha256sum "$enterprise" | cut -d' ' -f1)"
+          builder="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          run_checked "Enterprise installation provenance" python3 -B m12/migration-fixtures/distribution_provenance.py \
+            --root "$enterprise_root" --files "$delivery/enterprise-files.json" --archive "$enterprise" --sha256 "$epin" \
+            --source-commit "$GITHUB_SHA" --profile enterprise --builder "$builder" prepare > "$delivery/enterprise.intoto.json"
+          selected="$(run_checked "Enterprise installation readback" python3 -B m12/migration-fixtures/test_distribution_provenance.py \
+            --files "$delivery/enterprise-files.json" --archive "$enterprise" --statement "$delivery/enterprise.intoto.json" \
+            --stage-root "$enterprise_stage" --target "$NATIVE_TARGET" --profile enterprise --sha256 "$epin" \
+            --source-commit "$GITHUB_SHA" --builder "$builder")"
+          /usr/bin/python3 -E -s -S -B "$selected/m10/postgres/native_recovery.py" --help > /dev/null
+          "$selected/bin/writ-policy-compile" m6/compiler/fixtures/deny.input.json > "$RUNNER_TEMP/enterprise-policy.json"
+          cmp "$RUNNER_TEMP/delivery-policy.json" "$RUNNER_TEMP/enterprise-policy.json"
+          mv "$delivery" "$evidence/native-delivery"
+      - uses: actions/checkout@v4
+        with:
+          ref: 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          path: prior-compiler-source
+          persist-credentials: false
+      - name: Exercise installed software image patch and rollback with two native compiler builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          prior="$GITHUB_WORKSPACE/prior-compiler-source"
+          test "$(git -C "$prior" rev-parse HEAD)" = 39fbd3fdc33d0b99c49802f016dd6295b937300d
+          RUSTUP_TOOLCHAIN=1.99.1 python3 -B m12/migration-fixtures/build_policy_compiler.py --repo "$prior" \
+            --source-commit 39fbd3fdc33d0b99c49802f016dd6295b937300d --output "$RUNNER_TEMP/prior-compiler"
+          . .github/actions/native-checked.sh
+          run_checked "Signed compiler image" python3 -B m12/migration-fixtures/test_assemble_profile.py --prior-repo "$prior" --prior-binary "$RUNNER_TEMP/prior-compiler" \
+            --candidate-repo "$GITHUB_WORKSPACE" --candidate-binary "$RUNNER_TEMP/writ-linux/$NATIVE_TARGET/release/writ-policy-compile" \
+            --target "$NATIVE_TARGET" --evidence "$RUNNER_TEMP/writ-cargo-evidence/image-drill"
+      - name: Retain the unsigned build inventory and link evidence
+        if: ${{ !cancelled() && steps.inventory.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: m12-linux-${{ matrix.artifact }}-build-evidence
+          path: ${{ runner.temp }}/writ-cargo-evidence/
+          if-no-files-found: error

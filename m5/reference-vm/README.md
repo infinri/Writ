@@ -27,8 +27,17 @@ In a reviewed checkout of the exact trial SHA on an amd64 Ubuntu 24.04 build mac
 
 ```bash
 set -euo pipefail
-test -z "$(git status --porcelain --untracked-files=no)" || exit 1
+umask 077
+read -rp 'Reviewed trial SHA (all six jobs passed, includes control correction): ' trial_sha
+[[ "$trial_sha" =~ ^[0-9a-f]{40}$ ]]
+test "$(git rev-parse HEAD)" = "$trial_sha"
+test -z "$(git status --porcelain)"
+. /etc/os-release
+test "$ID:$VERSION_ID:$(dpkg --print-architecture)" = ubuntu:24.04:amd64
 source m1/tools/env.sh
+test "$(rustc --version | cut -d' ' -f2)" = 1.99.1
+test "$(cargo --version | cut -d' ' -f2)" = 1.99.1
+test -f "$SQLITE3_LIB_DIR/libsqlite3.a"
 cargo build --release --locked -p writ-hostsys -p writ-service
 cargo build --locked --profile launcher -p writ-containment
 CARGO_TARGET_DIR=target/faults cargo build --locked --profile launcher -p writ-containment --features test-faults
@@ -54,7 +63,9 @@ Inside the designated guest, enter `sudo -i`, verify the staged checksums and co
 set -euo pipefail
 cd /root/writ
 sha256sum --check --strict SHA256SUMS
-cat commit.txt
+read -rp 'Independently reviewed trial SHA: ' trial_sha
+[[ "$trial_sha" =~ ^[0-9a-f]{40}$ ]]
+test "$(cat commit.txt)" = "$trial_sha"
 
 ./m5/reference-vm/setup.sh --designated-vm writ-ref-1 --probe-binary /root/writ/writ-probe \
   --image-name ubuntu-24.04-server-cloudimg-amd64.img \
@@ -90,12 +101,14 @@ Power off and roll back or destroy the guest as described in [local provisioning
 | `trial.sh` | starts a probe fixture as `writ` (`LimitCORE=0`, holding `/run/writ/admin.sock` 0600) to exercise denial checks and the synthetic canary control. It exports the fixture journal; prepares a `writ`-owned hard-link source in `/var/tmp` and a bind mount inside a test root; runs `writ-probe agent-deny` as the agent user; runs `writ-probe` as `writ` in its own delegated unit (`systemd-run -p Delegate=yes`, `--cgroup-delegated`, `--xdev-root`); runs separate sandbox probes as the job UID, then the VM-only negative controls below; every change is restored by an exit trap. |
 | `teardown.sh` | stops leftover units; unloads the AppArmor profile; removes, newest first, exactly what the state file lists (purges `bubblewrap` only if setup installed it); verifies nothing is left. |
 
+The compiled P-AGENT-USERNS control description at the sealed checkpoint still says “in group writ”. For this reference profile the private executable belongs to the configured job group. Use the observed group, UID, executable mode, allowed private-copy attempt and exact probe result from `trial.sh` for the control record.
+
 VM-only negative controls in `trial.sh` (each probe's runtime control runs inside every `writ-probe` report):
 
 | Control | Change | Expected |
 |---|---|---|
 | private copy without the AppArmor profile | `--bwrap` pointing at an unprofiled `root:writ` 0750 copy | P-USERNS `missing` |
-| test uid granted the profile | current script uses group `writ`; the private copy is restricted to the job group | P-AGENT-USERNS `missing` required; resolve the group mismatch before relying on this control |
+| test uid granted the profile | temporary UID in the private copy’s job group; record its identity and require `userns_private_bwrap=allowed` | P-AGENT-USERNS `missing` with reason `userns_private_bwrap: allowed` |
 | no delegation | probe unit without `Delegate=yes` | P-CGROUP `missing` |
 | unsupported filesystem | state, scratch and target roots on a tmpfs | P-FS-TYPE and P-RENAME `missing` |
 | hard links unprotected | `sysctl fs.protected_hardlinks=0` | P-HARDLINK `missing` |
@@ -107,7 +120,7 @@ VM-only negative controls in `trial.sh` (each probe's runtime control runs insid
 
 From `/root/writ-evidence/<time>-setup/`: `versions-before.txt`, `versions-after.txt` (kernel, kernel package, systemd, bubblewrap version, system and private binary digests, AppArmor profile digest and load state, util-linux, coreutils, glibc, apparmor package, cgroup controllers, the J-9 sysctls, LSMs, filesystem source, type, UUID and options of `/var/lib` and `/srv`), `digests.txt`, `apparmor-writ-bwrap.txt`, `filesystems.txt`, `layout.txt`, `identities.txt`, `state.txt`.
 
-From `/root/writ-evidence/<time>-trial/`: `baseline.json` (service-side `writ-readiness/1`), `jobside.json` (separate job-UID diagnostics), `agent-deny.json`, each `*-control.json` with its `.exit` and `.stderr`, `versions.txt`, `digests.txt` and `summary.txt` (one PASS or FAIL line per expectation). Record per-probe status in both reports, runtime control outcomes, the targeted VM control outcomes, `governed_ready` as emitted, the exact image name and SHA-256, hypervisor product and version, and the actual service, agent, desktop and job UIDs. The direct job-UID diagnostics do not supply the required launcher-mediated probes or a deployment proof. Treat absent checks as open. Deployment report validation requires each mandatory probe exactly once with status `ok`, including P-AGENT-DESKTOP. The probe CLI has no P-AGENT-DESKTOP collector. The [desktop probe obligation map](DESKTOP-PROBE.md) documents the fixture-only evaluator, pending guest collection and eight mandatory controls. Complete and independently review the live desktop and launcher evidence before enabling a deployment proof. [Probe IDs](../../hostsys/src/readiness.rs) · [Deployment report verification](../../hostsys/src/deployment.rs).
+From `/root/writ-evidence/<time>-trial/`: `baseline.json` (service-side `writ-readiness/1`), `jobside.json` (separate job-UID diagnostics), `agent-deny.json`, each `*-control.json` with its `.exit` and `.stderr`, `versions.txt`, `digests.txt` and `summary.txt` (one PASS or FAIL line per expectation). Record per-probe status in both reports, runtime control outcomes, the targeted VM control outcomes, `governed_ready` as emitted, the exact image name and SHA-256, hypervisor product and version, and the actual service, agent, desktop and job UIDs. The direct job-UID diagnostics do not supply the required launcher-mediated probes or a deployment proof. Treat absent checks as open. Deployment report validation requires each mandatory probe exactly once with status `ok`, including P-AGENT-DESKTOP. The standalone [guest inventory command](PROVISIONING.md#first-guest-inventory) provides scoped inventory. Its first positive guest run is pending. The [desktop probe obligation map](DESKTOP-PROBE.md) documents the fixture-only evaluator, remaining live observations and eight mandatory controls. Complete and independently review the live desktop and launcher evidence before enabling a deployment proof. [Probe IDs](../../hostsys/src/readiness.rs) · [Deployment report verification](../../hostsys/src/deployment.rs).
 
 From `/root/writ-evidence/<time>-teardown/`: `after.txt` (no `LEFT` line).
 

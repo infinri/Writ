@@ -605,6 +605,49 @@ fn x6_an_expiry_step_that_changes_anything_commits_one_ordering_row() {
     assert_eq!(m.status(&id), ApprovalStatus::Expired);
 }
 
+#[test]
+fn expiry_visits_every_page_even_when_previous_rows_are_still_live() {
+    let m = M4::new("expiry-pages");
+    let alice = human("alice");
+    for n in 0..65 {
+        let key = format!("page-{n}");
+        let request_id = m.ask(&key, n);
+        m.begin(&alice, &CeremonyOp::Approve { request_id }, &key)
+            .unwrap();
+    }
+    let expiry_steps = || m.count("SELECT count(*) FROM ledger_sequence WHERE kind = 'expiry'");
+    let early = m.l().expire(m.now()).unwrap();
+    assert_eq!(
+        (early.requests, early.challenges, expiry_steps()),
+        (0, 0, 0)
+    );
+
+    m.w.clock.set(now().plus_seconds(119));
+    let live_id = m.ask("live", 65);
+    let live = m
+        .begin(
+            &alice,
+            &CeremonyOp::Approve {
+                request_id: live_id.clone(),
+            },
+            "live",
+        )
+        .unwrap();
+    m.w.clock.set(now().plus_seconds(120));
+    let due = m.l().expire(m.now()).unwrap();
+    assert_eq!((due.requests, due.challenges, expiry_steps()), (0, 65, 1));
+    assert_eq!(m.challenge_status(&live.challenge_id), "issued ");
+
+    m.w.clock.set(now().plus_seconds(600));
+    let due = m.l().expire(m.now()).unwrap();
+    assert_eq!((due.requests, due.challenges, expiry_steps()), (65, 1, 2));
+    assert_eq!(m.status(&live_id), ApprovalStatus::Pending);
+    assert_eq!(
+        m.count("SELECT count(*) FROM approval_events WHERE kind = 'expired'"),
+        65
+    );
+}
+
 // ---------------------------------------------------------------------------
 // L6 (security review of 4e5d196): a transient verifier outage is not a terminal refusal.
 
@@ -664,4 +707,126 @@ fn l6_an_unavailable_verifier_never_burns_the_challenge() {
         m.finish(&op3, &c3.challenge_id, &ok(&alice), "u3"),
         Err(challenge(ChallengeRefusal::Expired))
     );
+}
+
+#[test]
+fn anonymous_login_storage_admission_accounts_for_live_wal_and_recovers() {
+    let m = M4::new("login-storage-admission");
+    let ledger = m.l();
+    assert_eq!(ledger.anonymous_login_available(), Ok(true));
+    let path = m.w.dir.join("ledger.db");
+    let main_bytes = std::fs::metadata(&path).unwrap().len();
+    let wal_bytes = std::fs::metadata(m.w.dir.join("ledger.db-wal"))
+        .unwrap()
+        .len();
+    assert!(wal_bytes > 0);
+    // More than the main ledger alone still leaves too little headroom for
+    // the sidecars. Keep all refusal, ordering and ceremony history intact.
+    {
+        let inner = ledger.lock("test").unwrap();
+        inner
+            .conn
+            .execute(
+                "INSERT INTO meta VALUES ('anonymous_login_storage_bytes',?1)",
+                [(main_bytes + 1).to_string()],
+            )
+            .unwrap();
+    }
+    let before = m.count("SELECT count(*) FROM audit_refusals");
+    assert_eq!(ledger.anonymous_login_available(), Ok(false));
+    assert_eq!(m.count("SELECT count(*) FROM audit_refusals"), before);
+    {
+        let inner = ledger.lock("test").unwrap();
+        inner
+            .conn
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='anonymous_login_storage_bytes'",
+                [u64::MAX.to_string()],
+            )
+            .unwrap();
+    }
+    assert_eq!(ledger.anonymous_login_available(), Ok(true));
+    let unregistered = human("unregistered");
+    let login = CeremonyOp::ReadSession {
+        subject: unregistered.clone(),
+        page_session: "test-page".into(),
+    };
+    assert_eq!(
+        m.begin(&unregistered, &login, "login").err(),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    let (seq, code, observed): (i64, String, String) = ledger
+        .lock("test")
+        .unwrap()
+        .conn
+        .query_row(
+            "SELECT a.seq, a.code, m.value FROM audit_refusals a JOIN meta m
+                    ON m.key='read-session-begin-denial-v1/'||a.seq ORDER BY a.seq DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert!(seq > 0);
+    assert_eq!(code, "PERMISSION_MISSING");
+    assert_eq!(observed, m.now().at().to_string());
+
+    // Keep exactly one byte of headroom after a checkpoint. Four workers
+    // reach the same owner together; the first real denial grows its WAL,
+    // and all remaining workers must observe that write before admission.
+    let size = || {
+        ["ledger.db", "ledger.db-shm", "ledger.db-wal"]
+            .iter()
+            .map(|file| std::fs::metadata(m.w.dir.join(file)).unwrap().len())
+            .sum::<u64>()
+    };
+    {
+        let inner = ledger.lock("test").unwrap();
+        inner
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        inner
+            .conn
+            .execute(
+                "UPDATE meta SET value=?1 WHERE key='anonymous_login_storage_bytes'",
+                [(size() + 1).to_string()],
+            )
+            .unwrap();
+        inner
+            .conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+    }
+    let when = m.now();
+    let before = ledger.refusal_count().unwrap();
+    let start = std::sync::Barrier::new(4);
+    let completed = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    ledger
+                        .with_anonymous_login(|| {
+                            ledger.begin_ceremony(&writ_broker::approval_store::CeremonyBegin {
+                                op: &login,
+                                subject: &unregistered,
+                                idempotency_key: "ordinary-check",
+                                now: when,
+                            })
+                        })
+                        .unwrap()
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .filter_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(completed.len(), 1);
+    assert_eq!(
+        completed.into_iter().next().unwrap().unwrap().err(),
+        Some(ap(ApprovalCode::PermissionMissing))
+    );
+    assert_eq!(ledger.refusal_count().unwrap(), before + 1);
+    assert_eq!(ledger.anonymous_login_available(), Ok(false));
 }

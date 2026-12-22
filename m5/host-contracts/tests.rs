@@ -268,37 +268,77 @@ fn storage_id_and_source_syntax_are_distinct_from_target_syntax() {
             Err(InputError::Malformed)
         );
     }
-    for bad_source in ["réport.txt", "source//doc", "../doc"] {
-        let hook = hook.replace("source.txt", bad_source);
-        let cli = cli.replace("source.txt", bad_source);
+    let deepest = ["a"; 64].join("/");
+    let component = "a".repeat(255);
+    let longest = format!(
+        "{}/{}/a",
+        &component[..254],
+        [component.as_str(); 15].join("/")
+    );
+    assert_eq!(longest.len(), 4096);
+    for (source, accepted) in [
+        ("réport.txt".into(), false),
+        ("source//doc".into(), false),
+        ("../doc".into(), false),
+        ("source\\doc".into(), false),
+        (deepest.clone(), true),
+        (format!("{deepest}/a"), false),
+        (longest.clone(), true),
+        (format!("{longest}a"), false),
+    ] {
+        let encoded_source = encode(&s(&source));
+        let hook = hook.replace("\"source.txt\"", &encoded_source);
+        let cli = cli.replace("\"source.txt\"", &encoded_source);
+        let mut args = create_argv("résumé.txt");
+        args[4] = std::ffi::OsStr::new(&source);
+        let proposal = claude_protected_write(hook.as_bytes(), ROOT);
+        assert_eq!(proposal, cli_protected_write(cli.as_bytes()));
+        let command = cli_create_command(&args);
         assert_eq!(
-            claude_protected_write(hook.as_bytes(), ROOT),
-            Err(InputError::Malformed)
+            proposal.as_ref(),
+            command.as_ref().map(CreateCommand::proposal)
         );
-        assert_eq!(
-            cli_protected_write(cli.as_bytes()),
-            Err(InputError::Malformed)
-        );
+        if accepted {
+            let proposal = proposal.unwrap();
+            assert_eq!(proposal.source_path, source);
+            assert!(proposal.request("idempotency-key").frame().is_some());
+        } else {
+            assert_eq!(proposal, Err(InputError::Malformed));
+        }
     }
 }
 
 #[test]
 fn target_depth_length_and_component_bounds_agree() {
-    let too_deep = format!("a{}", "/a".repeat(MAX_TARGET_DEPTH));
-    let too_wide = "é".repeat(MAX_COMPONENT_BYTES / 2 + 1);
-    let component = "a".repeat(MAX_COMPONENT_BYTES);
-    let too_long = [component.as_str(); 17].join("/");
-    for path in [too_deep, too_wide, too_long] {
-        let hook = encode(&claude_request(&path));
-        let cli = encode(&cli_request(&path));
-        assert_eq!(
-            claude_protected_write(hook.as_bytes(), ROOT),
-            Err(InputError::Malformed)
-        );
-        assert_eq!(
-            cli_protected_write(cli.as_bytes()),
-            Err(InputError::Malformed)
-        );
+    let multibyte_component = format!("{}a", "é".repeat(127));
+    let deepest_target = ["a"; 64].join("/");
+    let longest_target = format!(
+        "{}/{}/a",
+        [multibyte_component.as_str(); 15].join("/"),
+        "é".repeat(127)
+    );
+    assert_eq!(multibyte_component.len(), 255);
+    assert_eq!(deepest_target.split('/').count(), 64);
+    assert_eq!(longest_target.len(), 4096);
+
+    for (boundary, accepted) in [
+        (multibyte_component.clone(), true),
+        (format!("{multibyte_component}a"), false),
+        (deepest_target.clone(), true),
+        (format!("{deepest_target}/a"), false),
+        (longest_target.clone(), true),
+        (format!("{longest_target}a"), false),
+    ] {
+        let hook = encode(&claude_request(&boundary));
+        let cli = encode(&cli_request(&boundary));
+        let hook_result = claude_protected_write(hook.as_bytes(), ROOT);
+        let cli_result = cli_protected_write(cli.as_bytes());
+        assert_eq!(hook_result, cli_result);
+        if accepted {
+            assert_eq!(hook_result.unwrap().relative_path, boundary);
+        } else {
+            assert_eq!(hook_result, Err(InputError::Malformed));
+        }
     }
     let hook = encode(&claude_request("report.txt"));
     for root in [
@@ -320,3 +360,159 @@ mod kernel_boundary;
 
 #[path = "kernel_cases.rs"]
 mod kernel_cases;
+
+fn create_argv(target: &str) -> [&std::ffi::OsStr; 13] {
+    [
+        "create-file",
+        "--target",
+        target,
+        "--source",
+        "source.txt",
+        "--snapshot",
+        SNAPSHOT,
+        "--manifest",
+        MANIFEST,
+        "--content",
+        CONTENT,
+        "--idempotency-key",
+        "local-request-1",
+    ]
+    .map(std::ffi::OsStr::new)
+}
+
+#[test]
+fn command_line_has_the_same_proposal_as_both_structured_adapters() {
+    for target in ["docs/re\u{301}sume\u{301}.txt", "docs/space in name.txt"] {
+        let args = create_argv(target);
+        let actual = cli_create_command(&args).unwrap();
+        let generic = encode(&cli_request(target));
+        let claude = encode(&claude_request(target));
+        assert_eq!(
+            &cli_protected_write(generic.as_bytes()).unwrap(),
+            actual.proposal()
+        );
+        assert_eq!(
+            &claude_protected_write(claude.as_bytes(), ROOT).unwrap(),
+            actual.proposal()
+        );
+
+        let command = actual.request();
+        let hook = claude_protected_write(claude.as_bytes(), ROOT).unwrap();
+        assert_eq!(hook.request("local-request-1"), command);
+        let wire = command.frame().unwrap();
+        let writ_rpc::frame::Frame::Control(decoded) = writ_rpc::frame::read_frame(
+            &mut wire.as_slice(),
+            &writ_rpc::frame::FrameLimits::host(),
+        )
+        .unwrap() else {
+            panic!("expected control frame");
+        };
+        assert_eq!(
+            decoded,
+            obj([
+                ("op", s("effect.request")),
+                ("action", s("fs.write")),
+                ("mode", s("create_only")),
+                ("relative_path", s(target)),
+                ("source_path", s("source.txt")),
+                ("snapshot_id", s(SNAPSHOT)),
+                ("manifest_digest", s(MANIFEST)),
+                ("content_digest", s(CONTENT)),
+                ("idempotency_key", s("local-request-1")),
+            ])
+        );
+        assert_eq!(
+            writ_rpc::effect::CreateWrite::decode(&decoded),
+            Some(command)
+        );
+        let fields = decoded.as_obj().unwrap();
+        for (key, value) in [
+            ("op", s("snapshot.ingest.begin")),
+            ("action", s("runner.evaluate")),
+            ("mode", s("replace")),
+            ("source_path", s("../source.txt")),
+            ("idempotency_key", s("key with spaces")),
+            ("content_digest", writ_kernel::json::Value::Int(3)),
+            ("principal_id", s("untrusted-principal")),
+        ] {
+            let mut malformed = fields.clone();
+            malformed.insert(key.into(), value);
+            assert_eq!(
+                writ_rpc::effect::CreateWrite::decode(&writ_kernel::json::Value::Obj(malformed)),
+                None,
+                "{key}",
+            );
+        }
+        let mut reordered = args;
+        reordered[1..].rotate_left(2);
+        assert_eq!(cli_create_command(&reordered).unwrap(), actual);
+    }
+}
+
+#[test]
+fn command_line_rejects_incomplete_unknown_and_duplicate_forms() {
+    use std::ffi::OsStr;
+
+    let args = create_argv("docs/output.txt");
+    assert_eq!(cli_create_command(&[]), Err(InputError::Malformed));
+    assert_eq!(cli_create_command(&args[..12]), Err(InputError::Malformed));
+    let mut unknown = args;
+    unknown[0] = OsStr::new("replace-file");
+    assert_eq!(
+        cli_create_command(&unknown),
+        Err(InputError::UnknownOperation)
+    );
+
+    let mut duplicate = args;
+    duplicate[3] = duplicate[1];
+    assert_eq!(cli_create_command(&duplicate), Err(InputError::Malformed));
+    let mut unknown_flag = args;
+    unknown_flag[3] = OsStr::new("--other-flag");
+    assert_eq!(
+        cli_create_command(&unknown_flag),
+        Err(InputError::Malformed)
+    );
+
+    let mut invalid_key = args;
+    for key in ["", "contains space", "non-ascii-ü", &"x".repeat(201)] {
+        invalid_key[12] = OsStr::new(key);
+        assert_eq!(cli_create_command(&invalid_key), Err(InputError::Malformed));
+    }
+
+    let large = "x".repeat(MAX_CONTROL_BYTES as usize);
+    assert_eq!(
+        cli_create_command(&create_argv(&large)),
+        Err(InputError::Oversized)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn command_line_rejects_non_utf8_without_path_substitution() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut args = create_argv("docs/output.txt");
+    args[2] = OsStr::from_bytes(b"docs/\xff");
+    assert_eq!(cli_create_command(&args), Err(InputError::Malformed));
+}
+
+#[test]
+fn hook_reader_caps_bytes_before_projecting_advisory_observations() {
+    let mut wire = br#"{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/fixture/tree/report.txt","content":"discard"},"session_id":"host-asserted"}"#.to_vec();
+    wire.resize(MAX_CONTROL_BYTES as usize, b' ');
+    assert_eq!(
+        read_claude_hook(wire.as_slice(), ROOT),
+        Ok(WriteObservation {
+            phase: Phase::BeforeTool,
+            relative_path: "report.txt".into(),
+        })
+    );
+    wire.extend_from_slice(b"  ");
+    let mut input = wire.as_slice();
+    assert_eq!(
+        read_claude_hook(&mut input, ROOT),
+        Err(HookReadError::Input(InputError::Oversized))
+    );
+    assert_eq!(input, b" ");
+}

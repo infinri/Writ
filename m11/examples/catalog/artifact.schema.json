@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["matches"],
+  "properties": {"matches": {"type": "array", "items": {"type": "string", "minLength": 71, "maxLength": 71}}}
+}

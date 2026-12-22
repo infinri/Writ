@@ -13,6 +13,21 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvFlags, ReturnFlags};
 
+/// Connect once to a local stream without waiting for a full listener backlog.
+pub fn try_connect_unix(path: &std::path::Path) -> io::Result<std::os::unix::net::UnixStream> {
+    use rustix::net::{
+        connect, socket_with, AddressFamily, SocketAddrUnix, SocketFlags, SocketType,
+    };
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    connect(&fd, &SocketAddrUnix::new(path)?)?;
+    Ok(fd.into())
+}
+
 /// Credentials of the peer of a connected Unix socket at `connect` time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer {

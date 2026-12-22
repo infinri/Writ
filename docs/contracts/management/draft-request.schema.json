@@ -1,0 +1,2577 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://writ.dev/contracts/management/v1/request.schema.json",
+  "title": "Writ /manage/v1 management request",
+  "$defs": {
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9._-]+$"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenant",
+        "project"
+      ],
+      "properties": {
+        "tenant": {
+          "$ref": "#/$defs/label"
+        },
+        "project": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "draft": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "revision"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/label"
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "description": "Unsigned candidate. The boundary enforces 32768 canonical UTF-8 bytes."
+    },
+    "corpus": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "resource"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "synthetic.inspect",
+              "synthetic.unknown"
+            ]
+          },
+          "resource": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^synthetic:"
+          }
+        }
+      },
+      "maxItems": 16,
+      "minItems": 1
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "priorRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740990
+    },
+    "presentation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384,
+      "description": "Opaque purpose-specific human presentation. The application also enforces its byte limit."
+    },
+    "confirmation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 75,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+(?![\\s\\S])",
+      "description": "Typed confirmation. The service enforces its UTF-8 byte limit and the exact phrase for the target."
+    },
+    "packId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+    },
+    "packVersion": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+    },
+    "packRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 512
+    },
+    "packEnvelope": {
+      "$ref": "https://writ.dev/contracts/management/v1/pack-envelope.schema.json"
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "id",
+        "expected_revision",
+        "idempotency_key",
+        "preview",
+        "candidate"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "create"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "id": {
+          "$ref": "#/$defs/label"
+        },
+        "expected_revision": {
+          "const": 0
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "candidate": {
+          "$ref": "#/$defs/candidate"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "id",
+        "expected_revision",
+        "idempotency_key",
+        "preview",
+        "candidate"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "edit"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "id": {
+          "$ref": "#/$defs/label"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "candidate": {
+          "$ref": "#/$defs/candidate"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "id",
+        "expected_revision",
+        "idempotency_key",
+        "preview",
+        "source"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "clone"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "id": {
+          "$ref": "#/$defs/label"
+        },
+        "expected_revision": {
+          "const": 0
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "preview": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/draft"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "draft"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "get"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "id",
+        "after",
+        "limit"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "history"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "id": {
+          "$ref": "#/$defs/label"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "draft"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "validate"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "draft",
+        "corpus"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "simulate"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "corpus": {
+          "$ref": "#/$defs/corpus"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "operation",
+        "scope",
+        "before",
+        "after",
+        "corpus"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "operation": {
+          "const": "compare"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "before": {
+          "$ref": "#/$defs/draft"
+        },
+        "after": {
+          "$ref": "#/$defs/draft"
+        },
+        "corpus": {
+          "$ref": "#/$defs/corpus"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "idempotency_key",
+        "acknowledge_self",
+        "draft",
+        "publication"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "preview_publish"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "publication": {
+          "$ref": "urn:writ:m6:publication-v1"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "idempotency_key",
+        "acknowledge_self",
+        "draft",
+        "publication",
+        "intent_digest",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "publish"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "publication": {
+          "$ref": "urn:writ:m6:publication-v1"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "idempotency_key",
+        "acknowledge_self"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "preview_rollback"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "idempotency_key",
+        "acknowledge_self",
+        "intent_digest",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "rollback"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "idempotency_key",
+        "acknowledge_self",
+        "confirmation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "preview_retire"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        },
+        "confirmation": {
+          "$ref": "#/$defs/confirmation"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "idempotency_key",
+        "acknowledge_self",
+        "intent_digest",
+        "presentation",
+        "confirmation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "retire"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "confirmation": {
+          "$ref": "#/$defs/confirmation"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "confirmation",
+        "policy_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "enum": [
+            "preview_deactivate",
+            "deactivate"
+          ]
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "confirmation": {
+          "$ref": "#/$defs/confirmation"
+        },
+        "policy_id": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "confirmation",
+        "policy_id",
+        "draft",
+        "publication",
+        "idempotency_key",
+        "acknowledge_self",
+        "intent_digest",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "deactivate"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "confirmation": {
+          "const": "deactivate m6.synthetic.optional-inspect"
+        },
+        "policy_id": {
+          "const": "m6.synthetic.optional-inspect"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "publication": {
+          "allOf": [
+            {
+              "$ref": "urn:writ:m6:publication-v1"
+            },
+            {
+              "properties": {
+                "prerequisites": {
+                  "required": [
+                    "removal"
+                  ],
+                  "properties": {
+                    "version": {
+                      "const": "writ-policy-prerequisites/2"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "publication_version",
+        "confirmation",
+        "policy_id",
+        "draft",
+        "publication",
+        "idempotency_key",
+        "acknowledge_self"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "preview_deactivate"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "confirmation": {
+          "const": "deactivate m6.synthetic.optional-inspect"
+        },
+        "policy_id": {
+          "const": "m6.synthetic.optional-inspect"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "publication": {
+          "allOf": [
+            {
+              "$ref": "urn:writ:m6:publication-v1"
+            },
+            {
+              "properties": {
+                "prerequisites": {
+                  "required": [
+                    "removal"
+                  ],
+                  "properties": {
+                    "version": {
+                      "const": "writ-policy-prerequisites/2"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "acknowledge_self": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "after",
+        "limit"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "enum": [
+            "publication_history",
+            "policy.lifecycle.inspect"
+          ]
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "evaluator_id",
+        "after",
+        "limit"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "evaluator_inspect"
+        },
+        "evaluator_id": {
+          "$ref": "#/$defs/name"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "entry"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "evaluator_preview_publish"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "entry": {
+          "$ref": "https://writ.dev/contracts/proposed/evaluator-registry-entry.schema.json"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "evaluator_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "evaluator_preview_revoke"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "evaluator_id": {
+          "$ref": "#/$defs/name"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "entry",
+        "idempotency_key",
+        "intent_digest",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "evaluator_publish"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "entry": {
+          "$ref": "https://writ.dev/contracts/proposed/evaluator-registry-entry.schema.json"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "expected_revision",
+        "evaluator_id",
+        "idempotency_key",
+        "intent_digest",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "evaluator_revoke"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "evaluator_id": {
+          "$ref": "#/$defs/name"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "idempotency_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "evaluator_recover"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "transition_ref",
+        "workflow_id",
+        "from_state",
+        "to_state",
+        "expected_revision",
+        "criterion_id",
+        "reason"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "waiver_request"
+        },
+        "transition_ref": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "workflow_id": {
+          "$ref": "#/$defs/name"
+        },
+        "from_state": {
+          "$ref": "#/$defs/name"
+        },
+        "to_state": {
+          "$ref": "#/$defs/name"
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "criterion_id": {
+          "$ref": "#/$defs/name"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "waiver_id",
+        "transition_ref",
+        "approver_issuer",
+        "approver_subject",
+        "idempotency_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "waiver_begin"
+        },
+        "waiver_id": {
+          "$ref": "#/$defs/digest"
+        },
+        "transition_ref": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "approver_issuer": {
+          "$ref": "#/$defs/label"
+        },
+        "approver_subject": {
+          "$ref": "#/$defs/label"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "waiver_id",
+        "transition_ref",
+        "challenge_id",
+        "idempotency_key",
+        "dispatch_key",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "waiver_finish"
+        },
+        "waiver_id": {
+          "$ref": "#/$defs/digest"
+        },
+        "transition_ref": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "challenge_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "dispatch_key": {
+          "$ref": "#/$defs/label"
+        },
+        "presentation": {
+          "$ref": "#/$defs/presentation"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "waiver_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "waiver_inspect"
+        },
+        "waiver_id": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "waiver_id",
+        "transition_ref"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "waiver_validate"
+        },
+        "waiver_id": {
+          "$ref": "#/$defs/digest"
+        },
+        "transition_ref": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "dispatch_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "waiver_recover"
+        },
+        "dispatch_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.browse"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "contract_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.inspect"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "schema"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.validate-schema"
+        },
+        "schema": {}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "contract_id",
+        "contract_version",
+        "example"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.validate-example"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "example": {}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "contract_id",
+        "contract_version",
+        "expected_revision",
+        "idempotency_key",
+        "schema"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.create"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "schema": {}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "change",
+        "contract_id",
+        "contract_version",
+        "expected_revision"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.preview"
+        },
+        "change": {
+          "const": "publish"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "acknowledge_self_publication": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "contract_id",
+        "contract_version",
+        "expected_revision",
+        "idempotency_key",
+        "intent_digest",
+        "presentation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.publish"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "acknowledge_self_publication": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "change",
+        "contract_id",
+        "contract_version",
+        "expected_revision",
+        "replacement_version",
+        "end_date"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.preview"
+        },
+        "change": {
+          "const": "deprecate"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "replacement_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "end_date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "contract_id",
+        "contract_version",
+        "expected_revision",
+        "replacement_version",
+        "end_date",
+        "idempotency_key",
+        "intent_digest",
+        "presentation",
+        "confirmation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.deprecate"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "replacement_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "end_date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "confirmation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "change",
+        "contract_id",
+        "contract_version",
+        "expected_revision"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.preview"
+        },
+        "change": {
+          "const": "retire"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "contract_id",
+        "contract_version",
+        "expected_revision",
+        "idempotency_key",
+        "intent_digest",
+        "presentation",
+        "confirmation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.retire"
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/priorRevision"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "confirmation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "idempotency_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "contracts.recover"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision",
+        "envelope",
+        "intent_digest",
+        "presentation",
+        "idempotency_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.install"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        },
+        "envelope": {
+          "$ref": "#/$defs/packEnvelope"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision",
+        "envelope"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.preview"
+        },
+        "pack_operation": {
+          "const": "install"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        },
+        "envelope": {
+          "$ref": "#/$defs/packEnvelope"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision",
+        "intent_digest",
+        "presentation",
+        "idempotency_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.enable"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.preview"
+        },
+        "pack_operation": {
+          "const": "enable"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision",
+        "intent_digest",
+        "presentation",
+        "idempotency_key",
+        "confirmation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.disable"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "confirmation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.preview"
+        },
+        "pack_operation": {
+          "const": "disable"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision",
+        "intent_digest",
+        "presentation",
+        "idempotency_key",
+        "confirmation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.upgrade"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "presentation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        },
+        "confirmation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_operation",
+        "pack_id",
+        "pack_version",
+        "expected_revision"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.preview"
+        },
+        "pack_operation": {
+          "const": "upgrade"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/packRevision"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.verify"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "run_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.result"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "run_id": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "run_id",
+        "workflow_id",
+        "query"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.run"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        },
+        "run_id": {
+          "$ref": "#/$defs/label"
+        },
+        "workflow_id": {
+          "$ref": "#/$defs/label"
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id",
+        "pack_version"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.inspect"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        },
+        "pack_version": {
+          "$ref": "#/$defs/packVersion"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "pack_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.history"
+        },
+        "pack_id": {
+          "$ref": "#/$defs/packId"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "idempotency_key"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "packs.recover"
+        },
+        "idempotency_key": {
+          "$ref": "#/$defs/label"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "identity.credential"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "draft",
+        "corpus"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "compare_active"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "corpus": {
+          "$ref": "#/$defs/corpus"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "draft",
+        "record_ids"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "compare_recorded"
+        },
+        "draft": {
+          "$ref": "#/$defs/draft"
+        },
+        "record_ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "audit.search"
+        },
+        "event_type": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "principal_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "action_kind": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "status": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "policy_version": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "until": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "audit.timeline"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "trace_id"
+          ]
+        },
+        {
+          "required": [
+            "request_id"
+          ]
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "operation",
+        "event_id"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operation": {
+          "const": "audit.explain"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        }
+      }
+    }
+  ]
+}

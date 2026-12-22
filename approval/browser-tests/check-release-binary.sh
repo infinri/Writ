@@ -4,7 +4,7 @@
 # binary (positive control: the production PasskeyVerifier is present). Run from the
 # repository root after `cargo build --release --locked -p writ-approval-server --bin writ-approval-server`.
 set -euo pipefail
-bin="${CARGO_TARGET_DIR:-target}/release/writ-approval-server"
+bin="${1:-${CARGO_TARGET_DIR:-target}/release/writ-approval-server}"
 [ -x "$bin" ] || { echo "check-release-binary: FAIL missing $bin" >&2; exit 1; }
 tree=$(cargo tree --locked -p writ-approval-server -e normal,build --prefix none --format "{p}")
 if grep -E '^webauthn-authenticator-rs ' <<<"$tree" >/dev/null; then

@@ -352,11 +352,19 @@ fn a_device_bound_counter_must_increase() {
     let reg = register(&v, &f, BOUND, 5).unwrap();
     let creds = active(reg.credential_id(), reg.public_material());
     // A higher counter is accepted and returned as a credential update.
-    let a = assert_ok(&v, &f, &creds, BOUND, 6).unwrap();
+    let start = v.begin(&bob(), &creds).unwrap();
+    let response = f.assertion(&start.client_options, BOUND, 6, ORIGIN, "localhost");
+    let a = v.verify_assertion(&start.state, &response, &creds).unwrap();
     let material = updated(&a, reg.public_material());
     assert_ne!(material, reg.public_material(), "counter update persisted");
     let creds = active(reg.credential_id(), &material);
-    // Equal or lower than the stored counter: possible clone, refused.
+    // SQLite and PostgreSQL both reverify a consumed challenge against its
+    // original server state and the currently active credential. A lost reply
+    // can recover that decision after its counter update has committed.
+    let replay = v.verify_assertion(&start.state, &response, &creds).unwrap();
+    assert_eq!(replay.credential_id, a.credential_id);
+    assert_eq!(replay.credential_update, None);
+    // A fresh challenge at an equal or lower counter is refused.
     for counter in [6, 3, 0] {
         assert_eq!(
             assert_ok(&v, &f, &creds, BOUND, counter).err(),

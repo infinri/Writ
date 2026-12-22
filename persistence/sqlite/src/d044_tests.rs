@@ -36,7 +36,7 @@ fn login_op(who: &SubjectId, page: &str) -> CeremonyOp {
 }
 
 /// `who` logs in on page session `page` (a full login ceremony).
-fn login(m: &M4, who: &SubjectId, page: &str) -> ReadSession {
+pub(crate) fn login(m: &M4, who: &SubjectId, page: &str) -> ReadSession {
     match m.ceremony(who, &login_op(who, page), &key("login")) {
         Ok(out) => match out.result {
             CeremonyResult::ReadSessionOpened { session } => session,
@@ -46,7 +46,7 @@ fn login(m: &M4, who: &SubjectId, page: &str) -> ReadSession {
     }
 }
 
-fn read(m: &M4, s: &ReadSession, target: ReadTarget) -> Result<RecordView, ReadRefused> {
+pub(crate) fn read(m: &M4, s: &ReadSession, target: ReadTarget) -> Result<RecordView, ReadRefused> {
     m.l()
         .read_record(&RecordRead {
             session: s,
@@ -292,6 +292,39 @@ fn z3_reads_are_scoped_to_the_permission_of_the_target() {
         (id.as_str(), ApprovalStatus::Pending)
     );
     assert!(read(&m, &tess, req(&id)).is_ok());
+    let inbox = |after: &str| ReadTarget::ApprovalInbox {
+        after: after.to_owned(),
+    };
+    for reader in [&alice, &tess] {
+        let Ok(RecordView::ApprovalInbox {
+            requests,
+            next: None,
+        }) = read(&m, reader, inbox(""))
+        else {
+            panic!("scope-bound approver inbox unavailable");
+        };
+        assert_eq!(
+            requests.iter().map(|r| r.request_id()).collect::<Vec<_>>(),
+            [id.as_str()]
+        );
+        assert_eq!(
+            read(&m, reader, inbox(&id)),
+            Ok(RecordView::ApprovalInbox {
+                requests: Vec::new(),
+                next: None
+            })
+        );
+    }
+    assert_eq!(
+        read(&m, &pat, inbox("")),
+        Ok(RecordView::ApprovalInbox {
+            requests: Vec::new(),
+            next: None
+        })
+    );
+    for reader in [&admin, &carol] {
+        assert_eq!(read(&m, reader, inbox("")), Err(ReadRefused));
+    }
     // Another project, an operator, a revoker: the one refusal.
     for s in [&pat, &admin, &carol] {
         assert_eq!(read(&m, s, req(&id)), Err(ReadRefused));

@@ -151,12 +151,33 @@ fn a_port_in_use_exits_non_zero() {
 
 #[test]
 fn a_valid_configuration_serves_the_loopback_page() {
-    let dir = temp_dir("serve");
+    serve_login(false);
+}
+
+#[test]
+fn governed_listener_requires_the_explicit_profile_and_refuses_fixtures() {
+    serve_login(true);
+}
+
+fn serve_login(governed_waivers: bool) {
+    let dir = temp_dir(if governed_waivers { "waivers" } else { "serve" });
     let path = dir.join("ledger.db");
-    drop(SqliteLedger::create(&path).unwrap());
     let port = free_port();
+    let mut args = config(&path, port);
+    if governed_waivers {
+        drop(SqliteLedger::create_governed_waivers(&path).unwrap());
+        refused(&run(&args), 1, "not serving: ledger");
+        args.push("--governed-waivers".into());
+        let fixture = dir.join("fixture.db");
+        drop(SqliteLedger::create_waiver_lab(&fixture).unwrap());
+        let mut wrong = config(&fixture, port);
+        wrong.push("--governed-waivers".into());
+        refused(&run(&wrong), 1, "not serving: ledger");
+    } else {
+        drop(SqliteLedger::create(&path).unwrap());
+    }
     let mut child = Command::new(BIN)
-        .args(config(&path, port))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

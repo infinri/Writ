@@ -102,6 +102,12 @@ Independent review of M4-01 (`c412f6f`, fixes `d86513f`, `36d05d5`): all medium 
 
 ## Remediation design (D-042, lead, 2026-11-14; binding for the remediation workers)
 
+D-066 extends X1..X8 to the [fenced PostgreSQL M4 constructor](../../m10/postgres/README.md#d-066-ordinary-m4-grant-authority).
+The trusted-constructor check permits the additional ledger capability call in
+`m10/postgres/src/ledger/ceremony.rs` and checks the PostgreSQL ledger sources
+for capability exports. Backend admission and independent qualification remain
+deployment obligations.
+
 - **X1 executability on `writ-ledger-6` (S1, S2):** a grant is executable only when an `approval_grants` row links it to an `approved` approval request, its `approval_decisions` row and its consumed challenge, all written by the ledger's own ceremony transaction (a private function of the SQLite crate, reachable only through `ApprovalLedger::finish_ceremony`). T-reserve and T-dispatch re-read that link and the current subject, credential and role status inside their transactions. `ExecuteLedger::insert_grant` on `-6` refuses every provenance (`writ-provenance-1` is the legacy path, `-2` is minted only internally) and every label beginning with `approval/`; `GrantService::approve` therefore refuses on `-6`. The public constructor chain of S2 (`LedgerCapability::for_ledger_implementation`, `ApprovalDecision::from_stored`, `NewGrant::for_decision`) is removed or made unable to produce anything a ledger treats as executable; an external-crate integration test (`persistence/sqlite/tests/`) proves it.
 - **X2 agent binding (S8):** the grant binding includes the request's agent id; reserve refuses a different agent of the same principal (existing generic grant refusal; internal diagnostic names the agent mismatch).
 - **X3 replay identity (S4):** replay requires equality of subject, credential, operation, verdict, target id and complete context fingerprint with the original consumed challenge; any difference is `CHALLENGE_INVALID` (diagnostic `binding mismatch`), never the earlier result.

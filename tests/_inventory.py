@@ -23,6 +23,7 @@ replaced. A vacuous test is a lie that reads like coverage.
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import re
 import subprocess
@@ -469,7 +470,7 @@ def _is_style_sweep_excluded(rel: str) -> bool:
     # output, including the real "PreToolUse:Agent hook error" string with the separator
     # before "Failed with non-blocking status code", so sweeping them would falsify recorded
     # evidence and break the grep a future triager runs against the real error text.
-    if rel.startswith("docs/pressure-runs/"):
+    if rel.startswith(("docs/pressure-runs/", "v1/docs/pressure-runs/")):
         return True
     return False
 
@@ -567,6 +568,30 @@ def style_swept_docs(*, repo: Path = REPO) -> list[str]:
     return sorted(out)
 
 
+@functools.cache
+def _pinned_audit_rule_fields() -> dict[str, dict]:
+    from m0.writ_m0.audit import cypher, rules, v1source
+
+    corpus = cypher.parse_corpus(v1source.read_text(rules.CORPUS))
+    return {node.props["rule_id"]: node.props for node in corpus.by_label("Rule")}
+
+
+def _verified_rule_quotations(text: str) -> set[int]:
+    """Verbatim generated corpus fields under their own rule IDs in M0 packets."""
+    records = _pinned_audit_rule_fields()
+    labels = {"Statement": "statement", "Trigger": "trigger", "V1 enforcement text": "enforcement"}
+    quoted = set()
+    record = {}
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line.startswith("## "):
+            record = records.get(line[3:], {})
+        elif match := re.fullmatch(r"- \*\*([^:]+):\*\* (.+)", line):
+            label, value = match.groups()
+            if label in labels and record.get(labels[label]) == value:
+                quoted.add(number)
+    return quoted
+
+
 def emdash_substitute_hits(
     *, docs: list[Path] | None = None, repo: Path = REPO
 ) -> list[tuple[Path | str, int]]:
@@ -619,8 +644,14 @@ def emdash_substitute_hits(
                 f"as code. Close the fence, or delete the stray marker; until then this file "
                 f"cannot be certified clean and must not be reported as such."
             )
+        # Audit packets quote the pinned corpus verbatim. Scan all surrounding
+        # prose and preserve the existing refusal on malformed Markdown.
+        quoted = set()
+        if (_EMDASH_SUBSTITUTE.search(text) and Path(doc).parent == repo / "docs/audit/m0/rule-review"
+                and re.fullmatch(r"batch-[0-9]+\.md", Path(doc).name)):
+            quoted = _verified_rule_quotations(text)
         for number, line in enumerate(_prose_lines(text), start=1):
-            if _EMDASH_SUBSTITUTE.search(line):
+            if number not in quoted and _EMDASH_SUBSTITUTE.search(line):
                 findings.append((doc, number))
     return sorted(findings, key=lambda finding: (str(finding[0]), finding[1]))
 

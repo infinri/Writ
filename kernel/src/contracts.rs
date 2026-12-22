@@ -14,7 +14,9 @@
 //! [`crate::decision`]). Acceptance records and broker state are bound to
 //! tenant, project, task and workflow, all compared exactly.
 
-use crate::ids::{is_digest, is_id, is_kind, is_name, is_policy_version, is_reason_code};
+use crate::ids::{
+    is_digest, is_id, is_kind, is_name, is_policy_version, is_reason_code, is_snapshot_id,
+};
 use crate::json::{self, Digest, Map, Value, MAX_SAFE_INTEGER};
 use crate::time::Timestamp;
 use std::fmt;
@@ -1177,7 +1179,7 @@ impl AcceptanceRecord {
             task_id: matching(m.get("task_id"), is_id, path)?,
             workflow_id: matching(m.get("workflow_id"), is_name, path)?,
             transition: Transition::read(m.get("transition"), "record.transition")?,
-            artifact_snapshot_id: matching(m.get("artifact_snapshot_id"), is_id, path)?,
+            artifact_snapshot_id: matching(m.get("artifact_snapshot_id"), is_snapshot_id, path)?,
             artifact_digest: matching(m.get("artifact_digest"), is_digest, path)?,
             policy: AcceptancePolicyRef::read(m, path)?,
             state_revision: StateRevision::read(m.get("state_revision"), path)?,
@@ -1247,7 +1249,7 @@ impl CurrentState {
             task_id: matching(m.get("task_id"), is_id, path)?,
             workflow_id: matching(m.get("workflow_id"), is_name, path)?,
             transition: Transition::read(m.get("transition"), "current.transition")?,
-            artifact_snapshot_id: matching(m.get("artifact_snapshot_id"), is_id, path)?,
+            artifact_snapshot_id: matching(m.get("artifact_snapshot_id"), is_snapshot_id, path)?,
             artifact_digest: matching(m.get("artifact_digest"), is_digest, path)?,
             policy: AcceptancePolicyRef::read(m, path)?,
             state_revision: StateRevision::read(m.get("state_revision"), path)?,

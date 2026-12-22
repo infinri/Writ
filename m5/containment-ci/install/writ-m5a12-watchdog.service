@@ -1,0 +1,8 @@
+[Unit]
+Description=Writ M5a-12 recovery pass
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EBs /opt/writ-ci-host/host-supervised/watchdog.py
+TimeoutStartSec=120
+UMask=0077

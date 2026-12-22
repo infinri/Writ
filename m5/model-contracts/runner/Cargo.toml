@@ -1,0 +1,21 @@
+[package]
+name = "writ-agent-runner-stub"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+writ-model-contract = { path = "../contract" }
+
+[dev-dependencies]
+writ-model-stub-a = { path = "../stub-a" }
+writ-model-stub-b = { path = "../stub-b" }
+
+[[test]]
+name = "routing"
+path = "../tests.rs"

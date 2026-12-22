@@ -62,7 +62,10 @@ pub mod approval_store;
 pub mod authorize;
 pub mod clock;
 pub mod contracts;
+pub mod diagnostics;
 pub mod effects;
+pub mod evaluator_publication;
+pub mod evaluator_rubric;
 pub mod execute;
 pub mod grants;
 pub mod human;
@@ -73,9 +76,12 @@ mod mac;
 pub mod permit;
 pub mod policy;
 pub mod process;
+pub mod quorum_policy;
 pub mod refusal;
 pub mod runner;
 pub mod store;
+pub mod waiver;
+pub mod waiver_lifecycle;
 pub mod workflow;
 
 /// The kernel this broker decides with, re-exported so that store

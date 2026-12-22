@@ -27,7 +27,7 @@ SHA, archive hash, manifest hash and control revision bind both attempts.
    separate `writ-ci-fault-qualification.service`. Its dispatcher has
    producers for P-NET-CONTROL, P-PID-CONTROL, P-JOB-IDENTITY-CONTROL
    and P-LAUNCHER-ADMIT-CONTROL. P-FD-CONTROL and P-JOB-DENY-CONTROL
-   still require integrated producers.
+   have signed input adapters and still require independent trial producers.
 3. Once independent systemd and cgroup readback shows a clean child exit,
    the protected controller's `record-fault PARENT_ID` operation checks
    the owner plan, exact fault ledger state and launch claim. It downloads
@@ -62,7 +62,7 @@ SHA, archive hash, manifest hash and control revision bind both attempts.
 A missing package leaves fault-dependent controls unobserved. A plan
 present without a finalized package blocks ordinary acquisition. An
 incomplete or mismatched package, receipt or stopped-disk claim fails
-closed. The imported report does not complete mixed-view positive rows.
+closed. Mixed-view positive rows also require the corresponding ordinary observations.
 For example, P-JOB-DENY-POSITIVE still needs both ordinary observations and
 authenticated evidence from its separate comparison view.
 
@@ -72,3 +72,48 @@ ordinary observations and controller result. Keep the protected service
 inactive until the complete procedure and remaining case implementations
 are reviewed. Roll back through the protected host procedure and preserve
 the prior controller, guests, ledgers and evidence.
+
+
+## Signed per-trial measurements
+
+For the six partial J-9 rows the owner-signed plan pins the SHA-256 of the
+independent specialist's public Ed25519 key under `qualification/measurement.pub`.
+Hash the ASCII bytes `ssh-ed25519 BASE64` followed by one newline with no
+comment. The public pin accompanies the four installed executable pins.
+Use an independent measurement identity under specialist custody. The owner,
+controller, destruction observer and publisher retain their original roles.
+Only public verification material enters the sealed guest.
+
+The canonical envelope has fields `public_key`, `signature` and `statement`.
+The signature uses OpenSSH SSHSIG namespace `writ-m5a12-trial-measurement-v1`
+over the canonical JSON bytes of the statement including their trailing
+newline. The statement carries `contract` equal to
+`writ-m5a12-trial-measurement/1`, the `case`, exact `parent_binding` and
+`child_binding`, and `observation`. A signature authenticates its submitter
+and trial. Each verdict additionally checks its case-specific measurements.
+
+Reviewed producers supply an atomic, bounded, root-owned `CASE.json` in the
+disposable guest's protected `/run/writ-ci-measurements` directory. The
+ordinary consumer can publish a `CASE.request.json` identifying the completed
+window or launcher invocation and wait briefly for the record. For launcher admission the receiver fork and
+exec timestamps in the signed comparison must match the exact process in the
+original trace. The stopped-disk reader bounds decompression and repeats trace
+parsing. The desktop consumer also reads logind's own boot- and session-bound
+lifecycle journal and requires ordered store-access readbacks within the real
+platform credential trial. The specialist
+must provide the independent observation and reviewed delivery path on the
+designated system. A guest-local assertion or destruction receipt supplies no
+measurement authority. Preserve the independent source observations and original
+signed bytes, including failures. The production case checks and expected
+evidence fields are in the [comparison consumer](../host-supervised/fault_observations.py),
+[launcher verdict](../host-supervised/admission_evidence.py) and
+[desktop verdict](../host-supervised/desktop_evidence.py).
+
+For the descriptor control, the file is the signed two-trial record. For
+the job-denial control it contains `primary` from the differential producer
+and `measurement` from the independent signer. The four positive cases use
+a separate signed observation. Stopped-disk admission rechecks each positive
+before the controller signs a result, and replays both controls through the
+authenticated child plan/report/receipt path. Existing artifact and evidence
+size limits still apply. The offline reviewer can exercise the same comparison
+with the complete or incomplete ordinary records and the signed child package.

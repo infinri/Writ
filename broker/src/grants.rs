@@ -335,7 +335,15 @@ impl GrantBinding {
         let r = request.fields();
         GrantBinding {
             verdict,
-            approval_request_id: r.request_id.clone(),
+            approval_request_id: request
+                .recovery_kernel_reference()
+                .or_else(|| {
+                    request
+                        .session_lineage()
+                        .and_then(|_| request.context().get("kernel_reference")?.as_str())
+                })
+                .unwrap_or(&r.request_id)
+                .to_owned(),
             tenant_id: r.tenant_id.clone(),
             principal_id: r.requester.subject.clone(),
             action_kind: r.action_kind.clone(),
@@ -592,6 +600,8 @@ pub enum GrantInsert {
 /// agent, which must be the presenting request's agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalLink {
+    /// Exact D-012 fingerprint for a versioned recovery request.
+    pub recovery_fingerprint: Option<String>,
     /// The approved request's agent (its ingress realm and agent id), if any.
     pub agent: Option<SubjectId>,
 }
@@ -799,15 +809,24 @@ pub enum ReserveOutcome {
 
 /// The effective grant of a reservation and what it must match.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GrantUse {
+pub struct GrantUse {
     label: GrantLabel,
     expected: Option<String>,
+    /// Presenting realm and project independent of optional agent identity.
+    realm: String,
+    project: String,
+    request_fingerprint: String,
     /// The presenting request's agent under its ingress realm (X2).
     agent: Option<SubjectId>,
     now: Timestamp,
 }
 
 impl GrantUse {
+    /// Ingress realm and project of the sealed request.
+    pub fn realm_scope(&self) -> (&str, &str) {
+        (&self.realm, &self.project)
+    }
+
     /// X2 (S8): a grant with an M4 approval link is usable only by the
     /// approved request's exact agent, never another agent of the same
     /// principal (the binding compares the principal only).
@@ -818,8 +837,31 @@ impl GrantUse {
             .is_none_or(|link| link.agent == self.agent)
     }
 
+    fn recovery_matches(&self, stored: &StoredGrant) -> bool {
+        stored
+            .approval
+            .as_ref()
+            .and_then(|link| link.recovery_fingerprint.as_deref())
+            .is_none_or(|approved| approved == self.request_fingerprint)
+    }
+
+    /// Canonical approved binding expected for the guard-bound kernel decision.
+    pub fn expected_binding(&self) -> Option<&str> {
+        self.expected.as_deref()
+    }
+
+    /// Agent of the presenting request, authenticated in its ingress realm.
+    pub fn agent(&self) -> Option<&SubjectId> {
+        self.agent.as_ref()
+    }
+
+    /// Time observed by the broker for this use.
+    pub fn observed_at(&self) -> Timestamp {
+        self.now
+    }
+
     /// The grant label.
-    pub(crate) fn label(&self) -> &str {
+    pub fn label(&self) -> &str {
         self.label.as_str()
     }
 
@@ -846,7 +888,9 @@ impl GrantUse {
             // with its grant use; nothing is refunded (I-4, O-5).
             return Revalidation::Refuse(Refusal::Approval(ApprovalCode::GrantRevoked));
         }
-        if self.expected.as_deref() != Some(stored.binding.as_str()) {
+        if self.expected.as_deref() != Some(stored.binding.as_str())
+            || !self.recovery_matches(stored)
+        {
             return Revalidation::Refuse(Refusal::GrantMismatch);
         }
         if !self.agent_matches(stored) {
@@ -878,10 +922,10 @@ impl GrantUse {
 pub struct ReserveRequest<'a> {
     tenant_id: &'a str,
     idempotency_key: &'a str,
-    fingerprint: &'a str,
+    verified: &'a VerifiedRequest,
     grant: Option<GrantUse>,
     effect: EffectContext<'a>,
-    seal_key: Option<(&'a KeyId, &'a MaterialDigest)>,
+    independent_of_workflow_state: bool,
 }
 
 /// What an effect's prerequisites are checked against (D-019 N-3, M3-05):
@@ -889,6 +933,8 @@ pub struct ReserveRequest<'a> {
 /// authorization bundle of its use-time decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EffectContext<'a> {
+    /// Workflow revision observed by the guard-bound use-time decision.
+    pub state_revision: i64,
     /// Project.
     pub project_id: &'a str,
     /// Action kind.
@@ -930,6 +976,9 @@ impl<'a> ReserveRequest<'a> {
         let grant = match authorized.status() {
             UseTimeStatus::Allow => None,
             UseTimeStatus::RequireApproval => Some(GrantUse {
+                realm: authorized.request().principal.verified_by.clone(),
+                project: authorized.request().project_id.clone(),
+                request_fingerprint: authorized.verified().fingerprint().as_str().to_owned(),
                 label: grant.ok_or(Refusal::ApprovalRequired)?.clone(),
                 expected: GrantBinding::for_decision(authorized, Verdict::Approved)
                     .and_then(|b| b.canonical_text()),
@@ -953,9 +1002,10 @@ impl<'a> ReserveRequest<'a> {
         Ok(ReserveRequest {
             tenant_id: &request.tenant_id,
             idempotency_key: &request.idempotency_key,
-            fingerprint: authorized.verified().fingerprint().as_str(),
+            verified: authorized.verified(),
             grant,
             effect: EffectContext {
+                state_revision: authorized.decision().state_revision.get(),
                 project_id: &request.project_id,
                 kind: &request.action.kind,
                 workflow_id: attr("workflow_id"),
@@ -964,7 +1014,18 @@ impl<'a> ReserveRequest<'a> {
                 promotion_receipt_id: attr("promotion_receipt_id"),
                 authorization_bundle_sha: authorized.policy_bundle_sha(),
             },
-            seal_key: authorized.verified().seal_key(),
+            independent_of_workflow_state: request.expected_state_revision.is_none()
+                && !request
+                    .action
+                    .resource
+                    .canonical_resource_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("workflow:"))
+                && request
+                    .action
+                    .attributes
+                    .as_ref()
+                    .is_none_or(|attrs| attrs.get("workflow_id").is_none()),
         })
     }
 
@@ -973,7 +1034,23 @@ impl<'a> ReserveRequest<'a> {
     /// and T-dispatch (J-3) and refuses `INGRESS_UNAUTHENTICATED` when either
     /// was revoked.
     pub fn seal_key(&self) -> Option<(&'a KeyId, &'a MaterialDigest)> {
-        self.seal_key
+        self.verified.seal_key()
+    }
+
+    /// Complete sealed request used for the D-012 receipt and approval binding.
+    pub fn verified(&self) -> &'a VerifiedRequest {
+        self.verified
+    }
+
+    /// True when the sealed action names no workflow and pins no state
+    /// revision. A coordinated store still checks active effect prerequisites.
+    pub fn independent_of_workflow_state(&self) -> bool {
+        self.independent_of_workflow_state
+    }
+
+    /// The presenting ingress realm and project when a grant is effective.
+    pub fn grant_realm_scope(&self) -> Option<(&str, &str)> {
+        self.grant.as_ref().map(GrantUse::realm_scope)
     }
 
     /// The effect context (kind, project, promotion attributes).
@@ -1041,7 +1118,7 @@ impl<'a> ReserveRequest<'a> {
 
     /// D-012 fingerprint of the complete request.
     pub fn fingerprint(&self) -> &str {
-        self.fingerprint
+        self.verified.fingerprint().as_str()
     }
 
     /// The effective grant label; `None` for an `allow` decision.
@@ -1050,7 +1127,7 @@ impl<'a> ReserveRequest<'a> {
     }
 
     /// The effective grant with its expected binding and observed time.
-    pub(crate) fn grant(&self) -> Option<&GrantUse> {
+    pub fn grant(&self) -> Option<&GrantUse> {
         self.grant.as_ref()
     }
 
@@ -1059,7 +1136,7 @@ impl<'a> ReserveRequest<'a> {
     /// status: replay, `RECONCILIATION_REQUIRED`, or resume from `reserved`
     /// (the only outcome the store commits, writing nothing).
     pub fn existing(&self, stored: &StoredReceipt) -> Result<ReserveOutcome, Refusal> {
-        if stored.fingerprint != self.fingerprint
+        if stored.fingerprint != self.fingerprint()
             || stored.grant_label.as_deref() != self.grant_label()
         {
             return Err(Refusal::IdempotencyConflict);
@@ -1093,7 +1170,9 @@ impl<'a> ReserveRequest<'a> {
         if stored.revoked {
             return GrantCheck::Refuse(Refusal::Approval(ApprovalCode::GrantRevoked));
         }
-        if grant.expected.as_deref() != Some(stored.binding.as_str()) {
+        if grant.expected.as_deref() != Some(stored.binding.as_str())
+            || !grant.recovery_matches(stored)
+        {
             return GrantCheck::Refuse(Refusal::GrantMismatch);
         }
         if !grant.agent_matches(stored) {
@@ -1578,6 +1657,7 @@ mod tests {
             // at T-dispatch; the link of an agent-less request matches.
             let mut linked = grant(&good, 1, 0);
             linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
                 agent: Some(SubjectId::new("writ-host-adapter:fixture", "agent-a")),
             });
             assert_eq!(
@@ -1591,11 +1671,15 @@ mod tests {
                 r.grant().unwrap().revalidate(Some(&used), true),
                 Revalidation::Refuse(Refusal::GrantAgentMismatch)
             );
-            linked.approval = Some(ApprovalLink { agent: None });
+            linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
+                agent: None,
+            });
             assert_eq!(r.check_grant(Some(&linked)), GrantCheck::Consume);
             // A binding mismatch is still reported first.
             let mut other_linked = grant(&other, 1, 0);
             other_linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
                 agent: Some(SubjectId::new("writ-host-adapter:fixture", "agent-a")),
             });
             assert_eq!(
@@ -1709,7 +1793,10 @@ mod tests {
             );
             // With the link its ledger read (this request has no agent), it executes.
             let mut linked = unlinked.clone();
-            linked.approval = Some(ApprovalLink { agent: None });
+            linked.approval = Some(ApprovalLink {
+                recovery_fingerprint: None,
+                agent: None,
+            });
             assert!(provenance_intact(&linked));
             assert_eq!(r.check_grant(Some(&linked)), GrantCheck::Consume);
             // A provenance-1 grant (M3 ledgers) needs no link.

@@ -179,10 +179,14 @@ fn registry_entry(evaluator: &str, revision: i64) -> Value {
     v
 }
 
-fn bundle() -> LoadedBundle {
-    let mut b = parse(include_str!(
+fn transition_fixture() -> Value {
+    parse(include_str!(
         "../../../m1/fixtures/transition/m1-transition.bundle.json"
-    ));
+    ))
+}
+
+fn bundle() -> LoadedBundle {
+    let mut b = transition_fixture();
     let mut statements = b.get("statements").unwrap().as_arr().unwrap().to_vec();
     statements.push(parse(
         r#"{"statement_id":"permit-publish","effect":"permit","action_kinds":["repository.publish"],"resource_prefixes":["repository:fixture-tenant/fixture-project/"],"reason_code":"PUBLISH_PERMITTED"}"#,
@@ -193,9 +197,7 @@ fn bundle() -> LoadedBundle {
 
 /// The same bundle compatible with another acceptance-policy bundle.
 fn bundle_other_dependency() -> LoadedBundle {
-    let mut b = parse(include_str!(
-        "../../../m1/fixtures/transition/m1-transition.bundle.json"
-    ));
+    let mut b = transition_fixture();
     b = set(
         &b,
         &["workflow_protection", "acceptance_policy_bundle_sha"],
@@ -346,6 +348,10 @@ impl W {
                 SqliteEffectStore::create(&dir.join("effects.db"), ledger.ledger_id()).unwrap();
             (ledger, effects)
         };
+        W::with_stores(dir, ledger, effects)
+    }
+
+    fn with_stores(dir: PathBuf, ledger: SqliteLedger, effects: SqliteEffectStore) -> W {
         let mut record_keys = MemoryKeys::new();
         record_keys.register(
             "acc-key-1",
@@ -607,6 +613,59 @@ fn a_protected_promotion_commits_state_and_consumes_its_evidence_atomically() {
     assert_eq!(w.promote(&changed), Err(Refusal::IdempotencyConflict));
     assert_eq!(w.state(), ("accepted".into(), 2));
     assert_eq!(order(), before, "a replay or refusal takes no sequence row");
+}
+
+#[test]
+fn promotion_requires_all_authenticated_evidence_in_the_current_scoped_catalog() {
+    use writ_broker::workflow::{EvidenceCatalog, EvidenceFence};
+
+    struct Catalog;
+    struct Guard;
+    impl EvidenceFence for Guard {}
+    impl EvidenceCatalog for Catalog {
+        fn resolve<'a>(
+            &'a self,
+            tenant: &str,
+            project: &str,
+            digests: &[&str],
+        ) -> Result<Box<dyn EvidenceFence + 'a>, SourceUnavailable> {
+            assert_eq!((tenant, project), (T, P));
+            assert_eq!(digests, &[sha('4'), sha('5')]);
+            Ok(Box::new(Guard))
+        }
+    }
+
+    let w = W::ready("catalog-gate");
+    let mut doc = record("acc-1", 1, &sha('b'), "att-1");
+    let mut evaluations = doc.get("evaluations").unwrap().as_arr().unwrap().to_vec();
+    evaluations[1] = set(
+        &evaluations[1],
+        &["evidence_digests"],
+        Value::Arr(vec![json::s(&sha('4'))]),
+    );
+    doc = set(&doc, &["evaluations"], Value::Arr(evaluations));
+    w.docs.put("acc-1", sign(&doc, &RECORD_KEY));
+    let att = set(
+        &attestation("att-1", "acc-1", 1),
+        &["evidence_digests"],
+        Value::Arr(vec![json::s(&sha('5'))]),
+    );
+    w.docs.put("att-1", sign(&att, &RUNNER_KEY));
+    let request = accept("with-evidence", 1);
+    assert_eq!(
+        w.promote(&request),
+        Err(Refusal::Acceptance(AcceptanceCode::EvidenceUnavailable))
+    );
+    assert_eq!(w.state(), ("verifying".into(), 1));
+    assert_eq!(
+        w.broker()
+            .with_evidence_catalog(&Catalog)
+            .promote(&w.trust(), &verify(&request), None)
+            .result,
+        Ok(committed(2))
+    );
+    // Existing durable receipt replay does not perform another promotion.
+    assert!(w.promote(&request).is_ok());
 }
 
 #[test]
@@ -903,6 +962,20 @@ fn storage_faults_fail_closed_and_an_unknown_commit_is_recovered_from_durable_st
             stage == fault::Stage::Commit,
             "{stage:?}"
         );
+        let metadata: String = w.ledger.db().conn.query_row(
+            "SELECT m.value FROM audit_refusals a JOIN meta m ON m.key='workflow-transition-refusal-v1/'||a.seq WHERE a.code='LEDGER_UNAVAILABLE'",
+            [], |r| r.get(0)).unwrap();
+        let metadata = parse(&metadata);
+        assert_eq!(
+            metadata.get("outcome"),
+            Some(&json::s(if failure.outcome_unknown {
+                "unknown"
+            } else {
+                "refused"
+            }))
+        );
+        assert_eq!(metadata.get("decision_status"), Some(&json::s("allow")));
+        assert_eq!(metadata.get("record_id"), Some(&json::s("acc-1")));
         unchanged(&w);
         assert!(w.ledger.db().conn.is_autocommit());
         // Recovery: the identical retry reads the durable state (here nothing committed)
@@ -1334,7 +1407,7 @@ fn a_writ_ledger_4_ledger_is_upgraded_explicitly_keeping_its_identity_and_rows()
         "no grants to mark"
     );
     assert_eq!(
-        one("SELECT count(*) FROM meta WHERE key = 'schema_version' AND value = 'writ-ledger-6'"),
+        one("SELECT count(*) FROM meta WHERE key = 'schema_version' AND value = 'writ-ledger-7'"),
         1
     );
     drop(l);
@@ -1392,3 +1465,6 @@ fn a_ledger_revoked_attestation_key_refuses_promotion_although_the_ring_still_ho
     );
     unchanged(&w);
 }
+
+mod evaluator_scenario_tests;
+mod waiver_scenario_tests;

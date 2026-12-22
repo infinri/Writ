@@ -6,7 +6,9 @@ dependencies, from `cargo metadata`) must match that crate's reviewed allow-list
 (name, exact version, checksum where recorded), contain no forbidden crate, and
 use only approved licences. The kernel closure therefore stays exactly as
 reviewed in kernel/DEPENDENCIES.md even when other crates add dependencies.
-Every registry package in Cargo.lock must belong to some member's closure. Optional:
+The approved vendored serde_with is checked by source path and complete tree SHA-256.
+OSV queries cover both its derivative version and its original crates.io version.
+Every external package in Cargo.lock must belong to a reviewed closure. Optional:
   --osv        query api.osv.dev for known advisories of every locked package
   --sbom PATH  write a minimal CycloneDX-style JSON SBOM of the locked packages
   --release    query advisories and treat recorded development-only exceptions as problems
@@ -34,12 +36,16 @@ reachable from service/ sources through the service's Writ dependency closure), 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import tomllib
 import urllib.request
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -59,7 +65,12 @@ MEMBERS = {"writ-kernel": "kernel/deps-allowlist.json", "writ-broker": "broker/d
            "writ-rpc": "rpc/deps-allowlist.json",
            "writ-service": "service/deps-allowlist.json",
            "writ-containment": "containment/deps-allowlist.json",
-           "writ-fs-effects": "fs-effects/deps-allowlist.json"}
+           "writ-fs-effects": "fs-effects/deps-allowlist.json",
+           "writ-mcp-shim": "m5/mcp-shim/deps-allowlist.json"}
+
+SHIM = "writ-mcp-shim"
+CHRONO = ("chrono", "0.4.45")
+CHRONO_KEY = "@".join(CHRONO)
 
 
 def entry_for(allowed: dict, name: str, ver: str):
@@ -77,8 +88,54 @@ def metadata() -> dict:
     return json.loads(out)
 
 
+def vendored_files_sha256(rows) -> str:
+    """Canonical SHA-256 of (relative POSIX path, Git mode, raw content digest) records."""
+    digest = hashlib.sha256()
+    for name, mode, file_hash in sorted(rows):
+        digest.update(name.encode() + b"\0" + mode.encode() + b"\0" + file_hash)
+    return digest.hexdigest()
+
+
+def vendored_tree_sha256(path: Path) -> str:
+    """Pin every file's relative POSIX path, Git mode and contents in lexical path order."""
+    if path.resolve() != path.absolute() or not path.is_dir():
+        raise ValueError(f"vendored source must be a real directory: {path}")
+
+    def fail(error):
+        raise error
+
+    files = []
+    for directory, dirs, names in os.walk(path, onerror=fail):
+        for name in dirs + names:
+            item = Path(directory) / name
+            mode = item.lstat().st_mode
+            if stat.S_ISREG(mode):
+                git_mode = "100755" if mode & stat.S_IXUSR else "100644"
+                files.append((item.relative_to(path).as_posix(), git_mode, hashlib.sha256(item.read_bytes()).digest()))
+            elif not stat.S_ISDIR(mode):
+                raise ValueError(f"unsupported vendored file type: {item}")
+    return vendored_files_sha256(files)
+
+
+def vendored_package(meta: dict, root: Path, entry: dict) -> dict:
+    """Require exactly the reviewed local dependency, at its pinned source and version."""
+    path = root / entry["vendored"]["path"]
+    patch = tomllib.loads((root / "Cargo.toml").read_text()).get("patch", {}).get("crates-io", {})
+    if patch.get("serde_with") != {"path": entry["vendored"]["path"]}:
+        raise ValueError("serde_with must be patched from its reviewed source path")
+    external_paths = [p for p in meta["packages"] if p["source"] is None
+                      and p["id"] not in meta["workspace_members"]]
+    identities = [(p["name"], p["version"], Path(p["manifest_path"])) for p in external_paths]
+    if identities != [("serde_with", entry["version"], path / "Cargo.toml")]:
+        raise ValueError(f"unreviewed path dependency resolution: {identities}")
+    checksum = vendored_tree_sha256(path)
+    if checksum != entry["checksum"]:
+        raise ValueError(f"vendored serde_with source differs from reviewed tree: {checksum}")
+    return {"name": "serde_with", "version": entry["version"], "checksum": checksum}
+
+
 def licences(meta: dict) -> dict:
-    return {(p["name"], p["version"]): p.get("license") for p in meta["packages"] if p.get("source")}
+    return {(p["name"], p["version"]): p.get("license") for p in meta["packages"]}
 
 
 def forbidden_features(meta: dict, allow: dict) -> list[str]:
@@ -94,7 +151,7 @@ def forbidden_features(meta: dict, allow: dict) -> list[str]:
 
 
 def closures(meta: dict) -> dict:
-    """{member name: set of (name, version) registry packages}: each member's own closure of
+    """{member name: set of (name, version) external packages}: each member's own closure of
     normal and build dependencies, with that member's own feature resolution (`cargo tree -p`,
     not the workspace-unified resolve, where another crate's features would leak in), and with
     other workspace members pruned (their dependencies are gated by their own allow-lists)."""
@@ -113,7 +170,7 @@ def closures(meta: dict) -> dict:
         for line in lines:
             line = line.replace(" (proc-macro)", "")
             parts = line.replace(" (*)", "").split()
-            if len(parts) >= 2 and parts[1].startswith("v") and "(" not in line:
+            if len(parts) >= 2 and parts[1].startswith("v") and ("(" not in line or parts[0] == "serde_with"):
                 found.add((parts[0], parts[1][1:]))
         out[name] = found
     return out
@@ -580,7 +637,9 @@ def combined(edges: str, *, all_features: bool = False) -> dict:
         if level == 0:
             root = rest[0]
             out.setdefault(root, set())
-        elif root and len(rest) >= 2 and "(" not in " ".join(rest[2:3]) and not line.rstrip().endswith(")"):
+        elif root and len(rest) >= 2:
+            if rest[0] != "serde_with" and ("(" in " ".join(rest[2:3]) or line.rstrip().endswith(")")):
+                continue
             out[root].add((rest[0], rest[1][1:]))
     return out
 
@@ -637,13 +696,116 @@ def locked_only_problems(exceptions: dict, unbuilt: dict, graph: dict) -> list[s
     ]
 
 
-def osv(pkgs: list[dict]) -> dict:
+def shim_review_graph(target: str, *, workspace: bool = False, test: bool = False) -> bytes:
+    """Canonical Cargo tree for the shim, including paths, versions and active features."""
+    cmd = ["cargo", "tree", "--locked", "--target", target, "--no-dedupe", "--prefix", "depth",
+           "--format", "{p}|{f}", "-e", "normal,build,dev" if test else "normal,build"]
+    cmd += ["--workspace"] if workspace else ["-p", SHIM]
+    if test:
+        cmd += ["--all-features"]
+    rows = []
+    root = None
+    with subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, text=True) as proc:
+        for raw in proc.stdout:
+            line = raw.rstrip()
+            if not line:
+                continue
+            if line.startswith("0"):
+                root = line[1:].split()[0]
+            if root == SHIM:
+                package, features = line.split("|", 1)
+                package = re.sub(r" \(/[^)]+\)", " (workspace)", package)
+                rows.append(f"{package}|{','.join(sorted(filter(None, features.split(','))))}")
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
+    if not rows:
+        raise ValueError("reviewed shim graph missing from Cargo tree")
+    return ("\n".join(rows) + "\n").encode()
+
+
+def built_chrono_problems(entry: dict, graphs: tuple[dict, ...], lock: dict,
+                          today: date, evidence: dict) -> list[str]:
+    """D-049 validates each actual combined graph and the exact development review."""
+    problems = []
+    for graph in graphs:
+        if set(graph) != set(MEMBERS):
+            problems.append("D-049 requires a complete combined workspace graph")
+        if not {CHRONO, ("rmcp", "3.9.0")} <= graph.get(SHIM, set()):
+            problems.append("D-049 requires the exact rmcp 3.9.0 / chrono 0.4.45 shim")
+        for member, packages in sorted(graph.items()):
+            for name, version in sorted(packages):
+                if (name == "chrono" or name.startswith("rmcp") or name == SHIM) and (
+                    member != SHIM or (name, version) not in {CHRONO, ("rmcp", "3.9.0")}
+                ):
+                    problems.append(f"D-049: {member} reaches out-of-scope package {name} {version}")
+    if (entry.get("decision"), entry.get("ids"), entry.get("member")) != (
+        "D-049", ["RUSTSEC-2026-0543"], SHIM
+    ):
+        problems.append("D-049 covers only the exact Chrono maintenance advisory in the shim")
+    if today >= date.fromisoformat(entry["expires_on"]):
+        problems.append(f"D-049 built Chrono exception expired on {entry['expires_on']} UTC")
+    if entry.get("checksum") != lock.get(CHRONO, {}).get("checksum") or CHRONO not in lock:
+        problems.append("D-049 Chrono checksum differs from the reviewed one")
+    for key, digest in evidence.items():
+        if entry.get("review_sha256", {}).get(key) != digest:
+            problems.append(f"D-049 {key} changed, review dependencies before building the candidate")
+    return problems
+
+
+def development_profile_problems(entry: dict, graphs: tuple[dict, ...], evidence: dict) -> list[str]:
+    """D-064 pins the unbuilt-Chrono profile independently of D-049's built exception."""
+    problems = []
+    if (entry.get("decision"), entry.get("member")) != ("D-064", SHIM):
+        problems.append("missing D-064 development profile for the MCP shim")
+    expected = entry.get("review_sha256", {})
+    keys = {"lock", "standalone_all", "standalone_linux", "combined_all", "combined_test_all"}
+    if set(evidence) != keys or set(expected) != keys:
+        problems.append("D-064 requires exactly five reviewed fingerprints")
+    for key in sorted(keys):
+        if expected.get(key) != evidence.get(key):
+            problems.append(f"D-064 {key} differs from the reviewed fingerprint")
+    rmcp = ("rmcp", "3.12.1")
+    for graph in graphs:
+        if set(graph) != set(MEMBERS) or rmcp not in graph.get(SHIM, set()):
+            problems.append("D-064 requires the complete workspace graph with rmcp 3.12.1 in the shim")
+        for member, packages in graph.items():
+            for name, version in packages:
+                if name == "chrono":
+                    problems.append(f"D-064 requires locked-only Chrono, reached through {member}")
+                if (name.startswith("rmcp") or name == SHIM) and (member != SHIM or (name, version) != rmcp):
+                    problems.append(f"D-064: {member} reaches out-of-scope package {name} {version}")
+    return problems
+
+
+def shim_review_inputs() -> dict[str, bytes]:
+    return {
+        "lock": (ROOT / "Cargo.lock").read_bytes(),
+        "standalone_all": shim_review_graph("all"),
+        "standalone_linux": shim_review_graph("x86_64-unknown-linux-gnu"),
+        "combined_all": shim_review_graph("all", workspace=True),
+        "combined_test_all": shim_review_graph("all", workspace=True, test=True),
+    }
+
+
+def shim_review_evidence() -> dict:
+    return {name: hashlib.sha256(content).hexdigest()
+            for name, content in shim_review_inputs().items()}
+
+
+def osv(pkgs: list[dict], *, receipt: Path | None = None) -> dict:
     body = json.dumps({"queries": [{"package": {"ecosystem": "crates.io", "name": p["name"]}, "version": p["version"]}
                                    for p in pkgs]}).encode()
     req = urllib.request.Request("https://api.osv.dev/v1/querybatch", data=body,
                                  headers={"Content-Type": "application/json", "User-Agent": "writ-dependency-gate"})
     with urllib.request.urlopen(req, timeout=60) as r:
-        results = json.load(r)["results"]
+        response_bytes = r.read()
+        response_date = r.headers.get("Date") if receipt is not None else None
+    if receipt is not None:
+        receipt.mkdir(parents=True, exist_ok=True)
+        (receipt / "request.json").write_bytes(body)
+        (receipt / "response.json").write_bytes(response_bytes)
+        (receipt / "response-date.txt").write_text((response_date or "") + "\n")
+    results = json.loads(response_bytes)["results"]
     if not isinstance(results, list) or len(results) != len(pkgs) or not all(isinstance(res, dict) for res in results):
         raise ValueError("OSV batch response must contain one result object per locked package")
     return {(p["name"], p["version"]): sorted(v["id"] for v in res["vulns"])
@@ -657,9 +819,18 @@ def main() -> int:
     ap.add_argument("--release", action="store_true")
     ap.add_argument("--lock", type=Path, default=ROOT / "Cargo.lock")
     a = ap.parse_args()
+    if a.lock.read_bytes() != (ROOT / "Cargo.lock").read_bytes():
+        ap.error("the supplied lock differs from the workspace lock used for the Cargo graphs")
     meta = metadata()
+    entry = json.loads((ROOT / MEMBERS["writ-approval"]).read_text())["packages"]["serde_with"]
+    origin = entry["vendored"]
+    try:
+        derivative = vendored_package(meta, ROOT, entry)
+    except (ValueError, OSError) as error:
+        print(f"dependency gate: {error}", file=sys.stderr)
+        return 1
     lic, clos = licences(meta), closures(meta)
-    pkgs = locked(a.lock)
+    pkgs = [*locked(a.lock), derivative]
     by_key = {(p["name"], p["version"]): p for p in pkgs}
     problems = []
     if set(clos) != set(MEMBERS):
@@ -711,18 +882,45 @@ def main() -> int:
         problems.append(f"combined release build: {p[0]} {p[1]} not approved by any member")
     for p in sorted(set().union(*test.values()) - approved - dev_approved):
         problems.append(f"combined test build: {p[0]} {p[1]} not approved by any member (normal or dev)")
-    for k in sorted(set(unbuilt) & set().union(*test.values())):
-        problems.append(f"{k[0]} {k[1]} is recorded as locked but never built, yet a supported build uses it (review it)")
-    if any(entry.get("locked_only") for entry in exceptions.values()):
-        all_features = combined("normal,build,dev", all_features=True)
-        scope_problems = locked_only_problems(exceptions, unbuilt, all_features)
-        problems += scope_problems
-        if scope_problems:
-            exceptions = {key: entry for key, entry in exceptions.items() if not entry.get("locked_only")}
+    all_features = combined("normal,build,dev", all_features=True)
+    built_entry = allows[SHIM].get("built_advisory_exception", {})
+    built = any(CHRONO in packages for packages in all_features.values())
+    combined_built = set().union(*test.values())
+    overlap = (set(unbuilt) & combined_built) - {CHRONO}
+    reviewed_shim = set()
+    if built:
+        # D-048 never applies to a compiled package, even if D-049 is invalid or expired.
+        exceptions.pop(CHRONO_KEY, None)
+        if not built_entry:
+            problems.append("built Chrono requires a separate D-049 disposition")
+        else:
+            scope = built_chrono_problems(built_entry, (release, test, all_features), by_key,
+                                          datetime.now(UTC).date(), shim_review_evidence())
+            problems += scope
+            if not scope:
+                exceptions[CHRONO_KEY] = built_entry
+                # The reviewed shim activates dependencies otherwise kept only
+                # in the lock by approval. They stay unbuilt outside this shim.
+                outside_shim = set().union(*(packages for graph in (release, test, all_features)
+                                             for member, packages in graph.items() if member != SHIM))
+                reviewed_shim = approved_keys(allows[SHIM]["packages"]) - outside_shim
+            if a.release:
+                problems.append("D-049 is development-only and the built candidate is not release eligible")
+    else:
+        problems += development_profile_problems(allows[SHIM].get("development_profile", {}),
+                                                (release, test, all_features), shim_review_evidence())
+    for name, version in sorted(overlap - reviewed_shim):
+        problems.append(f"{name} {version} is recorded as locked but never built, yet a supported build uses it (review it)")
+    scope_problems = locked_only_problems(exceptions, unbuilt, all_features)
+    problems += scope_problems
+    if scope_problems:
+        exceptions = {key: entry for key, entry in exceptions.items() if not entry.get("locked_only")}
     kernel_extra = sorted(release.get("writ-kernel", set()) - clos.get("writ-kernel", set()))
     notes = []
+    upstream = {"name": derivative["name"], "version": origin["upstream_version"]}
+    hits = osv([*pkgs, upstream]) if a.osv or a.release else {}
     if a.osv or a.release:
-        adv_problems, notes = advisories(osv(pkgs), exceptions, a.release)
+        adv_problems, notes = advisories(hits, exceptions, a.release)
         problems += [f"advisory: {x}" for x in adv_problems]
     if a.sbom:
         props = {}
@@ -735,12 +933,24 @@ def main() -> int:
                     out.append({"name": "writ:allow-list", "value": f"{allow_path} {group}"})
                     if entry.get("licence_decision"):
                         out.append({"name": "writ:licence-decision", "value": entry["licence_decision"]})
-            for key, exc in allow.get("advisory_exceptions", {}).items():
+        properties = props.setdefault((derivative["name"], derivative["version"]), [])
+        for name, value in origin.items():
+            properties.append({"name": f"writ:vendored:{name}", "value": value})
+        for advisory in hits.get((upstream["name"], upstream["version"]), []):
+            properties.append({"name": "writ:upstream-advisory", "value": advisory})
+        for (name, ver), ids in hits.items():
+            props.setdefault((name, ver), []).extend(
+                {"name": "writ:advisory", "value": advisory} for advisory in ids)
+        if not a.release:
+            for key, exc in exceptions.items():
                 name, ver = key.split("@", 1)
+                expiry = f", expires {exc['expires_on']} UTC" if exc.get("expires_on") else ""
                 props.setdefault((name, ver), []).append(
-                    {"name": "writ:advisory-exception", "value": f"{exc['scope']} {exc['ids']} ({exc['decision']})"})
+                    {"name": "writ:advisory-exception",
+                     "value": f"{exc['scope']} {exc['ids']} ({exc['decision']}){expiry}"})
         a.sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [
-            {"type": "library", "name": p["name"], "version": p["version"], "purl": f"pkg:cargo/{p['name']}@{p['version']}",
+            {"type": "library", "name": p["name"], "version": p["version"], "purl": (f"pkg:generic/writ/serde_with@{p['version'].replace('+', '%2B')}"
+                 if p is derivative else f"pkg:cargo/{p['name']}@{p['version']}"),
              "licenses": [{"expression": lic.get((p["name"], p["version"]))}],
              "hashes": [{"alg": "SHA-256", "content": p["checksum"]}] if p.get("checksum") else [],
              "properties": props.get((p["name"], p["version"]), [])} for p in pkgs]},

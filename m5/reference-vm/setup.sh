@@ -56,13 +56,19 @@ printf '%s' "$image_sha" | grep -Eqx '[0-9a-f]{64}' || { echo "--image-sha256 mu
 for u in "$agent_user" "$job_user"; do
   printf '%s' "$u" | grep -Eqx '[a-z_][a-z0-9_-]{0,30}' || { echo "invalid user name $u" >&2; exit 2; }
 done
-[ ! -e "$WRIT_STATE_FILE" ] || { echo "already set up ($WRIT_STATE_FILE exists); run teardown.sh first" >&2; exit 2; }
+[ ! -e "$WRIT_STATE_FILE" ] && [ ! -L "$WRIT_STATE_FILE" ] \
+  || { echo "already set up ($WRIT_STATE_FILE exists); run teardown.sh first" >&2; exit 2; }
 for p in /var/lib/writ /etc/writ /run/writ /srv/writ /etc/tmpfiles.d/writ.conf "$WRIT_LIBEXEC" "$WRIT_APPARMOR_PROFILE" \
-         /etc/writ-launcher /var/lib/writ-jobs /var/lib/writ-jobs.img /usr/lib/writ-runtime /etc/tmpfiles.d/writ-launcher.conf \
+         /etc/writ-launcher /var/lib/writ-jobs /var/lib/writ-jobs.img /usr/lib/writ-runtime /run/writ-launcher \
+         /etc/tmpfiles.d/writ-launcher.conf \
          /etc/systemd/system/writ-job-launcher.socket /etc/systemd/system/writ-job-launcher@.service \
          /etc/systemd/system/writ-jobs.slice /etc/sysctl.d/60-writ-core.conf; do
-  [ ! -e "$p" ] || { echo "$p already exists; setup only runs on a fresh image" >&2; exit 2; }
+  [ ! -e "$p" ] && [ ! -L "$p" ] || { echo "$p already exists; setup only runs on a fresh image" >&2; exit 2; }
 done
+if findmnt --fstab --mountpoint /var/lib/writ-jobs >/dev/null 2>&1; then
+  echo "/var/lib/writ-jobs already has an fstab entry; setup only runs on a fresh image" >&2
+  exit 2
+fi
 
 # 1. Required host policy (J-9): cgroup v2, and the AppArmor userns restriction stays set.
 [ "$(stat -f -c %T /sys/fs/cgroup)" = cgroup2fs ] || { echo "cgroup v2 unified hierarchy not mounted" >&2; exit 4; }
@@ -126,8 +132,8 @@ if getent passwd "$job_user" >/dev/null; then
 else
   # Own primary group, no supplementary groups, no other member (J-1).
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$job_user"
-  state "user $job_user"
   state "group $job_user"
+  state "user $job_user"
 fi
 [ "$(id -G "$job_user" | wc -w)" = 1 ] || { echo "$job_user has supplementary groups" >&2; exit 4; }
 bad=$(id -nG "$agent_user" | tr ' ' '\n' | grep -Ex 'writ|sudo|adm|admin|wheel|systemd-journal|docker|lxd|disk|shadow' || true)
@@ -149,8 +155,8 @@ d /run/writ 0750 writ writ-agents -
 d /run/writ/state 0700 writ writ -
 EOF
 state "file /etc/tmpfiles.d/writ.conf"
-systemd-tmpfiles --create /etc/tmpfiles.d/writ.conf
 state "dir /run/writ"
+systemd-tmpfiles --create /etc/tmpfiles.d/writ.conf
 
 # 5. Private bubblewrap copy and its AppArmor userns grant (J-9). Profiles attach by path, so
 #    /usr/bin/bwrap and any copy elsewhere stay restricted; the agent cannot execute this copy.
@@ -206,16 +212,15 @@ install -m 0755 -o root -g root "$launcher_bin" "$WRIT_LIBEXEC/writ-job-launcher
 state "file $WRIT_LIBEXEC/writ-job-launcher"
 install -m 0755 -o root -g root "$exec_bin" "$WRIT_LIBEXEC/writ-cgroup-exec"
 state "file $WRIT_LIBEXEC/writ-cgroup-exec"
-truncate -s "$jobs_fs_size" /var/lib/writ-jobs.img
-chmod 0600 /var/lib/writ-jobs.img
 state "file /var/lib/writ-jobs.img"
+(umask 077; truncate -s "$jobs_fs_size" /var/lib/writ-jobs.img)
 mkfs.ext4 -q -F /var/lib/writ-jobs.img
 install -d -m 0711 -o root -g root /var/lib/writ-jobs
 state "dir /var/lib/writ-jobs"
-echo "/var/lib/writ-jobs.img /var/lib/writ-jobs ext4 loop,nosuid,nodev 0 2" >> /etc/fstab
 state "fstab /var/lib/writ-jobs"
-mount /var/lib/writ-jobs
+echo "/var/lib/writ-jobs.img /var/lib/writ-jobs ext4 loop,nosuid,nodev 0 2" >> /etc/fstab
 state "mount /var/lib/writ-jobs"
+mount /var/lib/writ-jobs
 chown root:root /var/lib/writ-jobs; chmod 0711 /var/lib/writ-jobs
 # Runtime profile `busybox` (static, no libraries): usr/bin/busybox and its applet links.
 if ! dpkg-query -W -f '${Status}' busybox-static 2>/dev/null | grep -q 'install ok installed'; then
@@ -253,23 +258,28 @@ chown root:writ /etc/writ-launcher/launcher.json; chmod 0640 /etc/writ-launcher/
 state "file /etc/writ-launcher/launcher.json"
 install -m 0644 -o root -g root "$here/launcher/writ-launcher.tmpfiles.conf" /etc/tmpfiles.d/writ-launcher.conf
 state "file /etc/tmpfiles.d/writ-launcher.conf"
-systemd-tmpfiles --create /etc/tmpfiles.d/writ-launcher.conf
 state "dir /run/writ-launcher"
+systemd-tmpfiles --create /etc/tmpfiles.d/writ-launcher.conf
 for u in writ-jobs.slice writ-job-launcher@.service writ-job-launcher.socket; do
-  install -m 0644 -o root -g root "$here/launcher/$u" "/etc/systemd/system/$u"
   state "unit $u"
+  install -m 0644 -o root -g root "$here/launcher/$u" "/etc/systemd/system/$u"
 done
 systemctl daemon-reload
 systemctl enable --now writ-job-launcher.socket
 [ "$(systemctl show -p ActiveState --value writ-job-launcher.socket)" = active ] || { echo "launcher socket not active" >&2; exit 4; }
 [ -z "$(systemctl show -p DropInPaths --value writ-job-launcher.socket)" ] || { echo "drop-ins apply to the launcher socket" >&2; exit 4; }
 if systemctl list-unit-files apport.service >/dev/null 2>&1 && systemctl is-enabled -q apport.service 2>/dev/null; then
+  if systemctl is-active -q apport.service; then
+    state "enable apport.service active"
+  else
+    state "enable apport.service inactive"
+  fi
   systemctl disable --now apport.service
-  state "enable apport.service"
 fi
-echo "kernel.core_pattern = core" > /etc/sysctl.d/60-writ-core.conf
 # The previous pattern as hex, so teardown restores every byte exactly (M5a-13 L12).
-state "sysctlfile /etc/sysctl.d/60-writ-core.conf hex:$(writ_hex "$(sysctl -n kernel.core_pattern)")"
+core_pattern=$(sysctl -n kernel.core_pattern)
+state "sysctlfile /etc/sysctl.d/60-writ-core.conf hex:$(writ_hex "$core_pattern")"
+echo "kernel.core_pattern = core" > /etc/sysctl.d/60-writ-core.conf
 sysctl -q -p /etc/sysctl.d/60-writ-core.conf
 case "$(sysctl -n kernel.core_pattern)" in '|'*) echo "core_pattern is still a pipe" >&2; exit 4 ;; esac
 sha256sum "$WRIT_LIBEXEC/writ-job-launcher" "$WRIT_LIBEXEC/writ-cgroup-exec" /etc/writ-launcher/launcher.json \

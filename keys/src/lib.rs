@@ -75,11 +75,12 @@ use std::fmt;
 use std::io::Read as _;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use writ_broker::keys::{
     lookup, overwrite, select_issuing, Admission, KeyId, KeyPurpose, KeyRegistry, KeyRevocation,
-    KeyRevocations, KeySource, KeyStatus, KeyValidity, KeysUnavailable, Material, OsActor,
+    KeyRevocations, KeySource, KeyStatus, KeyValidity, KeysUnavailable, Material, MaterialDigest,
+    OsActor,
 };
 use writ_broker::writ_kernel::json::{self, Value};
 use writ_broker::writ_kernel::time::Timestamp;
@@ -462,6 +463,7 @@ fn unhex(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[derive(Debug)]
 struct Loaded {
     id: KeyId,
     material: Material,
@@ -561,6 +563,10 @@ pub enum RevokeError {
 #[derive(Debug)]
 pub struct FileKeySource {
     keys: BTreeMap<KeyId, (Material, KeyValidity)>,
+    // KeySource lends immutable material to an in-flight operation. Published slots stay
+    // stable until service stop. The existing installation key bound limits their memory.
+    additions: Box<[OnceLock<Loaded>]>,
+    admission: Mutex<()>,
     revoked: Mutex<BTreeSet<KeyId>>,
     margin_seconds: i64,
     diagnostics: Vec<Diagnostic>,
@@ -592,6 +598,8 @@ impl FileKeySource {
         names.sort();
         let mut source = FileKeySource {
             keys: BTreeMap::new(),
+            additions: Box::default(),
+            admission: Mutex::new(()),
             revoked: Mutex::new(BTreeSet::new()),
             margin_seconds: config.margin_seconds,
             diagnostics: Vec::new(),
@@ -636,7 +644,116 @@ impl FileKeySource {
                 Admission::Revoked => source.diagnostics.push(refuse(Refused::Revoked)),
             }
         }
+        source.additions = (source.keys.len()..config.max_entries)
+            .map(|_| OnceLock::new())
+            .collect();
         Ok(source)
+    }
+
+    fn entries(&self) -> impl Iterator<Item = (&KeyId, &Material, &KeyValidity)> {
+        self.keys.iter().map(|(id, (m, v))| (id, m, v)).chain(
+            self.additions
+                .iter()
+                .map_while(OnceLock::get)
+                .map(|k| (&k.id, &k.material, &k.validity)),
+        )
+    }
+
+    fn entry(&self, id: &KeyId) -> Option<(&Material, &KeyValidity)> {
+        self.keys.get(id).map(|(m, v)| (m, v)).or_else(|| {
+            self.additions
+                .iter()
+                .map_while(OnceLock::get)
+                .find(|k| &k.id == id)
+                .map(|k| (&k.material, &k.validity))
+        })
+    }
+
+    fn prepared(config: &KeyDirConfig, id: &KeyId) -> Result<Loaded, KeysUnavailable> {
+        let dir = open_key_dir(config)?;
+        let mut count = 0;
+        for entry in Dir::read_from(&dir).map_err(|_| KeysUnavailable)? {
+            let entry = entry.map_err(|_| KeysUnavailable)?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." && !is_temporary(name) {
+                count += 1;
+                if count > config.max_entries {
+                    return Err(KeysUnavailable);
+                }
+            }
+        }
+        read_key_file(&dir, &id.file_name(), config.owner_uid).map_err(|_| KeysUnavailable)
+    }
+
+    /// Read public metadata for one independently provisioned key, without admitting it.
+    pub fn prepared_metadata(
+        config: &KeyDirConfig,
+        id: &KeyId,
+    ) -> Result<(MaterialDigest, KeyValidity), KeysUnavailable> {
+        let next = Self::prepared(config, id)?;
+        Ok((next.material.digest().clone(), next.validity))
+    }
+
+    /// Admit one exact successor under the existing key registry. The previous key remains
+    /// available for verification and the consumer checks durable revocation at use.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reload_successor(
+        &self,
+        config: &KeyDirConfig,
+        registry: &mut dyn KeyRegistry,
+        prior: &KeyId,
+        successor: &KeyId,
+        digest: &MaterialDigest,
+        validity: KeyValidity,
+        now: Timestamp,
+        overlap_seconds: u64,
+    ) -> Result<(), KeysUnavailable> {
+        let _ordering = self.admission.lock().map_err(|_| KeysUnavailable)?;
+        let next = Self::prepared(config, successor)?;
+        let (old, old_window) = self.entry(prior).ok_or(KeysUnavailable)?;
+        let expiry = now.plus_seconds(i64::try_from(overlap_seconds).map_err(|_| KeysUnavailable)?);
+        if prior == successor
+            || prior.purpose() != successor.purpose()
+            || next.material.digest() != digest
+            || next.validity != validity
+            || overlap_seconds == 0
+            || old_window.not_before() >= validity.not_before()
+            || now < validity.not_before()
+            || old_window.not_after() < expiry
+            || validity.not_after() <= expiry
+            || registry.is_revoked(prior, old.digest())?
+        {
+            return Err(KeysUnavailable);
+        }
+        if let Some((material, window)) = self.entry(successor) {
+            return if material.digest() == digest
+                && *window == validity
+                && !registry.is_revoked(successor, digest)?
+            {
+                Ok(())
+            } else {
+                Err(KeysUnavailable)
+            };
+        }
+        for (id, material, window) in self.entries() {
+            if id.purpose() == successor.purpose()
+                && window.not_before() >= validity.not_before()
+                && window.not_before() <= now
+                && window.not_after() > now
+                && !registry.is_revoked(id, material.digest())?
+            {
+                return Err(KeysUnavailable);
+            }
+        }
+        let slot = self
+            .additions
+            .iter()
+            .find(|s| s.get().is_none())
+            .ok_or(KeysUnavailable)?;
+        if registry.admit(successor, successor.purpose(), digest)? != Admission::Admitted {
+            return Err(KeysUnavailable);
+        }
+        slot.set(next).map_err(|_| KeysUnavailable)
     }
 
     /// Entries refused at load (operator diagnostics; never material).
@@ -646,7 +763,7 @@ impl FileKeySource {
 
     /// The loaded key ids with their validity windows.
     pub fn loaded(&self) -> impl Iterator<Item = (&KeyId, &KeyValidity)> {
-        self.keys.iter().map(|(id, (_, v))| (id, v))
+        self.entries().map(|(id, _, v)| (id, v))
     }
 
     /// Revoke loaded key `id`: record the revocation (id, material digest,
@@ -661,7 +778,7 @@ impl FileKeySource {
         actor: &OsActor,
         reason: &str,
     ) -> Result<KeyRevocation, RevokeError> {
-        let (material, _) = self.keys.get(id).ok_or(RevokeError::Unknown)?;
+        let (material, _) = self.entry(id).ok_or(RevokeError::Unknown)?;
         let revocation = KeyRevocation {
             key_id: id.clone(),
             material: material.digest().clone(),
@@ -673,7 +790,7 @@ impl FileKeySource {
         registry
             .revoke(revocation.clone())
             .map_err(|_| RevokeError::Unavailable)?;
-        self.mark_revoked(id);
+        self.revoked_keys().insert(id.clone());
         Ok(revocation)
     }
 
@@ -686,28 +803,28 @@ impl FileKeySource {
         &self,
         revocations: &dyn KeyRevocations,
     ) -> Result<usize, KeysUnavailable> {
-        let mut newly = 0;
-        for (id, (m, _)) in &self.keys {
-            if !self.is_marked(id) && revocations.is_revoked(id, m.digest())? {
-                self.mark_revoked(id);
-                newly += 1;
+        // Commit the cache update only after the ledger answers every lookup.
+        // Slots are immutable after publication. Snapshot membership before querying
+        // the ledger so independent refreshes can both make progress.
+        let entries: Vec<_> = {
+            let _ordering = self.admission.lock().map_err(|_| KeysUnavailable)?;
+            self.entries().collect()
+        };
+        let mut pending = Vec::new();
+        for (id, material, _) in entries {
+            let marked = self.revoked_keys().contains(id);
+            if !marked && revocations.is_revoked(id, material.digest())? {
+                pending.push(id);
             }
         }
-        Ok(newly)
+        let mut revoked = self.revoked_keys();
+        let before = revoked.len();
+        revoked.extend(pending.into_iter().cloned());
+        Ok(revoked.len() - before)
     }
 
-    fn mark_revoked(&self, id: &KeyId) {
-        self.revoked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.clone());
-    }
-
-    fn is_marked(&self, id: &KeyId) -> bool {
-        self.revoked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(id)
+    fn revoked_keys(&self) -> MutexGuard<'_, BTreeSet<KeyId>> {
+        self.revoked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -719,8 +836,8 @@ impl KeySource for FileKeySource {
         now: Timestamp,
     ) -> Result<KeyStatus<'_, Material>, KeysUnavailable> {
         Ok(lookup(
-            self.keys.get(id).map(|(m, v)| (m, v)),
-            self.is_marked(id),
+            self.entry(id),
+            self.revoked_keys().contains(id),
             purpose,
             now,
         ))
@@ -732,10 +849,10 @@ impl KeySource for FileKeySource {
         now: Timestamp,
         lifetime: Duration,
     ) -> Result<(KeyId, &Material), KeysUnavailable> {
+        let revoked = self.revoked_keys();
         select_issuing(
-            self.keys
-                .iter()
-                .map(|(id, (m, v))| (id, m, v, self.is_marked(id))),
+            self.entries()
+                .map(|(id, m, v)| (id, m, v, revoked.contains(id))),
             purpose,
             now,
             lifetime,
@@ -750,10 +867,11 @@ impl KeySource for FileKeySource {
         now: Timestamp,
         lifetime: Duration,
     ) -> Result<&Material, KeysUnavailable> {
+        let revoked = self.revoked_keys();
         select_issuing(
-            self.keys
-                .get_key_value(id)
-                .map(|(id, (m, v))| (id, m, v, self.is_marked(id))),
+            self.entries()
+                .find(|(known, _, _)| *known == id)
+                .map(|(known, m, v)| (known, m, v, revoked.contains(known))),
             purpose,
             now,
             lifetime,

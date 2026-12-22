@@ -742,7 +742,7 @@ class TestCalibration:
         from writ.retrieval.pipeline import load_pipeline_inputs
 
         _RuleSpy(monkeypatch, real_encoder)
-        report = await _ingest(db, PROJECT_CAL, REPO, frozenset({"docs", "adr"}))
+        report = await _ingest(db, PROJECT_CAL, REPO / "v1", frozenset({"docs", "adr"}))
         assert report.written > 20, "the repo's own docs/ must be ingested for the calibration to mean anything"
         inputs = await load_pipeline_inputs(db, with_documents=True)
         mine = [c for c in inputs.chunks if c["project"] == PROJECT_CAL]
@@ -775,7 +775,7 @@ class TestCalibration:
     def test_the_threshold_recorded_in_the_adr_is_the_one_in_the_code(self):
         from writ.retrieval import documents as docs_mod
 
-        adr = (REPO / "docs" / "adr" / "ADR-document-retrieval.md").read_text(encoding="utf-8")
+        adr = (REPO / "v1" / "docs" / "adr" / "ADR-document-retrieval.md").read_text(encoding="utf-8")
         assert "DOCUMENT_ABSTENTION_THRESHOLD" in adr
         assert re.search(rf"\b{re.escape(str(docs_mod.DOCUMENT_ABSTENTION_THRESHOLD))}0*\b", adr), (
             "the ADR must record the calibrated threshold value")

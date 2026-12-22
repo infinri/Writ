@@ -136,29 +136,35 @@
 //! sc-44; D-036 item 3); `activate_policy`, `activate_authorization_bundle`,
 //! `update_artifact` and `revoke_evaluator` are operator operations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use writ_kernel::contracts::{AcceptanceRequirements, CurrentState, StateRevision};
+use writ_kernel::contracts::{AcceptanceRequirements, ActionRequest, CurrentState, StateRevision};
 use writ_kernel::decision::Policy;
-use writ_kernel::json::{self, Value};
+use writ_kernel::json::{self, Digest, Value};
 use writ_kernel::time::Timestamp;
 use writ_kernel::transition::{check_transition, workflow_id};
 
 use crate::acceptance::{
-    check_use, verify_attestation, verify_record, AcceptanceCode, RecordVersion, SignoffUse,
-    UseContext, VerifiedAttestation, VerifiedRecord,
+    check_use_with_quorum, verify_attestation, verify_record, AcceptanceCode, RecordVersion,
+    SignoffUse, UseContext, VerifiedAttestation, VerifiedRecord,
 };
+use crate::approval_store::{CeremonyBegin, CeremonyFinish, CeremonyOp, CeremonyOutcome};
 use crate::authorize::{authorize, Authorized};
-use crate::clock::ObservedTime;
+use crate::clock::{EffectiveClock, ObservedTime};
 use crate::contracts::RegistryEntry;
 use crate::effects::EffectAdapter;
+use crate::evaluator_publication::{
+    EvaluatorDependencies, EvaluatorIntent, EvaluatorPublication, EvaluatorPublisher,
+};
 use crate::execute::Broker;
 use crate::grants::{GrantLabel, ReserveRequest};
 use crate::human::SubjectId;
-use crate::ingress::VerifiedRequest;
-use crate::keys::{AcceptanceKeyRing, MaterialDigest, RunnerKeyRing};
+use crate::ingress::{VerifiedRequest, WaiverTransition};
+use crate::keys::{AcceptanceKeyRing, KeyStatus, MaterialDigest, RunnerKeyRing};
 use crate::refusal::{ConflictStage, Refusal};
 use crate::store::{ExecuteLedger, LedgerStore, StoreError, TxFailure, TxStage};
+use crate::waiver::{WaiverBinding, WaiverPolicyGuard, WaiverRequest};
+use crate::waiver_lifecycle::{WaiverChallenge, WaiverLedger};
 
 /// The action kind of a promotion.
 pub const TRANSITION_KIND: &str = "workflow.transition";
@@ -166,6 +172,40 @@ pub const TRANSITION_KIND: &str = "workflow.transition";
 /// A trusted source could not be consulted (fail closed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceUnavailable;
+
+/// Authoritative context used to select the current evaluation attempt. Record and
+/// attempt identifiers supplied by the request are deliberately absent.
+pub struct AttemptScope<'a> {
+    /// Tenant, project and workflow.
+    pub workflow: &'a WorkflowKey,
+    /// Workflow's current task.
+    pub task_id: &'a str,
+    /// Current workflow revision.
+    pub revision: i64,
+    /// Immutable artifact identity.
+    pub artifact_snapshot_id: &'a str,
+    /// Immutable artifact digest.
+    pub artifact_digest: &'a str,
+    /// Transition source.
+    pub from_state: &'a str,
+    /// Transition target.
+    pub to_state: &'a str,
+    /// Verified protection policy's acceptance dependency.
+    pub policy_sha: &'a str,
+}
+
+/// A final, complete attempt. Its source must pin the current selection and
+/// immutable membership until the guard is dropped after the transaction.
+pub trait CurrentAttempt {
+    /// Selected acceptance record.
+    fn record_id(&self) -> &str;
+    /// Digest of the complete signed record envelope.
+    fn record_digest(&self) -> &Digest;
+    /// Selected evaluation attempt.
+    fn attempt_id(&self) -> &str;
+    /// Every contribution in the finalized attempt, including adverse outcomes.
+    fn members(&self) -> &BTreeMap<String, Digest>;
+}
 
 /// Authenticated acceptance records issued by the acceptance service, by id
 /// (D-036 item 1). No production implementation (M4/M6).
@@ -178,6 +218,15 @@ pub trait AcceptanceRecordSource: Sync {
         project_id: &str,
         record_id: &str,
     ) -> Result<Option<Value>, SourceUnavailable>;
+
+    /// Pin the authoritative attempt for a context. A legacy source cannot
+    /// supply quorum evidence. Implementations must not re-enter the ledger.
+    fn current_attempt(
+        &self,
+        _scope: &AttemptScope<'_>,
+    ) -> Result<Option<Box<dyn CurrentAttempt + '_>>, SourceUnavailable> {
+        Err(SourceUnavailable)
+    }
 }
 
 /// Runner attestations by id (D-033 item 4; the runner is M3-07).
@@ -215,6 +264,21 @@ pub trait SnapshotStore: Sync {
     ) -> Result<SnapshotCheck, SourceUnavailable>;
 }
 
+/// Keeps the authorized catalog selection and its verified bytes current until commit.
+pub trait EvidenceFence {}
+
+/// Resolver configured by the broker's trusted composition boundary.
+pub trait EvidenceCatalog: Sync {
+    /// Resolve all digests against the current independently pinned generation.
+    /// The guard orders promotion with catalog updates, restore and pin changes.
+    fn resolve<'a>(
+        &'a self,
+        tenant: &str,
+        project: &str,
+        digests: &[&str],
+    ) -> Result<Box<dyn EvidenceFence + 'a>, SourceUnavailable>;
+}
+
 /// The trusted inputs of a promotion.
 #[derive(Clone, Copy)]
 pub struct Trust<'a> {
@@ -224,7 +288,8 @@ pub struct Trust<'a> {
     pub attestations: &'a dyn AttestationSource,
     /// Acceptance-record keys.
     pub record_keys: &'a dyn AcceptanceKeyRing,
-    /// Runner attestation keys.
+    /// Runner attestation keys. In D-052 scopes, use a pinned view independent of the ledger
+    /// so the transaction can verify current key material without re-entering storage.
     pub runner_keys: &'a dyn RunnerKeyRing,
     /// Immutable snapshots.
     pub snapshots: &'a dyn SnapshotStore,
@@ -256,6 +321,159 @@ pub struct StoredWorkflow {
     pub artifact_digest: String,
     /// The latest protected promotion, if any.
     pub last_promotion: Option<LastPromotion>,
+}
+
+/// The broker inputs for a waiver operation on an exact sealed transition (D-053).
+pub struct WaiverInvocation<'a> {
+    verified: &'a VerifiedRequest,
+    request: &'a WaiverRequest,
+    disposable_fixture: bool,
+}
+
+impl<'a> WaiverInvocation<'a> {
+    /// Bind a waiver operation to ordinary sealed ingress.
+    pub fn new(verified: &'a VerifiedRequest, request: &'a WaiverRequest) -> Self {
+        Self {
+            verified,
+            request,
+            disposable_fixture: false,
+        }
+    }
+
+    /// Bind a waiver operation to an ingress adapter's waiver-specific resolution.
+    pub fn from_transition(transition: &'a WaiverTransition, request: &'a WaiverRequest) -> Self {
+        let (verified, disposable_fixture) = transition.for_waiver();
+        Self {
+            verified,
+            request,
+            disposable_fixture,
+        }
+    }
+}
+
+/// Configured management authorization and an optional exact finish dispatch.
+pub struct WaiverManagement<'a> {
+    /// Recheck the authenticated management caller in the owning transaction.
+    pub reauthorize: &'a dyn Fn() -> Result<(), Refusal>,
+    /// Present on finish to bind the owning receipt to this exact dispatch.
+    pub dispatch: Option<&'a Digest>,
+}
+
+/// Verified workflow context used by the waiver ledger while the broker holds its fences.
+pub struct WaiverIntent<'a> {
+    verified: &'a VerifiedRequest,
+    governed: bool,
+    ingress_keys: Option<&'a dyn crate::keys::KeySource>,
+    request: &'a WaiverRequest,
+    policy: &'a dyn WaiverPolicyGuard,
+    requester: SubjectId,
+    agent: Option<SubjectId>,
+    now: ObservedTime,
+    deadline: Option<Timestamp>,
+    workflow: StoredWorkflow,
+    authorization_digest: String,
+    acceptance_digest: String,
+    management: Option<&'a WaiverManagement<'a>>,
+    clock: &'a dyn EffectiveClock,
+}
+
+impl WaiverIntent<'_> {
+    /// Require the owner to match authenticated ingress and both current signed policy dependencies.
+    pub fn governed(&self) -> bool {
+        self.governed
+    }
+
+    /// Key and material identity authenticated by ordinary keyed ingress.
+    pub fn current_ingress_key(&self) -> Result<(&crate::keys::KeyId, &MaterialDigest), Refusal> {
+        let now = self.recheck_management_time()?;
+        let (id, digest) = self
+            .verified
+            .seal_key()
+            .ok_or(Refusal::IngressUnauthenticated)?;
+        let source = self.ingress_keys.ok_or(Refusal::IngressUnauthenticated)?;
+        match source.key(crate::keys::KeyPurpose::Ingress, id, now) {
+            Ok(KeyStatus::Active(key)) if key.digest() == digest => Ok((id, digest)),
+            _ => Err(Refusal::IngressUnauthenticated),
+        }
+    }
+
+    /// Recheck the management caller inside an owning transaction, if configured.
+    pub fn reauthorize_management(&self) -> Result<(), Refusal> {
+        self.management
+            .map_or(Ok(()), |management| (management.reauthorize)())
+    }
+
+    /// Whether this operation came through the management dispatch boundary.
+    pub fn is_managed(&self) -> bool {
+        self.management.is_some()
+    }
+
+    /// The exact management dispatch, available for authoritative receipt correlation.
+    pub fn management_dispatch(&self) -> Option<&Digest> {
+        self.management.and_then(|management| management.dispatch)
+    }
+
+    /// Take a stricter time reading without lowering or replacing the persisted floor.
+    pub fn recheck_management_time(&self) -> Result<Timestamp, Refusal> {
+        let floor = self.now.at();
+        if !self.is_managed() && !self.governed {
+            return Ok(floor);
+        }
+        let current = self
+            .clock
+            .read()
+            .map_err(|error| error.refusal())?
+            .effective;
+        if current < floor {
+            return Err(Refusal::TimeUnavailable);
+        }
+        Ok(current)
+    }
+
+    /// Exact requested scope, criterion and reason.
+    pub fn request(&self) -> &WaiverRequest {
+        self.request
+    }
+
+    /// Sealed requester identity under the verifying adapter.
+    pub fn requester(&self) -> &SubjectId {
+        &self.requester
+    }
+
+    /// Sealed agent identity under the verifying adapter, when present.
+    pub fn agent(&self) -> Option<&SubjectId> {
+        self.agent.as_ref()
+    }
+
+    /// Trusted time and persisted floor for this operation.
+    pub fn now(&self) -> ObservedTime {
+        self.now
+    }
+
+    /// The sealed request deadline, when present.
+    pub fn deadline(&self) -> Option<Timestamp> {
+        self.deadline
+    }
+
+    /// The broker's workflow read, for comparison to the transactional read.
+    pub fn workflow(&self) -> &StoredWorkflow {
+        &self.workflow
+    }
+
+    /// Current signed policy selection for transactional verification.
+    pub fn policy(&self) -> &dyn WaiverPolicyGuard {
+        self.policy
+    }
+
+    /// The use-time transition authorization digest held by the broker.
+    pub fn workflow_authorization_digest(&self) -> &str {
+        &self.authorization_digest
+    }
+
+    /// The acceptance dependency declared by the active authorization bundle.
+    pub fn acceptance_digest(&self) -> &str {
+        &self.acceptance_digest
+    }
 }
 
 /// The promotion receipt of the latest protected commit (D-019 N-3).
@@ -321,6 +539,8 @@ pub struct PromotionIntent<'a> {
     to_state: String,
     expected_revision: Option<i64>,
     protected: Option<ProtectedInputs<'a>>,
+    clock: &'a dyn EffectiveClock,
+    deadline: Option<Timestamp>,
     authorization_bundle_sha: &'a str,
     protection_policy_sha: Option<String>,
     now: Timestamp,
@@ -328,8 +548,12 @@ pub struct PromotionIntent<'a> {
 }
 
 struct ProtectedInputs<'a> {
+    member_digests: Option<&'a BTreeMap<String, Digest>>,
+    record_keys: &'a dyn AcceptanceKeyRing,
+    policy_guard: Option<&'a dyn crate::quorum_policy::QuorumPolicyGuard>,
     record: &'a VerifiedRecord,
     attestations: &'a [VerifiedAttestation],
+    runner_keys: &'a dyn RunnerKeyRing,
 }
 
 /// What the transaction must write after a successful check.
@@ -384,8 +608,276 @@ impl<'a> PromotionIntent<'a> {
                 .evaluations()
                 .iter()
                 .map(|e| e.evaluator_id.as_str())
+                .chain(p.record.contribution_bindings().map(|(id, _)| id))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect()
         })
+    }
+
+    /// Non-secret decision references for the same transaction that consumes the
+    /// grant and commits the receipt. Evaluator results remain trust-labelled.
+    pub fn promotion_audit(&self) -> Value {
+        use writ_kernel::contracts::{CriterionStatus, EvaluatorTrust};
+        let mut criteria = Vec::new();
+        if let Some(protected) = &self.protected {
+            let record = protected.record;
+            let by_id: BTreeMap<_, _> = record
+                .record()
+                .criteria
+                .iter()
+                .map(|criterion| (criterion.criterion_id.as_str(), criterion))
+                .collect();
+            // verify_record enforces a one-to-one binding of evaluations to criteria.
+            for evaluation in record.evaluations() {
+                if let Some(criterion) = by_id.get(evaluation.criterion_id.as_str()) {
+                    let trust = match criterion.evaluator_trust {
+                        EvaluatorTrust::Mechanical => "M",
+                        EvaluatorTrust::Evidence => "E",
+                        EvaluatorTrust::Human => "H",
+                        EvaluatorTrust::ModelAssisted => "MA",
+                        EvaluatorTrust::Untrusted => "U",
+                    };
+                    let status = match criterion.status {
+                        CriterionStatus::Pass => "pass",
+                        CriterionStatus::Fail => "fail",
+                        CriterionStatus::Unknown => "unknown",
+                        CriterionStatus::Stale => "stale",
+                        CriterionStatus::Waived => "waived",
+                    };
+                    criteria.push(json::obj([
+                        ("criterion", json::s(&evaluation.criterion_id)),
+                        ("evaluation", json::s(&evaluation.evaluation_id)),
+                        ("evaluator", json::s(&evaluation.evaluator_id)),
+                        ("reported_mandatory", Value::Bool(criterion.mandatory)),
+                        ("reported_result", json::s(status)),
+                        ("trust", json::s(trust)),
+                        (
+                            "attestation",
+                            evaluation
+                                .attestation_id
+                                .as_deref()
+                                .map_or(Value::Null, json::s),
+                        ),
+                        (
+                            "signoff",
+                            evaluation
+                                .signoff_id
+                                .as_deref()
+                                .map_or(Value::Null, json::s),
+                        ),
+                        (
+                            "resolved_evidence",
+                            Value::Arr(
+                                evaluation
+                                    .evidence_digests
+                                    .iter()
+                                    .map(|d| json::s(d))
+                                    .collect(),
+                            ),
+                        ),
+                    ]));
+                }
+            }
+        }
+        json::obj([
+            ("tenant", json::s(&self.key.tenant_id)),
+            ("project", json::s(&self.key.project_id)),
+            ("workflow", json::s(&self.key.workflow_id)),
+            ("fingerprint", json::s(self.request.fingerprint())),
+            ("record", self.record_id().map_or(Value::Null, json::s)),
+            (
+                "authorization_policy",
+                json::s(self.authorization_bundle_sha),
+            ),
+            (
+                "grant_sha256",
+                self.request.grant_label().map_or(Value::Null, |g| {
+                    json::s(Digest::of_bytes(g.as_bytes()).as_str())
+                }),
+            ),
+            ("criteria", Value::Arr(criteria)),
+        ])
+    }
+
+    /// Authenticated record and evaluator identities for the PostgreSQL owner's
+    /// in-transaction checks against live registry revisions and signing material.
+    pub fn promotion_evidence(&self) -> Option<Value> {
+        let protected = self.protected.as_ref()?;
+        let record = protected.record;
+        let evaluations = record
+            .evaluations()
+            .iter()
+            .map(|item| {
+                json::obj([
+                    ("criterion", json::s(&item.criterion_id)),
+                    (
+                        "signoff",
+                        item.signoff_id.as_deref().map_or(Value::Null, json::s),
+                    ),
+                    ("evaluator", json::s(&item.evaluator_id)),
+                    ("revision", Value::Int(item.registry_revision)),
+                    ("version", json::s(&item.evaluator_version)),
+                    ("implementation", json::s(&item.implementation_digest)),
+                    ("environment", json::s(&item.environment_digest)),
+                    (
+                        "attestation",
+                        item.attestation_id.as_deref().map_or(Value::Null, json::s),
+                    ),
+                ])
+            })
+            .collect();
+        let attestations = protected
+            .attestations
+            .iter()
+            .map(|item| {
+                Some(json::obj([
+                    ("id", json::s(item.attestation_id())),
+                    ("key", json::s(item.key_id())),
+                    ("material", json::s(item.key_digest().as_str())),
+                    ("sha", json::s(json::digest(item.as_value()).ok()?.as_str())),
+                ]))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut evidence = json::obj([
+            ("record_key", json::s(record.key_id())),
+            ("record_material", json::s(record.key_digest().as_str())),
+            ("record_sha", json::s(&record.record().record_digest)),
+            ("issuer", json::s(record.issuer())),
+            ("evaluations", Value::Arr(evaluations)),
+            ("attestations", Value::Arr(attestations)),
+        ]);
+        if let Some((attempt, ids)) = self.quorum_attempt() {
+            let (record_sha, digests) = self.quorum_manifest()?;
+            let mut members = Vec::with_capacity(ids.len());
+            for id in ids {
+                let member = protected
+                    .attestations
+                    .iter()
+                    .find(|a| a.attestation_id() == id)?;
+                let doc = member.as_value();
+                members.push(json::obj([
+                    ("id", json::s(id)),
+                    ("sha", json::s(digests.get(id)?.as_str())),
+                    ("criterion", doc.get("criterion_id")?.clone()),
+                    ("evaluator", doc.get("evaluator_id")?.clone()),
+                    ("revision", doc.get("registry_revision")?.clone()),
+                    ("verdict", doc.get("verdict")?.clone()),
+                    ("key", json::s(member.key_id())),
+                    ("material", json::s(member.key_digest().as_str())),
+                ]));
+            }
+            let Value::Obj(fields) = &mut evidence else {
+                return None;
+            };
+            fields.insert(
+                "quorum".into(),
+                json::obj([
+                    ("attempt", json::s(attempt)),
+                    ("envelope_sha", json::s(record_sha.as_str())),
+                    ("members", Value::Arr(members)),
+                ]),
+            );
+        }
+        Some(evidence)
+    }
+
+    /// Finalized quorum attempt and exact evidence identities, in envelope order.
+    pub fn quorum_attempt(&self) -> Option<(&str, Vec<&str>)> {
+        let record = self.protected.as_ref()?.record;
+        Some((record.attempt_id()?, record.contribution_ids()))
+    }
+
+    /// Exact authenticated bytes selected by the pinned source for durable audit.
+    pub fn quorum_manifest(&self) -> Option<(&Digest, &BTreeMap<String, Digest>)> {
+        let protected = self.protected.as_ref()?;
+        Some((
+            protected.record.envelope_digest()?,
+            protected.member_digests?,
+        ))
+    }
+
+    /// Revalidate the signing material, signed selection and evidence lifetimes
+    /// at the final use point under the transaction's durable revocation fence.
+    pub fn final_quorum_check(
+        &self,
+        view: &PromotionView,
+        expected: &PromotionWrite,
+        floor: Timestamp,
+    ) -> Result<Timestamp, Refusal> {
+        let protected = self
+            .protected
+            .as_ref()
+            .ok_or(Refusal::AcceptancePolicyUnavailable)?;
+        let record = protected.record;
+        let key = protected
+            .record_keys
+            .record_key(record.key_id())
+            .map_err(|_| acceptance(AcceptanceCode::KeyUnavailable))?;
+        if !matches!(key, KeyStatus::Active(key) if &MaterialDigest::of(key.bytes()) == record.key_digest())
+        {
+            return Err(acceptance(AcceptanceCode::RecordUnauthenticated));
+        }
+        for member in protected.attestations {
+            self.check_evaluator_key(member.key_id(), member.key_digest())?;
+        }
+        let now = self.final_transition_time(floor)?;
+        if &self.check_at(view, now)? != expected {
+            return Err(Refusal::PolicyDependencyMismatch);
+        }
+        Ok(now)
+    }
+
+    /// Read trusted time under the transaction fence for the sealed transition.
+    pub fn final_transition_time(&self, floor: Timestamp) -> Result<Timestamp, Refusal> {
+        let now = self.clock.read().map_err(|err| err.refusal())?.effective;
+        if now < self.now || now < floor || self.deadline.is_some_and(|d| now >= d) {
+            return Err(Refusal::TimeUnavailable);
+        }
+        Ok(now)
+    }
+
+    /// Every contribution from this evaluator must use its published key.
+    pub fn check_contribution_key(
+        &self,
+        evaluator: &str,
+        key: &str,
+        digest: &MaterialDigest,
+    ) -> Result<(), Refusal> {
+        if let Some(p) = &self.protected {
+            for (_, id) in p
+                .record
+                .contribution_bindings()
+                .filter(|(e, _)| *e == evaluator)
+            {
+                if !p.attestations.iter().any(|a| {
+                    a.attestation_id() == id && a.key_id() == key && a.key_digest() == digest
+                }) {
+                    return Err(acceptance(AcceptanceCode::AttestationUnauthenticated));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate the current signed selection against all stored requirements.
+    pub fn check_signed_policy(&self, policy: Option<&StoredPolicy>) -> Result<(), Refusal> {
+        let Some(protected) = &self.protected else {
+            return Ok(());
+        };
+        let policy = policy.ok_or(Refusal::AcceptancePolicyUnavailable)?;
+        let value = json::parse(policy.requirements.as_bytes())
+            .map_err(|_| Refusal::AcceptancePolicyUnavailable)?;
+        let stored = AcceptanceRequirements::from_value(&value)
+            .map_err(|_| Refusal::AcceptancePolicyUnavailable)?;
+        let guard = protected
+            .policy_guard
+            .ok_or(Refusal::AcceptancePolicyUnavailable)?;
+        let current = guard.current(&self.key.tenant_id, &self.key.project_id, self.now)?;
+        if current.acceptance != stored {
+            return Err(Refusal::PolicyDependencyMismatch);
+        }
+        Ok(())
     }
 
     /// The attestation ids the record requires.
@@ -428,15 +920,51 @@ impl<'a> PromotionIntent<'a> {
         keys
     }
 
+    /// Check that the runner-purpose key pinned at publication is still current, and
+    /// that any attestation naming it was verified with the same material. The key
+    /// source must be independent of the ledger transaction.
+    pub fn check_evaluator_key(
+        &self,
+        key_id: &str,
+        expected: &MaterialDigest,
+    ) -> Result<(), Refusal> {
+        use AcceptanceCode::{AttestationKeyUnavailable, AttestationUnauthenticated};
+        let protected = self
+            .protected
+            .as_ref()
+            .ok_or(acceptance(AttestationUnauthenticated))?;
+        let key = protected
+            .runner_keys
+            .runner_key(key_id)
+            .map_err(|_| acceptance(AttestationKeyUnavailable))?;
+        if !matches!(key, KeyStatus::Active(key) if &MaterialDigest::of(key.bytes()) == expected)
+            || protected.attestations.iter().any(|attestation| {
+                attestation.key_id() == key_id && attestation.key_digest() != expected
+            })
+        {
+            return Err(acceptance(AttestationUnauthenticated));
+        }
+        Ok(())
+    }
+
     /// The promotion's requester and agent (excluded signers, O-7).
     pub fn parties(&self) -> &[SubjectId] {
         &self.parties
     }
 
+    /// Trusted time of the held use-time decision.
+    pub fn observed_at(&self) -> Timestamp {
+        self.now
+    }
+
     /// The checks on the stored state (module documentation), in order:
     /// workflow, compare-and-set, then for a protected transition the policy
-    /// and its dependency, then [`check_use`]. Returns what to write.
+    /// and its dependency, then [`crate::acceptance::check_use`]. Returns what to write.
     pub fn check(&self, view: &PromotionView) -> Result<PromotionWrite, Refusal> {
+        self.check_at(view, self.now)
+    }
+
+    fn check_at(&self, view: &PromotionView, now: Timestamp) -> Result<PromotionWrite, Refusal> {
         let workflow = view.workflow.as_ref().ok_or(Refusal::WorkflowUnknown)?;
         if self.expected_revision != Some(workflow.revision) || workflow.state != self.from_state {
             return Err(Refusal::RevisionConflict(ConflictStage::Transaction));
@@ -464,6 +992,16 @@ impl<'a> PromotionIntent<'a> {
             .ok()
             .and_then(|v| AcceptanceRequirements::from_value(&v).ok())
             .ok_or(Refusal::AcceptancePolicyUnavailable)?;
+        let empty = BTreeMap::new();
+        let quorums = if let Some(guard) = protected.policy_guard {
+            let current = guard.current(&self.key.tenant_id, &self.key.project_id, now)?;
+            if current.acceptance != requirements {
+                return Err(Refusal::PolicyDependencyMismatch);
+            }
+            &current.quorums
+        } else {
+            &empty
+        };
         if self.protection_policy_sha.as_deref()
             != Some(requirements.policy.acceptance_policy_bundle_sha.as_str())
         {
@@ -484,7 +1022,7 @@ impl<'a> PromotionIntent<'a> {
             policy: requirements.policy.clone(),
             state_revision: StateRevision::new(workflow.revision)
                 .ok_or(Refusal::RevisionConflict(ConflictStage::StoredRevision))?,
-            now: self.now,
+            now,
             consumed_record_ids: if view.record_consumed {
                 vec![record.acceptance_record_id.clone()]
             } else {
@@ -511,7 +1049,7 @@ impl<'a> PromotionIntent<'a> {
                 .find(|(e, _)| e == id)
                 .map(|(_, entry)| entry.clone())
         };
-        let consumption = check_use(
+        let consumption = check_use_with_quorum(
             protected.record,
             &UseContext {
                 current: &current,
@@ -522,6 +1060,7 @@ impl<'a> PromotionIntent<'a> {
                 signoffs: &view.signoffs,
                 promotion_parties: &self.parties,
             },
+            quorums,
         )
         .map_err(|code| match code {
             AcceptanceCode::Signoff(c) => Refusal::Approval(c),
@@ -534,7 +1073,10 @@ impl<'a> PromotionIntent<'a> {
                 record_id: record.acceptance_record_id.clone(),
                 artifact_snapshot_id: record.artifact_snapshot_id.clone(),
                 artifact_digest: record.artifact_digest.clone(),
-                acceptance_policy_bundle_sha: requirements.policy.acceptance_policy_bundle_sha,
+                acceptance_policy_bundle_sha: requirements
+                    .policy
+                    .acceptance_policy_bundle_sha
+                    .clone(),
                 authorization_bundle_sha: self.authorization_bundle_sha.to_string(),
             }),
             receipt_id,
@@ -563,9 +1105,16 @@ pub struct SignoffRequest {
     request_fingerprint: String,
     created_at: Timestamp,
     deadline_at: Timestamp,
+    seal_key: Option<(String, MaterialDigest)>,
+    record_key: (String, MaterialDigest),
 }
 
 impl SignoffRequest {
+    /// Exact signing keys used for source authentication. Legacy unkeyed ingress has no seal key.
+    pub fn source_keys(&self) -> (Option<&(String, MaterialDigest)>, &(String, MaterialDigest)) {
+        (self.seal_key.as_ref(), &self.record_key)
+    }
+
     /// The signoff id (from the verified record).
     pub fn signoff_id(&self) -> &str {
         &self.signoff_id
@@ -654,6 +1203,132 @@ pub struct Promotion {
     /// The failed promotion transaction, if it failed (its stage and whether
     /// an issued commit has an unknown outcome).
     pub failure: Option<TxFailure>,
+}
+
+/// Authenticated, scope-bound facts for one unsuccessful promotion response.
+pub struct TransitionRefusal {
+    code: String,
+    metadata: Value,
+    seal_key: Option<(String, MaterialDigest)>,
+    record_key: Option<(String, MaterialDigest)>,
+}
+
+impl TransitionRefusal {
+    /// The broker refusal delivered to the caller.
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+    /// Keyed ingress identity for the ledger's J-3 revocation fence.
+    pub fn seal_key(&self) -> Option<&(String, MaterialDigest)> {
+        self.seal_key.as_ref()
+    }
+
+    /// Authenticated record key; the ledger rechecks revocation before attributing its ID.
+    pub fn record_key(&self) -> Option<&(String, MaterialDigest)> {
+        self.record_key.as_ref()
+    }
+
+    /// CC-A08 metadata for this audit row. A presented grant is never evidence of approval.
+    pub fn metadata(&self, record_current: bool) -> Value {
+        let mut metadata = self.metadata.clone();
+        if !record_current {
+            if let Value::Obj(fields) = &mut metadata {
+                fields.insert("record_id".into(), Value::Null);
+            }
+        }
+        metadata
+    }
+}
+
+struct TransitionAttempt {
+    key: WorkflowKey,
+    revision: i64,
+    fingerprint: String,
+    request_id: Option<String>,
+    from_state: Option<String>,
+    to_state: Option<String>,
+    decision: Option<(&'static str, String)>,
+    record_id: Option<String>,
+    grant_presented: bool,
+    seal_key: Option<(String, MaterialDigest)>,
+    record_key: Option<(String, MaterialDigest)>,
+}
+
+impl TransitionAttempt {
+    fn new(
+        key: &WorkflowKey,
+        revision: i64,
+        verified: &VerifiedRequest,
+        grant_presented: bool,
+    ) -> Self {
+        let raw = verified.request();
+        let attributes = raw.get("action").and_then(|a| a.get("attributes"));
+        let state = |name| {
+            attributes
+                .and_then(|a| a.get(name))
+                .and_then(Value::as_str)
+                .filter(|s| writ_kernel::ids::is_name(s))
+                .map(str::to_owned)
+        };
+        Self {
+            key: key.clone(),
+            revision,
+            fingerprint: verified.fingerprint().as_str().to_owned(),
+            request_id: raw
+                .get("request_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+                .map(str::to_owned),
+            from_state: state("from_state"),
+            to_state: state("to_state"),
+            decision: None,
+            record_id: None,
+            record_key: None,
+            seal_key: verified
+                .seal_key()
+                .map(|(id, digest)| (id.as_str().into(), digest.clone())),
+            grant_presented,
+        }
+    }
+
+    fn refused(self, refusal: &Refusal, unknown: bool) -> TransitionRefusal {
+        let (status, reason) = self.decision.unzip();
+        TransitionRefusal {
+            code: refusal.code().to_owned(),
+            seal_key: self.seal_key,
+            record_key: self.record_key,
+            metadata: json::obj([
+                ("tenant_id", Value::Str(self.key.tenant_id)),
+                ("project_id", Value::Str(self.key.project_id)),
+                ("workflow_id", Value::Str(self.key.workflow_id)),
+                ("revision", Value::Int(self.revision)),
+                (
+                    "request_id",
+                    self.request_id.map_or(Value::Null, Value::Str),
+                ),
+                ("request_fingerprint", Value::Str(self.fingerprint)),
+                (
+                    "from_state",
+                    self.from_state.map_or(Value::Null, Value::Str),
+                ),
+                ("to_state", self.to_state.map_or(Value::Null, Value::Str)),
+                ("decision_status", status.map_or(Value::Null, json::s)),
+                ("decision_reason", reason.map_or(Value::Null, Value::Str)),
+                ("record_id", self.record_id.map_or(Value::Null, Value::Str)),
+                ("grant_presented", Value::Bool(self.grant_presented)),
+                (
+                    "outcome",
+                    json::s(if unknown { "unknown" } else { "refused" }),
+                ),
+            ]),
+        }
+    }
+}
+
+#[derive(Default)]
+struct PromotionAudit {
+    failure: Option<TxFailure>,
+    attempt: Option<TransitionAttempt>,
 }
 
 /// An operator or service as presented on an administrative channel.
@@ -784,15 +1459,27 @@ pub enum AdminRequest {
 }
 
 /// A validated administrative change: built only by the broker.
-pub struct AdminChange {
+pub struct AdminChange<'a> {
     request: AdminRequest,
+    authorization_bundle_sha: Option<String>,
     operator: AuthorizedOperator,
     at: Timestamp,
     requirements_text: Option<String>,
     registry_revision: Option<i64>,
+    publisher: Option<EvaluatorPublication<'a>>,
 }
 
-impl AdminChange {
+impl AdminChange<'_> {
+    /// Loaded authorization bundle held while checking workflow initialization.
+    pub fn authorization_bundle_sha(&self) -> Option<&str> {
+        self.authorization_bundle_sha.as_deref()
+    }
+
+    /// Exact human authorization for D-052 evaluator registry operations.
+    pub fn publisher(&self) -> Option<&EvaluatorPublication<'_>> {
+        self.publisher.as_ref()
+    }
+
     /// The request.
     pub fn request(&self) -> &AdminRequest {
         &self.request
@@ -819,8 +1506,162 @@ impl AdminChange {
     }
 }
 
+fn authorize_operator(
+    authority: &dyn WorkflowAuthority,
+    presentation: &AdminPresentation<'_>,
+    operation: AdminOperation,
+    tenant: &str,
+    project: &str,
+) -> Result<AuthorizedOperator, Refusal> {
+    let operator = authority
+        .authorize(presentation, operation, tenant, project)
+        .map_err(|r| match r {
+            AdminRefusal::Unauthenticated => Refusal::OperatorUnauthenticated,
+            AdminRefusal::Unauthorized => Refusal::OperatorUnauthorized,
+        })?;
+    let ok = |s: &str| !s.is_empty() && s.chars().count() <= 256;
+    if operator.id != presentation.operator
+        || operator.channel != presentation.channel
+        || ![
+            &operator.id,
+            &operator.issuer,
+            &operator.channel,
+            &operator.evidence_ref,
+        ]
+        .iter()
+        .all(|f| ok(f))
+    {
+        return Err(Refusal::OperatorUnauthenticated);
+    }
+    Ok(operator)
+}
+
+fn validate_acceptance_policy(
+    requirements: &Value,
+    effect_prerequisites: &[(String, Vec<String>)],
+) -> Result<String, Refusal> {
+    AcceptanceRequirements::from_value(requirements).map_err(|_| Refusal::AdminRequestInvalid)?;
+    let states_ok = effect_prerequisites.iter().all(|(kind, states)| {
+        writ_kernel::ids::is_kind(kind)
+            && !states.is_empty()
+            && states.iter().all(|s| writ_kernel::ids::is_name(s))
+    });
+    if !states_ok {
+        return Err(Refusal::AdminRequestInvalid);
+    }
+    json::canonical(requirements).map_err(|_| Refusal::AdminRequestInvalid)
+}
+
+/// A store with a durable, scope-ordered acceptance policy for multiple workers.
+pub trait VersionedAcceptancePolicyLedger: crate::store::GrantLedger {
+    /// Publish the validated change if the current revision matches. Exact
+    /// replay of the successor returns that revision without another write.
+    fn publish_acceptance_policy(
+        &self,
+        expected: i64,
+        change: &AdminChange<'_>,
+    ) -> Result<Result<i64, Refusal>, TxFailure>;
+}
+
+impl<L: VersionedAcceptancePolicyLedger + ?Sized> crate::grants::GrantService<'_, L>
+where
+    for<'a> &'a L: LedgerStore,
+{
+    /// Activate the project's requirements through the same authenticated
+    /// operator and validation as workflow administration, with a durable CAS.
+    pub fn activate_acceptance_policy(
+        &self,
+        authority: &dyn WorkflowAuthority,
+        presentation: &AdminPresentation<'_>,
+        expected: i64,
+        request: AdminRequest,
+    ) -> Result<i64, Refusal> {
+        let result = (|| {
+            let AdminRequest::ActivateAcceptancePolicy {
+                tenant_id,
+                project_id,
+                requirements,
+                effect_prerequisites,
+            } = &request
+            else {
+                return Err(Refusal::AdminRequestInvalid);
+            };
+            let operator = authorize_operator(
+                authority,
+                presentation,
+                AdminOperation::ActivateAcceptancePolicy,
+                tenant_id,
+                project_id,
+            )?;
+            if expected < 0
+                || expected == i64::MAX
+                || !writ_kernel::ids::is_id(tenant_id)
+                || !writ_kernel::ids::is_id(project_id)
+            {
+                return Err(Refusal::AdminRequestInvalid);
+            }
+            let _hold = self.active.exclusive();
+            let at = self.observe()?.at();
+            let requirements_text = Some(validate_acceptance_policy(
+                requirements,
+                effect_prerequisites,
+            )?);
+            let change = AdminChange {
+                authorization_bundle_sha: None,
+                request,
+                operator,
+                at,
+                requirements_text,
+                registry_revision: None,
+                publisher: None,
+            };
+            self.ledger
+                .publish_acceptance_policy(expected, &change)
+                .map_err(|failure| Refusal::LedgerUnavailable(failure.error))?
+        })();
+        self.audited(result)
+    }
+}
+
+/// Workflow transaction owner that can authenticate the presenter and every
+/// governed source contributing to a human signoff.
+pub trait DelegatedWorkflowLedger: WorkflowLedger + crate::execute::DelegatedGrantLedger {
+    /// Read an existing receipt under the presenter's current issuer fence.
+    fn delegated_promotion_receipt(
+        &self,
+        _presenter: &Self::Proof<'_>,
+        verified: &VerifiedRequest,
+        tenant: &str,
+        key: &str,
+    ) -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError> {
+        self.verified_promotion_receipt(verified, tenant, key)
+    }
+
+    /// The full set of current signoff source proofs supplied by trusted integration.
+    type Sources<'a>: ?Sized;
+    /// Store signed source fingerprints authenticated inside the owner transaction.
+    fn record_delegated_sources(
+        &self,
+        requests: &[SignoffRequest],
+        proof: &Self::Proof<'_>,
+        observed: ObservedTime,
+    ) -> Result<Result<(), Refusal>, TxFailure>;
+    /// Verify all relevant sources and consume the signoffs atomically with promotion.
+    fn promote_with_sources(
+        &self,
+        intent: &PromotionIntent<'_>,
+        presenter: Option<&Self::Proof<'_>>,
+        sources: &Self::Sources<'_>,
+    ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure>;
+}
+
 /// The workflow operations of a ledger (M3-05).
 pub trait WorkflowLedger: Sync {
+    /// Whether this store has the disposable quorum audit and consumption fence.
+    fn allows_quorum(&self) -> bool {
+        false
+    }
+
     /// The stored workflow (read; `None`: unknown).
     fn workflow(&self, key: &WorkflowKey) -> Result<Option<StoredWorkflow>, StoreError>;
 
@@ -832,10 +1673,37 @@ pub trait WorkflowLedger: Sync {
         idempotency_key: &str,
     ) -> Result<Option<(String, PromotionOutcome)>, StoreError>;
 
+    /// Read replay under the verified ingress identity. A multi-worker ledger
+    /// can fence the current seal and receipt together even on a terminal retry.
+    fn verified_promotion_receipt(
+        &self,
+        _verified: &VerifiedRequest,
+        tenant: &str,
+        key: &str,
+    ) -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError> {
+        self.promotion_receipt(tenant, key).map(Ok)
+    }
+
     /// One fenced administrative transaction plus its `admin_events` row.
     /// Store-level refusals: `WORKFLOW_EXISTS`, `WORKFLOW_UNKNOWN`,
     /// `REGISTRY_REVISION_STALE`, `EVALUATOR_UNREGISTERED`.
     fn administer(&self, change: &AdminChange) -> Result<Result<(), Refusal>, TxFailure>;
+
+    /// Commit a D-052 change with its audit, ceremony and monotonic revision. Recheck
+    /// the pinned publisher and trust immediately before commit, with no ledger reentry.
+    fn publish_evaluator(
+        &self,
+        change: &AdminChange<'_>,
+    ) -> Result<Result<(), Refusal>, TxFailure> {
+        let _ = change;
+        Err(TxFailure::new(
+            TxStage::Begin,
+            StoreError::Unavailable {
+                category: "transaction evaluator_publication".into(),
+                code: "unsupported".into(),
+            },
+        ))
+    }
 
     /// The fenced `promote` transaction (module documentation).
     fn promote(
@@ -895,6 +1763,257 @@ where
     for<'b> &'b L: LedgerStore,
     A: EffectAdapter + ?Sized,
 {
+    /// Verify that management receipts use the same ledger as waiver mutations.
+    pub fn uses_waiver_ledger(&self, ledger: &L) -> bool {
+        std::ptr::eq(self.grants().ledger, ledger)
+    }
+
+    /// Prepare and persist the exact waiver context for human review.
+    pub fn request_waiver(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+    ) -> Result<Result<WaiverBinding, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        self.request_waiver_guarded(invocation, None)
+    }
+
+    /// Request a waiver and recheck configured management access in the ledger transaction.
+    pub fn request_waiver_guarded(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        management: Option<&WaiverManagement<'_>>,
+    ) -> Result<Result<WaiverBinding, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        self.with_waiver_intent(invocation, management, |ledger, intent| {
+            ledger.request_waiver(intent)
+        })
+    }
+
+    /// Begin a fresh human ceremony for the previously displayed waiver context.
+    pub fn begin_waiver(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        waiver_id: &str,
+        subject: &SubjectId,
+        idempotency_key: &str,
+    ) -> Result<Result<WaiverChallenge, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        self.begin_waiver_guarded(invocation, waiver_id, subject, idempotency_key, None)
+    }
+
+    /// Begin the human ceremony with a management access check at the ledger transaction.
+    pub fn begin_waiver_guarded(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        waiver_id: &str,
+        subject: &SubjectId,
+        idempotency_key: &str,
+        management: Option<&WaiverManagement<'_>>,
+    ) -> Result<Result<WaiverChallenge, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        let op = CeremonyOp::Waive {
+            waiver_id: waiver_id.to_string(),
+        };
+        self.with_waiver_intent(invocation, management, |ledger, intent| {
+            ledger.begin_waiver(
+                &CeremonyBegin {
+                    op: &op,
+                    subject,
+                    idempotency_key,
+                    now: intent.now(),
+                },
+                intent,
+            )
+        })
+    }
+
+    /// Verify the human assertion and record the waiver in one ledger transaction.
+    pub fn finish_waiver(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        waiver_id: &str,
+        challenge_id: &str,
+        response: &[u8],
+        idempotency_key: &str,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        self.finish_waiver_guarded(
+            invocation,
+            waiver_id,
+            challenge_id,
+            response,
+            idempotency_key,
+            None,
+        )
+    }
+
+    /// Record a human waiver with a management access check at the ledger transaction.
+    pub fn finish_waiver_guarded(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        waiver_id: &str,
+        challenge_id: &str,
+        response: &[u8],
+        idempotency_key: &str,
+        management: Option<&WaiverManagement<'_>>,
+    ) -> Result<Result<CeremonyOutcome, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        let op = CeremonyOp::Waive {
+            waiver_id: waiver_id.to_string(),
+        };
+        self.with_waiver_intent(invocation, management, |ledger, intent| {
+            ledger.finish_waiver(
+                &CeremonyFinish {
+                    op: &op,
+                    challenge_id,
+                    response,
+                    idempotency_key,
+                    now: intent.now(),
+                },
+                intent,
+            )
+        })
+    }
+
+    /// Resolve a recorded waiver in current context. The result carries a waived criterion.
+    pub fn validate_waiver(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        waiver_id: &str,
+    ) -> Result<Result<WaiverBinding, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        self.with_waiver_intent(invocation, None, |ledger, intent| {
+            ledger.validate_waiver(waiver_id, intent)
+        })
+    }
+
+    fn with_waiver_intent<T>(
+        &self,
+        invocation: &WaiverInvocation<'_>,
+        management: Option<&WaiverManagement<'_>>,
+        operation: impl FnOnce(&L, &WaiverIntent<'_>) -> Result<Result<T, Refusal>, TxFailure>,
+    ) -> Result<Result<T, Refusal>, TxFailure>
+    where
+        L: WaiverLedger,
+    {
+        let ledger = self.grants().ledger;
+        if invocation.disposable_fixture && !ledger.allows_disposable_waiver_fixture_ingress() {
+            return Ok(self.grants().audited(Err(Refusal::IngressUnauthenticated)));
+        }
+        let Some((policy, snapshots)) = self.waiver_context() else {
+            return Ok(self
+                .grants()
+                .audited(Err(Refusal::AcceptancePolicyUnavailable)));
+        };
+        let shared = self.grants().active.shared();
+        let key = &invocation.request.workflow;
+        let _workflow = self
+            .workflow_locks
+            .lock(&key.tenant_id, &workflow_lock_name(key));
+        let prepared = (|| {
+            let requested = invocation.request;
+            let sealed = ActionRequest::from_value(invocation.verified.request())
+                .map_err(|_| Refusal::RequestScopeMismatch)?;
+            let resource = sealed
+                .action
+                .resource
+                .canonical_resource_id
+                .as_deref()
+                .ok_or(Refusal::RequestScopeMismatch)?;
+            if sealed.tenant_id != key.tenant_id
+                || sealed.project_id != key.project_id
+                || sealed.action.kind != TRANSITION_KIND
+                || sealed.parent_session_id.is_some()
+                || workflow_id(resource, &key.tenant_id, &key.project_id).as_deref()
+                    != Some(key.workflow_id.as_str())
+                || sealed.expected_state_revision.map(StateRevision::get)
+                    != Some(requested.expected_revision)
+            {
+                return Err(Refusal::RequestScopeMismatch);
+            }
+            let workflow = ledger
+                .workflow(key)
+                .map_err(Refusal::LedgerUnavailable)?
+                .ok_or(Refusal::WorkflowUnknown)?;
+            let revision = StateRevision::new(workflow.revision)
+                .ok_or(Refusal::RevisionConflict(ConflictStage::StoredRevision))?;
+            let now = self.grants().observe()?;
+            let inputs = shared.trusted_inputs(revision);
+            let authorized =
+                authorize(invocation.verified, &inputs, &now).map_err(use_time_conflict)?;
+            let protection = match shared.policy() {
+                Policy::Loaded(bundle) => bundle.protection(),
+                Policy::Absent | Policy::Rejected => None,
+            }
+            .ok_or(Refusal::AcceptancePolicyUnavailable)?;
+            let transition = check_transition(authorized.request(), resource, Some(protection))
+                .map_err(|code| Refusal::Kernel(code.as_str()))?;
+            let artifact = transition.binding.ok_or(Refusal::RequestScopeMismatch)?;
+            if transition.from_state != requested.from_state
+                || transition.to_state != requested.to_state
+                || transition.from_state != workflow.state
+                || artifact.artifact_snapshot_id != workflow.artifact_snapshot_id
+                || artifact.artifact_digest != workflow.artifact_digest
+            {
+                return Err(Refusal::RequestScopeMismatch);
+            }
+            match snapshots
+                .check(
+                    &key.tenant_id,
+                    &key.project_id,
+                    &workflow.artifact_snapshot_id,
+                    &workflow.artifact_digest,
+                )
+                .map_err(|_| acceptance(AcceptanceCode::ArtifactIntegrityUnavailable))?
+            {
+                SnapshotCheck::Matches => {}
+                SnapshotCheck::Differs | SnapshotCheck::Unknown => {
+                    return Err(acceptance(AcceptanceCode::ArtifactIntegrityViolation));
+                }
+            }
+            let realm = &sealed.principal.verified_by;
+            let requester = SubjectId::new(realm, &sealed.principal.id);
+            let agent = sealed.agent_id.as_ref().map(|id| SubjectId::new(realm, id));
+            if !requester.is_well_formed() || agent.as_ref().is_some_and(|p| !p.is_well_formed()) {
+                return Err(Refusal::RequestScopeMismatch);
+            }
+            Ok(WaiverIntent {
+                governed: !ledger.allows_disposable_waiver_fixture_ingress(),
+                ingress_keys: self.waiver_ingress_keys(),
+                verified: invocation.verified,
+                request: requested,
+                policy,
+                requester,
+                agent,
+                now,
+                deadline: sealed.deadline_at,
+                workflow,
+                authorization_digest: authorized.policy_bundle_sha().to_string(),
+                acceptance_digest: protection.acceptance_policy_bundle_sha.clone(),
+                management,
+                clock: self.grants().clock,
+            })
+        })();
+        match prepared {
+            Ok(intent) => operation(ledger, &intent),
+            Err(refusal) => Ok(self.grants().audited(Err(refusal))),
+        }
+    }
+
     /// Promote a workflow (module documentation). Refusals are audited.
     pub fn promote(
         &self,
@@ -902,12 +2021,115 @@ where
         verified: &VerifiedRequest,
         grant: Option<&GrantLabel>,
     ) -> Promotion {
-        let mut failure = None;
-        let result = self.promote_held(trust, verified, grant, &mut failure);
-        Promotion {
-            result: self.grants().audited(result),
-            failure,
+        let mut audit = PromotionAudit::default();
+        let result = self.promote_held(
+            trust,
+            verified,
+            grant,
+            &mut audit,
+            |v, t, k| self.grants().ledger.verified_promotion_receipt(v, t, k),
+            |intent| self.grants().ledger.promote(intent),
+        );
+        self.finish_promotion(result, audit)
+    }
+
+    /// Promote using an issuer-attested presenter. The normal promotion
+    /// transaction still controls acceptance, grant and signoff consumption.
+    pub fn promote_delegated(
+        &self,
+        trust: &Trust<'_>,
+        presenter: &L::Proof<'_>,
+        sources: &L::Sources<'_>,
+        grant: Option<&GrantLabel>,
+    ) -> Promotion
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let mut audit = PromotionAudit::default();
+        let result = self
+            .delegated_workflow_request(presenter)
+            .and_then(|request| {
+                self.promote_held(
+                    trust,
+                    &request,
+                    grant,
+                    &mut audit,
+                    |v, t, k| {
+                        self.grants()
+                            .ledger
+                            .delegated_promotion_receipt(presenter, v, t, k)
+                    },
+                    |intent| {
+                        self.grants()
+                            .ledger
+                            .promote_with_sources(intent, Some(presenter), sources)
+                    },
+                )
+            });
+        self.finish_promotion(result, audit)
+    }
+
+    /// A separately authenticated presenter using a signoff with governed contributors.
+    pub fn promote_with_signoff_lineages(
+        &self,
+        trust: &Trust<'_>,
+        request: &VerifiedRequest,
+        sources: &L::Sources<'_>,
+        grant: Option<&GrantLabel>,
+    ) -> Promotion
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let mut audit = PromotionAudit::default();
+        let result = self.promote_held(
+            trust,
+            request,
+            grant,
+            &mut audit,
+            |v, t, k| self.grants().ledger.verified_promotion_receipt(v, t, k),
+            |intent| {
+                self.grants()
+                    .ledger
+                    .promote_with_sources(intent, None, sources)
+            },
+        );
+        self.finish_promotion(result, audit)
+    }
+
+    fn finish_promotion(
+        &self,
+        result: Result<PromotionOutcome, Refusal>,
+        audit: PromotionAudit,
+    ) -> Promotion {
+        if let Err(refusal) = &result {
+            let mut ledger = self.grants().ledger;
+            if let Some(attempt) = audit
+                .attempt
+                .filter(|_| !matches!(refusal, Refusal::IngressUnauthenticated))
+            {
+                let unknown = audit.failure.as_ref().is_some_and(|f| f.outcome_unknown);
+                let _ = ledger.record_transition_refusal(&attempt.refused(refusal, unknown));
+            } else {
+                let _ = ledger.record_refusal(refusal.code());
+            }
         }
+        Promotion {
+            result,
+            failure: audit.failure,
+        }
+    }
+
+    fn delegated_workflow_request(&self, proof: &L::Proof<'_>) -> Result<VerifiedRequest, Refusal>
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let observed = self.grants().observe()?;
+        self.grants()
+            .ledger
+            .authenticate_delegated(proof, observed)
+            .map_err(|f| Refusal::LedgerUnavailable(f.error))??
+            .delegated_projection()
+            .ok_or(Refusal::IngressUnauthenticated)
     }
 
     fn promote_held(
@@ -915,7 +2137,16 @@ where
         trust: &Trust<'_>,
         verified: &VerifiedRequest,
         grant: Option<&GrantLabel>,
-        failure: &mut Option<TxFailure>,
+        audit: &mut PromotionAudit,
+        receipt: impl FnOnce(
+            &VerifiedRequest,
+            &str,
+            &str,
+        )
+            -> Result<Result<Option<(String, PromotionOutcome)>, Refusal>, StoreError>,
+        commit: impl FnOnce(
+            &PromotionIntent<'_>,
+        ) -> Result<Result<PromotionOutcome, Refusal>, TxFailure>,
     ) -> Result<PromotionOutcome, Refusal> {
         let shared = self.grants().active.shared();
         let observed = self.grants().observe()?;
@@ -941,6 +2172,13 @@ where
         if kind != Some(TRANSITION_KIND) {
             return Err(Refusal::RequestScopeMismatch);
         }
+        let scoped_key = || {
+            Some(WorkflowKey {
+                tenant_id: tenant.to_owned(),
+                project_id: project.to_owned(),
+                workflow_id: workflow_id(resource, tenant, project)?,
+            })
+        };
         // An existing receipt for the key is answered first (M1 promote step 1): an
         // identical sealed request replays its durable receipt whatever the workflow's
         // current revision, so a retry after an unknown commit outcome recovers from
@@ -949,24 +2187,32 @@ where
             .get("idempotency_key")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if let Some((fingerprint, outcome)) = self
-            .grants()
-            .ledger
-            .promotion_receipt(tenant, idempotency_key)
-            .map_err(Refusal::LedgerUnavailable)?
+        if let Some((fingerprint, outcome)) =
+            receipt(verified, tenant, idempotency_key).map_err(Refusal::LedgerUnavailable)??
         {
             return if fingerprint == verified.fingerprint().as_str() {
                 Ok(outcome)
             } else {
+                // Do not let an audit-only scope lookup alter receipt replay semantics.
+                if let Some((key, stored)) = scoped_key().and_then(|key| {
+                    self.grants()
+                        .ledger
+                        .workflow(&key)
+                        .ok()
+                        .flatten()
+                        .map(|row| (key, row))
+                }) {
+                    audit.attempt = Some(TransitionAttempt::new(
+                        &key,
+                        stored.revision,
+                        verified,
+                        grant.is_some(),
+                    ));
+                }
                 Err(Refusal::IdempotencyConflict)
             };
         }
-        let key = WorkflowKey {
-            tenant_id: tenant.to_string(),
-            project_id: project.to_string(),
-            workflow_id: workflow_id(resource, tenant, project)
-                .ok_or(Refusal::RequestScopeMismatch)?,
-        };
+        let key = scoped_key().ok_or(Refusal::RequestScopeMismatch)?;
         let ledger = self.grants().ledger;
         let stored = ledger
             .workflow(&key)
@@ -974,15 +2220,47 @@ where
             .ok_or(Refusal::WorkflowUnknown)?;
         let revision = StateRevision::new(stored.revision)
             .ok_or(Refusal::RevisionConflict(ConflictStage::StoredRevision))?;
+        let attempt = audit.attempt.insert(TransitionAttempt::new(
+            &key,
+            stored.revision,
+            verified,
+            grant.is_some(),
+        ));
         let inputs = shared.trusted_inputs(revision);
-        let authorized = authorize(verified, &inputs, &observed).map_err(use_time_conflict)?;
+        let authorized = authorize(verified, &inputs, &observed).map_err(|refusal| {
+            if let Refusal::Decision { status, reason } = &refusal {
+                attempt.decision = Some((status.as_str(), reason.as_str().to_owned()));
+            }
+            use_time_conflict(refusal)
+        })?;
+        let decision = authorized.decision();
+        attempt.decision = Some((
+            decision.status.as_str(),
+            decision.reason_code.as_str().to_owned(),
+        ));
         let protection = match authorized.hold().policy() {
             Policy::Loaded(bundle) => bundle.protection().cloned(),
             Policy::Absent | Policy::Rejected => None,
         };
         let transition = check_transition(authorized.request(), resource, protection.as_ref())
             .map_err(|code| Refusal::Kernel(code.as_str()))?;
-        let reserve = ReserveRequest::new(&authorized, observed, grant)?;
+        let reserve = match ReserveRequest::new(&authorized, observed, grant) {
+            Err(Refusal::ApprovalRequired) => {
+                // A delegated projection needs its own lineage-aware pending writer.
+                if verified.seal_key().is_some()
+                    && json::digest(verified.request())
+                        .is_ok_and(|digest| digest.as_str() == verified.fingerprint().as_str())
+                {
+                    if let Some(approval) =
+                        crate::approval_store::approval_request_for(&authorized, observed)
+                    {
+                        let _ = ledger.record_approval_request(&approval);
+                    }
+                }
+                return Err(Refusal::ApprovalRequired);
+            }
+            other => other?,
+        };
         let (record, attestations) = match &transition.binding {
             None => (None, Vec::new()),
             Some(binding) => {
@@ -999,8 +2277,98 @@ where
                 ) {
                     return Err(acceptance(AcceptanceCode::BindingMismatch));
                 }
+                if r.tenant_id == key.tenant_id
+                    && r.project_id == key.project_id
+                    && r.workflow_id == key.workflow_id
+                    && r.task_id == stored.task_id
+                    && r.state_revision == revision
+                    && r.artifact_snapshot_id == stored.artifact_snapshot_id
+                    && r.artifact_digest == stored.artifact_digest
+                    && r.transition.from_state == transition.from_state
+                    && r.transition.to_state == transition.to_state
+                {
+                    attempt.record_id = Some(r.acceptance_record_id.clone());
+                    attempt.record_key =
+                        Some((record.key_id().into(), record.key_digest().clone()));
+                }
                 (Some(record), attestations)
             }
+        };
+        let (_attempt_guard, member_digests) =
+            if let Some(record) = record.as_ref().filter(|r| r.attempt_id().is_some()) {
+                let scope = AttemptScope {
+                    workflow: &key,
+                    task_id: &stored.task_id,
+                    revision: stored.revision,
+                    artifact_snapshot_id: &stored.artifact_snapshot_id,
+                    artifact_digest: &stored.artifact_digest,
+                    from_state: &transition.from_state,
+                    to_state: &transition.to_state,
+                    policy_sha: &protection
+                        .as_ref()
+                        .ok_or(Refusal::AcceptancePolicyUnavailable)?
+                        .acceptance_policy_bundle_sha,
+                };
+                let attempt = trust
+                    .records
+                    .current_attempt(&scope)
+                    .map_err(|_| acceptance(AcceptanceCode::SourceUnavailable))?
+                    .ok_or(acceptance(AcceptanceCode::RecordUnknown))?;
+                let members = record.contribution_ids();
+                let selected = attempt.members();
+                if Some(attempt.attempt_id()) != record.attempt_id()
+                    || attempt.record_id() != record.record().acceptance_record_id
+                    || Some(attempt.record_digest()) != record.envelope_digest()
+                    || selected.len() != members.len()
+                {
+                    return Err(acceptance(AcceptanceCode::BindingMismatch));
+                }
+                for id in members {
+                    let member = attestations
+                        .iter()
+                        .find(|a| a.attestation_id() == id)
+                        .ok_or(acceptance(AcceptanceCode::AttestationBindingMismatch))?;
+                    let digest = json::digest(member.as_value())
+                        .map_err(|_| acceptance(AcceptanceCode::AttestationMalformed))?;
+                    if selected.get(id) != Some(&digest) {
+                        return Err(acceptance(AcceptanceCode::AttestationBindingMismatch));
+                    }
+                }
+                let member_digests = selected.clone();
+                (Some(attempt), Some(member_digests))
+            } else {
+                (None, None)
+            };
+        // Both the record and every authenticated runner contribution may name evidence.
+        let mut digests: BTreeSet<&str> = record
+            .iter()
+            .flat_map(|r| r.evaluations())
+            .flat_map(|evaluation| evaluation.evidence_digests.iter().map(String::as_str))
+            .collect();
+        for attestation in &attestations {
+            let entries = attestation
+                .as_value()
+                .get("evidence_digests")
+                .and_then(Value::as_arr)
+                .ok_or(acceptance(AcceptanceCode::AttestationMalformed))?;
+            for entry in entries {
+                digests.insert(
+                    entry
+                        .as_str()
+                        .ok_or(acceptance(AcceptanceCode::AttestationMalformed))?,
+                );
+            }
+        }
+        let _evidence_fence = if digests.is_empty() {
+            None
+        } else {
+            let unavailable = || acceptance(AcceptanceCode::EvidenceUnavailable);
+            let catalog = self.evidence_catalog.ok_or_else(unavailable)?;
+            Some(
+                catalog
+                    .resolve(tenant, project, &digests.into_iter().collect::<Vec<_>>())
+                    .map_err(|_| unavailable())?,
+            )
         };
         let intent = PromotionIntent {
             request: &reserve,
@@ -1011,9 +2379,15 @@ where
                 .request()
                 .expected_state_revision
                 .map(StateRevision::get),
+            clock: self.grants().clock,
+            deadline: authorized.request().deadline_at,
             protected: record.as_ref().map(|record| ProtectedInputs {
                 record,
                 attestations: &attestations,
+                runner_keys: trust.runner_keys,
+                policy_guard: self.quorum_policy,
+                record_keys: trust.record_keys,
+                member_digests: member_digests.as_ref(),
             }),
             authorization_bundle_sha: authorized.policy_bundle_sha(),
             protection_policy_sha: protection.map(|p| p.acceptance_policy_bundle_sha),
@@ -1027,11 +2401,11 @@ where
             .grants()
             .key_locks
             .lock(reserve.tenant_id(), reserve.idempotency_key());
-        match ledger.promote(&intent) {
+        match commit(&intent) {
             Ok(answer) => answer,
             Err(f) => {
                 let refusal = Refusal::LedgerUnavailable(f.error.clone());
-                *failure = Some(f);
+                audit.failure = Some(f);
                 Err(refusal)
             }
         }
@@ -1051,7 +2425,29 @@ where
         trust: &Trust<'_>,
         verified: &VerifiedRequest,
     ) -> Result<Vec<String>, Refusal> {
-        let result = self.request_signoff_held(trust, verified);
+        let result = self.request_signoff_held(trust, verified, |rows, _| {
+            self.grants().ledger.record_signoff_requests(rows).map(Ok)
+        });
+        self.grants().audited(result)
+    }
+
+    /// Record human-signoff contexts of an authenticated delegated transition
+    /// against its verified acceptance record and the current issuer journal.
+    pub fn request_delegated_signoff(
+        &self,
+        trust: &Trust<'_>,
+        proof: &L::Proof<'_>,
+    ) -> Result<Vec<String>, Refusal>
+    where
+        L: DelegatedWorkflowLedger,
+    {
+        let result = self.delegated_workflow_request(proof).and_then(|request| {
+            self.request_signoff_held(trust, &request, |rows, now| {
+                self.grants()
+                    .ledger
+                    .record_delegated_sources(rows, proof, now)
+            })
+        });
         self.grants().audited(result)
     }
 
@@ -1059,6 +2455,7 @@ where
         &self,
         trust: &Trust<'_>,
         verified: &VerifiedRequest,
+        persist: impl FnOnce(&[SignoffRequest], ObservedTime) -> Result<Result<(), Refusal>, TxFailure>,
     ) -> Result<Vec<String>, Refusal> {
         use AcceptanceCode::*;
         let _shared = self.grants().active.shared();
@@ -1094,6 +2491,12 @@ where
             .record(tenant, project, record_id)
             .map_err(|_| acceptance(SourceUnavailable))?
             .ok_or(acceptance(RecordUnknown))?;
+        if doc.get("contract_version").and_then(Value::as_str)
+            == Some(crate::acceptance::RECORD_CONTRACT_V3)
+            && !self.grants().ledger.allows_quorum()
+        {
+            return Err(Refusal::AcceptancePolicyUnavailable);
+        }
         let record = verify_record(&doc, trust.record_keys).map_err(acceptance)?;
         let r = record.record();
         let same = r.acceptance_record_id == record_id
@@ -1156,7 +2559,7 @@ where
             .iter()
             .filter_map(|e| Some((e.criterion_id.as_str(), e.signoff_id.as_deref()?)))
             .collect();
-        if record.version() != RecordVersion::V2 || named.is_empty() {
+        if record.version() == RecordVersion::V1 || named.is_empty() {
             return Err(acceptance(HumanUnavailable));
         }
         let requests: Vec<SignoffRequest> = named
@@ -1176,11 +2579,13 @@ where
                 request_fingerprint: verified.fingerprint().as_str().to_string(),
                 created_at: observed.at(),
                 deadline_at: deadline(criterion),
+                seal_key: verified
+                    .seal_key()
+                    .map(|(id, material)| (id.as_str().to_owned(), material.clone())),
+                record_key: (record.key_id().to_owned(), record.key_digest().clone()),
             })
             .collect();
-        ledger
-            .record_signoff_requests(&requests)
-            .map_err(|f| Refusal::LedgerUnavailable(f.error))?;
+        persist(&requests, observed).map_err(|f| Refusal::LedgerUnavailable(f.error))??;
         Ok(named.into_iter().map(|(_, id)| id.to_string()).collect())
     }
 
@@ -1209,12 +2614,28 @@ where
         }
         let now = authorized.decision().decided_at;
         let mut attestations = Vec::new();
+        let contributions = record
+            .contribution_ids()
+            .into_iter()
+            .collect::<BTreeSet<_>>();
         for id in record.attestation_ids() {
             let doc = trust
                 .attestations
                 .attestation(&key.tenant_id, &key.project_id, id)
                 .map_err(|_| acceptance(AttestationSourceUnavailable))?
                 .ok_or(acceptance(AttestationUnknown))?;
+            if record.version() == RecordVersion::V3 {
+                let version = if contributions.contains(id) {
+                    "runner-attestation/2"
+                } else {
+                    "runner-attestation/1"
+                };
+                if doc.get("contract_version").and_then(Value::as_str) != Some(version)
+                    || !crate::acceptance::bounded_quorum_attestation(&doc)
+                {
+                    return Err(acceptance(AttestationMalformed));
+                }
+            }
             attestations
                 .push(verify_attestation(&doc, trust.runner_keys, now).map_err(acceptance)?);
         }
@@ -1231,10 +2652,93 @@ where
         {
             SnapshotCheck::Matches => {}
             SnapshotCheck::Differs | SnapshotCheck::Unknown => {
-                return Err(acceptance(ArtifactIntegrityViolation))
+                return Err(acceptance(ArtifactIntegrityViolation));
             }
         }
         Ok((record, attestations))
+    }
+
+    /// Publish or revoke in a disposable evaluator scope under exact fresh human authority.
+    /// The policy fence orders this operation with protected promotion. A transaction failure
+    /// can have an unknown outcome, which the caller must recover from durable audit.
+    pub fn publish_evaluator(
+        &self,
+        authority: &impl EvaluatorPublisher,
+        presentation: &AdminPresentation<'_>,
+        dependencies: &EvaluatorDependencies<'_>,
+        intent: &EvaluatorIntent,
+    ) -> Result<Result<(), Refusal>, TxFailure> {
+        let result =
+            self.publish_evaluator_held(authority, presentation, dependencies, intent, None);
+        result.map(|result| self.grants().audited(result))
+    }
+
+    /// Verify that management receipt reads use the same ledger as evaluator mutations.
+    pub fn uses_evaluator_ledger(&self, ledger: &L) -> bool {
+        std::ptr::eq(self.grants().ledger, ledger)
+    }
+
+    /// Same evaluator mutation, with an additionally bound management attempt and commit check.
+    pub fn publish_evaluator_managed(
+        &self,
+        authority: &impl EvaluatorPublisher,
+        presentation: &AdminPresentation<'_>,
+        dependencies: &EvaluatorDependencies<'_>,
+        intent: &EvaluatorIntent,
+        management: &crate::evaluator_publication::ManagedEvaluatorAuthorization<'_>,
+    ) -> Result<Result<(), Refusal>, TxFailure> {
+        let result = self.publish_evaluator_held(
+            authority,
+            presentation,
+            dependencies,
+            intent,
+            Some(management),
+        );
+        result.map(|result| self.grants().audited(result))
+    }
+
+    fn publish_evaluator_held(
+        &self,
+        authority: &impl EvaluatorPublisher,
+        presentation: &AdminPresentation<'_>,
+        dependencies: &EvaluatorDependencies<'_>,
+        intent: &EvaluatorIntent,
+        management: Option<&crate::evaluator_publication::ManagedEvaluatorAuthorization<'_>>,
+    ) -> Result<Result<(), Refusal>, TxFailure> {
+        let _hold = self.grants().active.exclusive();
+        let prepared = (|| {
+            let current = authority.current().map_err(|refusal| match refusal {
+                AdminRefusal::Unauthenticated => Refusal::OperatorUnauthenticated,
+                AdminRefusal::Unauthorized => Refusal::OperatorUnauthorized,
+            })?;
+            Ok((current, self.grants().observe()?.at()))
+        })();
+        let (current, now) = match prepared {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let publisher = match EvaluatorPublication::authorize(
+            intent,
+            presentation,
+            &current,
+            dependencies,
+            self.grants().clock,
+            now,
+        ) {
+            Ok(publisher) => publisher.with_management(management),
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let request = intent.request().clone();
+        let change = AdminChange {
+            authorization_bundle_sha: None,
+            registry_revision: Some(publisher.expected_revision() + 1),
+            request,
+            operator: publisher.operator().clone(),
+            at: now,
+            requirements_text: None,
+            publisher: Some(publisher),
+        };
+        self.grants().ledger.publish_evaluator(&change)
     }
 
     /// Perform an administrative operation (module documentation): authorize,
@@ -1282,26 +2786,7 @@ where
         project: String,
         request: AdminRequest,
     ) -> Result<(), Refusal> {
-        let operator = authority
-            .authorize(presentation, operation, &tenant, &project)
-            .map_err(|r| match r {
-                AdminRefusal::Unauthenticated => Refusal::OperatorUnauthenticated,
-                AdminRefusal::Unauthorized => Refusal::OperatorUnauthorized,
-            })?;
-        let ok = |s: &str| !s.is_empty() && s.chars().count() <= 256;
-        if operator.id != presentation.operator
-            || operator.channel != presentation.channel
-            || ![
-                &operator.id,
-                &operator.issuer,
-                &operator.channel,
-                &operator.evidence_ref,
-            ]
-            .iter()
-            .all(|f| ok(f))
-        {
-            return Err(Refusal::OperatorUnauthenticated);
-        }
+        let operator = authorize_operator(authority, presentation, operation, &tenant, &project)?;
         let hold = self.grants().active.exclusive();
         let observed = self.grants().observe()?;
         let mut requirements_text = None;
@@ -1319,7 +2804,7 @@ where
                     && writ_kernel::ids::is_name(&key.workflow_id)
                     && writ_kernel::ids::is_id(task_id)
                     && writ_kernel::ids::is_name(initial_state)
-                    && writ_kernel::ids::is_id(artifact_snapshot_id)
+                    && writ_kernel::ids::is_snapshot_id(artifact_snapshot_id)
                     && writ_kernel::ids::is_digest(artifact_digest);
                 if !valid {
                     return Err(Refusal::AdminRequestInvalid);
@@ -1348,7 +2833,7 @@ where
                 artifact_snapshot_id,
                 artifact_digest,
             } => {
-                if !writ_kernel::ids::is_id(artifact_snapshot_id)
+                if !writ_kernel::ids::is_snapshot_id(artifact_snapshot_id)
                     || !writ_kernel::ids::is_digest(artifact_digest)
                 {
                     return Err(Refusal::AdminRequestInvalid);
@@ -1360,18 +2845,10 @@ where
                 effect_prerequisites,
                 ..
             } => {
-                AcceptanceRequirements::from_value(requirements)
-                    .map_err(|_| Refusal::AdminRequestInvalid)?;
-                let states_ok = effect_prerequisites.iter().all(|(kind, states)| {
-                    writ_kernel::ids::is_kind(kind)
-                        && !states.is_empty()
-                        && states.iter().all(|s| writ_kernel::ids::is_name(s))
-                });
-                if !states_ok {
-                    return Err(Refusal::AdminRequestInvalid);
-                }
-                requirements_text =
-                    Some(json::canonical(requirements).map_err(|_| Refusal::AdminRequestInvalid)?);
+                requirements_text = Some(validate_acceptance_policy(
+                    requirements,
+                    effect_prerequisites,
+                )?);
             }
             AdminRequest::RegisterEvaluator { entry } => {
                 RegistryEntry::validate(entry).map_err(|_| Refusal::AdminRequestInvalid)?;
@@ -1387,11 +2864,16 @@ where
             }
         }
         let change = AdminChange {
+            authorization_bundle_sha: match hold.policy() {
+                Policy::Loaded(bundle) => Some(bundle.sha.to_string()),
+                Policy::Absent | Policy::Rejected => None,
+            },
             request,
             operator,
             at: observed.at(),
             requirements_text,
             registry_revision,
+            publisher: None,
         };
         let answer = self.grants().ledger.administer(&change);
         drop(hold);

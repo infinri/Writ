@@ -207,11 +207,23 @@ pub fn authorize<'g>(
     clock: &dyn TrustedClock,
 ) -> Result<Authorized<'g>, Refusal> {
     let now = clock.now().map_err(|e| e.refusal())?;
+    let timing = crate::diagnostics::start();
     let decision = decision::decide(
         verified.request(),
         inputs.policy(),
         inputs.state_revision,
         now,
+    );
+    crate::diagnostics::finish(
+        "kernel.decision",
+        timing,
+        timing.map(|_| crate::diagnostics::DecisionFields {
+            request_fingerprint: verified.fingerprint().to_string(),
+            status: decision.status.as_str(),
+            policy_sha: decision.policy_bundle_sha.clone(),
+            revision: decision.state_revision.get(),
+            rule_ids: decision.matched_rule_ids.iter().take(16).cloned().collect(),
+        }),
     );
     let status = match decision.status {
         DecisionStatus::Allow => UseTimeStatus::Allow,

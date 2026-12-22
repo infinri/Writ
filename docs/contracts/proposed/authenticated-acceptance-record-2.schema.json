@@ -289,7 +289,8 @@
           }
         },
         "artifact_snapshot_id": {
-          "$ref": "#/$defs/id"
+          "type": "string",
+          "pattern": "^(?:[a-z0-9][a-z0-9_-]{0,63}|snap-[0-9a-f]{64})$"
         },
         "artifact_digest": {
           "$ref": "#/$defs/digest"

@@ -114,6 +114,16 @@ pub enum ApprovalCode {
     /// `SIGNOFF_MISMATCH`, diagnostic `invalid interval`: a caller-requested
     /// signoff expiry not after trusted time (Y1).
     SignoffIntervalInvalid,
+    /// No scoped waiver request or receipt exists.
+    WaiverUnknown,
+    /// The waiver differs from its current trusted context or provenance.
+    WaiverMismatch,
+    /// The waiver is at or past its approved expiry.
+    WaiverExpired,
+    /// The waiver was revoked.
+    WaiverRevoked,
+    /// Current signed policy does not allow waiving the criterion.
+    WaiverIneligible,
 }
 
 impl ApprovalCode {
@@ -140,6 +150,11 @@ impl ApprovalCode {
             SignoffExpired | SignoffLifetimeExceeded => "SIGNOFF_EXPIRED",
             SignoffConsumed => "SIGNOFF_CONSUMED",
             SignoffIntervalInvalid => "SIGNOFF_MISMATCH",
+            WaiverUnknown => "WAIVER_UNKNOWN",
+            WaiverMismatch => "WAIVER_MISMATCH",
+            WaiverExpired => "WAIVER_EXPIRED",
+            WaiverRevoked => "WAIVER_REVOKED",
+            WaiverIneligible => "WAIVER_INELIGIBLE",
         }
     }
 
@@ -339,6 +354,8 @@ pub enum RequestInvalid {
 pub struct ApprovalRequest {
     fields: NewApprovalRequest,
     displayed: DisplayedContext,
+    kernel_reference: Option<String>,
+    lineage_exclusions: Vec<SubjectId>,
 }
 
 impl ApprovalRequest {
@@ -372,7 +389,159 @@ impl ApprovalRequest {
         fields.capabilities.dedup();
         let displayed = DisplayedContext::of(Self::context_of(&fields))
             .map_err(|_| RequestInvalid::Malformed)?;
-        Ok(ApprovalRequest { fields, displayed })
+        Ok(ApprovalRequest {
+            fields,
+            displayed,
+            kernel_reference: None,
+            lineage_exclusions: Vec::new(),
+        })
+    }
+
+    /// Freeze a separately evaluated request in the proposed successor namespace.
+    /// The ledger validates the stopped-source lineage and fingerprint before calling.
+    pub fn for_collision_review(
+        mut self,
+        ledger_id: &str,
+        source_rows: &str,
+        challenge_id: &str,
+    ) -> Result<Self, RequestInvalid> {
+        let lower_hex = |value: &str, length: usize| {
+            value.len() == length
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if self.kernel_reference.is_some()
+            || self.session_lineage().is_some()
+            || !lower_hex(ledger_id, 32)
+            || !lower_hex(source_rows, 64)
+            || challenge_id.is_empty()
+            || !self
+                .fields
+                .request_fingerprint
+                .strip_prefix("sha256:")
+                .is_some_and(|value| lower_hex(value, 64))
+        {
+            return Err(RequestInvalid::Malformed);
+        }
+        let reference = self.fields.request_id.clone();
+        let lineage = json::obj([
+            ("contract", json::s("writ.legacy-approval-successor/1")),
+            ("ledger_id", json::s(ledger_id)),
+            ("source_rows_sha256", json::s(source_rows)),
+            ("kernel_reference", json::s(&reference)),
+            ("refused_challenge", json::s(challenge_id)),
+            ("sealed_request", json::s(&self.fields.request_fingerprint)),
+        ]);
+        let suffix = json::digest(&lineage).map_err(|_| RequestInvalid::Malformed)?;
+        self.fields.request_id = format!("successor-{}", suffix.hex());
+        let Value::Obj(mut context) = Self::context_of(&self.fields) else {
+            return Err(RequestInvalid::Malformed);
+        };
+        context.insert("recovery_lineage".into(), lineage);
+        self.displayed =
+            DisplayedContext::of(Value::Obj(context)).map_err(|_| RequestInvalid::Malformed)?;
+        self.kernel_reference = Some(reference);
+        Ok(self)
+    }
+
+    /// Freeze the versioned human-visible context manifest. The store accepts
+    /// a new delegated request only after verifying its contents in the same
+    /// transaction that records the pending decision.
+    pub fn with_session_lineage(mut self, lineage: &Value) -> Result<Self, RequestInvalid> {
+        if self.kernel_reference.is_some()
+            || self.session_lineage().is_some()
+            || self.fields.agent.is_none()
+            || lineage.get("contract").and_then(Value::as_str) != Some("writ-approval-lineage/1")
+        {
+            return Err(RequestInvalid::Malformed);
+        }
+        let binding = lineage.get("binding").ok_or(RequestInvalid::Malformed)?;
+        let text = |key| binding.get(key).and_then(Value::as_str);
+        let realm = self.fields.requester.issuer.as_str();
+        if text("tenant") != Some(&self.fields.tenant_id)
+            || text("project") != Some(&self.fields.project_id)
+            || text("realm") != Some(realm)
+            || !lineage
+                .get("lineage")
+                .and_then(Value::as_str)
+                .is_some_and(writ_kernel::ids::is_digest)
+        {
+            return Err(RequestInvalid::Malformed);
+        }
+        let members = lineage
+            .get("members")
+            .and_then(Value::as_arr)
+            .ok_or(RequestInvalid::Malformed)?;
+        let mut exclusions = Vec::new();
+        for member in members {
+            for key in ["principal", "agent"] {
+                let subject = member
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .ok_or(RequestInvalid::Malformed)?;
+                let id = SubjectId::new(realm, subject);
+                if !id.is_well_formed() {
+                    return Err(RequestInvalid::Malformed);
+                }
+                exclusions.push(id);
+            }
+        }
+        if !exclusions.ends_with(&[
+            self.fields.requester.clone(),
+            self.fields.agent.clone().ok_or(RequestInvalid::Malformed)?,
+        ]) {
+            return Err(RequestInvalid::Malformed);
+        }
+        self.lineage_exclusions = exclusions;
+        let reference = self.fields.request_id.clone();
+        let key = json::digest(&json::obj([
+            ("contract", json::s("writ-delegated-approval-id/1")),
+            ("kernel_reference", json::s(&reference)),
+            ("request", json::s(&self.fields.request_fingerprint)),
+            ("lineage", lineage.clone()),
+        ]))
+        .map_err(|_| RequestInvalid::Malformed)?;
+        self.fields.request_id = format!("delegated-{}", key.hex());
+        let Value::Obj(mut context) = Self::context_of(&self.fields) else {
+            return Err(RequestInvalid::Malformed);
+        };
+        context.insert(
+            "context".into(),
+            json::s("writ.approval-request-context.v2"),
+        );
+        context.insert("kernel_reference".into(), json::s(&reference));
+        context.insert("delegation_chain".into(), lineage.clone());
+        self.displayed =
+            DisplayedContext::of(Value::Obj(context)).map_err(|_| RequestInvalid::Malformed)?;
+        Ok(self)
+    }
+
+    /// Enforce reviewer and linked-identity separation over the parties
+    /// frozen into this exact challenge. A delegated authorization also needs
+    /// its live issuer proof under the relying ledger transaction.
+    pub fn check_reviewer(
+        &self,
+        reviewer: &SubjectId,
+        enrollment: Option<&crate::human::EnrollmentRecord>,
+    ) -> Result<(), ApprovalCode> {
+        approval_separation(reviewer, enrollment, &self.parties())?;
+        if !self.lineage_exclusions.is_empty() {
+            signoff_separation(reviewer, enrollment, &self.lineage_exclusions)?;
+        }
+        Ok(())
+    }
+
+    /// The persisted, human-visible versioned lineage of a delegated request.
+    pub fn session_lineage(&self) -> Option<&Value> {
+        self.context()
+            .get("delegation_chain")
+            .filter(|v| matches!(v, Value::Obj(_)))
+    }
+
+    /// Original use-time decision reference for a versioned recovery request.
+    pub fn recovery_kernel_reference(&self) -> Option<&str> {
+        self.kernel_reference.as_deref()
     }
 
     /// The stored fields (read-only).
@@ -636,7 +805,7 @@ pub fn decide(
         return refuse(ChallengeRefusal::ContextMismatch);
     }
     check_actor(approver, accepted, Permission::Approver)?;
-    approval_separation(accepted.subject(), approver.enrollment, &request.parties())?;
+    request.check_reviewer(accepted.subject(), approver.enrollment)?;
     let status = transition(from, accepted, request.expires_at())?;
     let verdict = match status {
         ApprovalStatus::Approved => Verdict::Approved,
@@ -668,6 +837,8 @@ pub enum ChallengeOperation {
     Revoke,
     /// Sign off a human criterion.
     Signoff,
+    /// Record a scoped waiver for an acceptance criterion.
+    Waive,
     /// Enroll a credential (administrative ceremony).
     Enroll,
     /// Change a role assignment.
@@ -689,6 +860,7 @@ impl ChallengeOperation {
             ChallengeOperation::Deny => "deny",
             ChallengeOperation::Revoke => "revoke",
             ChallengeOperation::Signoff => "signoff",
+            ChallengeOperation::Waive => "waive",
             ChallengeOperation::Enroll => "enroll",
             ChallengeOperation::RoleChange => "role_change",
             ChallengeOperation::RegistrationStart => "registration_start",
@@ -704,6 +876,7 @@ impl ChallengeOperation {
             Deny,
             Revoke,
             Signoff,
+            Waive,
             Enroll,
             RoleChange,
             RegistrationStart,
@@ -720,6 +893,7 @@ impl ChallengeOperation {
             ChallengeOperation::Deny => "denied",
             ChallengeOperation::Revoke => "revoked",
             ChallengeOperation::Signoff => "signed_off",
+            ChallengeOperation::Waive => "waived",
             ChallengeOperation::Enroll => "enrolled",
             ChallengeOperation::RoleChange => "role_changed",
             ChallengeOperation::RegistrationStart => "start",
@@ -1096,6 +1270,8 @@ pub enum RevocationTarget {
     Grant(String),
     /// A signoff id.
     Signoff(String),
+    /// A recorded waiver id.
+    Waiver(String),
     /// A credential id.
     Credential(String),
     /// A subject.
@@ -1111,6 +1287,7 @@ impl RevocationTarget {
         match self {
             RevocationTarget::Grant(id) => format!("grant:{id}"),
             RevocationTarget::Signoff(id) => format!("signoff:{id}"),
+            RevocationTarget::Waiver(id) => format!("waiver:{id}"),
             RevocationTarget::Credential(id) => format!("credential:{id}"),
             RevocationTarget::Role(id) => format!("role:{id}"),
             RevocationTarget::Subject(s) => {
@@ -1124,6 +1301,7 @@ impl RevocationTarget {
             RevocationTarget::Subject(s) => s.is_well_formed(),
             RevocationTarget::Grant(id)
             | RevocationTarget::Signoff(id)
+            | RevocationTarget::Waiver(id)
             | RevocationTarget::Credential(id)
             | RevocationTarget::Role(id) => !id.is_empty(),
         }
@@ -1390,9 +1568,12 @@ pub const DELEGATION_CHAIN_UNAVAILABLE: &str = "unavailable";
 /// and who activated the project's acceptance policy (durable administrative
 /// events; every such change, a superset of the exact revision, fail closed);
 /// and `added`, exclusions supplied by the caller, which can only add. The
-/// delegation chain is recorded as [`DELEGATION_CHAIN_UNAVAILABLE`] (G4).
+/// delegation chain remains [`DELEGATION_CHAIN_UNAVAILABLE`] for historical contexts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SignoffExclusions {
+    /// Authenticated source request fingerprints and their ordered lineage
+    /// documents. Empty for historical G4 contexts.
+    pub delegations: std::collections::BTreeMap<String, Value>,
     /// Requester principals of the stored promotion contexts.
     pub requesters: Vec<SubjectId>,
     /// Agents of the stored promotion contexts.
@@ -1449,6 +1630,12 @@ impl SignoffExclusions {
     pub fn union(&self, other: &SignoffExclusions) -> SignoffExclusions {
         let join = |a: &[SubjectId], b: &[SubjectId]| a.iter().chain(b).cloned().collect();
         SignoffExclusions {
+            delegations: self
+                .delegations
+                .iter()
+                .chain(&other.delegations)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             requesters: join(&self.requesters, &other.requesters),
             agents: join(&self.agents, &other.agents),
             linked_subjects: join(&self.linked_subjects, &other.linked_subjects),
@@ -1465,14 +1652,24 @@ impl SignoffExclusions {
     }
 
     /// The displayed and fingerprinted form (normalized lists), with
-    /// `delegation_chain: "unavailable"` (G4).
+    /// the exact versioned sources or the historical G4 unavailable marker.
     pub fn context(&self) -> Value {
         let n = self.clone().normalized();
         json::obj([
             ("added", subjects_value(&n.added)),
             ("agents", subjects_value(&n.agents)),
             ("artifact_changers", subjects_value(&n.artifact_changers)),
-            ("delegation_chain", json::s(DELEGATION_CHAIN_UNAVAILABLE)),
+            (
+                "delegation_chain",
+                if n.delegations.is_empty() {
+                    json::s(DELEGATION_CHAIN_UNAVAILABLE)
+                } else {
+                    json::obj([
+                        ("contract", json::s("writ-signoff-lineages/1")),
+                        ("sources", Value::Obj(n.delegations)),
+                    ])
+                },
+            ),
             ("linked_subjects", subjects_value(&n.linked_subjects)),
             ("policy_changers", subjects_value(&n.policy_changers)),
             ("requesters", subjects_value(&n.requesters)),
@@ -1494,12 +1691,42 @@ impl SignoffExclusions {
                 })
                 .collect()
         };
-        if v.get("delegation_chain").and_then(Value::as_str) != Some(DELEGATION_CHAIN_UNAVAILABLE)
-            || v.as_obj().map(|m| m.len()) != Some(7)
-        {
+        if v.as_obj()?.len() != 7 {
             return None;
         }
+        let delegation = v.get("delegation_chain")?;
+        let delegations = if delegation.as_str() == Some(DELEGATION_CHAIN_UNAVAILABLE) {
+            Default::default()
+        } else {
+            if delegation.get("contract")?.as_str()? != "writ-signoff-lineages/1"
+                || delegation.as_obj()?.len() != 2
+            {
+                return None;
+            }
+            let sources = delegation.get("sources")?.as_obj()?;
+            if sources.is_empty()
+                || sources.iter().any(|(key, doc)| {
+                    !writ_kernel::ids::is_digest(key)
+                        || doc.get("contract").and_then(Value::as_str)
+                            != Some("writ-signoff-source/1")
+                        || doc.as_obj().is_none_or(|fields| fields.len() != 3)
+                        || !doc
+                            .get("signatures")
+                            .and_then(Value::as_str)
+                            .is_some_and(writ_kernel::ids::is_digest)
+                        || doc
+                            .get("lineage")
+                            .and_then(|lineage| lineage.get("contract"))
+                            .and_then(Value::as_str)
+                            != Some("writ-approval-lineage/1")
+                })
+            {
+                return None;
+            }
+            sources.clone()
+        };
         let parsed = SignoffExclusions {
+            delegations,
             requesters: list("requesters")?,
             agents: list("agents")?,
             linked_subjects: list("linked_subjects")?,

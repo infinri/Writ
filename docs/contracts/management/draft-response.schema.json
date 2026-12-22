@@ -1,0 +1,2693 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://writ.dev/contracts/management/v1/response.schema.json",
+  "title": "Writ /manage/v1 management response",
+  "$defs": {
+    "pointer": {
+      "type": "string",
+      "pattern": "^(?:/(?:[^~/]|~[01])*)*$"
+    },
+    "version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "revision",
+        "digest",
+        "source"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9._-]+$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "source": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "revision"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[A-Za-z0-9._-]+$"
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "pointer"
+      ],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]+$"
+        },
+        "pointer": {
+          "$ref": "#/$defs/pointer"
+        }
+      }
+    },
+    "case": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 15
+    },
+    "decision": {
+      "$ref": "https://writ.dev/contracts/v2/decision.schema.json"
+    },
+    "mutation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "audit_id"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "audit_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          ]
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "versions",
+        "next"
+      ],
+      "properties": {
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/version"
+          },
+          "maxItems": 50
+        },
+        "next": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          ]
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "compilable",
+        "offline_proven",
+        "deployed_enforcement",
+        "runtime_authority",
+        "diagnostics"
+      ],
+      "properties": {
+        "compilable": {
+          "type": "boolean"
+        },
+        "offline_proven": {
+          "type": "boolean"
+        },
+        "deployed_enforcement": {
+          "const": "UNVERIFIED"
+        },
+        "runtime_authority": {
+          "const": false
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      }
+    },
+    "simulation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_authority",
+        "cases"
+      ],
+      "properties": {
+        "runtime_authority": {
+          "const": false
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case",
+              "decision"
+            ],
+            "properties": {
+              "case": {
+                "$ref": "#/$defs/case"
+              },
+              "decision": {
+                "$ref": "#/$defs/decision"
+              }
+            }
+          },
+          "maxItems": 16
+        }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_authority",
+        "structure",
+        "cases"
+      ],
+      "properties": {
+        "runtime_authority": {
+          "const": false
+        },
+        "structure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case",
+              "changed",
+              "before",
+              "after"
+            ],
+            "properties": {
+              "case": {
+                "$ref": "#/$defs/case"
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/pointer"
+                }
+              },
+              "before": {
+                "$ref": "#/$defs/decision"
+              },
+              "after": {
+                "$ref": "#/$defs/decision"
+              }
+            }
+          },
+          "maxItems": 16
+        }
+      }
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "pointer"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "INVALID_REQUEST",
+            "UNAUTHORIZED",
+            "NOT_FOUND",
+            "REVISION_CONFLICT",
+            "IDEMPOTENCY_CONFLICT",
+            "LIMIT_EXCEEDED",
+            "UNAVAILABLE",
+            "INVALID_POLICY",
+            "ACTIVE_DEPENDENTS",
+            "UNSUPPORTED",
+            "PROTECTED_CONTRACT",
+            "INVALID_CONTRACT",
+            "INCOMPATIBLE_CONTRACT",
+            "INVALID_PACK",
+            "PACK_CONFLICT"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "pointer": {
+          "$ref": "#/$defs/pointer"
+        }
+      }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "publication_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "scope",
+        "publisher",
+        "proof_digest",
+        "idempotency_key_digest",
+        "self_publication_acknowledged"
+      ],
+      "properties": {
+        "version": {
+          "const": "writ-managed-publication-context/1"
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "project"
+          ],
+          "properties": {
+            "tenant": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            },
+            "project": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+            }
+          }
+        },
+        "publisher": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+        },
+        "draft": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "revision"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "draft_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "draft_head_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "proof_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "idempotency_key_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "self_publication_acknowledged": {
+          "type": "boolean"
+        },
+        "confirmation": {
+          "type": "string",
+          "pattern": "^retire [1-9][0-9]{0,8}(?![\\s\\S])"
+        },
+        "removal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy_id",
+            "source_publication_digest"
+          ],
+          "properties": {
+            "policy_id": {
+              "const": "m6.synthetic.optional-inspect"
+            },
+            "source_publication_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "removal_confirmation": {
+          "const": "deactivate m6.synthetic.optional-inspect"
+        },
+        "decision_changes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "before",
+            "after"
+          ],
+          "properties": {
+            "before": {
+              "type": "array",
+              "minItems": 6,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "decision"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "decision": {
+                    "$ref": "https://writ.dev/contracts/v2/decision.schema.json"
+                  }
+                }
+              }
+            },
+            "after": {
+              "type": "array",
+              "minItems": 6,
+              "maxItems": 6,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "decision"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "decision": {
+                    "$ref": "https://writ.dev/contracts/v2/decision.schema.json"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "dependentRequired": {
+        "draft": [
+          "draft_digest",
+          "draft_head_revision"
+        ],
+        "draft_digest": [
+          "draft",
+          "draft_head_revision"
+        ],
+        "draft_head_revision": [
+          "draft",
+          "draft_digest"
+        ],
+        "removal": [
+          "removal_confirmation",
+          "decision_changes"
+        ],
+        "removal_confirmation": [
+          "removal",
+          "decision_changes"
+        ],
+        "decision_changes": [
+          "removal",
+          "removal_confirmation"
+        ]
+      },
+      "if": {
+        "not": {
+          "required": [
+            "confirmation"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "draft",
+          "draft_digest",
+          "draft_head_revision"
+        ]
+      },
+      "else": {
+        "if": {
+          "not": {
+            "required": [
+              "draft"
+            ]
+          }
+        },
+        "then": {
+          "properties": {
+            "self_publication_acknowledged": {
+              "const": false
+            }
+          }
+        }
+      }
+    },
+    "publication_preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent",
+        "intent_digest",
+        "context",
+        "revision",
+        "publication_version"
+      ],
+      "properties": {
+        "intent": {
+          "$ref": "urn:writ:m6:human-intent-v1"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "context": {
+          "$ref": "#/$defs/publication_context"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        }
+      },
+      "if": {
+        "properties": {
+          "intent": {
+            "properties": {
+              "operation": {
+                "const": "retire"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "context": {
+            "required": [
+              "confirmation"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "context": {
+            "not": {
+              "required": [
+                "confirmation"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "publication_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "publication_version",
+        "audit_id",
+        "intent_digest"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "audit_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "publication_history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "events",
+        "next",
+        "selected"
+      ],
+      "properties": {
+        "events": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "revision",
+              "publication_version",
+              "audit_id",
+              "operation",
+              "publication_digest",
+              "intent_digest",
+              "human",
+              "at",
+              "context"
+            ],
+            "properties": {
+              "revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "publication_version": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 999999999
+              },
+              "audit_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "operation": {
+                "enum": [
+                  "publish",
+                  "rollback",
+                  "retire"
+                ]
+              },
+              "publication_digest": {
+                "$ref": "#/$defs/digest"
+              },
+              "intent_digest": {
+                "$ref": "#/$defs/digest"
+              },
+              "human": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "at": {
+                "type": "string",
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+              },
+              "context": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/$defs/publication_context"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "next": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          ]
+        },
+        "selected": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "revision",
+                "publication_version",
+                "audit_id",
+                "verified"
+              ],
+              "properties": {
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "publication_version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 999999999
+                },
+                "audit_id": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "verified": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "evaluatorReceipt": {
+      "type": "object",
+      "required": [
+        "revision",
+        "sequence",
+        "evaluator_id",
+        "status",
+        "intent_digest",
+        "entry_digest",
+        "management_correlation"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "evaluator_id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "revoked"
+          ]
+        },
+        "intent_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "entry_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "management_correlation": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "evaluatorHistory": {
+      "type": "object",
+      "required": [
+        "revision",
+        "entry",
+        "runner_key_revoked",
+        "history",
+        "next"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "entry": {
+          "oneOf": [
+            {
+              "$ref": "https://writ.dev/contracts/proposed/evaluator-registry-entry.schema.json"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runner_key_revoked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "history": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/evaluatorReceipt"
+          }
+        },
+        "next": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "evaluatorPreview": {
+      "type": "object",
+      "required": [
+        "intent_digest",
+        "intent"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "intent_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "intent": {
+          "type": "object",
+          "required": [
+            "purpose",
+            "operation",
+            "expected_revision",
+            "mutation"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "purpose": {
+              "const": "writ-human-evaluator-publisher/1"
+            },
+            "operation": {
+              "enum": [
+                "publish",
+                "revoke"
+              ]
+            },
+            "expected_revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "mutation": {
+              "oneOf": [
+                {
+                  "$ref": "https://writ.dev/contracts/proposed/evaluator-registry-entry.schema.json"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "tenant_id",
+                    "project_id",
+                    "evaluator_id"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "tenant_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "project_id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "evaluator_id": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "waiverReceipt": {
+      "type": "object",
+      "required": [
+        "disposition",
+        "result",
+        "context",
+        "approver_issuer",
+        "approver_subject",
+        "challenge_id",
+        "recorded_at",
+        "ledger_sequence"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "disposition": {
+          "const": "historical_receipt"
+        },
+        "result": {
+          "const": "waived"
+        },
+        "context": {
+          "$ref": "urn:writ:m6:waiver-context-v1"
+        },
+        "approver_issuer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "approver_subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "challenge_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ledger_sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "waiverRequest": {
+      "type": "object",
+      "required": [
+        "waiver_id",
+        "context"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "waiver_id": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "context": {
+          "$ref": "urn:writ:m6:waiver-context-v1"
+        }
+      }
+    },
+    "waiverInspection": {
+      "type": "object",
+      "required": [
+        "waiver_id",
+        "context",
+        "historical_receipt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "waiver_id": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "context": {
+          "$ref": "urn:writ:m6:waiver-context-v1"
+        },
+        "historical_receipt": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/waiverReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "waiverValidation": {
+      "type": "object",
+      "required": [
+        "waiver_id",
+        "context",
+        "result",
+        "currently_valid"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "waiver_id": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "context": {
+          "$ref": "urn:writ:m6:waiver-context-v1"
+        },
+        "result": {
+          "const": "waived"
+        },
+        "currently_valid": {
+          "const": true
+        }
+      }
+    },
+    "waiverChallenge": {
+      "type": "object",
+      "required": [
+        "waiver_id",
+        "context",
+        "challenge_id",
+        "challenge_expires_at",
+        "client_options_hex"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "waiver_id": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "context": {
+          "$ref": "urn:writ:m6:waiver-context-v1"
+        },
+        "challenge_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "challenge_expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "client_options_hex": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        }
+      }
+    },
+    "contractCompatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "previous_version",
+        "changes"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "initial",
+            "compatible",
+            "breaking"
+          ]
+        },
+        "previous_version": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+            }
+          ]
+        },
+        "changes": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      }
+    },
+    "contractIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "purpose",
+        "operation",
+        "expected_revision",
+        "confirmation",
+        "scope",
+        "contract_id",
+        "version",
+        "contract_digest",
+        "replacement_version",
+        "end_date",
+        "subject",
+        "acknowledge_self_publication"
+      ],
+      "properties": {
+        "purpose": {
+          "const": "writ-human-custom-contract-admin/1"
+        },
+        "operation": {
+          "enum": [
+            "publish",
+            "deprecate",
+            "retire"
+          ]
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "confirmation": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "project"
+          ],
+          "properties": {
+            "tenant": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "project": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "contract_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "replacement_version": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+            }
+          ]
+        },
+        "end_date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            }
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "acknowledge_self_publication": {
+          "type": "boolean"
+        }
+      }
+    },
+    "contractReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "status",
+        "revision",
+        "intent_digest",
+        "ceremony",
+        "at",
+        "compatibility",
+        "scope",
+        "contract_id",
+        "version",
+        "contract_digest",
+        "replacement_version",
+        "end_date",
+        "subject",
+        "acknowledge_self_publication"
+      ],
+      "properties": {
+        "operation": {
+          "enum": [
+            "create",
+            "publish",
+            "deprecate",
+            "retire"
+          ]
+        },
+        "status": {
+          "enum": [
+            "draft",
+            "published",
+            "deprecated",
+            "retired"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 512
+        },
+        "intent_digest": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ]
+        },
+        "ceremony": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/digest"
+            }
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "compatibility": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/contractCompatibility"
+            }
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "project"
+          ],
+          "properties": {
+            "tenant": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "project": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20,
+          "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+        },
+        "contract_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "replacement_version": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+            }
+          ]
+        },
+        "end_date": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            }
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "acknowledge_self_publication": {
+          "type": "boolean"
+        }
+      }
+    },
+    "contractPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent",
+        "intent_digest",
+        "compatibility"
+      ],
+      "properties": {
+        "intent": {
+          "$ref": "#/$defs/contractIntent"
+        },
+        "intent_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "compatibility": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/contractCompatibility"
+            }
+          ]
+        }
+      }
+    },
+    "contractValidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "valid",
+        "diagnostics"
+      ],
+      "properties": {
+        "valid": {
+          "type": "boolean"
+        },
+        "diagnostics": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        }
+      }
+    },
+    "contractBrowse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "contracts"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "contracts": {
+          "type": "array",
+          "maxItems": 145,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "contract_id",
+                  "version",
+                  "status"
+                ],
+                "properties": {
+                  "contract_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 192
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+                  },
+                  "status": {
+                    "const": "core"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "contract_id",
+                  "version",
+                  "status",
+                  "contract_digest"
+                ],
+                "properties": {
+                  "contract_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 192
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+                  },
+                  "status": {
+                    "enum": [
+                      "draft",
+                      "published",
+                      "deprecated",
+                      "retired"
+                    ]
+                  },
+                  "contract_digest": {
+                    "$ref": "#/$defs/digest"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "contractInspect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "contract_id",
+        "versions",
+        "history"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "contract_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 192
+        },
+        "versions": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "contract_id",
+                  "version",
+                  "status",
+                  "schema"
+                ],
+                "properties": {
+                  "contract_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 192
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+                  },
+                  "status": {
+                    "const": "core"
+                  },
+                  "schema": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "contract_id",
+                  "version",
+                  "status",
+                  "contract_digest",
+                  "replacement_version",
+                  "end_date",
+                  "schema",
+                  "dependencies"
+                ],
+                "properties": {
+                  "contract_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 192
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+                  },
+                  "status": {
+                    "enum": [
+                      "draft",
+                      "published",
+                      "deprecated",
+                      "retired"
+                    ]
+                  },
+                  "contract_digest": {
+                    "$ref": "#/$defs/digest"
+                  },
+                  "replacement_version": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 20,
+                        "pattern": "^(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})\\.(?:0|[1-9][0-9]{0,5})$"
+                      }
+                    ]
+                  },
+                  "end_date": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                      }
+                    ]
+                  },
+                  "schema": {
+                    "type": "object"
+                  },
+                  "dependencies": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "maxItems": 140,
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "kind",
+                            "owner"
+                          ],
+                          "properties": {
+                            "kind": {
+                              "enum": [
+                                "pack",
+                                "policy",
+                                "integration",
+                                "replacement"
+                              ]
+                            },
+                            "owner": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "history": {
+          "type": "array",
+          "maxItems": 48,
+          "items": {
+            "$ref": "#/$defs/contractReceipt"
+          }
+        }
+      }
+    },
+    "packReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "subject",
+        "revision",
+        "operation",
+        "pack_id",
+        "pack_version",
+        "previous_active_version",
+        "envelope_digest",
+        "intent_digest",
+        "ceremony",
+        "at",
+        "registry_identity"
+      ],
+      "properties": {
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "project"
+          ],
+          "properties": {
+            "tenant": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
+            "project": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            }
+          }
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "operation": {
+          "enum": [
+            "install",
+            "enable",
+            "disable",
+            "upgrade"
+          ]
+        },
+        "pack_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+        },
+        "pack_version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+        },
+        "previous_active_version": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "envelope_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "intent_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "ceremony": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "registry_identity": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      }
+    },
+    "packPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "intent_digest",
+        "intent"
+      ],
+      "properties": {
+        "intent_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "intent": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "purpose",
+            "operation",
+            "scope",
+            "subject",
+            "pack_id",
+            "pack_version",
+            "expected_revision",
+            "envelope_digest",
+            "active_version",
+            "confirmation",
+            "registry_identity",
+            "management_identity"
+          ],
+          "properties": {
+            "purpose": {
+              "const": "writ-human-capability-pack-admin/1"
+            },
+            "operation": {
+              "enum": [
+                "install",
+                "enable",
+                "disable",
+                "upgrade"
+              ]
+            },
+            "scope": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "tenant",
+                "project"
+              ],
+              "properties": {
+                "tenant": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                },
+                "project": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9._-]{1,64}$"
+                }
+              }
+            },
+            "subject": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "pack_id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+            },
+            "pack_version": {
+              "type": "string",
+              "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+            },
+            "expected_revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 512
+            },
+            "envelope_digest": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "active_version": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "confirmation": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 192
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "registry_identity": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "management_identity": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{32}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "packInspection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "active_version",
+        "envelope"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "active_version": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "envelope": {
+          "$ref": "https://writ.dev/contracts/management/v1/pack-envelope.schema.json"
+        }
+      }
+    },
+    "packVerification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verified",
+        "revision",
+        "envelope_digest"
+      ],
+      "properties": {
+        "verified": {
+          "const": true
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "envelope_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "packHistory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "active_version",
+        "history"
+      ],
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "active_version": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/packReceipt"
+          },
+          "minItems": 0,
+          "maxItems": 512
+        }
+      }
+    },
+    "policyLifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "history",
+        "selection_revision",
+        "publication_version",
+        "enforcement_labels"
+      ],
+      "properties": {
+        "history": {
+          "$ref": "#/$defs/publication_history"
+        },
+        "selection_revision": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "enforcement_labels": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "label",
+              "subject",
+              "kind",
+              "profile",
+              "scope",
+              "policy",
+              "implementation",
+              "enforcement_point",
+              "positive_tests",
+              "negative_tests",
+              "freshness",
+              "compatibility",
+              "reasons"
+            ],
+            "properties": {
+              "label": {
+                "enum": [
+                  "ENFORCED",
+                  "APPROVAL REQUIRED",
+                  "HOOK-INTEGRATED (ADVISORY)",
+                  "ADVISORY",
+                  "UNMEDIATED",
+                  "UNVERIFIED"
+                ]
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "kind": {
+                "enum": [
+                  "rule",
+                  "capability",
+                  "integration_path",
+                  "effect"
+                ]
+              },
+              "profile": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "scope": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "tenant",
+                  "project"
+                ],
+                "properties": {
+                  "tenant": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "project": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  }
+                }
+              },
+              "policy": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "implementation": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "enforcement_point": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "positive_tests": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "negative_tests": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "freshness": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "unknown"
+                ]
+              },
+              "compatibility": {
+                "enum": [
+                  "compatible",
+                  "incompatible",
+                  "unknown"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "maxItems": 128,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "activeComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_authority",
+        "structure",
+        "cases",
+        "selection_revision",
+        "publication_version",
+        "publication_digest",
+        "acceptance_structure"
+      ],
+      "properties": {
+        "runtime_authority": {
+          "const": false
+        },
+        "structure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "case",
+              "changed",
+              "before",
+              "after"
+            ],
+            "properties": {
+              "case": {
+                "$ref": "#/$defs/case"
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/pointer"
+                }
+              },
+              "before": {
+                "$ref": "#/$defs/decision"
+              },
+              "after": {
+                "$ref": "#/$defs/decision"
+              }
+            }
+          },
+          "maxItems": 16
+        },
+        "selection_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "publication_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "acceptance_structure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        }
+      }
+    },
+    "recordedComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "runtime_authority",
+        "structure",
+        "cases",
+        "selection_revision",
+        "publication_version",
+        "publication_digest",
+        "acceptance_structure",
+        "acceptance_basis"
+      ],
+      "properties": {
+        "runtime_authority": {
+          "const": false
+        },
+        "structure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        },
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "changed",
+              "before",
+              "after",
+              "record_id",
+              "request_id",
+              "criteria_before",
+              "criteria_after",
+              "acceptance_changed"
+            ],
+            "properties": {
+              "changed": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/pointer"
+                }
+              },
+              "before": {
+                "$ref": "#/$defs/decision"
+              },
+              "after": {
+                "$ref": "#/$defs/decision"
+              },
+              "record_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "request_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "criteria_before": {
+                "type": "string",
+                "pattern": "^(SATISFIED|UNVERIFIED_QUORUM|ACCEPTANCE_[A-Z_]+)$"
+              },
+              "criteria_after": {
+                "type": "string",
+                "pattern": "^(SATISFIED|UNVERIFIED_QUORUM|ACCEPTANCE_[A-Z_]+)$"
+              },
+              "acceptance_changed": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          },
+          "maxItems": 16
+        },
+        "selection_revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "publication_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "publication_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "acceptance_structure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pointer"
+          }
+        },
+        "acceptance_basis": {
+          "const": "criterion_sets_at_historical_policy_binding"
+        }
+      }
+    },
+    "auditEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "event_id",
+        "event_type",
+        "occurred_at",
+        "explanation"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "event_type": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "request_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "principal_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "action_kind": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "status": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "policy_version": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "explanation": {
+          "type": "object",
+          "maxProperties": 28
+        }
+      }
+    },
+    "auditPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "events",
+        "next"
+      ],
+      "properties": {
+        "events": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/auditEvent"
+          }
+        },
+        "next": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "currentCredential": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "purpose",
+        "fingerprint",
+        "created",
+        "expires",
+        "last_used",
+        "status"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9._:-]{1,128}$"
+        },
+        "purpose": {
+          "const": "management-authentication"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/digest"
+        },
+        "created": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "last_used": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "const": "active"
+        }
+      }
+    },
+    "packRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "scope",
+        "subject",
+        "registry_identity",
+        "at",
+        "pack_id",
+        "pack_version",
+        "envelope_digest",
+        "registry_revision",
+        "run_id",
+        "workflow_id",
+        "task_type",
+        "request_digest",
+        "knowledge_digest",
+        "artifact"
+      ],
+      "properties": {
+        "kind": {
+          "const": "writ-pack-run/1"
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "project"
+          ],
+          "properties": {
+            "tenant": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
+            "project": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            }
+          }
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "registry_identity": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "pack_id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+        },
+        "pack_version": {
+          "type": "string",
+          "pattern": "^(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})\\.(?:0|[1-9][0-9]{0,9})$"
+        },
+        "envelope_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "registry_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 512
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workflow_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "knowledge_digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "artifact": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "matches"
+          ],
+          "properties": {
+            "matches": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ok",
+        "result"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "ok": {
+          "const": true
+        },
+        "result": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/mutation"
+            },
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "$ref": "#/$defs/history"
+            },
+            {
+              "$ref": "#/$defs/validation"
+            },
+            {
+              "$ref": "#/$defs/simulation"
+            },
+            {
+              "$ref": "#/$defs/comparison"
+            },
+            {
+              "$ref": "#/$defs/publication_preview"
+            },
+            {
+              "$ref": "#/$defs/publication_receipt"
+            },
+            {
+              "$ref": "#/$defs/publication_history"
+            },
+            {
+              "$ref": "#/$defs/policyLifecycle"
+            },
+            {
+              "$ref": "#/$defs/evaluatorReceipt"
+            },
+            {
+              "$ref": "#/$defs/evaluatorHistory"
+            },
+            {
+              "$ref": "#/$defs/evaluatorPreview"
+            },
+            {
+              "$ref": "#/$defs/waiverReceipt"
+            },
+            {
+              "$ref": "#/$defs/waiverRequest"
+            },
+            {
+              "$ref": "#/$defs/waiverInspection"
+            },
+            {
+              "$ref": "#/$defs/waiverValidation"
+            },
+            {
+              "$ref": "#/$defs/waiverChallenge"
+            },
+            {
+              "$ref": "#/$defs/contractBrowse"
+            },
+            {
+              "$ref": "#/$defs/contractInspect"
+            },
+            {
+              "$ref": "#/$defs/contractValidation"
+            },
+            {
+              "$ref": "#/$defs/contractPreview"
+            },
+            {
+              "$ref": "#/$defs/contractReceipt"
+            },
+            {
+              "$ref": "#/$defs/packRun"
+            },
+            {
+              "$ref": "#/$defs/packReceipt"
+            },
+            {
+              "$ref": "#/$defs/packPreview"
+            },
+            {
+              "$ref": "#/$defs/packInspection"
+            },
+            {
+              "$ref": "#/$defs/packVerification"
+            },
+            {
+              "$ref": "#/$defs/packHistory"
+            },
+            {
+              "$ref": "#/$defs/activeComparison"
+            },
+            {
+              "$ref": "#/$defs/recordedComparison"
+            },
+            {
+              "$ref": "#/$defs/auditEvent"
+            },
+            {
+              "$ref": "#/$defs/auditPage"
+            },
+            {
+              "$ref": "#/$defs/currentCredential"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "ok",
+        "error"
+      ],
+      "properties": {
+        "version": {
+          "const": "/manage/v1"
+        },
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        }
+      }
+    }
+  ]
+}

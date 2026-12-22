@@ -384,9 +384,14 @@ impl Sandbox for LauncherSandbox<'_> {
             }
             (RunConclusion::Failed, _) => Err(JobFailure::Unavailable),
             (RunConclusion::AsReported, Observed::Finished(f)) => {
-                if f.output_bytes != [out.stdout.len() as u64, out.stderr.len() as u64]
-                    || !out.started
-                {
+                let received = [out.stdout.len() as u64, out.stderr.len() as u64];
+                let valid_output = if out.started {
+                    f.output_bytes == received
+                } else {
+                    // Pre-start cancellation can report bytes held by the launcher and never sent.
+                    f.reason == Reason::Cancelled && received == [0, 0]
+                };
+                if !valid_output {
                     return Err(JobFailure::Io);
                 }
                 match f.reason {

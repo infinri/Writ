@@ -1,0 +1,354 @@
+{
+  "comment": "Reviewed D-047/D-064 standalone Linux development shim, including the all-target Cargo resolution. D-049 retains its original built-shim scope.",
+  "approved_licenses": [
+    "MIT",
+    "MIT OR Apache-2.0",
+    "Apache-2.0 OR MIT"
+  ],
+  "forbidden": [
+    "rmcp-macros",
+    "reqwest",
+    "hyper",
+    "hyper-util",
+    "h2",
+    "oauth2",
+    "async-openai",
+    "anthropic"
+  ],
+  "packages": {
+    "block-buffer": {
+      "version": "0.12.1",
+      "checksum": "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
+    },
+    "bytes": {
+      "version": "1.12.1",
+      "checksum": "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+    },
+    "cfg-if": {
+      "version": "1.0.5",
+      "checksum": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+    },
+    "const-oid": {
+      "version": "0.10.2",
+      "checksum": "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
+    },
+    "cpufeatures": {
+      "version": "0.3.1",
+      "checksum": "5ca28b0ae3115b884660db4118d803791fd6756b6e88f39c0f3f7859060d7566"
+    },
+    "crypto-common": {
+      "version": "0.2.2",
+      "checksum": "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+    },
+    "digest": {
+      "version": "0.11.3",
+      "checksum": "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
+    },
+    "dyn-clone": {
+      "version": "1.0.20",
+      "checksum": "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+    },
+    "equivalent": {
+      "version": "1.0.3",
+      "checksum": "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+    },
+    "futures": {
+      "version": "0.3.34",
+      "checksum": "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+    },
+    "futures-channel": {
+      "version": "0.3.34",
+      "checksum": "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
+    },
+    "futures-core": {
+      "version": "0.3.34",
+      "checksum": "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+    },
+    "futures-executor": {
+      "version": "0.3.34",
+      "checksum": "031b47cf1a3c6cc8bc2fc76cd437f521619387907d469316e7c0bc278f1f5432"
+    },
+    "futures-io": {
+      "version": "0.3.34",
+      "checksum": "53c0fa8157de1303bfffdaa1cc2a673bfffb60102f76b0ef4441659124373fed"
+    },
+    "futures-macro": {
+      "version": "0.3.34",
+      "checksum": "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+    },
+    "futures-sink": {
+      "version": "0.3.34",
+      "checksum": "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
+    },
+    "futures-task": {
+      "version": "0.3.34",
+      "checksum": "cd417de3d1d015fc3bfd2b1ea46dfc7bab72ef86f1cc7cc9c78e728b34a6d1fd"
+    },
+    "futures-util": {
+      "version": "0.3.34",
+      "checksum": "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
+    },
+    "getrandom": {
+      "version": "0.4.3",
+      "checksum": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+    },
+    "hashbrown": {
+      "version": "0.17.1",
+      "checksum": "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+    },
+    "hybrid-array": {
+      "version": "0.4.15",
+      "checksum": "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
+    },
+    "indexmap": {
+      "version": "2.14.2",
+      "checksum": "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+    },
+    "itoa": {
+      "version": "1.0.18",
+      "checksum": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+    },
+    "jiff": {
+      "version": "1.1.0",
+      "checksum": "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92",
+      "licence_approved": "Unlicense OR MIT",
+      "licence_decision": "D-064, jiff 1.1.0 only; use the MIT option"
+    },
+    "jiff-core": {
+      "version": "1.1.0",
+      "checksum": "0df46fc314b4f458aee614afcd8676ed6cb3637413aa359d47d2646cbc038b79",
+      "licence_approved": "Unlicense OR MIT",
+      "licence_decision": "D-064, jiff-core 1.1.0 only; use the MIT option"
+    },
+    "jiff-static": {
+      "version": "1.1.0",
+      "checksum": "27b729c549d3efb5855b3c80b0ee8ee1850d56330a127382fe2760965741c1f3",
+      "licence_approved": "Unlicense OR MIT",
+      "licence_decision": "D-064, jiff-static 1.1.0 only; use the MIT option"
+    },
+    "libc": {
+      "version": "0.2.191",
+      "checksum": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+    },
+    "memchr": {
+      "version": "2.8.3",
+      "checksum": "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98",
+      "licence_approved": "Unlicense OR MIT",
+      "licence_decision": "disjunctive licence used under its MIT or Apache-2.0 option; exact entry (D-041 DR-2)"
+    },
+    "mio": {
+      "version": "1.2.4",
+      "checksum": "1788edb87fdc09c7e26304471e2f5be8cdefb1b6930d6e3985fc02ff53bf86ee"
+    },
+    "once_cell": {
+      "version": "1.21.4",
+      "checksum": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+    },
+    "pastey": {
+      "version": "0.2.3",
+      "checksum": "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+    },
+    "percent-encoding": {
+      "version": "2.3.2",
+      "checksum": "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+    },
+    "pin-project-lite": {
+      "version": "0.2.19",
+      "checksum": "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
+    },
+    "portable-atomic": {
+      "version": "1.15.0",
+      "checksum": "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+    },
+    "portable-atomic-util": {
+      "version": "0.2.8",
+      "checksum": "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+    },
+    "proc-macro2": {
+      "version": "1.0.107",
+      "checksum": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+    },
+    "quote": {
+      "version": "1.0.47",
+      "checksum": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
+    },
+    "r-efi": {
+      "version": "6.0.0",
+      "checksum": "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf",
+      "licence_approved": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+      "licence_decision": "disjunctive licence used under its MIT or Apache-2.0 option; exact entry (D-041 DR-2)"
+    },
+    "ref-cast": {
+      "version": "1.0.27",
+      "checksum": "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+    },
+    "ref-cast-impl": {
+      "version": "1.0.27",
+      "checksum": "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+    },
+    "rmcp": {
+      "version": "3.12.1",
+      "checksum": "cd5a841e76c67fd1268613d8117baaf6b021019b07bc152b2dca77865865fc2d",
+      "licence_approved": "Apache-2.0",
+      "licence_decision": "D-064, rmcp 3.12.1 only"
+    },
+    "schemars": {
+      "version": "1.2.3",
+      "checksum": "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
+    },
+    "schemars_derive": {
+      "version": "1.2.3",
+      "checksum": "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
+    },
+    "serde": {
+      "version": "1.0.229",
+      "checksum": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+    },
+    "serde_core": {
+      "version": "1.0.229",
+      "checksum": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+    },
+    "serde_derive": {
+      "version": "1.0.229",
+      "checksum": "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+    },
+    "serde_derive_internals": {
+      "version": "0.30.0",
+      "checksum": "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
+    },
+    "serde_json": {
+      "version": "1.0.157",
+      "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+    },
+    "sha2": {
+      "version": "0.11.1",
+      "checksum": "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+    },
+    "slab": {
+      "version": "0.4.12",
+      "checksum": "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+    },
+    "socket2": {
+      "version": "0.6.5",
+      "checksum": "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+    },
+    "syn@2.0.119": {
+      "version": "2.0.119",
+      "checksum": "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
+    },
+    "syn@3.0.9": {
+      "version": "3.0.9",
+      "checksum": "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b"
+    },
+    "thiserror": {
+      "version": "2.0.21",
+      "checksum": "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+    },
+    "thiserror-impl": {
+      "version": "2.0.21",
+      "checksum": "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+    },
+    "tinyvec": {
+      "version": "1.13.3",
+      "checksum": "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee",
+      "licence_approved": "Zlib OR Apache-2.0 OR MIT",
+      "licence_decision": "D-064, tinyvec 1.13.3 only; use the MIT option"
+    },
+    "tokio": {
+      "version": "1.54.1",
+      "checksum": "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+    },
+    "tokio-macros": {
+      "version": "2.7.2",
+      "checksum": "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+    },
+    "tokio-util": {
+      "version": "0.7.20",
+      "checksum": "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
+    },
+    "tracing": {
+      "version": "0.1.44",
+      "checksum": "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+    },
+    "tracing-attributes": {
+      "version": "0.1.31",
+      "checksum": "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+    },
+    "tracing-core": {
+      "version": "0.1.36",
+      "checksum": "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+    },
+    "typenum": {
+      "version": "1.20.1",
+      "checksum": "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+    },
+    "unicode-general-category": {
+      "version": "1.1.0",
+      "checksum": "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f",
+      "licence_approved": "Apache-2.0",
+      "licence_decision": "D-064, unicode-general-category 1.1.0 only"
+    },
+    "unicode-ident": {
+      "version": "1.0.27",
+      "checksum": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563",
+      "licence_approved": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "licence_decision": "(MIT OR Apache-2.0) AND Unicode-3.0 approved for this exact package and version only (D-042 DR-5); notice in THIRD-PARTY-NOTICES.md"
+    },
+    "unicode-normalization": {
+      "version": "0.1.26",
+      "checksum": "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d",
+      "licence_approved": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "licence_decision": "D-064, unicode-normalization 0.1.26 only"
+    },
+    "uuid": {
+      "version": "1.29.0",
+      "checksum": "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514"
+    },
+    "wasi": {
+      "version": "0.11.1+wasi-snapshot-preview1",
+      "checksum": "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b",
+      "licence_approved": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+      "licence_decision": "disjunctive licence used under its MIT or Apache-2.0 option; exact entry (D-041 DR-2)"
+    },
+    "windows-link": {
+      "version": "0.2.1",
+      "checksum": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+    },
+    "windows-sys": {
+      "version": "0.61.2",
+      "checksum": "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+    },
+    "zmij": {
+      "version": "1.0.23",
+      "checksum": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+    }
+  },
+  "built_advisory_exception": {
+    "ids": [
+      "RUSTSEC-2026-0543"
+    ],
+    "scope": "DEVELOPMENT-ONLY, BUILT SHIM ONLY",
+    "decision": "D-049",
+    "member": "writ-mcp-shim",
+    "checksum": "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327",
+    "expires_on": "2026-12-18",
+    "review_sha256": {
+      "lock": "261db51e9a0ee927ed47bee783fe4bfcd33feb95b5507a986bf964140be89368",
+      "standalone_all": "2f316cc218218f801b80c58f600ca927fab6254a018999bfc635619772ba919a",
+      "standalone_linux": "26f3a5e4eb5d62434fcc162109c1be6d5e9109b2af80afe412ba2a9d267ef115",
+      "combined_all": "111183f526813a0c50df151541d83b438f27e6c7c15db12edde8002e07d63f06",
+      "combined_test_all": "b057e2dc2be2efb97763a984f0996c94d082f8b13157df58bbfe7538020a6dd9"
+    }
+  },
+  "development_profile": {
+    "decision": "D-064",
+    "member": "writ-mcp-shim",
+    "review_sha256": {
+      "combined_all": "3c2997a985c466d78cf4e933aa9a6420f48f9c6ca574f2eaec6c203b729f2a2d",
+      "combined_test_all": "a8bf7f63caa7625b9c444c2f12068bdfa881c8d4e1f82056975ade711413add0",
+      "lock": "f373b68e2afa866e93ff5985de81a19193c94f91070ff3314353f9d4bb29c39a",
+      "standalone_all": "24ad5dac39e8f21fb6585bfb97dfde6279dd47958964fd4ee92cc9be9f07e3ed",
+      "standalone_linux": "7d1359964aec6fb8b8a7c64d3505f2925adda3b94fedaaf608d3606deaa12f12"
+    }
+  }
+}

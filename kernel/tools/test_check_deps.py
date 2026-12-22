@@ -5,8 +5,9 @@
 import json
 import sys
 import unittest
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -95,6 +96,54 @@ class Versions(unittest.TestCase):
         self.assertTrue(any("approved 1.0.27" in x for x in problems))
 
 
+class VendoredDependency(unittest.TestCase):
+    def test_only_reviewed_path_source_can_satisfy_approval(self):
+        root = check_deps.ROOT
+        entry = json.loads((root / "approval/deps-allowlist.json").read_text())["packages"]["serde_with"]
+        path = root / entry["vendored"]["path"]
+        package = {"name": "serde_with", "version": entry["version"], "id": "derivative",
+                   "source": None, "manifest_path": str(path / "Cargo.toml")}
+        meta = {"workspace_members": [], "packages": [package]}
+        self.assertEqual(check_deps.vendored_package(meta, root, entry)["checksum"], entry["checksum"])
+        for packages in [[], [{**package, "source": "registry"}],
+                         [{**package, "manifest_path": "/tmp/elsewhere/Cargo.toml"}],
+                         [package, {**package, "name": "other-dependency", "id": "another-path"}]]:
+            with self.subTest(packages=packages), self.assertRaisesRegex(ValueError, "unreviewed path"):
+                check_deps.vendored_package({**meta, "packages": packages}, root, entry)
+        with self.assertRaisesRegex(ValueError, "differs from reviewed tree"):
+            check_deps.vendored_package(meta, root, {**entry, "checksum": "0" * 64})
+
+    def test_unapproved_member_cannot_hide_a_vendored_dependency(self):
+        node = {"id": "kernel", "deps": []}
+        meta = {"workspace_members": ["kernel"], "packages": [{"id": "kernel", "name": "writ-kernel"}],
+                "resolve": {"nodes": [node]}}
+        text = "writ-kernel v0.1.0 (/src/kernel)\nserde_with v3.24.0+writ.1 (/src/vendor/serde_with)\n"
+        with patch.object(check_deps.subprocess, "run") as cargo:
+            cargo.return_value.stdout = text
+            packages = check_deps.closures(meta)["writ-kernel"]
+        self.assertEqual(packages, {("serde_with", "3.24.0+writ.1")})
+        self.assertIn("not on the allow-list: serde_with 3.24.0+writ.1",
+                      check_deps.check([{"name": name, "version": ver} for name, ver in packages], ALLOW, {}))
+
+    def test_tree_covers_file_contents_paths_modes_and_refuses_symlinks(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            f = root / "file"
+            f.write_bytes(b"bytes")
+            original = check_deps.vendored_tree_sha256(root)
+            f.write_bytes(b"other bytes")
+            self.assertNotEqual(original, check_deps.vendored_tree_sha256(root))
+            f.write_bytes(b"bytes")
+            f.chmod(0o755)
+            self.assertNotEqual(original, check_deps.vendored_tree_sha256(root))
+            f.chmod(0o644)
+            f.rename(root / "renamed")
+            self.assertNotEqual(original, check_deps.vendored_tree_sha256(root))
+            f.symlink_to(root, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "unsupported vendored"):
+                check_deps.vendored_tree_sha256(root)
+
+
 class Advisories(unittest.TestCase):
     EXC = {"rsa@0.10.0-rc.19": {"ids": ["RUSTSEC-2023-0071"], "scope": "DEVELOPMENT-ONLY", "decision": "D-041"}}
 
@@ -113,8 +162,11 @@ class Advisories(unittest.TestCase):
     def test_chrono_exception_requires_a_complete_graph_and_an_unbuilt_entry(self):
         allow = json.loads((check_deps.ROOT / "approval/deps-allowlist.json").read_text())
         key = ("chrono", "0.4.45")
-        entry = allow["locked_unbuilt"]["chrono"]
-        exceptions = allow["advisory_exceptions"]
+        self.assertNotIn("chrono", allow["locked_unbuilt"])
+        self.assertNotIn("chrono@0.4.45", allow["advisory_exceptions"])
+        entry = {"version": "0.4.45"}
+        exceptions = {"chrono@0.4.45": {"ids": ["RUSTSEC-2026-0543"], "scope": "DEVELOPMENT-ONLY",
+                                        "decision": "D-048", "locked_only": True}}
         graph = {member: set() for member in check_deps.MEMBERS}
         unbuilt = {key: entry}
         hit = {key: ["RUSTSEC-2026-0543"]}
@@ -126,6 +178,74 @@ class Advisories(unittest.TestCase):
 
         graph["writ-approval"].add(key)
         self.assertIn("chrono@0.4.45", check_deps.locked_only_problems(exceptions, unbuilt, graph)[0])
+
+    def test_built_chrono_exact_graph_scope_expiry_and_new_advisory(self):
+        from datetime import date
+
+        key = check_deps.CHRONO
+        allow = json.loads((check_deps.ROOT / check_deps.MEMBERS[check_deps.SHIM]).read_text())
+        entry = allow["built_advisory_exception"]
+        graph = {member: set() for member in check_deps.MEMBERS}
+        graph[check_deps.SHIM] = {key, ("rmcp", "3.9.0")}
+        lock = {key: {"checksum": entry["checksum"]}}
+        review = entry["review_sha256"]
+        before = date(2026, 12, 17)
+        check = check_deps.built_chrono_problems
+
+        self.assertEqual(check(entry, (graph,), lock, before, review), [])
+        self.assertIn("expired", check(entry, (graph,), lock, date(2026, 12, 18), review)[0])
+        self.assertIn("checksum", check(entry, (graph,), {}, before, review)[0])
+        self.assertIn("standalone_all changed", check(entry, (graph,), lock, before,
+                                                     {**review, "standalone_all": "different"})[0])
+        for member in ("writ-kernel", "writ-broker", "writ-service", "writ-approval"):
+            for package in (key, ("rmcp", "3.9.0"), (check_deps.SHIM, "0.1.0")):
+                with self.subTest(member=member, package=package):
+                    contaminated = {**graph, member: {package}}
+                    self.assertIn("out-of-scope", check(entry, (graph, contaminated), lock, before, review)[0])
+        self.assertIn("complete", check(entry, ({check_deps.SHIM: graph[check_deps.SHIM]},),
+                                         lock, before, review)[0])
+        hit = {key: entry["ids"]}
+        exceptions = {check_deps.CHRONO_KEY: entry}
+        self.assertEqual(len(check_deps.advisories(hit, exceptions, False)[1]), 1)
+        self.assertEqual(len(check_deps.advisories(hit, exceptions, True)[0]), 1)
+        self.assertEqual(len(check_deps.advisories({key: [*entry["ids"], "NEW"]}, exceptions, False)[0]), 1)
+
+    def test_gate_rejects_a_lock_other_than_the_one_cargo_resolved(self):
+        with TemporaryDirectory() as directory:
+            different = Path(directory) / "Cargo.lock"
+            different.write_bytes((check_deps.ROOT / "Cargo.lock").read_bytes() + b"\n")
+            with patch.object(sys, "argv", ["check_deps.py", "--lock", str(different)]), \
+                    patch("sys.stderr", new_callable=StringIO) as err, self.assertRaises(SystemExit):
+                check_deps.main()
+            self.assertIn("differs from the workspace lock", err.getvalue())
+
+    def test_unbuilt_chrono_development_profile_is_exact_and_isolated(self):
+        allow = json.loads((check_deps.ROOT / check_deps.MEMBERS[check_deps.SHIM]).read_text())
+        entry = allow["development_profile"]
+        review = entry["review_sha256"]
+        rmcp = ("rmcp", "3.12.1")
+        graph = {m: set() for m in check_deps.MEMBERS}
+        graph[check_deps.SHIM] = {rmcp}
+        check = check_deps.development_profile_problems
+        self.assertEqual(check(entry, (graph,), review), [])
+        self.assertTrue(check(allow["built_advisory_exception"], (graph,), review))
+        self.assertTrue(check(entry, (graph,), allow["built_advisory_exception"]["review_sha256"]))
+        for key in review:
+            self.assertTrue(check(entry, (graph,), {**review, key: "0" * 64}))
+            self.assertTrue(check(entry, (graph,), {k: v for k, v in review.items() if k != key}))
+        self.assertTrue(check(entry, ({check_deps.SHIM: {rmcp}},), review))
+        for member, package in [(check_deps.SHIM, ("rmcp", "3.9.0")),
+                                (check_deps.SHIM, check_deps.CHRONO),
+                                ("writ-service", ("chrono", "0.4.46")),
+                                ("writ-service", rmcp),
+                                ("writ-service", (check_deps.SHIM, "0.1.0"))]:
+            contaminated = {**graph, member: graph[member] | {package}}
+            self.assertTrue(check(entry, (graph, contaminated), review))
+        hit = {check_deps.CHRONO: ["RUSTSEC-2026-0543"]}
+        approval = json.loads((check_deps.ROOT / check_deps.MEMBERS["writ-approval"]).read_text())
+        exceptions = approval["advisory_exceptions"]
+        self.assertNotIn(check_deps.CHRONO_KEY, exceptions)
+        self.assertTrue(check_deps.advisories(hit, exceptions, release=True)[0])
 
     def test_all_features_graph_rejects_an_unknown_row(self):
         with patch.object(check_deps.subprocess, "run") as cargo:
@@ -140,6 +260,23 @@ class Advisories(unittest.TestCase):
         with patch.object(check_deps.urllib.request, "urlopen", return_value=StringIO('{"results": []}')):
             with self.assertRaisesRegex(ValueError, "one result object per locked package"):
                 check_deps.osv([{"name": "chrono", "version": "0.4.45"}])
+
+
+    def test_osv_receipt_preserves_the_exact_reply_and_finding(self):
+        raw = b'{"results":[{"vulns":[{"id":"RUSTSEC-2026-0001","modified":"2026-01-01T00:00:00Z"}]}]}'
+        response = BytesIO(raw)
+        response.headers = {"Date": "Fri, 02 Jan 2026 00:00:00 GMT"}
+        packages = [{"name": "example", "version": "1.2.3"}]
+        with TemporaryDirectory() as path:
+            receipt = Path(path) / "osv"
+            with patch.object(check_deps.urllib.request, "urlopen", return_value=response) as open_url:
+                self.assertEqual(
+                    check_deps.osv(packages, receipt=receipt),
+                    {("example", "1.2.3"): ["RUSTSEC-2026-0001"]},
+                )
+            self.assertEqual((receipt / "response.json").read_bytes(), raw)
+            self.assertEqual((receipt / "request.json").read_bytes(), open_url.call_args.args[0].data)
+            self.assertEqual((receipt / "response-date.txt").read_text(), response.headers["Date"] + "\n")
 
 
 class ThroughMembers(unittest.TestCase):

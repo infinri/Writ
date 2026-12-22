@@ -40,3 +40,171 @@ Ubuntu 24.04.3 LTS, kernel 6.17.0-40-generic, systemd 255, bubblewrap 0.9.0 (not
 - The fresh candidate resolves 61 Linux normal/build packages and 24 additional target packages. The lead independently rehashed all 61 Linux archives against the candidate lock and checked the selected manifest and build script. Live OSV returned [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) on `chrono` 0.4.45, activated directly by the selected package and through `rmcp server → schemars/chrono04`. RustSec classifies it as unmaintained and lists no patched versions. Hold adoption for an explicit advisory disposition or a reviewed resolution that removes that edge. The age exception for the `rmcp` security fix does not disposition the transitive advisory.
 
 D-048 permits the exact Chrono advisory only in the existing lockfile-only state. The gate verifies absence from the all-features build graph. The MCP candidate activates Chrono and cannot qualify under D-048. See E-089.
+
+## Candidate compatibility at 7a249310
+
+The baseline and two scratch trials used Rust and Cargo 1.99.1, the previously
+verified archives and the authenticated candidate locks. Each independently
+resolved lock and four feature-tree fingerprints matched the runner. The
+[review record](m5-deps/7a249310-candidate-review.json) lists the exact registry
+delta, licences, archive checksums, all fifteen fingerprints and fresh OSV
+results. It also lists every added or removed package in the standalone and
+combined member graphs, including the all-features test graph. The branch's production dependency policy continues to enforce the
+approved baseline.
+
+| Exact lock | Registry identities | Live OSV findings |
+| --- | ---: | --- |
+| Baseline | 270 | RSA 0.10.0-rc.19 (GHSA-c38w-74pg-36hr and RUSTSEC-2023-0071), Chrono 0.4.45 (RUSTSEC-2026-0543) |
+| RSA | 270 | Chrono 0.4.45 |
+| Combined RSA and MCP | 274 | Chrono 0.4.45 |
+
+**Compatibility.** On each trial the real approval, approval-server, SQLite
+ledger and MCP shim unit and integration binaries reported 364 passes and
+five ignored cases. The first documentation runs encountered missing crate
+metadata in a shared build cache. Both clean-target retries passed, including
+four compile-fail documentation tests per trial. Strict all-target Clippy passed
+for the four selected packages in each configuration. These suites included synchronized passkey registration and
+authentication, counter and backup flags, invalid origins and signatures,
+approval consumption races, unknown-commit recovery, refusal audit, protocol
+handshake and forwarding. Five additional tests from the authenticated RSA
+0.10.0 crate's RFC 8017 integration suite passed with both PKCS#1 v1.5 and
+PSS enabled. They exercise signature representation, exact length and range
+checks. Writ's registration policy still admits ES256. These trials do not
+measure side-channel resistance.
+
+Separate binaries exercised baseline → combined → baseline and the reverse.
+Each reopened a SQLite BLOB store of verifier-produced credential and opaque
+in-flight ceremony bytes. The receiving version completed registration and
+assertion, refused incorrect origins and non-increasing counters, and returned
+updated credential material accepted by the originating binary. The
+authenticator was a synthetic ES256 test device. The retained result digest
+is `9fa5ce6d002ad098f0aab28b73e18e8e6973959bd49542d7306a8653b6928506`.
+
+**Security review.** The stable RSA release documents constant-time modular
+exponentiation and is the fixed release identified by OSV. The crypto-glue
+update also changes the password hashing stack and reorganizes its RSA,
+ECDSA and certificate modules. The combined shim preserves the server and
+async-RW features with defaults disabled. Version 3.12.1 changes stdio
+oversize handling, bootstrap notification handling and response draining.
+Its build script retains the checkout-only Git hook configuration conditional.
+Review the exact features even where package versions stay fixed. The
+unchanged release gate reported 114 problems on the combined scratch trial,
+including allow-list changes, newly built packages previously classified
+as unbuilt, and the remaining advisory. That count is gate diagnostics,
+not the number of advisories. The combined release build resolved 238
+registry packages and the combined test build 246. The all-features tree
+confirmed that Chrono was unbuilt. The approval configuration contains no
+OpenSSL library. MCP remains outside the kernel, broker and service graphs.
+
+**Permanent Chrono remediation.** The authenticated WebAuthn index ends at
+0.6.2. Its core, protocol and attestation packages request serde_with
+with base64 and macro support and leave its defaults enabled. All ten
+tested selections from 3.16.1 through 3.25.0 retain Chrono in the lock.
+The combined build removes the shim's Chrono edge. Its sole remaining
+lock parent is serde_with 3.24.0. The live OSV range starts at 0.0.0-0
+and lists no fixed release. The older WebAuthn 0.5.5 core requires
+OpenSSL, contrary to D-041 DR-1. A local manifest patch conflicts with
+D-049. A new authenticator implementation would require a reviewed safe
+ceremony API, persistent credential and in-flight state compatibility,
+authenticated sources and independent authentication review. The supplied
+inputs establish no such replacement. A further registry refresh from this
+sandbox received a local network-policy denial. Use the existing authorized
+acquisition path when a compatible upstream change is identified.
+
+**Release age.** Seven changed registry identities were younger than 14
+days on the OSV response date. The recorded timestamps cover crypto-bigint
+0.7.12, ctutils 0.4.9, crypto-glue 0.2.3, rmcp 3.12.1 and the three Jiff
+1.1.0 crates. Stable RSA requires crypto-bigint >=0.7.11 within 0.7.x. The
+authenticated 0.7.12 requires ctutils >=0.4.8 within 0.4.x. The older
+authenticated versions fail these requirements. Jiff replaces the compiled
+Chrono path in the scoped MCP configuration. Apply D-032's documented
+security-fix age rule only to this reviewed remediation closure. The youngest
+archive reaches 14 days on December 21 at 05:56:18 UTC.
+
+**Consolidated owner decision.** For development adoption of the recorded
+combined lock, review the authentication dependency changes and the following
+package-specific licence and scope decisions at the hashes in the review
+record. D-041, D-042 DR-5 and D-047 restrict the current approvals.
+
+| Member | Packages | Requested disposition |
+| --- | --- | --- |
+| Approval | crypto-glue 0.2.3 | MPL-2.0 for the replacement version, including its corresponding-source obligations |
+| MCP shim | rmcp 3.12.1 and unicode-general-category 1.1.0 | Apache-2.0 for these exact versions |
+| MCP shim | jiff, jiff-core and jiff-static 1.1.0 | MIT option of Unlicense OR MIT |
+| MCP shim | tinyvec 1.13.3 | MIT option of Zlib OR Apache-2.0 OR MIT in the normal shim closure |
+| MCP shim | unicode-normalization 0.1.26 | Extend D-042 DR-5's test-only scope to this normal shim dependency, retaining its (MIT OR Apache-2.0) AND Unicode-3.0 terms |
+
+The scope includes the exact replacement graph fingerprints, package ages,
+approved target and feature boundaries. The combined trial builds no Chrono
+and cannot invoke the built-Chrono exception. Preserve D-049's exact original
+scope, fingerprint evidence and expiry. Under the existing locked-only condition
+the release gate must still refuse. After authorization, update the exact
+allow-lists, notices and corresponding-source records, retain the restriction
+on MCP in trusted members, and repeat every gate on the integrated source.
+D-049 on the current branch expires at the start of 2026-12-18 UTC.
+
+### Integrated owner disposition
+
+D-064 records the owner's development approval of the combined lock and
+the eight package-specific licence dispositions above. The previous
+candidate gate diagnostics describe the trial against the previous
+allow-lists. The integrated gate checks the approved replacement inputs.
+Release continues to require remediation of the locked Chrono finding.
+[Owner decision](DECISION-LOG.md#d-064--owner-approval-for-the-exact-combined-rsa-and-mcp-development-lock)
+
+Fresh integrated-source verification reproduced all five approved fingerprints.
+Strict workspace Clippy and formatting passed. The approval, approval-server,
+SQLite ledger and MCP shim suites passed 364 unit/integration cases and four
+compile-fail documentation cases, with five ignored. Five RSA RFC 8017
+regressions passed. The integrated verifier exchanged persisted credentials
+and open ceremonies with the baseline verifier in both directions using the
+synthetic ES256 authenticator. The live development gate generated the SBOM
+with zero problems. Release mode reported exactly one problem,
+RUSTSEC-2026-0543 on locked Chrono 0.4.45. The combined release-build graph
+contains 238 registry identities and the test-build graph contains 246.
+
+### CO-DEP-01 replacement at 375ef4a
+
+The prior refusal at `da89bbb` applies to the D-065 lock. The replacement
+uses the authenticated crates.io archive of serde_with 3.24.0, SHA-256
+`df9adc193c780ef8f159aee8b61e2d5801aaa555e6eb0947fe45530ec506296f`.
+Its recorded upstream Git revision is `35ac84c8faf34d6822991bbf2397056994c9208b`.
+Of the 164 shipped files, 156 match the archive byte for byte. The source
+changes remove the optional Chrono module, its conditional schema and
+duration support, examples and tests. The derivative carries a standalone
+manifest and both upstream licence texts. The three WebAuthn consumers keep
+their exact 0.6.2 registry checksums.
+
+| Reviewed input | SHA-256 |
+| --- | --- |
+| Complete Cargo.lock | `f373b68e2afa866e93ff5985de81a19193c94f91070ff3314353f9d4bb29c39a` |
+| Vendored file paths, Git modes and content hashes | `6707c6c0fc48a59b01156b5da02b568b92223763cab01cc8dfebd8e6ebd98711` |
+| Derivative source tar at implementation commit 375ef4a | `e011fde6c0f63d6ba8a2a069070e1f143a8bcafb323f755862ccddd08510b273` |
+
+The lock reproduces the reviewed trial. All four D-065 shim graph hashes
+reproduce. The combined all-target normal/build closure has 238 packages
+and the test closure has 246. The full lock and the all-features graph omit
+Chrono. Both the development and release gate passed with zero problems.
+On December 15, 2026 UTC, the OSV batch covered 260 registry identities,
+the derivative and its upstream base. All 262 results were empty.
+D-048 and the December 18 00:00 UTC D-049 expiry keep their original scope.
+
+The approval and approval-server suites passed 56 tests. In both directions,
+the baseline and candidate verifiers consumed each other's persisted credentials,
+open registration and authentication states, and updated credential material.
+The dependency gate checks the source tree before accepting the path package.
+The release assembler matches the selected service build to the locked package,
+the reviewed SBOM and the same tree in its Git source archive.
+[Maintenance responsibility](../../approval/DEPENDENCIES.md) ·
+[Distribution notices](../../THIRD-PARTY-NOTICES.md#webauthn-serialization)
+
+The CI-mode browser suite passed all 40 checks in 25 flows with a Chromium
+virtual authenticator and simulated user verification. The release binary
+check found the production verifier and excluded the test authenticator.
+Strict Clippy passed on both approval crates and all their targets. The
+31 dependency-gate tests passed, including source changes, symlinks and
+unexpected path resolutions. The live release SBOM SHA-256 was
+`c923d9c6d3e0e177835ccdc8615bbfac0c8133dc84c4cad58856a95924bddc20`.
+Its 21:53:12 UTC OSV request and response have SHA-256
+`0024d51cc78bdc0b243147e17b429b84ad3b0402a1db0b3d9fc15c186a455793`
+and `cc903a243725cb33f0f256fde951484280dd3816cfe45f2493e660a1e7a6326e`.
