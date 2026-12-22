@@ -2,9 +2,9 @@
 
 ## Separate intelligence plane from authority plane
 
-Writ V2 preserves the product's distinctive context behavior: relevant rules near the action, a connected knowledge graph, evidence-backed decisions and durable memory. But all retrieved text, graph facts and memories are **untrusted data**. A retrieved 'you may do X' is never a broker permit.
+The M7 catalog supplies scoped advisory evidence. The M8 Recall implementation separately tracks memory revisions and consent and checks graph results against current authoritative state. Retrieved text and edges carry no execution authority. The Linux workshop uses a bounded reader over a single document. [Evidence catalog](../../m7/evidence-catalog/README.md) · [Recall storage contract](../../m8/STORAGE-CONTRACT.md) · [Workshop](../../m11/README.md)
 
-## Retrieval stages
+## Target retrieval stages
 
 1. **Resolve caller:** verified tenant/principal/project, workload intent, confidentiality boundary and query budget.
 2. **Intent and scope:** classify needed evidence type and likely relevant files or domains; abstain when context is insufficient.

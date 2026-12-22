@@ -1,13 +1,15 @@
 # Writ V2 data ownership, records and graph schema
 
-**Status:** target specification; schema migrations not yet implemented. Do not mistake the V1 graph dump for a V2 import.
+The local operational ledger uses SQLite. The enterprise implementation includes ordered PostgreSQL migrations. Use the actual migrations when preparing that profile. The SQL and topologies below describe the logical design. Stable deployment qualification remains open. [SQLite ledger](../../persistence/sqlite/) · [PostgreSQL schema assembly](../../m12/migration-fixtures/assemble_postgres_schema.py)
 
-## Storage boundaries
+For Recall, the SQLite authority tracks scoped revisions, consent and retention. A Neo4j projection supplies bounded relationship walks. The read path checks the projected result against current authoritative visibility before releasing content. [Recall storage contract](../../m8/STORAGE-CONTRACT.md)
+
+## Target storage boundaries
 
 | Owner | Local | Enterprise | Purpose | Explicitly NOT |
 |---|---|---|---|---|
 | Operational ledger | SQLite WAL, secure file permissions | PostgreSQL transactional cluster | Sessions, state revision, policy pins, approval lifecycle, idempotency and effect receipts | Vector search and general graph traversal |
-| Graph intelligence | Optional locally provisioned Neo4j | Authenticated Neo4j service | Knowledge, provenance, decisions, memory and typed edges | Authoritative tool permission or approval nonce |
+| Graph intelligence | Optional locally provisioned Neo4j | Authenticated Neo4j service | Scoped relationship projections and revision-bound provenance | Authoritative tool permission or approval nonce |
 | Retrieval indexes | Local immutable generation directories | Sharded/replicated read-only indexes | BM25, vector, metadata and bounded snapshots | Canonical approvals or policy |
 | Audit | Local append-only hash-linked records + ledger pointers | Signed/append-only stream with retention controls | Evidence of decision, actor, policy, executed effect and recovery | A best-effort debug log alone |
 | Optional workflow | No remote requirement | Temporal/Restate or equivalent only after need demonstrated | Long-lived scheduling, retries and distributed reconciliation | Shortcut around broker |

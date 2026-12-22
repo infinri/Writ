@@ -1,5 +1,7 @@
 # Replaceable modules, plugins and orchestration
 
+The executable extension path today is the signed declarative retrieval package. The plugin APIs and distributed workflows below are design proposals. [Package tutorial](../../m11/README.md)
+
 ## Modular core
 
 Modules follow ports-and-adapters (hexagonal) architecture. The kernel defines minimal ports:

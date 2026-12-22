@@ -1,10 +1,8 @@
 # Domain-independent Capability Packs
 
-**Status:** DECIDED interface. [D-059](../implementation/DECISION-LOG.md#d-059-m6-slice-5f-headless-capability-pack-administration-owner-2026-11-19) implements headless administration for disposable test authorities. The [experimental Core profile](../../m11/README.md) runs a registered retrieval workflow through the scoped owner. Deployment authority integration and executable modules remain open.
+A package manifest declares task types, workflows, artifact schemas and capability requirements. The scoped registry verifies the signed envelope, installs an immutable version and records its enabled state. The executable profile accepts ordered `knowledge.search` and `record` steps, one JSON artifact, ephemeral memory and empty evaluators. Effectful tools and human-gated workflows are outside this profile. [Custom package tutorial](../../m11/README.md) · [Registry execution](../../m6/management/src/pack_registry/execution.rs)
 
-Coding is a first use case, not the platform's identity. A **Capability Pack** is a versioned, scoped and eventually signed declaration of task types, workflows, tool requirements, artifact schemas, evaluation rubrics, retrieval/evidence strategies and memory rules. Packs configure core services; they never fork the kernel or grant permissions.
-
-## Manifest
+## Manifest design
 
 - Identity: pack_id, version, publisher, signature reference, domain, compatibility range.
 - Tasks and workflows: typed tasks, required inputs, ordered/branching steps, review and completion gates.
@@ -17,7 +15,9 @@ Coding is a first use case, not the platform's identity. A **Capability Pack** i
 
 The pack manifest itself is untrusted data until verified against schema, publisher policy and dependencies; a valid manifest still cannot authorize effects. Optional executable plugin code requires a separately approved sandbox or sidecar trust tier.
 
-## Reference packs
+## Domain design examples
+
+The first three domains have unsigned schema fixtures. Business operations is a proposed use case. [Fixture inventory](../packs/README.md)
 
 | Pack | Example tasks | Artifacts | Evidence |
 |---|---|---|---|
@@ -28,7 +28,7 @@ The pack manifest itself is untrusted data until verified against schema, publis
 
 Research and Review are **not restricted to repositories or coding**. Higher-risk domain packs require domain-specific safeguards and qualified human review.
 
-## Workflow and evaluation
+## Proposed workflow and evaluation interfaces
 
 ~~~text
 PackRegistry.resolve(pack_id, version, scope) -> VerifiedPack

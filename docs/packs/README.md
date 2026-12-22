@@ -1,12 +1,14 @@
 # Capability Pack design fixtures
 
-These are **unsigned, inactive manifests**, used only to validate the new domain-neutral design:
+Build and run a signed package using the workshop. [Custom package tutorial](../../m11/README.md)
+
+These unsigned, inactive manifests exercise the domain-neutral design.
 
 - [Software Engineering](examples/software-engineering.json)
 - [Research & Investigation](examples/research-investigation.json)
 - [Review & Audit](examples/review-audit.json)
 
-Manifests request symbolic tool capabilities but do not grant execution permissions. The `writ://` schema refs are proposed identifiers and have no active resolver yet. Activation later requires publisher verification, trusted evaluator implementations, artifact-schema availability and broker policy.
+These manifests declare symbolic tool requirements and use proposed `writ://` schema identifiers. The executable workshop profile uses a signed envelope bound to a published artifact contract.
 
 See [Capability Packs](../architecture/capability-packs.md), [Pack Schema](../contracts/capability-pack.schema.json) and [M0 checklist](../implementation/M0-START-HERE.md).
 
