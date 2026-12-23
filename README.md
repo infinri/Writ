@@ -1,6 +1,6 @@
 # Writ
 
-[![Writ V2: illustrated library, independent gatekeeper and archivist](docs/branding/writ-v2-hero.webp)](https://infinri.github.io/Writ/)
+[![Writ V2: hooded librarian retrieves knowledge, gatekeeper verifies evidence from a requester, and archivist records outcomes beneath Infinri banners](docs/branding/writ-v2-hero.webp)](https://infinri.github.io/Writ/)
 
 <a href="https://infinri.com/"><img src="docs/branding/infinri-logo.webp" alt="Infinri" width="74"></a>
 
