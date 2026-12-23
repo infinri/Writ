@@ -1,5 +1,7 @@
 # Execution kernel, state and effect protocol
 
+This design describes governed actions. The package workshop follows a separate, retrieval-only path. Live host mediation depends on the selected adapter and its qualification. [Package execution](architecture.md#running-a-declarative-package) · [Host qualification](../implementation/M5A-SME-QUALIFICATION.md)
+
 ## Normalized action life cycle
 
 1. Host adapter receives event and verifies host identity / peer origin.
@@ -54,4 +56,4 @@ Duplicate action with same request + digest returns existing receipt if effect c
 
 ## Capability limitations
 
-Host hooks may intercept specific named tools but cannot prove all filesystem/network/process effects. A true **broker-enforced profile** requires all permitted effect routes to be broker-owned, or an independently verified host sandbox. A **hook-advisory profile** must label unsupported or unmediated tool paths. This difference is displayed in product UI and audit events.
+Host hooks may intercept specific named tools but cannot prove all filesystem/network/process effects. A true **broker-enforced profile** requires all permitted effect routes to be broker-owned, or an independently verified host sandbox. A **hook-advisory profile** must label unsupported or unmediated tool paths. The design requires the UI and audit events to disclose that coverage.

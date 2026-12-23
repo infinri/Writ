@@ -1,6 +1,6 @@
 # Control Center: phased milestone implementation plan
 
-**Status: PLANNED.** Tasks are tracked in [TASKS](../implementation/TASKS.md) under "Writ Control Center". None has started. The Control Center is not a prerequisite for M1.
+This table records the planned milestone allocation. The installed CLI and HTTPS gateway implement portions of the plan. Consult the interface reference for current behavior and the task ledger for tracked work. [Implemented interfaces](../interfaces/README.md) · [Tasks](../implementation/TASKS.md)
 
 | Milestone | Control Center deliverable | Gate (in addition to the milestone's own gate) | Requirements |
 |---|---|---|---|

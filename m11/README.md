@@ -1,54 +1,69 @@
-# Install Writ Core and run a package
+# Author and run a custom package
+
+Build an archive lookup package from the museum catalog example. It searches one document and returns the digest of the matching evidence in a JSON artifact.
 
 ## Linux development installation
 
-Use a new, user-owned prefix. The installer builds the locked service and management client. The optional workshop also installs the declarative example, a Python CLI and the separate disposable signing tools under that prefix. It starts no services. The commands below run on Linux x86-64 with Bash, a native build toolchain and Python with venv and pip.
-
-```bash
-# On a fresh developer machine, install the repository-pinned Rust and SQLite inputs.
-bash m1/tools/install-toolchains.sh
-bash m1/tools/install-sqlite.sh
-. m1/tools/env.sh
-
-work=$(mktemp -d)
-python3 -m venv "$work/validator"
-"$work/validator/bin/python" -m pip install -r requirements-v2-docs.txt
-export WRIT_CONTRACT_PYTHON="$work/validator/bin/python"
-
-scripts/install-v2-core.sh "$work/core" --workshop
-cp -R "$work/core/share/writ-core/examples/catalog" "$work/my-package"
-cli="$work/core/bin/writ-pack-workshop"
-"$cli" register "$work/state" "$work/my-package"
-"$cli" run "$work/state" sample-pack 1.0.0 first locate basalt "$work/my-package/source.txt"
-"$cli" result "$work/state" sample-pack 1.0.0 first
-```
-
-The matching digest equals `sha256sum "$work/my-package/source.txt"`. The disposable reader accepts a single UTF-8 document up to 16 KiB. A new run ID and a query absent from the document return an empty match list. Reusing the original ID and request returns the committed receipt across process restarts. Reusing the ID with changed request fields refuses. A later retrieval or a retry against another document needs a new ID.
-
-For a Core-only install, omit `--workshop`. The installed commands are `bin/writ-serviced` and `bin/writ-manage-local`. The native archive and service installation procedures cover socket ownership, bootstrap, signed distribution inventory and private operator inputs. [Native delivery](../m12/migration-fixtures/README.md) · [Installed management client](../m9/management/README.md)
+Install Core with the workshop option. Continue in the same Bash shell with the disposable directory `$work`, the prefix `$work/core` and `WRIT_CONTRACT_PYTHON` set by the installation guide. [Linux source installation](../docs/getting-started/install.md)
 
 ## Author and register
 
-Copy the example directory. Edit its domain, task type, workflow ID and artifact type in `manifest.json`, and edit the matching output constraints in `artifact.schema.json`. The workflow's task type must appear in `task_types`. Keep the ordered `knowledge.search`, `record` steps for this execution profile. Supply one JSON artifact, no tool capabilities, empty evaluators and ephemeral memory. The package can narrow the artifact schema. The owner validates the actual artifact before committing. The owner selects the source independently of the manifest.
+Copy the installed example. Give it an archive-specific task and workflow, and narrow its output schema to at most one match.
 
-The workshop uses the preauthorized `sample-pack` namespace, scope `m6-lab/offline-proof`, test signing key, distinct scoped management roles and fixed test clock. Each registration creates a new private state directory. It publishes the custom contract, binds its returned digest into the signed envelope, installs the immutable version, then enables it under a separate ceremony. To inspect an interrupted registration, keep the state directory and use the existing lifecycle history and recovery operations. [Manifest contract](../docs/contracts/capability-pack.schema.json) · [Signed envelope](../docs/contracts/management/pack-envelope.schema.json) · [Lifecycle operations](../m6/management/README.md#run-capability-pack-administration)
+```bash
+cli="$work/core/bin/writ-pack-workshop"
+package="$work/my-package"
+state="$work/state"
+cp -R "$work/core/share/writ-core/examples/catalog" "$package"
+
+python3 - "$package" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+package = Path(sys.argv[1])
+manifest_path = package / "manifest.json"
+manifest = json.loads(manifest_path.read_text())
+manifest["domain"] = "archive"
+manifest["task_types"] = ["archive.find"]
+manifest["workflows"][0].update(workflow_id="find-source", task_type="archive.find")
+manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+schema_path = package / "artifact.schema.json"
+schema = json.loads(schema_path.read_text())
+schema["properties"]["matches"]["maxItems"] = 1
+schema_path.write_text(json.dumps(schema, indent=2) + "\n")
+PY
+
+"$cli" register "$state" "$package"
+```
+
+Pass a state path that does not exist. The workshop creates it during registration. The workshop publishes the artifact schema, signs an envelope containing its digest, installs version `1.0.0` and enables it. Keep the example's `sample-pack` identity and publisher fields for this exercise. The workshop provides disposable signing and approval identities, the scope `m6-lab/offline-proof` and a fixed clock. [Manifest schema](../docs/contracts/capability-pack.schema.json) · [Envelope schema](../docs/contracts/management/pack-envelope.schema.json) · [Lifecycle operations](../m6/management/README.md#run-capability-pack-administration)
+
+## Run and read the receipt
+
+Pass the workflow ID you declared and a nonblank query of up to 256 UTF-8 bytes. The last argument selects one regular UTF-8 file of up to 16 KiB. The package manifest cannot choose this file.
+
+```bash
+source_file="$package/source.txt"
+"$cli" run "$state" sample-pack 1.0.0 lookup-1 find-source basalt "$source_file"
+"$cli" result "$state" sample-pack 1.0.0 lookup-1
+sha256sum "$source_file"
+```
+
+The `run` and `result` commands return the same receipt, with `workflow_id` set to `find-source` and `task_type` set to `archive.find`. Its `artifact.matches` array contains one string, `sha256:` followed by the first field printed by `sha256sum`.
+
+```bash
+"$cli" run "$state" sample-pack 1.0.0 lookup-1 find-source basalt "$source_file"
+"$cli" run "$state" sample-pack 1.0.0 lookup-2 find-source tapestry "$source_file"
+```
+
+The first command returns the original receipt without reading the file again. Run IDs belong to the caller within the registry. Reusing one with a different package, version, workflow or query returns `REVISION_CONFLICT`. Use a new ID to search again, including after a source edit. The sample contains no `tapestry`, so `lookup-2` returns `{"matches":[]}` in its artifact.
 
 ## Governed owner integration
 
-Use the deployment's pack namespace, key ID, publisher, contract identity and scope. The live owner composes `PackRegistry::new_service(...).with_knowledge(&reader)`, using the installation's M9 `KnowledgeReader` with its admitted M7 catalog and knowledge policy. Serve it through `governed_owner::Owner::Packs`. Supply the credential catalog, evaluator ledger capability, contract validator, publisher trust and current human approval channel as documented. The source installer supplies binaries. The deployment owner must provision and admit these authorities. [Owner integration](../m9/management/README.md#live-contract-and-pack-owners)
-
-1. A contract author creates the custom artifact schema. A publisher previews and commits its publication. Include the returned contract digest in the pack envelope and have the authorized publisher key sign its canonical payload under the pack signature purpose.
-2. In the same scope, preview and commit `packs.install`, inspect or verify the installed version, then preview and commit `packs.enable`. Each mutation binds the expected revision, human presentation, intent digest and idempotency key. Inspect the selection and history through the existing management client.
-3. With the pack owner socket and UID configured, submit the following body to `writ-manage-local packs MANAGEMENT_DB CREDENTIAL_FILE` on stdin. The authenticated management Viewer or Operator needs access to the same project as the active version.
-
-```json
-{"version":"/manage/v1","scope":{"tenant":"museum","project":"collection"},"operation":"packs.run","pack_id":"org.museum.catalog","pack_version":"1.0.0","workflow_id":"locate","query":"basalt","run_id":"lookup-1"}
-```
-
-4. Use `packs.result` with the same scope, pack ID, version and run ID to retrieve your receipt. It identifies the subject, timestamp, registry, selection revision, signed envelope, request and knowledge result digests, task, workflow and ordered matching evidence digests. Read current source text and provenance through the separately authorized `knowledge.search` operation. Only digests of retrieved evidence are retained in the workflow receipt.
-
-The registry holds the package and evaluator fences, checks publisher and contract eligibility, and rechecks the caller before committing. Unknown steps, human-gated workflows and effectful tools cannot execute through this reader. Privileged effects and authenticated signoff continue through their respective broker and approval paths. The new run table initializes atomically on first use in existing pack registries. It accepts up to 8,192 committed receipts per registry. Historical result reads survive disablement.
+A deployment supplies publisher trust, scoped credentials, the contract validator, evaluator ledger, approval channel and an authorized knowledge reader. Bind the published artifact contract digest into the signed envelope, then preview and commit installation and enablement in the target scope. The management client submits `packs.run` to the configured pack owner with the package ID, version, workflow ID, query and run ID. Fetch the receipt with `packs.result` using the same scope, caller, package version and run ID. Historical receipts remain readable after disablement. [Owner provisioning](../m9/management/README.md#live-contract-and-pack-owners) · [Management requests](../m6/management/README.md#run-capability-pack-administration)
 
 ## Shared M11 scope
 
-The demonstrated workload is a custom package retrieving scoped evidence and returning schema-checked references. Its shared requirements are source installation, package-authored declarations, verified registration and selection, bounded workflow execution, scoped retrieval, retry and audit. Software investigation, patch generation, test planning and PR review belong to the Software Engineer Package. Other domains supply their own tasks and criteria. Managed model loops, executable plugins and distributed scheduling remain deferred pending their own workload and approval. [Release and qualification boundaries](../docs/implementation/V2-PUBLIC-DEVELOPMENT.md)
+The experimental runner executes `knowledge.search` then `record`, returning one schema-checked JSON artifact. Use ephemeral memory, empty tool and evaluator lists, and no human gates in this workflow. Each registry accepts up to 8,192 committed receipts. Managed model loops, executable plugins and distributed scheduling remain deferred. Production host and release qualification remain open. [Release and qualification criteria](../docs/implementation/V2-PUBLIC-DEVELOPMENT.md)

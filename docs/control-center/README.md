@@ -1,6 +1,6 @@
 # Writ Control Center: product specification
 
-**Status: PLANNED.** Owner-approved first-class product requirement ([D-015](../implementation/DECISION-LOG.md), [ADR-0007](../decisions/ADR-0007-control-center-management-plane.md), 2026-11-06). No Control Center code, management API or UI exists. Every requirement below is a target with a definition of done; none is implemented or verified.
+The owner approved the Control Center product requirements under D-015. The installed management client and loopback HTTPS gateway implement scoped operations and browser views. The requirements below retain their acceptance criteria. [Interface reference](../interfaces/README.md) · [Management-plane decision](../decisions/ADR-0007-control-center-management-plane.md)
 
 **Guiding principle: simple for ordinary users, powerful for advanced users, every important action explainable.**
 

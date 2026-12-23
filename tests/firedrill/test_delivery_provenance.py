@@ -6,14 +6,14 @@ whose provenance is unproven.
 `exit_nonzero_stderr` -- because the table has no term for an exit code today and
 the single most important unresolved question in this cycle is what the harness
 does with a Stop hook that exits 1. `delivery_provenance(event, mechanism)` answers
-"observed" only when `docs/reference/blackbox-census.json` holds a matching record
+"observed" only when `writ/shared/blackbox-census.json` holds a matching record
 class, "unproven" otherwise. The drill asserts delivery ONLY where provenance is
 observed; everything else is reported by name, never asserted, and the artifact
 starts holding zero records (capture only just started), which this module pins as
 a passing state in its own right, not merely a fallback.
 
 SEAM CONTRACT for the implementer: `writ/shared/delivery.py` must expose a
-module-level `CENSUS_PATH: Path` (default `docs/reference/blackbox-census.json`)
+module-level `CENSUS_PATH: Path` (default `writ/shared/blackbox-census.json`)
 that `delivery_provenance` resolves FRESH at call time -- not bound once at
 import -- so these tests can monkeypatch the attribute directly. Same seam-naming
 convention `tests/test_role_write_scope.py` already uses for

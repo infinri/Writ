@@ -37,7 +37,9 @@ Governed Execution requires that the agent **does not hold** the credentials or 
 
 Writ does not promise protection against a compromised host OS, kernel or hypervisor escape, or an agent process with independent privileged access outside Writ.
 
-## 4. AcceptanceRecord contract (proposed for M2)
+## 4. AcceptanceRecord contract
+
+D-066 published the reviewed authenticated acceptance record versions 1 and 2, evaluator registry entry version 1 and runner attestation version 1. Use the published schemas for the exact wire fields and version-specific behavior. The table below describes the design. [Published acceptance contracts](../contracts/README.md#published-acceptance-contracts)
 
 Issued only by the acceptance service; MAC or signature over the canonical digest (D-006) with the acceptance-service key, which no agent-realm component holds.
 
@@ -214,6 +216,8 @@ Outside Writ's control: host OS compromise; OS, kernel or container escape; agen
 Adversarial tests run only in disposable environments (threat model rule).
 
 ## 12. Implementation status
+
+The table records the original M0 checkpoint. The subsequent Rust implementation includes authenticated acceptance verification and broker-backed transitions. Use the published contract summary for implemented versions and the qualification record for outstanding host claims. [Implemented contracts](../contracts/README.md#published-acceptance-contracts) · [Containment qualification](../implementation/M5A-SME-QUALIFICATION.md)
 
 | Element | State |
 |---|---|

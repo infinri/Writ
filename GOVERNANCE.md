@@ -2,7 +2,7 @@
 
 ## Authority
 
-The [implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md) is the roadmap. The [security invariants](docs/security/invariants.md) and versioned wire contracts are normative for behavior. Accepted ADRs describe design choices; they do not supersede security invariants without an explicitly approved revision. The docs/architecture HTML pages are explanatory projections of these normative sources.
+The [implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md) is the roadmap. The [security invariants](docs/security/invariants.md) and published versions in the [contract index](docs/contracts/README.md) define the requirements for their respective scopes. Draft fixtures describe proposed behavior. Accepted ADRs describe design choices; they do not supersede security invariants without an explicitly approved revision. GitHub Pages renders the architecture guides from their Markdown sources.
 
 ## Decision process
 
@@ -18,7 +18,7 @@ Change contracts via explicit versioning, migration fixtures and a bounded depre
 
 ## Historic V1
 
-V1 governance is preserved with its maintenance history. Public experimental development and stable release acceptance have separate criteria. [Branch and release plan](docs/implementation/V2-PUBLIC-DEVELOPMENT.md)
+V1 governance is preserved on `release/1.x` and in its tagged history. Public experimental development and stable release acceptance have separate criteria. [Branch and release plan](docs/implementation/V2-PUBLIC-DEVELOPMENT.md)
 
 ## Domain packs and provider compatibility
 

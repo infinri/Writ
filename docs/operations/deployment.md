@@ -1,48 +1,57 @@
-# Deployment profiles and operations
+# Deploying Writ Core
 
-## Supported deployment profiles (target only)
+<a id="supported-deployment-profiles-target-only"></a>
+<a id="deployment-topology"></a>
 
-**Local:** one trusted operator + explicitly scoped project, single small kernel/broker process, secure IPC, SQLite operational ledger and optional local indexing; Neo4j may be connected for intelligence but is not required for every write decision. No required remote queue, Kubernetes or workflow engine.
+| Distribution | What the operator receives |
+| --- | --- |
+| Linux x86-64 source install | A user-owned prefix with the service and local management client. The optional workshop supplies disposable identities. The installer starts no service. |
+| Native Linux local or enterprise archive | A target-specific service, approval server, compiler, management client, recovery tools, notices and profile inventory. `bin/writ` is the archive's copy of `bin/writ-manage-local`. Enterprise adds PostgreSQL schema and operator components. |
 
-**Team:** isolated authorized workspace, signed policy bundles, authenticated host adapters, centralized Neo4j (optional knowledge service), Postgres operational store, service identity and encrypted backups. Shared policy with per-project overrides respecting deny precedence.
+The native assembly targets x86-64 and ARM64 Linux. The release owner must qualify the selected target, dependencies, signer, host and recovery procedure before stable deployment. The macOS compiler rehearsal covers the advisory compiler only. [Native delivery and rehearsal evidence](../../m12/migration-fixtures/README.md)
 
-**Enterprise:** per-tenant logical or physical boundaries appropriate to threat model; authn/authz, quotas, secure API gateway, Postgres HA, graph lifecycle, external key management, audit export, horizontal brokers/workers and optional durable coordinator. HA does not mean blindly deploying every data service; assess cost/licensing and failover tests.
+<a id="security"></a>
+<a id="licensing-and-vendor-costs"></a>
 
-## Deployment topology
+## Stage and verify a native archive
 
-~~~text
-host adapter --> local broker/kernel --> host-governed effects
-                       |
-                       +--> local policy bundle, state cache
-                       |
-                       +--> optional authenticated enterprise gateway
-                                        |
-                            +-----------+-----------+
-                            |                       |
-                         Postgres                Neo4j
-                     approvals/receipts      graph intelligence
-                            |
-                      durable events
-~~~
+Run the following in Bash on Linux from a trusted checkout or a previously verified distribution containing the receiver. Supply the delivered archive, file list, detached signature and public keyring. Obtain the expected archive digest, source commit, profile (`local` or `enterprise`), builder ID, keyring digest and full uppercase primary signer fingerprint independently from the release authority. Use an existing private stage root owned by the receiving operator and absolute paths for the inputs.
 
-## Security
+```bash
+receive() {
+  local mode=$1
+  shift
+  /usr/bin/python3 -E -s -S -B m12/migration-fixtures/distribution_provenance.py \
+    --files "$DELIVERY_LIST" --archive "$DELIVERED_ARCHIVE" --sha256 "$PAYLOAD_SHA256" \
+    --source-commit "$SOURCE_COMMIT" --profile "$PROFILE" --builder "$BUILDER_ID" \
+    "$mode" --stage-root "$PRIVATE_ROOT" --signature "$DETACHED_SIGNATURE" \
+    --keyring "$PUBLIC_KEYRING" --keyring-sha256 "$KEYRING_SHA256" \
+    --signer "$PRIMARY_FINGERPRINT" "$@"
+}
+receive stage
+receive verify-stage
+```
 
-Local UDS or named pipe requires peer validation; localhost without authentication is not a generic enterprise trust boundary. Use least-privilege service users, secure data directories, cryptographically verified policy bundles, secret rotation, network restriction and signed release artifacts. Secrets must never be in audit payloads.
+Each command prints the verified directory on success. `stage` publishes the tree at `$PRIVATE_ROOT/$PAYLOAD_SHA256`. `verify-stage` rechecks the signature, archive, installed inventory, file modes and bytes. Stop on a nonzero exit. An identical staging retry verifies the existing tree. For a licence review, use the service SBOM and notice archives under `share/writ/` together with the release owner’s disposition for deployment-provided components. [Third-party notices](../../THIRD-PARTY-NOTICES.md)
 
-## Schema migration and upgrade
+<a id="operating-limits"></a>
 
-Expand/contract database migrations with dual-compatible versions; backup; dry-run; verify constraints and tenant scope; roll out new runtime; monitor; retire old schema only after confirmed cutover. Policy bundle rollback must consider outstanding approvals and effect records, not just switch a file.
+## Select an offline image
 
-## Operating limits
+With the same receiver and inputs, set `TARGET` to the target recorded in the independently reviewed profile. For a new image, use `CURRENT_PACKAGE=empty` and `CURRENT_GENERATION=0`. For an update, use the expected current package digest and generation from the installation record.
 
-Bound per-session memory, index generations, graph fan-out, result budgets, concurrent actions, request size, queue depth and retry budgets. Production monitoring uses p95/p99 rather than mean only. Keep local permission path available with last verified policy snapshot while dependent graph services are down; if authorization store cannot be trusted, stop new effects.
+```bash
+receive select-image --target "$TARGET" \
+  --expected-current "$CURRENT_PACKAGE" --expected-generation "$CURRENT_GENERATION"
+```
 
-## Backup and DR
+Selection records the package and next generation in `$PRIVATE_ROOT/image-selection.json`. The deployer separately provisions protected configuration, Unix sockets, service identities, publisher trust and store access. The local service uses SQLite. The enterprise profile needs its admitted PostgreSQL and external providers. Live service activation and multi-worker failover require deployment-specific evidence. [Installed management procedures](../../m9/management/README.md) · [Enterprise readiness](../security/ENTERPRISE-READINESS.md)
 
-Test backup and restore of operational state and graph separately, preserving audit chain anchors, encryption metadata, policy version pointers and effect reconciliation state. Recovery objectives remain OPEN until enterprise requirements are specified and tested.
+<a id="schema-migration-and-upgrade"></a>
+<a id="backup-and-dr"></a>
 
-## Licensing and vendor costs
+## Upgrade and rollback
 
-Evaluate Neo4j Community vs Enterprise/Aura for clustering, HA, operational support and isolation; policy/wasm/workflow vendor licenses and associated operational toil. Avoid promising enterprise graph clustering with a local Community container.
+Before a change, retain the prior signed delivery, its verification inputs and a tested recovery point for stateful owners. The receiver's `migration-preview` compares the staged candidate with the selected rollback image and lists SQL changes for operator review. Applying schema changes belongs to the database owner. [Migration preview inputs](../../m9/management/README.md#pending-schema-and-data-migration-preview)
 
-See [incident response](incident-and-recovery.md) and [master plan](../implementation/MASTER-IMPLEMENTATION-PLAN.md).
+To roll back the **offline software image**, point the receiver inputs at the prior signed release, verify its stage, then use `select-image` with the package and generation being replaced. This advances the generation again. It does not revert live database contents or restart processes. Check schema compatibility, audit continuity and outstanding effects before service cutover. [Incident and recovery](incident-and-recovery.md)

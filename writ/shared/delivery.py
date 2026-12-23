@@ -76,14 +76,8 @@ INERT_DELIVERIES = frozenset({DEBUG_LOG, REJECTED})
 # entry is `unproven` and the drill reports it instead of asserting it.
 EXIT_MECHANISMS = frozenset({"exit2_stderr", "exit_nonzero_stderr"})
 
-# The checked-in census artifact that substantiates a provenance claim. Resolved from the
-# skill root because this module lives at writ/shared/, two levels below it. Read FRESH on
-# every delivery_provenance call, never bound at import: a caller (and the drill) must be
-# able to point this at a different artifact, and a regenerated artifact must take effect
-# without restarting the daemon.
-_ROOT = Path(__file__).resolve().parents[2]
-_CENSUS = Path("docs/reference/blackbox-census.json")
-CENSUS_PATH = (_ROOT / "v1" if (_ROOT / "v1/docs/reference").is_dir() else _ROOT) / _CENSUS
+# Read on each call so regenerated or caller-selected evidence takes effect immediately.
+CENSUS_PATH = Path(__file__).with_name("blackbox-census.json")
 
 # Provenance verdicts: the possible return values of delivery_provenance.
 OBSERVED = "observed"

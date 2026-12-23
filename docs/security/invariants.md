@@ -1,6 +1,6 @@
 # Writ V2 security and correctness invariants
 
-**Normative.** Every invariant requires executable positive AND negative controls before a V2 release may claim it.
+**Normative.** Every invariant requires executable positive AND negative controls before a V2 release may claim it. ADR-0008 was accepted at demonstrated design scope under D-066, including INV-32 through INV-40. The proposal labels in those rows record their original status. Use the release profile evidence for qualification. [ADR-0008](../decisions/ADR-0008-acceptance-gate-integrity.md) · [Qualification by profile](qualification.md)
 
 | ID | Invariant | Required negative control |
 |---|---|---|

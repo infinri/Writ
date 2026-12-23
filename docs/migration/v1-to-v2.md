@@ -1,43 +1,38 @@
-# V1 to V2 migration and safe cutover
+# Review a V1 corpus for V2
 
-## Policy
+V1 users can continue to use the Claude Code integration on `release/1.x`. The V2 importer reads a committed V1 corpus, previews its transformation and can stage the reviewed records for a scoped knowledge publisher. It does not upgrade a running V1 installation. [V1 maintenance guide](https://github.com/infinri/Writ/blob/release/1.x/v1/README.md) · [Importer](../../m12/migration-fixtures/import_v1.py)
 
-**No in-place reinterpretation of old approvals or enforcement.** V1 remains available from main and Git history. V2 starts as a separate executable and storage namespace. This branch's legacy code is reference material, not active target architecture.
+## Preview the audited export
 
-## Inventory before import (M0)
+Run this example from the repository root in a checkout containing the M0 baseline commit and its corpus blob. The manifest pins the export at `ebdafe54`. The later V1 preservation base, `82824dfc`, identifies a different checkpoint. The audited nodes name project `writ` and have no tenant label. The example uses tenant `preview` for local review. [Corpus manifest](../audit/m0/v1-corpus-manifest.json) · [V1 architecture baseline](../audit/V1-ARCHITECTURE-BASELINE.md)
 
-Export V1 dataset read-only: graph schema version, Cypher corpus, rule IDs/flags, authority/provenance/staleness, graph relationships, decision-memory records, human-verified documentation, retrieval golden set, session/approval tests and security negative fixtures. Record checksum, source commit, export time and import manifest. Do not migrate transient session tokens as authorization.
+```sh
+review_dir=$(mktemp -d)
+importer=m12/migration-fixtures/import_v1.py
+source_commit=ebdafe5450b201339f81e717ed104e6bcfd3fe3e
+export_sha=cc34b71a9c7c1eddc06b8ba296b78a3b2c3fec151847eee088399095134d9e96
 
-## Rule classification
+python3 -B "$importer" export --repo . --source-commit "$source_commit" \
+  --export-sha256 "$export_sha" > "$review_dir/corpus.cypher"
+python3 -B "$importer" preview "$review_dir/corpus.cypher" \
+  --source-commit "$source_commit" --export-sha256 "$export_sha" \
+  --tenant preview --project writ
+```
 
-| V1 source | V2 treatment |
-|---|---|
-| Human-authored relevant doctrine | Import as advisory KnowledgeRule with provenance |
-| Mandatory/enforcement metadata | **Quarantine unverified** until mapped to registered V2 policy implementation and tests |
-| Historic hook paths/line numbers | Do not translate into enforcement claims |
-| Approval phrases and text tokens | Archive as behavioral tests, NOT grants |
-| Graph relationships | Map to scoped typed edges with visibility checks |
-| Prior Decisions/Recall | Import with source attribution, retention and tenant/project review |
-| Retrieval behavior | Preserve gold queries, abstentions, benchmark corpora |
-| Shell parser and host script | Keep as bypass regression fixture, NOT an enterprise security boundary |
-| V1 unit/integration tests | Classify and port invariant-level tests, not accidental process-specific behavior |
-| V1 release notes and large HTML graph assets | Keep through main/history; not normative in V2 branch |
+The preview reports 468 nodes and 1,268 relationships, the source and manifest digests, the destination scope and a `review_sha256`. It reads the export as data without executing Cypher or contacting a management service. A different destination scope produces a different review digest.
 
-## Staged migration procedure
+## Review the records
 
-1. **M0 freeze:** record source SHA, create export manifest and complete behavior inventory, no V1 production changes.
-2. **M2 contracts:** make importer produce deterministic V2 objects; validate graph scopes and referential integrity.
-3. **M5 shadow adapter:** fork event *observations* into V1 and V2 decisions; never perform duplicate side effects.
-4. **M6 policy readiness:** all truly enforced V2 policies have test vectors and signed bundle; nonverified rules remain advisory.
-5. **M7/M8 knowledge migration:** compare retrieval outputs at equal corpora; check tenant data leaks and contradiction handling.
-6. **M9 operations dry run:** backup/restore local and enterprise ledger; validate audit chain continuity.
-7. **M12 canary:** limited governed action types in disposable repos, measured p95 and negative controls.
-8. **Cutover:** human sign-off, change freeze, explicit capability coverage, rollback conditions and maintenance plan.
+| Source material | V2 treatment |
+| --- | --- |
+| Rules, descriptions and typed edges | Retain source identity and property digests for scoped advisory knowledge. Quarantine legacy enforcement claims. The importer rejects unknown properties, unsupported relationships, duplicate identities and foreign scopes. |
+| Historical approvals and decisions | Preserve the source commitment. Approval records are archival, decisions require review, and both omit the private text. A new grant or Recall entry needs its own authority. |
+| Hook behavior, tests and retrieval expectations | Keep the frozen inventories, regression fixtures, golden queries and signed or checksummed evidence with their original revision. The review worksheets record proposed dispositions for later owners. [Audit inventory](../audit/m0/SUMMARY.md) · [Rule review](../audit/m0/rule-review/README.md) |
 
-## Rollback and dual-run warning
+## Stage a reviewed generation
 
-Shadow mode must not cause duplicate git pushes, writes, network actions or approvals. On privileged divergence, V1/V2 decisions are diagnostics; the predeclared canonical runtime alone may authorize the real effect. On failure, block or route to an explicitly accepted baseline. Never silently downgrade a previously strict enterprise profile.
+The source owner selects the destination tenant and project, reviews the preview for that scope and retains its digest. A curator can then run `stage` with the approved digest, the management database and a scoped credential. When working from source, pass `--management` with the path to the installed `writ-manage-local`. The receipt identifies the staged catalog generation. An independent publisher selects the active generation. The installed operator guide covers exact retries, cancelled attempts and refresh using a published predecessor. [Staging procedure](../../m12/migration-fixtures/README.md#import-a-v1-corpus-into-the-v2-knowledge-catalog)
 
-## Historical source
+## Cutover and rollback
 
-Legacy ADRs, reference pages, pressure-run snapshots and HTML from main remain in Git history. Their removal from docs/ here prevents ambiguous design ownership; evidence should be cited by original commit when reused.
+Catalog staging leaves runtime cutover, policy enforcement and Recall consent with their respective owners. For a shadow comparison, designate one authority for actual effects and use the other path only for observation. Before switching a governed workload, verify the selected profile, recovery point, audit continuity and outstanding effects, and record the owner’s rollback decision. [Incident and recovery guide](../operations/incident-and-recovery.md) · [Release criteria](../implementation/V2-PUBLIC-DEVELOPMENT.md)

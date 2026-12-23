@@ -1,6 +1,6 @@
 # Host adapters and normalized capabilities
 
-**DECIDED:** Writ core does not depend on Claude Code event JSON, tool names, or stdout semantics. **OPEN:** the exact set of actions each host can truly mediate.
+Host contracts exercise advisory observations and a separate protected effect path. The M5 fixtures cover declared cases with synthetic inputs. Live host coverage and containment qualification remain open. The mappings below describe intended adapter behavior. [Host contracts](../../m5/host-contracts/README.md) · [Live-host trial record](../../m5/live-host/EVIDENCE.md)
 
 ## Adapter responsibilities
 
@@ -30,7 +30,7 @@ A hook rule matching only Write does not cover Edit; a text parser of shell synt
 
 ## Claude Code bridge profile
 
-Minimum supported event mappings, subject to host-integration verification:
+Target event mappings for host-integration verification:
 
 - UserPromptSubmit: advisory context and high-level intent only; does not prove user authentication for security approval by itself.
 - PreToolUse: translate known tools, apply policy, return compatible host deny/ask/allow output. The broker-controlled profile requires tools be routed through controlled executor or sandbox; plain hooks alone are interception, not full mediation.

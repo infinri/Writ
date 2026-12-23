@@ -17,6 +17,8 @@ from typer.testing import CliRunner
 
 from writ.cli import app
 
+from tests._v1_docs import archived_docs
+
 REPO = Path(__file__).resolve().parent.parent
 SCAN_ROOTS = ("writ", "hooks", "bin", "scripts")
 HEADLESS_FLAGS = {"-p", "--print"}
@@ -125,7 +127,7 @@ class TestHarnessRemoved:
         assert not (REPO / "tests" / "efficacy_suite").exists()
 
     def test_efficacy_ab_runbook_is_gone(self):
-        for root in (REPO, REPO / "v1"):
+        for root in (REPO, archived_docs()):
             assert not (root / "docs" / "reference" / "efficacy-ab.md").exists()
 
     def test_efficacy_ab_is_not_a_registered_command(self):

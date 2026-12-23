@@ -7,7 +7,7 @@ used". This module is the reader half of that: it turns the JSONL that
 keys that were ACTUALLY exchanged, with counts and a timestamp window.
 
 It writes nothing and captures nothing. `writ blackbox-census` is the thin CLI wrapper that
-reads a capture log and writes `docs/reference/blackbox-census.json`; extending capture
+reads a capture log and writes `writ/shared/blackbox-census.json`; extending capture
 coverage is a separate cycle's work, and this module deliberately cannot do it.
 
 ABSENCE IS STATED, NEVER INFERRED. The census carries an explicit `events_never_observed`

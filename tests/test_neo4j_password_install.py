@@ -31,8 +31,10 @@ except ModuleNotFoundError:  # pragma: no cover
 
 from writ.config import DEFAULT_NEO4J_PASSWORD
 
+from tests._v1_docs import archived_docs
+
 REPO = Path(__file__).resolve().parent.parent
-V1 = REPO / "v1"
+V1 = archived_docs()
 COMPOSE = REPO / "docker-compose.yml"
 SERVER_LIB = REPO / "scripts" / "lib" / "writ-server-lib.sh"
 VENV_LIB = REPO / "bin" / "lib" / "writ-venv.sh"

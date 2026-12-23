@@ -12,11 +12,7 @@ I'm Lucio Saldivar, an engineer. Writ is independently built and maintained by m
 
 ## What you're supporting
 
-Writ does three things for Claude Code:
-
-- **Enforcement.** Checks that run when a tool is called and can block an action, ask you to confirm, or report a finding.
-- **Context.** It delivers the rules, methodology, and past decisions that fit the work happening now, instead of everything at once.
-- **Continuity.** It keeps project memory and decision history across sessions, with best-effort handoffs when context is compacted.
+I maintain the released V1 Claude Code integration and develop the experimental V2 Core. The V1 guide describes its hook and retrieval workflows. The V2 overview covers the package workflow available today. [V1 guide](https://github.com/infinri/Writ/blob/release/1.x/v1/README.md) · [V2 overview](README.md)
 
 Support also keeps the research and documentation going. Much of it, such as the architecture notes, the measurements, and the write-ups of how agents actually behave, is useful on its own, even if you never install Writ.
 
@@ -29,8 +25,6 @@ With more support, I would like to:
 - **Measure instead of guess.** Run controlled API experiments to evaluate retrieval, rule delivery, and whether those changes improve agent behavior.
 - **Develop stronger governance and sandboxing.** Build isolated environments to test unauthorized actions, destructive commands, sensitive-data exposure, and attempts to bypass approvals. The goal is to find where controls fail and develop stronger enforcement and containment before those failures affect real projects. This is future research, not a shipped feature.
 - **Explore local models.** Investigate how Writ's governance, context delivery, and continuity could work with models you run yourself.
-
-Writ already enforces selected workflow boundaries through hooks. Stronger security containment is a research direction I want to develop alongside those controls.
 
 These are goals that additional funding would help me pursue. Contributions support the project; they do not purchase dedicated support, priority fixes, or specific features.
 

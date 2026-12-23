@@ -14,10 +14,10 @@ body:
       options:
         - Installation or bootstrap
         - Service health or startup
-        - Modes, gates, or approvals
+        - Packages, workflows, or approvals
         - Rules or retrieval
         - Memory, recall, or handoffs
-        - Sub-agents or review
+        - Management CLI or API
         - Something else
     validations:
       required: true
@@ -27,7 +27,7 @@ body:
     attributes:
       label: What were you trying to do?
       description: A sentence or two is enough.
-      placeholder: I was trying to install Writ and verify that the service started.
+      placeholder: I was trying to register a package with the workshop.
     validations:
       required: true
 
@@ -44,12 +44,12 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Optional. Operating system, Claude Code version, and Writ commit or release.
-      placeholder: Ubuntu 24.04, Claude Code ..., Writ ...
+      description: Optional. Operating system, installation profile, and Writ commit or release.
+      placeholder: Linux x86-64, source workshop, commit ...
 
   - type: textarea
     id: doctor
     attributes:
       label: Redacted diagnostic output
-      description: Optional. Paste relevant output from writ doctor after removing secrets, tokens, private paths, and repository content.
+      description: Optional. Paste the command you ran and its output after removing secrets, tokens, private paths, and repository content.
       render: shell

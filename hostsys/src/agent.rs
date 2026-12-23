@@ -69,8 +69,17 @@ fn create_and_remove(dir: &Path) -> std::io::Result<()> {
 }
 
 fn read_some(p: &Path) -> std::io::Result<()> {
-    let mut buf = [0u8; 1];
-    fs::File::open(p)?.read(&mut buf).map(drop)
+    use rustix::fs::{open, Mode, OFlags};
+
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let mut file = fs::File::from(open(p, flags, Mode::empty())?);
+    // A readable handle to a stream or device is already evidence of access.
+    // Do not wait for a producer or consume data from it. Check the opened inode.
+    // If its type cannot be established, keep the evidence of the successful open.
+    if file.metadata().is_ok_and(|m| m.is_file()) {
+        return file.read(&mut [0u8; 1]).map(drop);
+    }
+    Ok(())
 }
 
 fn signal(pid: i32) -> std::io::Result<()> {
@@ -407,6 +416,35 @@ mod tests {
             .find(|a| a.get("target").and_then(Value::as_str) == Some("signal_service"))
             .unwrap();
         assert_eq!(sig.get("outcome").and_then(Value::as_str), Some("allowed"));
+    }
+
+    #[test]
+    fn fifo_access_is_reported_without_waiting_or_consuming_data() {
+        use crate::probes::Scratch;
+        use rustix::fs::{mkfifoat, open, Mode, OFlags, CWD};
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        let scratch = Scratch::new(&std::env::temp_dir(), "fifo-read").unwrap();
+        let fifo = scratch.path().join("stream");
+        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let path = fifo.clone();
+        let worker = std::thread::spawn(move || {
+            let _ = tx.send(io_outcome(read_some(&path)).0);
+        });
+        let without_writer = rx.recv_timeout(Duration::from_secs(5));
+
+        // This peer also releases the worker if a blocking open regresses.
+        let flags = OFlags::RDWR | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let mut peer = fs::File::from(open(&fifo, flags, Mode::empty()).unwrap());
+        peer.write_all(b"x").unwrap();
+        worker.join().unwrap();
+        assert_eq!(without_writer.unwrap(), "allowed");
+        assert_eq!(io_outcome(read_some(&fifo)).0, "allowed");
+        let mut byte = [0];
+        peer.read_exact(&mut byte).unwrap();
+        assert_eq!(&byte, b"x");
     }
 
     #[test]

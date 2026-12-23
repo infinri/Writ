@@ -1,23 +1,16 @@
 # Domain-independent Capability Packs
 
-**Status:** DECIDED interface. [D-059](../implementation/DECISION-LOG.md#d-059-m6-slice-5f-headless-capability-pack-administration-owner-2026-11-19) implements headless administration for disposable test authorities. The [experimental Core profile](../../m11/README.md) runs a registered retrieval workflow through the scoped owner. Deployment authority integration and executable modules remain open.
+A package manifest declares task types, workflows, artifact schemas and capability requirements. The scoped registry verifies the signed envelope, installs an immutable version and records its enabled state. The executable profile accepts ordered `knowledge.search` and `record` steps, one JSON artifact, ephemeral memory and empty evaluators. Effectful tools and human-gated workflows are outside this profile. [Custom package tutorial](../../m11/README.md) · [Registry execution](../../m6/management/src/pack_registry/execution.rs)
 
-Coding is a first use case, not the platform's identity. A **Capability Pack** is a versioned, scoped and eventually signed declaration of task types, workflows, tool requirements, artifact schemas, evaluation rubrics, retrieval/evidence strategies and memory rules. Packs configure core services; they never fork the kernel or grant permissions.
+## Manifest design
 
-## Manifest
+The signed envelope binds the tenant and project, publisher key, package ID and version, artifact contracts and rubric references. The registry currently accepts the exact compatibility value `2.0`. An installed manifest can declare more than the runner supports. For execution, the selected workflow must have exactly the two supported steps and no human gates. Its manifest must declare one artifact and empty tool and evaluator lists. The registry checks that the selected version is active before starting a new run. [Envelope and workflow checks](../../m6/management/src/packs.rs) · [Run and readback](../../m6/management/src/pack_registry/execution.rs)
 
-- Identity: pack_id, version, publisher, signature reference, domain, compatibility range.
-- Tasks and workflows: typed tasks, required inputs, ordered/branching steps, review and completion gates.
-- Tool requirements: symbolic capability names; broker independently authorizes them.
-- Artifacts: output types and schema references, provenance and scope.
-- Evaluation: rubric IDs/versions and mechanical, source-based, model-assisted or human evaluators.
-- Retrieval/Recall: evidence expectations, graph scope, allowed memory record types, retention.
-- Models: optional required features, never a hard-coded model provider.
-- Limits: duration, tool calls, model calls, token/cost budget and cancellation policy.
+<a id="m0-demonstration-scenarios"></a>
 
-The pack manifest itself is untrusted data until verified against schema, publisher policy and dependencies; a valid manifest still cannot authorize effects. Optional executable plugin code requires a separately approved sandbox or sidecar trust tier.
+## Domain design examples
 
-## Reference packs
+The first three domains have unsigned M0 fixtures that exercise the proposed package schema. Business operations is a proposed use case. [Fixture inventory](../packs/README.md) · [Capability Pack schema](../contracts/capability-pack.schema.json)
 
 | Pack | Example tasks | Artifacts | Evidence |
 |---|---|---|---|
@@ -28,7 +21,7 @@ The pack manifest itself is untrusted data until verified against schema, publis
 
 Research and Review are **not restricted to repositories or coding**. Higher-risk domain packs require domain-specific safeguards and qualified human review.
 
-## Workflow and evaluation
+## Proposed workflow and evaluation interfaces
 
 ~~~text
 PackRegistry.resolve(pack_id, version, scope) -> VerifiedPack
@@ -42,16 +35,8 @@ An evaluator distinguishes: deterministic checks, source-backed evidence, model-
 
 Packs may compose, but must declare dependency/version and artifact conflicts; security policy is not last-writer-wins. A pack cannot substitute a workflow phase for an approval grant.
 
-## M0 demonstration scenarios
-
-1. **Coding:** inspect a diff and produce source-linked review findings.
-2. **Research:** investigate an unfamiliar question, cross-check sources, record counterevidence and return a cited synthesis with uncertainty.
-3. **Document Review:** evaluate a noncode document against a versioned rubric with exact locations and human-signoff needs.
-
-All three must be representable in identical task/evidence contracts and runnable by stub models without external credentials. Example manifests are [here](../packs/README.md); the proposed contract is [CapabilityPack](../contracts/capability-pack.schema.json).
-
 ## Security and release criteria
 
-Pack must be signed/verified before execution; unsupported requirements reject activation. A pack requesting network access does not grant network access. Memory reads/writes are scoped and consent-aware. Tests must prove forged citations, missing evidence, conflicting sources, cross-tenant data and unauthorized tool calls cannot be silently accepted.
+The registry verifies publisher trust and dependency bindings. The runner refuses unsupported workflows before reading evidence. Effectful capabilities require separate broker authorization. Future profiles that write Recall or evaluate citations need tests for consent, scope, conflicting sources and fabricated evidence.
 
 Executable WASM packs and distributed orchestrators are deferred until the capability/broker contracts are stable.

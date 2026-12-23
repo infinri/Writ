@@ -1,14 +1,8 @@
 # Optional agent orchestration, evidence and evaluation
 
-**Status:** target design; the deterministic kernel does not depend on an AgentRunner or a model API.
+This is the design for a future managed package loop. The current package runner executes a declared retrieval workflow without calling a model. The M5 model workspace separately exercises bounded provider interactions. [Package tutorial](../../m11/README.md) · [Model contracts](../../m5/model-contracts/README.md)
 
-## Two operational modes
-
-External-agent mode: Claude Code, Codex, Gemini CLI, another agent framework or an MCP-compatible host keeps its own agent loop. Writ receives authenticated host events, supplies scoped evidence and enforces only tool capabilities it actually mediates.
-
-Writ-managed mode: an optional AgentRunner invokes a ModelAdapter, consumes model events, proposes broker-mediated actions and persists TaskEvents and artifacts. It is unprivileged relative to the kernel and the broker.
-
-Both modes share TaskSpec, Artifact, Evidence and EvaluationRecord contracts so they can execute the same domain pack without forcing users to switch model or agent host.
+An external host owns its agent loop. A future Writ-managed runner would consume model events, propose actions to the broker and record task artifacts. Both designs use typed task and evidence contracts. A model proposal carries no authority to execute.
 
 ## Task lifecycle
 

@@ -18,7 +18,9 @@ from urllib.parse import unquote
 
 import pytest
 
-V1 = Path(__file__).resolve().parents[1] / "v1"
+from tests._v1_docs import archived_docs
+
+V1 = archived_docs()
 
 ENTRY_DOCS = (
     "README.md",

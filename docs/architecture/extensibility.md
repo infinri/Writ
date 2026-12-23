@@ -1,8 +1,10 @@
 # Replaceable modules, plugins and orchestration
 
+The executable extension path today is the signed declarative retrieval package. The plugin APIs and distributed workflows below are design proposals. [Package tutorial](../../m11/README.md)
+
 ## Modular core
 
-Modules follow ports-and-adapters (hexagonal) architecture. The kernel defines minimal ports:
+The signatures below illustrate proposed component boundaries. The Rust workspace and separately built owners are listed in the [component map](repository-layout.md).
 
 ~~~text
 PolicyProvider.evaluate(context, action) -> DecisionBasis
@@ -17,7 +19,7 @@ AuditPort.append(scope, event) -> DurableSequence
 WorkflowCoordinator.dispatch(workflow, revision) -> JobHandle
 ~~~
 
-Every port has strict resource bounds, versioned schemas, cancellation, timeouts and failure categories. The domain kernel cannot dynamically import a provider SDK. An extension cannot request additional host capabilities simply by naming them.
+Each proposed port needs resource bounds, versioned schemas, cancellation, timeouts and defined failures. The domain kernel cannot dynamically import a provider SDK. An extension cannot request additional host capabilities simply by naming them.
 
 ## Package/plugin lifecycle
 

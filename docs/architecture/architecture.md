@@ -1,72 +1,24 @@
-# Writ V2 — system architecture
+# Writ V2 system architecture
 
-**Status:** DECIDED target boundaries; underlying implementations not shipped. [Master plan](../implementation/MASTER-IMPLEMENTATION-PLAN.md).
+## Running a declarative package
 
-## Architecture in one sentence
+1. A scoped contract owner publishes the artifact schema. An authorized publisher signs the package envelope that identifies the schema.
+2. The pack owner verifies the envelope, installs the immutable version and enables it. The management client sends requests to the responsible owner.
+3. A run names a package version, workflow and run ID. The current execution profile accepts the ordered steps `knowledge.search` and `record`. A knowledge reader supplies evidence in the authorized scope.
+4. The owner checks the JSON artifact against the published schema, commits the receipt and serves it on scoped readback. In the workshop the reader searches one caller-selected document. A governed installation must supply its own trusted identities and knowledge policy.
 
-A small deterministic **decision kernel** authorizes normalized actions; a **capability broker** is the actual executor; retrieval and graph intelligence supply evidence but never mint authority; host adapters supply authenticated identity and transport.
+[Package tutorial](../../m11/README.md) · [Execution and receipt implementation](../../m6/management/src/pack_registry/execution.rs)
 
-~~~mermaid
-flowchart LR
-  A[Agent / host] --> H[Host adapter]
-  H --> N[Action normalizer]
-  N --> K[Kernel / state machine]
-  P[Versioned policy] --> K
-  S[(Operational state)] <--> K
-  K --> B[Capability broker]
-  B --> E[Effect adapter]
-  B --> R[(Effect receipts)]
-  H --> J[JIT intelligence]
-  J --> X[Lexical & vector indexes]
-  J --> G[(Neo4j knowledge graph)]
-  J --> M[Recall]
-  Q[Optional workflow coordinator] --> H
-~~~
+## Governed effects
 
-## Trust boundaries
+The Rust kernel evaluates normalized actions using verified inputs and produces decisions and state transitions. The service and broker own I/O. For governed effects, the broker checks authorization at use, records the effect attempt and tracks its outcome. Human approval binds to the specific request and can be consumed only under its recorded conditions. The package workflow above has no effectful tool step. [Execution protocol](execution-and-state.md) · [Authorization and approvals](authorization-and-approvals.md) · [Trusted runtime decision](../decisions/ADR-0002-runtime-bakeoff.md)
 
-**T1 Host→Adapter:** untrusted agent tool requests become validated, canonical, identity-bound actions. Host-provided identity must be cryptographically or OS/transport verified where possible. Caller-supplied string IDs are not authentication.
+Host coverage depends on which actions a configured adapter and execution environment can actually mediate. The containment matrix distinguishes implemented cases from outstanding live qualification. [Host contracts](../../m5/host-contracts/README.md) · [Containment qualification](../implementation/M5A-SME-QUALIFICATION.md)
 
-**T2 Adapter→Kernel:** only normalized versioned ActionRequest; invalid/missing critical fields are INVALID/UNAVAILABLE. No ability to smuggle dynamic policies in request payload.
+## Knowledge and storage
 
-**T3 Kernel→Policy:** signed or pinned immutable bundle. Unknown policy version, failed signature, incomplete load and conflicting rules on privileged paths reject, never silently allow.
+The operational ledger owns durable service state, approvals and receipts. Recall has a separate authority for scoped revisions, consent and retention. A graph projection can suggest related records. The read path rechecks their visibility against the authoritative snapshot. Suggestions and retrieved text cannot authorize an effect. [Storage model](data-model.md) · [Recall storage contract](../../m8/STORAGE-CONTRACT.md)
 
-**T4 Kernel→Broker:** a permit is scoped to exact action/resource/content digest and tenant. Broker independently rechecks freshness; it cannot be driven via alternate route bypassing the kernel.
+## Deployment and future work
 
-**T5 Broker→Effect:** only declared adapters with explicit capability lists, sandbox/OS permissions and receipts. No universal shell inspection claim.
-
-**T6 Intelligence→Model:** retrieved guidance is fenced/cited untrusted context; it never enters the authority plane. Graph links produce evidence, not permission.
-
-**T7 Tenant boundaries:** all state, memory, graph reads, policy resolution, audit and quotas are scoped through authenticated tenant/principal context.
-
-## Logical modules
-
-| Module | Owns | Must not own |
-|---|---|---|
-| Contracts | Wire schema, canonicalization, versioning | Runtime identity |
-| Core | State transitions, decision semantics | Network and filesystem effects |
-| Policy | Authorization bundle and rule provenance | LLM instructions as permissions |
-| Broker | Controlled effects, receipt, idempotency | Policy authorship |
-| Host adapters | Host event shape, identity binding | Additional private rule copies |
-| Retrieval | Ranking, abstention, token budgets | Authorization |
-| Memory | Evidence history, retention, provenance | Approval secrets |
-| Graph | Knowledge and relationship queries | Workflow lock/counter |
-| Operations | Durable events, approvals, receipts, revision | Rule-ranking heuristics |
-| Coordinator | Long-running scheduling and retry | Bypass of broker |
-| Observability | Traces, diagnostics, tamper-evident audits | Ability to turn a deny into allow |
-
-## Performance boundary
-
-The permission hot path should need only: validated request, verified identity, in-memory/pinned policy and locally available operational state. Graph, vector retrieval, remote LLM and remote durable workflow services are never unconditional prerequisites to deciding an ordinary privileged tool action. Failures are explicit; context generation can degrade without changing a policy verdict.
-
-## Modes
-
-Conversation, investigation, review, plan and implementation are **workflow state**. They do not change fundamental tenant or organization permissions. Any user-configured workflows are orthogonal to the security decision.
-
-## Extension points
-
-HostAdapter, PolicyProvider, ActionExecutor, GraphPort, RetrievalPort, MemoryPort, EventStore and WorkflowCoordinator. Each has a versioned contract; test doubles prove interchangeability. See [extensions](extensibility.md) and [repository layout](repository-layout.md).
-
-## Model and domain independence
-
-The external agent host (Claude Code initially, others later) may own the entire model and agent loop: Writ connects through HostAdapter and never needs direct provider API access in this mode. Optional Writ-managed AgentRunner connects to ModelAdapter for inference and CapabilityPacks for domain TaskSpecs, evaluation rubrics and artifact/evidence schemas; tool effects still require the same kernel/broker path. No coding stage, PR field, provider SDK or research rubric belongs inside the deterministic core. See [Model Runtime](model-agnostic-runtime.md), [Capability Packs](capability-packs.md), [AgentRunner](agent-orchestration.md), and [ADR-0006](../decisions/ADR-0006-model-and-domain-independence.md).
+The source installer provides a local Linux development build. PostgreSQL and Neo4j have implementation and integration work with separate deployment gates. Core's declarative package profile runs without a model loop. Model-driven package orchestration, executable plugins and distributed scheduling remain deferred. [Component map](repository-layout.md) · [Model integration](model-agnostic-runtime.md) · [Stable release criteria](../implementation/V2-PUBLIC-DEVELOPMENT.md)

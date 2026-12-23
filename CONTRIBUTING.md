@@ -1,27 +1,26 @@
-# Contributing to Writ V2
+# Contributing to Writ
 
-Core and domain packages develop independently. The proposed public development line is `main`, with V1 maintenance on `release/1.x`. [Branch and release plan](docs/implementation/V2-PUBLIC-DEVELOPMENT.md) Before writing production code, read [the implementation plan](docs/implementation/MASTER-IMPLEMENTATION-PLAN.md), [architecture](docs/architecture/architecture.md), and [security invariants](docs/security/invariants.md).
+Develop experimental V2 Core on topic branches based on `main`. Use `release/1.x` for V1 maintenance. Core and domain packages have separate publishers and acceptance criteria. [Component map](docs/architecture/repository-layout.md) · [Governance](GOVERNANCE.md) · [Release criteria](docs/implementation/V2-PUBLIC-DEVELOPMENT.md)
 
-## Development rules
+## Change the component that owns the behavior
 
-- Treat the current V1 source as **legacy reference only**, not a template for new boundaries or hook proliferation.
-- New behavior must have a stable action contract, a named decision owner and a negative test.
-- A change to enforcement requires a test that attempts to bypass the intended boundary.
-- Distinguish **deny** from **requires approval**; never convert an authorization denial into an approval prompt after retries.
-- Do not use user/session identifiers from an untrusted text field as proof of identity.
-- Reject missing or stale policy versions for privileged effects according to the applicable failure policy.
-- Do not add stores, queues, services, or policy languages without a measured need and ADR.
-- Use feature flags with an owner, default, expiry and removal plan; never make a privileged bypass implicit.
-- All new architecture documentation is under docs/; update the HTML site when topology or contracts change.
+Identify the contract, owner and invariant before changing behavior. Keep authorization at the boundary that performs the effect. Authenticate the caller independently of request text, retain a hard denial across retries and refuse privileged work when required policy or authority is unavailable. Treat model output, package declarations and retrieved content as untrusted. [Security invariants](docs/security/invariants.md) · [Architecture](docs/architecture/architecture.md)
 
-## PR expectations
+Version breaking contract changes and provide migration fixtures and a rollback path. Keep published schema bytes, identifiers and version-specific fixtures available to existing consumers. For domain or provider changes, exercise the relevant capability, scope and refusal cases. New stores, queues, services and policy languages need a measured requirement and an ADR. Feature flags need an owner, default, expiry and removal plan. [Contracts](docs/contracts/README.md) · [Decisions](docs/decisions/)
 
-Provide: scope and milestone, design references, concrete tests, benchmark implications, failure handling, security review notes, and compatibility/rollback. Prefer small slices that can be reverted in isolation. No speculative claims of enterprise readiness or universal tool mediation.
+## Run the checks for your change
 
-## V1 artifacts
+From the repository root, use a Python environment with the dependencies in `requirements-v2-docs.txt`. For documentation and contract changes, run:
 
-The tagged V1 releases retain the original documentation. Do not copy V1 acceptance criteria blindly; classify each as retain, redesign, discard or research before bringing it forward.
+```sh
+python3 -B scripts/check-v2-docs.py
+python3 -B -m unittest discover -s docs/contracts/management
+python3 -B -m unittest discover -s docs/contracts/proposed
+python3 -B -m unittest discover -s m6/publication/contracts
+```
 
-## Domain-neutral requirements
+The checker validates repository links and contract fixtures. Run changed command examples in a disposable environment. For runtime changes, use the owning component’s tests and the pinned toolchain. Include a negative case for an enforcement change and measurements for a changed hot path. Run V1 graph-backed checks only against disposable data. `make docs` and `make docs-check` validate V2. In a checkout with full history, `make v1-docs-check` compares the candidate plugin and corpus against the [pinned V1 references](scripts/v1-docs-revision). Regenerate V1 pages on `release/1.x`. [Source installation](docs/getting-started/install.md) · [CI commands](.github/workflows/v2-docs.yml) · [Make targets](Makefile)
 
-New core contracts must work for coding, research and noncode document review. Add or revise the matching Capability Pack and evaluation fixtures, including a negative test for unsupported model features and unauthorized tool effects. A provider adapter cannot bypass broker authorization, and an adapter's advertised feature list must be validated with integration tests before marking it supported.
+## Prepare a change for review
+
+Identify the affected profile, milestone or invariant, implementation entry point and compatibility impact. Report the commands run, observed results, failures and remaining qualification. For milestone work, retain the decision, evidence and handoff at their existing paths. Update the reader-facing Markdown and contract references affected by the change. Preserve historical source pins and migration inputs when reorganizing prose. Build the combined site to verify navigation across editions. [Local Pages build](scripts/pages/README.md) · [Evidence](docs/implementation/TEST-EVIDENCE.md) · [Migration guide](docs/migration/v1-to-v2.md)

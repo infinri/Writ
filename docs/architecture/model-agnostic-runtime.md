@@ -1,6 +1,6 @@
 # Model-agnostic runtime and agent integration
 
-**Status:** DECIDED target boundary; provider integrations not yet implemented.
+The separate M5 model workspace implements provider capability checks, stubs and an optional Linux managed-model runtime. Its hosted wire candidate uses OpenAI Chat Completions. Production model and tokenizer selection remain open. The package workshop runs without a model. [Model adapter implementation](../../m5/model-contracts/README.md) · [Technology review](../implementation/V2-TECHNOLOGY-REVIEW.md)
 
 ## Model, agent, host and tool are different things
 
@@ -15,11 +15,11 @@
 
 A model with tool-calling does not automatically become an enforceable host. An agent can propose a tool call; the trusted broker executes only allowed effects.
 
-## Two equal integration modes
+## External hosts and the proposed managed runner
 
-**External host:** Claude Code first; then other agent hosts, such as Codex, Gemini CLI and custom MCP/SDK agents, subject to real adapter support. Their host retains the model conversation, planning loop and UI. Writ supplies context, policy, Recall, scoped tools and validation. **No ModelAdapter is required** if the host already calls its own model.
+An external host owns its conversation, planning loop and UI. Host coverage depends on the adapter and independently verified mediation. The external path requires no Writ model binding. [Host contracts](../../m5/host-contracts/README.md)
 
-**Managed runner:** optional AgentRunner uses a ModelAdapter to request inference and process model events. It can execute coding, research, review and operations tasks specified by Capability Packs. It must call the broker for tool effects. The kernel remains independent of provider uptime, context length and pricing.
+The proposed managed runner would consume model events and submit tool requests through the broker. General model-driven package loops are deferred. The kernel remains independent of provider availability.
 
 ## ModelAdapter design
 
