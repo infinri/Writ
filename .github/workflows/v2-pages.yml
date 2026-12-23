@@ -37,6 +37,11 @@ jobs:
           python -m pip install -r v2-source/scripts/pages/requirements.txt
           python v2-source/scripts/pages/build.py --v1 v1-source --output site/Writ
           python v2-source/scripts/pages/test_site.py site/Writ
+      - name: Verify rendered theme in Chromium
+        run: |
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          python v2-source/scripts/pages/test_theme.py site/Writ
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/Writ
