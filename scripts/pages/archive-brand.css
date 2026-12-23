@@ -1,5 +1,5 @@
-/* Archive branding is limited to branded chrome and the historical demo.
-   Reference diagrams retain their original colors and interaction styles. */
+/* Infinri theme for historical pages. Keep semantic diagram colors intact
+   on a deliberately light diagram canvas; all surrounding UI is branded. */
 @font-face {
     font-family: "Cinzel";
     src: url("brand/cinzel-variable.woff2") format("woff2");
@@ -34,6 +34,101 @@ body[data-writ-archive="demo"] video { border-color: #401717; }
 body[data-writ-archive="demo"] .writ-archive-brand { margin: 0 0 1.5rem; }
 body[data-writ-archive="demo"] .writ-archive-footer { margin: 1.5rem 0 0; }
 html:has(body[data-writ-archive="demo"]) { background: #090707; }
+@font-face {
+    font-family: "JetBrains Mono";
+    src: url("brand/jetbrainsmono-variable.woff2") format("woff2");
+    font-style: normal; font-weight: 100 800; font-display: swap;
+}
+/* Override the archived light-theme tokens at the body, where all legacy
+   layout rules inherit them. Do not edit the historical release branch. */
+html:has(body[data-writ-archive]) { background: #090707; color-scheme: dark; }
+body[data-writ-archive="reference"] {
+    --bg: #090707;
+    --chrome: #140909;
+    --ink: #E4DBD3;
+    --muted: #B8A69A;
+    --line: #401717;
+    --line-soft: #301515;
+    --accent: #E26457;
+    --accent-ink: #DED0B8;
+    --accent-soft: #210D0D;
+    --warm: #E4B58A;
+    --warm-soft: #211510;
+    --code-bg: #1B0C0C;
+    --shadow: 0 8px 24px rgba(0, 0, 0, .35);
+    --diagram-paper: #F4EFE7;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Source Sans 3", system-ui, sans-serif;
+}
+body[data-writ-archive="reference"] .topbar {
+    background: rgba(11, 9, 9, .97);
+    border-bottom-color: var(--line);
+}
+body[data-writ-archive="reference"] :is(h1, h2, h3) {
+    color: #DED0B8;
+    font-family: "Cinzel", Georgia, serif;
+}
+body[data-writ-archive="reference"] h1 { font-weight: 650; max-width: 28ch; }
+body[data-writ-archive="reference"] .brand { color: #DED0B8; }
+body[data-writ-archive="reference"] .topbar nav a[aria-current="page"] {
+    color: #F2E6D3;
+    background: #210D0D;
+    box-shadow: inset 0 -2px #A20D0B;
+}
+body[data-writ-archive="reference"] :is(code, .path, .stamp, td.num, .graph-stats, .graph-aside button.nb) {
+    font-family: "JetBrains Mono", Consolas, monospace;
+}
+body[data-writ-archive="reference"] :is(.answers, a.card, .graph-aside, .pagenav a, .tablewrap) {
+    background: #140909;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+}
+body[data-writ-archive="reference"] a.card:hover { border-color: #A20D0B; }
+body[data-writ-archive="reference"] .tablewrap thead { background: #210D0D; }
+body[data-writ-archive="reference"] :is(a, button, input):focus-visible {
+    outline: 2px solid #F2E6D3; outline-offset: 3px;
+}
+body[data-writ-archive="reference"] :is(.seg, .controls input, .controls button) { border-color: var(--line); }
+body[data-writ-archive="reference"] .seg { flex-wrap: wrap; max-width: 100%; }
+body[data-writ-archive="reference"] .seg button { white-space: normal; }
+body[data-writ-archive="reference"] .cards { grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); }
+/* Mermaid and canvas graph use fixed semantic colors and dark labels in JS.
+   Keep their drawing surfaces readable, including the fullscreen clone.
+   Everything around the actual diagram, including controls, stays dark. */
+body[data-writ-archive="reference"] :is(.fig-body, .graph-canvas-wrap, .lightbox .canvas) {
+    background: var(--diagram-paper);
+    color: #16242A;
+    color-scheme: light;
+}
+body[data-writ-archive="reference"] .lightbox { background: #090707; }
+body[data-writ-archive="reference"] .lightbox .caption {
+    color: #DED0B8; background: #140909;
+}
+body[data-writ-archive="reference"] .graph-stats {
+    background: #140909; color: #DED0B8; border-color: #401717;
+}
+body[data-writ-archive="reference"] .fig-hint { white-space: normal; }
+@media (max-width: 600px) {
+    body[data-writ-archive="reference"] .page { padding-inline: 1rem; }
+    body[data-writ-archive="reference"] .topbar-inner { padding-inline: 1rem; gap: .5rem; }
+    body[data-writ-archive="reference"] .pagenav a { min-width: 0; max-width: 100%; }
+    body[data-writ-archive="reference"] .controls input[type="search"] { min-width: 0; max-width: 100%; }
+}
+@media print {
+    html:has(body[data-writ-archive="reference"]) { background: white; color-scheme: light; }
+    body[data-writ-archive="reference"] {
+        --bg: #FFFFFF; --chrome: #F3F6F5; --ink: #16242A; --muted: #425459;
+        --line: #DDE5E1; --line-soft: #EAEFEC; --accent: #0B5E55;
+        --accent-ink: #08453F; --accent-soft: #E4F0ED;
+        --warm: #9A5218; --warm-soft: #F8EEE2; --code-bg: #EFF3F1;
+        --diagram-paper: #FFFFFF; --shadow: none;
+    }
+    body[data-writ-archive="reference"] :is(h1, h2, h3, .brand) { color: var(--ink); }
+    body[data-writ-archive="reference"] :is(.answers, a.card, .graph-aside, .pagenav a, .tablewrap, .tablewrap thead) {
+        background: var(--chrome);
+    }
+}
 @media (max-width: 600px) {
     .writ-archive-brand .company-brand img { width: 56px; }
     .writ-archive-brand nav { width: 100%; }
