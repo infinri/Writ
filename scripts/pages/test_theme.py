@@ -24,6 +24,8 @@ def check_theme(root):
             # Theme tests are entirely local: CDN-driven diagram content is
             # historically optional and must not determine whether CSS passes.
             page.route("https://**/*", lambda route: route.abort())
+            signature = None
+            header_height = None
             for route in (
                 "", "v2/docs/architecture/architecture.html", "v1/",
                 "v1/docs/demo.html",
@@ -42,14 +44,46 @@ def check_theme(root):
                 assert page.locator(".company-brand img").first.evaluate(
                     "image => image.complete && image.naturalWidth > 0"
                 ), route
+                assert page.locator(".site-header").count() == 1, route
+                assert page.locator(".site-footer").count() == 1, route
+                assert page.locator(".topbar, .writ-archive-brand").count() == 0, route
+                assert computed(page, ".site-header", "background-color") == "rgb(11, 9, 9)", route
+                menu = page.locator(".site-nav")
+                current_signature = menu.locator("summary, a").evaluate_all(
+                    "nodes => nodes.map(n => [n.textContent, n.href || null])"
+                )
+                height = page.locator(".site-header").bounding_box()["height"]
+                if signature is None:
+                    signature, header_height = current_signature, height
+                assert current_signature == signature, route
+                assert abs(height - header_height) <= 2, (route, width, height, header_height)
+                v1_menu = menu.get_by_text("V1 documentation", exact=True)
+                v1_menu.click()
+                assert menu.get_by_text("Graph explorer", exact=True).is_visible(), route
+                v2_menu = menu.get_by_text("V2 documentation", exact=True)
+                v2_menu.click()
+                assert menu.get_by_text("All V2 documentation", exact=True).is_visible(), route
+                assert not menu.get_by_text("Graph explorer", exact=True).is_visible(), route
+                v2_menu.click()
+                if route == "v1/docs/demo.html":
+                    assert page.locator("main.archive-demo video").count() == 1, route
+                    assert page.locator(".site-nav > a[aria-current=page]").inner_text() == "Demo", route
                 if "/architecture/" in route and route.startswith("v1/"):
-                    assert computed(page, ".topbar", "background-color") == "rgba(11, 9, 9, 0.97)", route
-                    assert computed(page, ".topbar nav [aria-current=page]", "background-color") == "rgb(33, 13, 13)", route
                     if page.locator(".fig-body").count():
                         assert computed(page, ".fig-body", "background-color") == PAPER, route
                     if page.locator(".graph-canvas-wrap").count():
                         assert computed(page, ".graph-canvas-wrap", "background-color") == PAPER, route
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (route, width)
+            # Follow the same shared menu across editions, using the public URLs.
+            page.goto(base, wait_until="load")
+            page.locator(".site-nav").get_by_text("V1 documentation", exact=True).click()
+            page.locator(".site-nav").get_by_text("Architecture overview", exact=True).click()
+            assert page.url.endswith("/v1/docs/architecture/index.html")
+            page.locator(".site-nav").get_by_text("Demo", exact=True).click()
+            assert page.url.endswith("/v1/docs/demo.html")
+            page.locator(".site-nav").get_by_text("V2 documentation", exact=True).click()
+            page.locator(".site-nav").get_by_text("Overview", exact=True).click()
+            assert page.url == base + "index.html"
             page.close()
         browser.close()
     print("Browser theme checks passed on 10 routes at desktop and mobile widths")
