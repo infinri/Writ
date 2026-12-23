@@ -1,44 +1,5 @@
 /* Infinri theme for historical pages. Keep semantic diagram colors intact
    on a deliberately light diagram canvas; all surrounding UI is branded. */
-@font-face {
-    font-family: "Cinzel";
-    src: url("brand/cinzel-variable.woff2") format("woff2");
-    font-style: normal; font-weight: 400 900; font-display: swap;
-}
-@font-face {
-    font-family: "Source Sans 3";
-    src: url("brand/sourcesans3-variable.woff2") format("woff2");
-    font-style: normal; font-weight: 200 900; font-display: swap;
-}
-.writ-archive-brand {
-    box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center;
-    justify-content: space-between; gap: .75rem 2rem;
-    padding: .85rem clamp(1rem, 4vw, 3rem); background: #0b0909;
-    color: #DED0B8; border-bottom: 1px solid #401717;
-    font: 17px/1.5 "Source Sans 3", system-ui, sans-serif;
-}
-.writ-archive-lockup, .writ-archive-brand nav { display: flex; align-items: center; flex-wrap: wrap; gap: .9rem; }
-.writ-archive-brand a { color: #DED0B8; text-decoration: none; }
-.writ-archive-brand a:hover { color: #F2E6D3; text-decoration: underline; }
-.writ-archive-brand a:focus-visible { outline: 2px solid #F2E6D3; outline-offset: 4px; }
-.writ-archive-brand .company-brand { display: inline-flex; flex-shrink: 0; }
-.writ-archive-brand .company-brand img { display: block; width: 64px; height: auto; }
-.writ-archive-brand .writ-archive-product { font: 700 1.5rem/1.1 "Cinzel", Georgia, serif; border-left: 1px solid #401717; padding-left: .9rem; }
-.writ-archive-footer { border-top: 1px solid #401717; border-bottom: 0; justify-content: flex-start; }
-body[data-writ-archive="demo"] { background: #090707; color: #E4DBD3; font-family: "Source Sans 3", system-ui, sans-serif; }
-body[data-writ-archive="demo"] a { color: #DED0B8; }
-body[data-writ-archive="demo"] header, body[data-writ-archive="demo"] footer { border-color: #401717; }
-body[data-writ-archive="demo"] header p, body[data-writ-archive="demo"] .meta { color: #B8A69A; }
-body[data-writ-archive="demo"] h1, body[data-writ-archive="demo"] h2 { font-family: "Cinzel", Georgia, serif; color: #DED0B8; }
-body[data-writ-archive="demo"] video { border-color: #401717; }
-body[data-writ-archive="demo"] .writ-archive-brand { margin: 0 0 1.5rem; }
-body[data-writ-archive="demo"] .writ-archive-footer { margin: 1.5rem 0 0; }
-html:has(body[data-writ-archive="demo"]) { background: #090707; }
-@font-face {
-    font-family: "JetBrains Mono";
-    src: url("brand/jetbrainsmono-variable.woff2") format("woff2");
-    font-style: normal; font-weight: 100 800; font-display: swap;
-}
 /* Override the archived light-theme tokens at the body, where all legacy
    layout rules inherit them. Do not edit the historical release branch. */
 html:has(body[data-writ-archive]) { background: #090707; color-scheme: dark; }
@@ -59,23 +20,20 @@ body[data-writ-archive="reference"] {
     --diagram-paper: #F4EFE7;
     background: var(--bg);
     color: var(--ink);
-    font-family: "Source Sans 3", system-ui, sans-serif;
+    font: 17px/1.7 "Source Sans 3", system-ui, sans-serif;
 }
-body[data-writ-archive="reference"] .topbar {
-    background: rgba(11, 9, 9, .97);
-    border-bottom-color: var(--line);
-}
-body[data-writ-archive="reference"] :is(h1, h2, h3) {
+body[data-writ-archive="reference"] :is(h1, h2) {
     color: #DED0B8;
     font-family: "Cinzel", Georgia, serif;
 }
-body[data-writ-archive="reference"] h1 { font-weight: 650; max-width: 28ch; }
-body[data-writ-archive="reference"] .brand { color: #DED0B8; }
-body[data-writ-archive="reference"] .topbar nav a[aria-current="page"] {
-    color: #F2E6D3;
-    background: #210D0D;
-    box-shadow: inset 0 -2px #A20D0B;
+body[data-writ-archive="reference"] .page {
+    max-width: 78rem; padding: clamp(2rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem) 4rem;
 }
+body[data-writ-archive="reference"] .hero { padding: 0 0 1.4rem; }
+body[data-writ-archive="reference"] h1 { font-size: clamp(2rem, 4vw, 3.2rem); line-height: 1.25; font-weight: 650; max-width: 28ch; }
+body[data-writ-archive="reference"] h2 { font-size: clamp(1.45rem, 2.6vw, 2rem); line-height: 1.25; font-weight: 650; }
+body[data-writ-archive="reference"] h3 { color: #DED0B8; }
+body[data-writ-archive="reference"] .brand { color: #DED0B8; }
 body[data-writ-archive="reference"] :is(code, .path, .stamp, td.num, .graph-stats, .graph-aside button.nb) {
     font-family: "JetBrains Mono", Consolas, monospace;
 }
@@ -111,7 +69,6 @@ body[data-writ-archive="reference"] .graph-stats {
 body[data-writ-archive="reference"] .fig-hint { white-space: normal; }
 @media (max-width: 600px) {
     body[data-writ-archive="reference"] .page { padding-inline: 1rem; }
-    body[data-writ-archive="reference"] .topbar-inner { padding-inline: 1rem; gap: .5rem; }
     body[data-writ-archive="reference"] .pagenav a { min-width: 0; max-width: 100%; }
     body[data-writ-archive="reference"] .controls input[type="search"] { min-width: 0; max-width: 100%; }
 }
@@ -129,9 +86,3 @@ body[data-writ-archive="reference"] .fig-hint { white-space: normal; }
         background: var(--chrome);
     }
 }
-@media (max-width: 600px) {
-    .writ-archive-brand .company-brand img { width: 56px; }
-    .writ-archive-brand nav { width: 100%; }
-    .writ-archive-brand nav a { min-height: 44px; display: inline-flex; align-items: center; }
-}
-@media print { .writ-archive-brand { display: none; } }
