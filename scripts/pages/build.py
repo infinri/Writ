@@ -122,6 +122,9 @@ class Edition:
                                       and any(p.startswith(f"docs/{s}/") for s in V2_SECTIONS))
             self.routes = {p: "v2/" + str(Path(p).with_suffix(".html")) for p in pages}
             self.routes["docs/README.md"] = "index.html"
+            for p in self.files:
+                if p.startswith("docs/branding/") and not p.endswith(".md"):
+                    self.routes[p] = "assets/brand/" + p.removeprefix("docs/branding/")
 
     def url(self, source, page, raw):
         url = urlsplit(raw)
@@ -181,14 +184,23 @@ def page_html(edition, title, page, body, source=None):
               ("Packages", "v2/m11/README.html"), ("CLI and API", "v2/docs/interfaces/README.html"),
               ("Contents", "v2/contents.html"), ("V1 archive", "v1/index.html")])
     nav = " ".join(f'<a href="{relative(page, target)}">{label}</a>' for label, target in links)
-    footer = (f'<footer><a href="{REPO}/blob/{edition.sha}/{quote(source)}">View source</a></footer>'
+    footer = (f'<a href="{REPO}/blob/{edition.sha}/{quote(source)}">View source</a>'
               if source else "")
+    brand = relative(page, "assets/brand/infinri-logo.webp")
+    favicon = relative(page, "assets/brand/favicon.png")
+    logo = f'<a class="company-brand" href="https://infinri.com/" aria-label="Infinri website"><img src="{brand}" alt="Infinri" width="40" height="37"></a>'
+    home = relative(page, "v1/index.html" if edition.legacy else "index.html")
+    product = f'<a class="product-brand" href="{home}">Writ <span>{"V1" if edition.legacy else "V2"}</span></a>'
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{escape(title)} · Writ</title><link rel="stylesheet" href="{relative(page, 'assets/site.css')}"></head>
-<body><header><nav aria-label="Documentation"><strong>Writ {'V1' if edition.legacy else 'V2'}</strong> {nav}</nav></header>
-<main id="main">{body}</main>{footer}</body></html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)} · Writ</title><link rel="icon" type="image/png" href="{favicon}">
+<link rel="stylesheet" href="{relative(page, 'assets/site.css')}"></head>
+<body><a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header"><div class="header-inner"><div class="brand-lockup">{logo}{product}</div>
+<nav aria-label="Documentation">{nav}</nav></div></header>
+<main id="main">{body}</main><footer class="site-footer"><div class="footer-inner">{logo}<span>Writ · an open-source project by Infinri</span>{footer}</div></footer></body></html>
 """
+
 
 
 def publish(edition, out):
@@ -289,7 +301,7 @@ def compatibility(v1, v2, out):
     redirect(out, "v2/index.html", "index.html")
     css = out / "v2/docs/architecture/assets/v2.css"
     css.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(out / "assets/site.css", css)
+    css.write_text((out / "assets/site.css").read_text().replace('url("brand/', f'url("{relative("v2/docs/architecture/assets/v2.css", "assets/brand")}/'), encoding="utf-8")
 
 
 @cache

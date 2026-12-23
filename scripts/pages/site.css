@@ -1,16 +1,86 @@
-:root { color-scheme: light dark; font: 17px/1.65 system-ui, sans-serif; }
-body { margin: 0; }
-header, main, footer { max-width: 56rem; margin: auto; padding: 1rem clamp(1rem, 4vw, 3rem); }
-header { border-bottom: 1px solid #80808066; }
-nav { display: flex; gap: .5rem 1.25rem; align-items: baseline; flex-wrap: wrap; }
-nav strong { margin-inline-end: auto; }
-a { color: #185e75; text-underline-offset: .15em; }
-a:focus-visible { outline: .15em solid currentColor; }
-h1, h2, h3 { line-height: 1.25; }
-h2 { margin-top: 2em; }
-pre, table { display: block; overflow-x: auto; }
-pre { padding: 1em; background: #8881; }
-td, th { padding: .5em; text-align: start; border-bottom: 1px solid #80808066; }
+/* Infinri public brand: crimson, champagne and obsidian.
+   Design tokens and self-hosted fonts from infinri/Infinri. */
+@font-face {
+    font-family: "Cinzel";
+    src: url("brand/cinzel-variable.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 400 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Source Sans 3";
+    src: url("brand/sourcesans3-variable.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 200 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: "JetBrains Mono";
+    src: url("brand/jetbrainsmono-variable.woff2") format("woff2");
+    font-style: normal;
+    font-weight: 100 800;
+    font-display: swap;
+}
+:root {
+    color-scheme: dark;
+    --bg: #090707;
+    --surface: #140909;
+    --card: #1B0C0C;
+    --elevated: #210D0D;
+    --champagne: #DED0B8;
+    --text: #E4DBD3;
+    --muted: #B8A69A;
+    --border: #401717;
+    --crimson: #A20D0B;
+    --focus: #F2E6D3;
+    font: 17px/1.7 "Source Sans 3", system-ui, sans-serif;
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+a { color: var(--champagne); text-underline-offset: .2em; overflow-wrap: anywhere; }
+a:hover { color: var(--focus); }
+a:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 2px; }
+.skip-link { position: absolute; left: 1rem; top: -5rem; z-index: 5; background: var(--surface); padding: .5rem 1rem; }
+.skip-link:focus { top: 1rem; }
+.site-header { background: var(--surface); border-bottom: 1px solid var(--border); }
+.header-inner, .footer-inner { max-width: 78rem; margin: auto; padding: .85rem clamp(1rem, 4vw, 3rem); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem 2rem; }
+.brand-lockup { display: flex; align-items: center; gap: .9rem; }
+.company-brand { display: inline-flex; align-items: center; flex-shrink: 0; }
+.company-brand img { display: block; width: 40px; height: auto; }
+.product-brand { font: 700 1.5rem/1.1 "Cinzel", Georgia, serif; text-decoration: none; border-left: 1px solid var(--border); padding-left: .9rem; }
+.product-brand span { font: 500 .85rem/1.2 "Source Sans 3", sans-serif; color: var(--muted); }
+nav { display: flex; gap: .45rem 1.3rem; align-items: center; flex-wrap: wrap; }
+nav a { font-size: .95rem; text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+main { width: min(100%, 67rem); margin: auto; padding: clamp(2rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem) 4rem; overflow-wrap: anywhere; }
+h1, h2, h3 { color: var(--champagne); line-height: 1.25; }
+h1, h2 { font-family: "Cinzel", Georgia, serif; font-weight: 650; }
+h1 { font-size: clamp(2rem, 4vw, 3.2rem); margin: 0 0 1.5rem; letter-spacing: -.025em; }
+h2 { font-size: clamp(1.45rem, 2.6vw, 2rem); margin: 2.6rem 0 1rem; padding-top: .75rem; border-top: 1px solid var(--border); }
+h3 { font-size: 1.25rem; margin: 1.8rem 0 .75rem; }
+p, ul, ol { margin: 0 0 1.1em; }
+li { padding: .15em 0; }
+strong { color: var(--champagne); }
+blockquote { margin: 1.5rem 0; padding: 1rem 1.3rem; background: var(--surface); border-left: 3px solid var(--crimson); }
+blockquote > :last-child { margin-bottom: 0; }
+hr { border: 0; border-top: 1px solid var(--border); margin: 2rem 0; }
+code, pre { font-family: "JetBrains Mono", Consolas, monospace; font-size: .84em; }
+code { color: var(--champagne); background: var(--card); padding: .13em .3em; border-radius: 3px; }
+pre, table { display: block; max-width: 100%; overflow-x: auto; }
+pre { padding: 1.15rem; background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; line-height: 1.65; white-space: pre; }
+pre code { background: transparent; padding: 0; font-size: inherit; overflow-wrap: normal; }
+table { border-collapse: collapse; margin: 1.5rem 0; border: 1px solid var(--border); border-radius: .4rem; }
+td, th { padding: .75rem 1rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--border); }
+th { color: var(--champagne); background: var(--elevated); }
+tbody tr:nth-child(even) { background: var(--surface); }
 img, video { max-width: 100%; height: auto; }
-footer { border-top: 1px solid #80808066; }
-@media (prefers-color-scheme: dark) { a { color: #8ad6df; } }
+.writ-hero { display: block; width: 100%; height: auto; border: 1px solid var(--border); border-radius: .65rem; margin: 0 0 1.5rem; }
+.site-footer { border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); }
+.footer-inner { justify-content: flex-start; font-size: .9rem; }
+.footer-inner > a:last-child:not(.company-brand) { margin-left: auto; }
+@media (max-width: 600px) {
+    .header-inner { align-items: flex-start; gap: .75rem; }
+    nav { width: 100%; gap: .4rem 1rem; }
+    td, th { padding: .6rem; }
+    .footer-inner > a:last-child:not(.company-brand) { margin-left: 0; }
+}

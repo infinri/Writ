@@ -1,5 +1,9 @@
 # Writ
 
+[![Writ V2: illustrated library, independent gatekeeper and archivist](docs/branding/writ-v2-hero.webp)](https://infinri.github.io/Writ/)
+
+<a href="https://infinri.com/"><img src="docs/branding/infinri-logo.webp" alt="Infinri" width="74"></a>
+
 **Independent governance and execution authority for AI agents and automated workflows.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
