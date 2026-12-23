@@ -54,6 +54,7 @@ jobs:
       group: writ-github-pages
       cancel-in-progress: false
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -62,3 +63,10 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify public Pages deployment
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: python3 scripts/pages/verify_live.py "$PAGE_URL" "$GITHUB_SHA"
