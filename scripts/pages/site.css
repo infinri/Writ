@@ -76,7 +76,6 @@ td, th { padding: .75rem 1rem; text-align: start; vertical-align: top; border-bo
 th { color: var(--champagne); background: var(--elevated); }
 tbody tr:nth-child(even) { background: var(--surface); }
 img, video { max-width: 100%; height: auto; }
-.site-content .readme-company-brand { display: none; }
 .writ-hero, .site-content img[src$="/writ-v2-hero.webp"], .site-content img[src="assets/brand/writ-v2-hero.webp"] {
     display: block; width: 100%; height: auto; border: 1px solid var(--border);
     border-radius: .35rem; margin: 0 0 1.5rem;

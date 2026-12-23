@@ -2,8 +2,6 @@
 
 [![Writ V2: hooded librarian retrieves knowledge, gatekeeper verifies evidence from a requester, and archivist records outcomes beneath Infinri banners](docs/branding/writ-v2-hero.webp)](https://infinri.github.io/Writ/)
 
-<a class="readme-company-brand" href="https://infinri.com/"><img src="docs/branding/infinri-logo.webp" alt="Infinri" width="74"></a>
-
 **Independent governance and execution authority for AI agents and automated workflows.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
