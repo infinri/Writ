@@ -1,26 +1,5 @@
 /* Infinri public brand: crimson, champagne and obsidian.
    Design tokens and self-hosted fonts from infinri/Infinri. */
-@font-face {
-    font-family: "Cinzel";
-    src: url("brand/cinzel-variable.woff2") format("woff2");
-    font-style: normal;
-    font-weight: 400 900;
-    font-display: swap;
-}
-@font-face {
-    font-family: "Source Sans 3";
-    src: url("brand/sourcesans3-variable.woff2") format("woff2");
-    font-style: normal;
-    font-weight: 200 900;
-    font-display: swap;
-}
-@font-face {
-    font-family: "JetBrains Mono";
-    src: url("brand/jetbrainsmono-variable.woff2") format("woff2");
-    font-style: normal;
-    font-weight: 100 800;
-    font-display: swap;
-}
 :root {
     color-scheme: dark;
     --bg: #090707;
@@ -40,21 +19,7 @@ body { margin: 0; background: var(--bg); color: var(--text); }
 a { color: var(--champagne); text-underline-offset: .2em; overflow-wrap: anywhere; }
 a:hover { color: var(--focus); }
 a:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: 2px; }
-.skip-link { position: absolute; left: 1rem; top: -5rem; z-index: 5; background: var(--surface); padding: .5rem 1rem; }
-.skip-link:focus { top: 1rem; }
-.site-header { background: #0b0909; border-bottom: 1px solid var(--border); }
-.header-inner, .footer-inner { max-width: 78rem; margin: auto; padding: .85rem clamp(1rem, 4vw, 3rem); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem 2rem; }
-.brand-lockup { display: flex; align-items: center; gap: .9rem; }
-.company-brand { display: inline-flex; align-items: center; flex-shrink: 0; }
-.company-brand img { display: block; width: 64px; height: auto; }
-.product-brand { font: 700 1.5rem/1.1 "Cinzel", Georgia, serif; text-decoration: none; border-left: 1px solid var(--border); padding-left: .9rem; }
-.product-brand span { font: 500 .85rem/1.2 "Source Sans 3", sans-serif; color: var(--muted); }
-nav { display: flex; gap: .45rem 1.3rem; align-items: center; flex-wrap: wrap; }
-nav a { font-size: .95rem; text-decoration: none; }
-.site-header nav a { padding: .4rem 0; }
-.site-header nav a[aria-current="page"] { border-bottom: 2px solid var(--crimson); }
-nav a:hover { text-decoration: underline; }
-main { width: min(100%, 67rem); margin: auto; padding: clamp(2rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem) 4rem; overflow-wrap: anywhere; }
+main.site-content { width: min(100%, 78rem); margin: auto; padding: clamp(2rem, 5vw, 4rem) clamp(1rem, 4vw, 3rem) 4rem; overflow-wrap: anywhere; }
 h1, h2, h3 { color: var(--champagne); line-height: 1.25; }
 h1, h2 { font-family: "Cinzel", Georgia, serif; font-weight: 650; }
 h1 { font-size: clamp(2rem, 4vw, 3.2rem); margin: 0 0 1.5rem; letter-spacing: -.025em; }
@@ -81,14 +46,9 @@ img, video { max-width: 100%; height: auto; }
     border-radius: .35rem; margin: 0 0 1.5rem;
     box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
 }
-.site-footer { border-top: 1px solid var(--border); background: var(--surface); color: var(--muted); }
-.footer-inner { justify-content: flex-start; font-size: .9rem; }
-.footer-inner > a:last-child:not(.company-brand) { margin-left: auto; }
-@media (max-width: 600px) {
-    .header-inner { align-items: flex-start; gap: .75rem; }
-    .site-header nav { width: 100%; gap: .3rem 1rem; }
-    .site-header nav a { min-height: 44px; display: inline-flex; align-items: center; }
-    .company-brand img { width: 56px; }
-    td, th { padding: .6rem; }
-    .footer-inner > a:last-child:not(.company-brand) { margin-left: 0; }
-}
+/* Historical recording is unchanged; its surrounding page uses this same layout. */
+.archive-demo video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--border); border-radius: .5rem; }
+.archive-demo .summary { max-width: 80ch; }
+.archive-demo .meta { color: var(--muted); }
+.archive-demo footer { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 2rem; }
+@media (max-width: 600px) { td, th { padding: .6rem; } }
