@@ -1,5 +1,6 @@
 """Render Writ Pages from the V2 checkout and a separate release/1.x checkout."""
 import argparse
+import hashlib
 from functools import cache, partial
 from html import escape, unescape
 from html.parser import HTMLParser
@@ -183,51 +184,97 @@ def brand_logo(page):
             f'<img src="{brand}" alt="Infinri" width="802" height="929"></a>')
 
 
+NAVIGATION = (
+    ("V2 documentation", (
+        ("Overview", "index.html"),
+        ("Install", "v2/docs/getting-started/install.html"),
+        ("Architecture", "v2/docs/architecture/architecture.html"),
+        ("Packages", "v2/m11/README.html"),
+        ("CLI and API", "v2/docs/interfaces/README.html"),
+        ("All V2 documentation", "v2/contents.html"),
+    )),
+    ("V1 documentation", (
+        ("V1 guide", "v1/index.html"),
+        ("Install", "v1/docs/install.html"),
+        ("Architecture overview", "v1/docs/architecture/index.html"),
+        ("1 · Data model", "v1/docs/architecture/data-model.html"),
+        ("2 · Retrieval", "v1/docs/architecture/retrieval-pipeline.html"),
+        ("3 · Channels", "v1/docs/architecture/injection-channels.html"),
+        ("4 · Round-trip", "v1/docs/architecture/corpus-roundtrip.html"),
+        ("Graph explorer", "v1/docs/architecture/knowledge-graph.html"),
+        ("All V1 documentation", "v1/contents.html"),
+    )),
+)
+
+
+def stylesheet(page, name):
+    # URL changes only when the CSS bytes change, avoiding stale browser/CDN
+    # caches when a new documentation deployment updates the theme.
+    digest = hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()[:12]
+    return f'<link rel="stylesheet" href="{relative(page, "assets/" + name)}?v={digest}">'
+
+
+def menu_link(page, label, target):
+    current = ' aria-current="page"' if page == target else ""
+    return f'<a href="{relative(page, target)}"{current}>{escape(label)}</a>'
+
+
+def site_header(page, legacy):
+    menus = []
+    for label, links in NAVIGATION:
+        active = ' data-edition-active="true"' if label.startswith("V1") == legacy else ""
+        menu = "".join(menu_link(page, name, path) for name, path in links)
+        menus.append(f'<details class="edition-menu" name="writ-edition"{active}><summary>{label}</summary>'
+                     f'<div class="menu-panel">{menu}</div></details>')
+    demo = menu_link(page, "Demo", "v1/docs/demo.html")
+    return (f'<header class="site-header"><div class="header-inner"><div class="brand-lockup">{brand_logo(page)}'
+            f'<a class="product-brand" href="{relative(page, "index.html")}">Writ</a>'
+            f'<span class="edition-label">{"V1" if legacy else "V2"}</span></div>'
+            f'<nav class="site-nav" aria-label="Documentation">{"".join(menus)}{demo}</nav></div></header>')
+
+
+def site_footer(page, source_url=None):
+    source = f'<a href="{source_url}">View source</a>' if source_url else ""
+    return (f'<footer class="site-footer"><div class="footer-inner">{brand_logo(page)}'
+            f'<span>Writ · an open-source project by Infinri</span>{source}</div></footer>')
+
+
 def page_html(edition, title, page, body, source=None):
-    links = ([("V1 guide", "v1/index.html"), ("Install", "v1/docs/install.html"),
-              ("Demo", "v1/docs/demo.html"), ("Contents", "v1/contents.html"), ("V2 docs", "index.html")] if edition.legacy else
-             [("V2 guides", "index.html"), ("Install", "v2/docs/getting-started/install.html"),
-              ("Packages", "v2/m11/README.html"), ("CLI and API", "v2/docs/interfaces/README.html"),
-              ("Contents", "v2/contents.html"), ("V1 archive", "v1/index.html")])
-    nav = " ".join(f'<a href="{relative(page, target)}"' + (' aria-current="page"' if page == target else '') + f'>{label}</a>' for label, target in links)
-    footer = (f'<a href="{REPO}/blob/{edition.sha}/{quote(source)}">View source</a>'
-              if source else "")
+    source_url = f"{REPO}/blob/{edition.sha}/{quote(source)}" if source else None
     favicon = relative(page, "assets/brand/favicon.png")
-    logo = brand_logo(page)
-    home = relative(page, "v1/index.html" if edition.legacy else "index.html")
-    product = f'<a class="product-brand" href="{home}">Writ <span>{"V1" if edition.legacy else "V2"}</span></a>'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Writ</title><link rel="icon" type="image/png" href="{favicon}">
-<link rel="stylesheet" href="{relative(page, 'assets/site.css')}"></head>
+{stylesheet(page, "site.css")}{stylesheet(page, "chrome.css")}</head>
 <body><a class="skip-link" href="#main">Skip to content</a>
-<header class="site-header"><div class="header-inner"><div class="brand-lockup">{logo}{product}</div>
-<nav aria-label="Documentation">{nav}</nav></div></header>
-<main id="main" class="site-content">{body}</main><footer class="site-footer"><div class="footer-inner">{logo}<span>Writ · an open-source project by Infinri</span>{footer}</div></footer></body></html>
+{site_header(page, edition.legacy)}
+<main id="main" class="site-content">{body}</main>{site_footer(page, source_url)}</body></html>
 """
 
 
-
 def archive_chrome(body, page, source):
-    """Brand archived HTML without replacing its historical content or diagrams."""
-    css = relative(page, "assets/archive-brand.css")
+    """Use the same site chrome without rewriting historical diagrams or data."""
+    demo = source == "docs/demo.html"
+    kind = "demo" if demo else "reference"
+    # Retire the duplicate legacy menu, keeping all chapter links in the
+    # shared V1 menu. Keep archive diagrams and their scripts untouched.
+    if demo:
+        body = re.sub(r"<style\b[^>]*>.*?</style>", "", body, flags=re.I | re.S)
+        body = re.sub(r"<header>\s*(<h1>.*?</h1>)\s*<p>By Infinri</p>\s*</header>",
+                      r"\1", body, count=1, flags=re.I | re.S)
+    else:
+        body = re.sub(r'<header class="topbar">.*?</header>', "", body, count=1, flags=re.S)
     favicon = relative(page, "assets/brand/favicon.png")
-    head = f'<link rel="stylesheet" href="{css}">'
-    # Prefer the official favicon even if the historical page supplied one.
+    head = stylesheet(page, "site.css" if demo else "archive-brand.css") + stylesheet(page, "chrome.css")
     body = re.sub(r'<link\b[^>]*\brel=["\'](?:shortcut )?icon["\'][^>]*>', "", body, flags=re.I)
     head += f'<link rel="icon" type="image/png" href="{favicon}">'
     body = re.sub(r"</head>", lambda m: head + m.group(), body, count=1, flags=re.I)
-    logo = brand_logo(page)
-    header = (f'<div class="writ-archive-brand"><div class="writ-archive-lockup">{logo}'
-              f'<a class="writ-archive-product" href="{relative(page, "v1/index.html")}">Writ V1</a></div>'
-              f'<nav aria-label="Versions"><a href="{relative(page, "v1/index.html")}">V1 guide</a>'
-              f'<a href="{relative(page, "index.html")}">V2 documentation</a></nav></div>')
-    kind = "demo" if source == "docs/demo.html" else "reference"
-    body = re.sub(r"<body\b([^>]*)>", lambda m: f'<body{m[1]} data-writ-archive="{kind}">' + header,
+    start = ('<a class="skip-link" href="#main">Skip to content</a>' + site_header(page, True)
+             + ('<main id="main" class="site-content archive-demo">' if demo else ""))
+    body = re.sub(r"<body\b([^>]*)>", lambda m: f'<body{m[1]} data-writ-archive="{kind}">' + start,
                   body, count=1, flags=re.I)
-    footer = f'<div class="writ-archive-brand writ-archive-footer">{logo}<span>Writ V1 · Infinri</span></div>'
-    return re.sub(r"</body>", lambda m: footer + m.group(), body, count=1, flags=re.I)
-
+    end = ("</main>" if demo else "") + site_footer(page)
+    return re.sub(r"</body>", lambda m: end + m.group(), body, count=1, flags=re.I)
 
 def publish(edition, out):
     sections = {}
@@ -401,11 +448,18 @@ def main():
     v1 = Edition(args.v1.resolve(), True)
     v2 = Edition(Path(__file__).resolve().parents[2], False)
     (out / "assets").mkdir()
-    for asset in ("site.css", "archive-brand.css", "redirect.js"):
+    for asset in ("site.css", "archive-brand.css", "chrome.css", "redirect.js"):
         shutil.copyfile(Path(__file__).with_name(asset), out / "assets" / asset)
     publish(v2, out)
     publish(v1, out)
     compatibility(v1, v2, out)
+    # Stamp every content page so a successful deploy can be distinguished
+    # from a cached copy of an older build.
+    for page in out.rglob("*.html"):
+        content = page.read_text()
+        if '<header class="site-header">' in content:
+            content = content.replace("</head>", f'<meta name="writ-site-revision" content="{v2.sha}"></head>', 1)
+            page.write_text(content, encoding="utf-8")
     (out / ".nojekyll").touch()
     validate(out, [v1, v2])
 
