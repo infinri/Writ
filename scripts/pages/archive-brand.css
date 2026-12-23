@@ -1,0 +1,42 @@
+/* Archive branding is limited to branded chrome and the historical demo.
+   Reference diagrams retain their original colors and interaction styles. */
+@font-face {
+    font-family: "Cinzel";
+    src: url("brand/cinzel-variable.woff2") format("woff2");
+    font-style: normal; font-weight: 400 900; font-display: swap;
+}
+@font-face {
+    font-family: "Source Sans 3";
+    src: url("brand/sourcesans3-variable.woff2") format("woff2");
+    font-style: normal; font-weight: 200 900; font-display: swap;
+}
+.writ-archive-brand {
+    box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: .75rem 2rem;
+    padding: .85rem clamp(1rem, 4vw, 3rem); background: #0b0909;
+    color: #DED0B8; border-bottom: 1px solid #401717;
+    font: 17px/1.5 "Source Sans 3", system-ui, sans-serif;
+}
+.writ-archive-lockup, .writ-archive-brand nav { display: flex; align-items: center; flex-wrap: wrap; gap: .9rem; }
+.writ-archive-brand a { color: #DED0B8; text-decoration: none; }
+.writ-archive-brand a:hover { color: #F2E6D3; text-decoration: underline; }
+.writ-archive-brand a:focus-visible { outline: 2px solid #F2E6D3; outline-offset: 4px; }
+.writ-archive-brand .company-brand { display: inline-flex; flex-shrink: 0; }
+.writ-archive-brand .company-brand img { display: block; width: 64px; height: auto; }
+.writ-archive-brand .writ-archive-product { font: 700 1.5rem/1.1 "Cinzel", Georgia, serif; border-left: 1px solid #401717; padding-left: .9rem; }
+.writ-archive-footer { border-top: 1px solid #401717; border-bottom: 0; justify-content: flex-start; }
+body[data-writ-archive="demo"] { background: #090707; color: #E4DBD3; font-family: "Source Sans 3", system-ui, sans-serif; }
+body[data-writ-archive="demo"] a { color: #DED0B8; }
+body[data-writ-archive="demo"] header, body[data-writ-archive="demo"] footer { border-color: #401717; }
+body[data-writ-archive="demo"] header p, body[data-writ-archive="demo"] .meta { color: #B8A69A; }
+body[data-writ-archive="demo"] h1, body[data-writ-archive="demo"] h2 { font-family: "Cinzel", Georgia, serif; color: #DED0B8; }
+body[data-writ-archive="demo"] video { border-color: #401717; }
+body[data-writ-archive="demo"] .writ-archive-brand { margin: 0 0 1.5rem; }
+body[data-writ-archive="demo"] .writ-archive-footer { margin: 1.5rem 0 0; }
+html:has(body[data-writ-archive="demo"]) { background: #090707; }
+@media (max-width: 600px) {
+    .writ-archive-brand .company-brand img { width: 56px; }
+    .writ-archive-brand nav { width: 100%; }
+    .writ-archive-brand nav a { min-height: 44px; display: inline-flex; align-items: center; }
+}
+@media print { .writ-archive-brand { display: none; } }

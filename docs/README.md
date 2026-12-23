@@ -1,5 +1,11 @@
 # Writ V2 Core documentation
 
+<img class="writ-hero" src="branding/writ-v2-hero.webp" width="1774" height="887" alt="Hooded librarian retrieves knowledge, gatekeeper verifies evidence from a requester, and archivist records outcomes beneath Infinri banners.">
+
+**The agent proposes. Writ governs. Evidence determines acceptance.**
+
+Writ is an experimental, open-source governance and execution platform for AI agents and automated workflows. [Explore Writ's capabilities and quickstart](../README.md) · [Infinri](https://infinri.com/).
+
 ## Install and use Core
 
 - Build the experimental Linux service and management client. Choose the optional workshop to try the package lifecycle with disposable identities. [Source installation](getting-started/install.md)
