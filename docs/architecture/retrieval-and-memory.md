@@ -15,6 +15,21 @@ The M7 catalog supplies scoped advisory evidence. The M8 Recall implementation s
 7. **Deliver:** explicit evidence/guide classes, source IDs, confidence, version and exclusions; abstain on insufficient evidence.
 8. **Feedback:** separate user-confirmed outcomes from model-generated speculation. Update indexes asynchronously with generation swaps and rollback.
 
+
+```mermaid
+flowchart TD
+    A["Who is asking and what do they need?"] --> B["Find candidate evidence"]
+    B --> C["Expand graph relationships"]
+    C --> D["Check scope, conflicts and freshness"]
+    D --> E["Rank and fit within context budget"]
+    E --> F{"Enough evidence?"}
+    F -->|"Yes"| G["Deliver cited context"]
+    F -->|"No"| H["Abstain and identify gaps"]
+    G --> I["Record confirmed outcomes separately"]
+```
+
+This groups the target stages above into a plain-language flow. It is a design target, not a claim that every stage is active in the current workshop.
+
 ## Data model
 
 Doctrine (guidance/policy description), Evidence, Decision, FileChange, Memory, Source, Entity, Relation, Claim, Project, Tenant, Principal and ProvenanceEvent. Only policy registry controls enforcement. Graph queries receive caller scope; no 'project=None means all tenant records' behavior. Shared doctrine is explicitly published into a shared namespace, never inferred from a field named project.

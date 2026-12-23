@@ -4,6 +4,21 @@ Experimental Core runs a signed declarative package within a tenant and project.
 
 The Rust kernel computes decisions and state transitions. The broker mediates governed effects and records their outcomes. A package declares the work it requests. Credentials, publisher trust, knowledge access and approval come from their respective owners. Retrieved documents and model output carry no authority.
 
+## Separation of responsibilities
+
+In the integrated design, external hosts own the agent loop. Writ owns the independent decision and controlled execution boundary. Knowledge informs proposals, and recorded evidence supports review.
+
+```mermaid
+flowchart TD
+    A["External agent or workflow"] --> B["Writ policy kernel"]
+    C["Scoped knowledge and Recall"] -->|"Advisory evidence"| A
+    P["Trusted policy and state"] --> B
+    B --> D["Broker checks action at use"]
+    H["Human approval when required"] --> D
+    D --> E["Controlled effect or refusal"]
+    E --> F["Durable outcome and receipts"]
+```
+
 - [System architecture](docs/architecture/architecture.md) traces the execution and evidence paths.
 - [Repository structure](docs/architecture/repository-layout.md) maps the components to their source and tests.
 - [Security invariants](docs/security/invariants.md) define the required behavior at each trust boundary.
