@@ -20,7 +20,7 @@
     font-display: swap;
 }
 /* Shared site chrome; no legacy page-specific layout rules. */
-:root { font-size: 17px; }
+:root { font-size: 17px; scroll-padding-top: 6rem; }
 .site-header, .site-footer {
     --brand-border: #401717;
     --brand-text: #DED0B8;
@@ -31,7 +31,7 @@
     background: #0b0909;
 }
 .site-header *, .site-footer * { box-sizing: border-box; }
-.site-header { position: relative; z-index: 45; border-bottom: 1px solid var(--brand-border); }
+.site-header { position: sticky; top: 0; z-index: 45; border-bottom: 1px solid var(--brand-border); }
 .header-inner, .footer-inner {
     position: relative;
     max-width: 78rem;
@@ -93,6 +93,7 @@
 }
 .skip-link:focus { top: 1rem; }
 @media (max-width: 640px) {
+    :root { scroll-padding-top: 8rem; }
     .header-inner { padding-block: .5rem; gap: .25rem; }
     .company-brand img { width: 42px; }
     .site-nav { width: 100%; display: grid; grid-template-columns: 1fr 1fr auto; gap: .2rem; }
@@ -101,4 +102,4 @@
     .menu-panel { left: 1rem; right: 1rem; top: calc(100% + .2rem); width: auto; max-width: none; min-width: 0; }
     .footer-inner > a:last-child:not(.company-brand) { margin-left: 0; }
 }
-@media print { .site-header, .site-footer, .skip-link { display: none; } }
+@media print { :root { scroll-padding-top: 0; } .site-header, .site-footer, .skip-link { display: none; } }

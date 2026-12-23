@@ -242,10 +242,14 @@ def site_footer(page, source_url=None):
 def page_html(edition, title, page, body, source=None):
     source_url = f"{REPO}/blob/{edition.sha}/{quote(source)}" if source else None
     favicon = relative(page, "assets/brand/favicon.png")
+    diagram_scripts = ""
+    if not edition.legacy and 'class="language-mermaid"' in body:
+        diagram_scripts = "".join(f'<script defer src="{relative(page, "assets/" + name)}"></script>'
+                                  for name in ("mermaid.min.js", "diagrams.js"))
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · Writ</title><link rel="icon" type="image/png" href="{favicon}">
-{stylesheet(page, "site.css")}{stylesheet(page, "chrome.css")}</head>
+{stylesheet(page, "site.css")}{stylesheet(page, "chrome.css")}{diagram_scripts}</head>
 <body><a class="skip-link" href="#main">Skip to content</a>
 {site_header(page, edition.legacy)}
 <main id="main" class="site-content">{body}</main>{site_footer(page, source_url)}</body></html>
@@ -440,6 +444,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--v1", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--mermaid-dir", type=Path, required=True, help="Extracted pinned Mermaid npm package")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -448,8 +453,10 @@ def main():
     v1 = Edition(args.v1.resolve(), True)
     v2 = Edition(Path(__file__).resolve().parents[2], False)
     (out / "assets").mkdir()
-    for asset in ("site.css", "archive-brand.css", "chrome.css", "redirect.js"):
+    for asset in ("site.css", "archive-brand.css", "chrome.css", "redirect.js", "diagrams.js"):
         shutil.copyfile(Path(__file__).with_name(asset), out / "assets" / asset)
+    shutil.copyfile(args.mermaid_dir / "dist/mermaid.min.js", out / "assets/mermaid.min.js")
+    shutil.copyfile(args.mermaid_dir / "LICENSE", out / "assets/mermaid-LICENSE.txt")
     publish(v2, out)
     publish(v1, out)
     compatibility(v1, v2, out)

@@ -6,6 +6,26 @@
 
 Writ is an experimental, open-source governance and execution platform for AI agents and automated workflows. [Explore Writ's capabilities and quickstart](../README.md) · [Infinri](https://infinri.com/).
 
+## Writ at a glance
+
+Writ separates the information an agent receives from the authority to act on it. In an integrated governed deployment, an agent can propose work, but cannot grant itself approval or declare an unverified outcome accepted.
+
+```mermaid
+flowchart TD
+    A["Person or AI requests work"] --> B["Retrieve relevant evidence"]
+    B --> C["Propose an action"]
+    C --> D{"Independent policy check"}
+    D -->|"Blocked"| E["Stop and explain"]
+    D -->|"Approval required"| H["Ask an authorized human"]
+    H -->|"Rejected"| E
+    H -->|"Granted"| F["Recheck exact request"]
+    D -->|"Allowed"| F
+    F --> G["Controlled execution and evidence"]
+    G --> I["Record outcome and receipt"]
+```
+
+The diagram describes the governed architecture, not a claim that every host is qualified. The runnable Core workshop uses a narrower search-and-record workflow without model-driven actions. [See both paths in detail](architecture/architecture.md).
+
 ## Install and use Core
 
 - Build the experimental Linux service and management client. Choose the optional workshop to try the package lifecycle with disposable identities. [Source installation](getting-started/install.md)

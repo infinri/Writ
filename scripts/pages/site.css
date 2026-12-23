@@ -52,3 +52,10 @@ img, video { max-width: 100%; height: auto; }
 .archive-demo .meta { color: var(--muted); }
 .archive-demo footer { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 2rem; }
 @media (max-width: 600px) { td, th { padding: .6rem; } }
+
+/* Diagrams preserve legible labels; only the figure scrolls on narrow screens. */
+.diagram { margin: 1.5rem 0 .5rem; max-width: 100%; overflow: auto; padding: 1rem; background: var(--surface); border: 1px solid var(--border); border-radius: .45rem; }
+.diagram svg { display: block; max-width: none !important; height: auto; margin-inline: auto; }
+.diagram-source { color: var(--muted); margin: 0 0 1.5rem; font-size: .85rem; }
+.diagram-source summary { cursor: pointer; width: fit-content; }
+.diagram:focus-visible, .diagram-source summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }

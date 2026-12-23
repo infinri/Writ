@@ -15,6 +15,23 @@ An external host owns its agent loop. A future Writ-managed runner would consume
 7. Persist legitimate observations and approved memories; never auto-promote an agent claim to policy.
 8. Return final artifacts, evaluation details, incomplete criteria and receipts.
 
+
+```mermaid
+flowchart TD
+    A["Understand task and requirements"] --> B["Plan and set evidence requirements"]
+    B --> C["Retrieve evidence and produce artifacts"]
+    C --> D{"Independent checks satisfied?"}
+    D -->|"Unknown or incomplete"| E["Identify gaps and request review"]
+    E --> B
+    D -->|"Yes"| F{"Human signoff required?"}
+    F -->|"Yes"| G["Ask authorized human"]
+    G -->|"Not granted"| E
+    G -->|"Granted"| H["Return artifacts and receipts"]
+    F -->|"No"| H
+```
+
+This is the proposed managed workflow. The current declarative runner does not perform this model loop.
+
 ## Evaluation taxonomy
 
 | Type | Examples | Authority |

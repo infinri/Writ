@@ -21,13 +21,14 @@ def check_theme(root):
         browser = playwright.chromium.launch()
         for width in (1440, 390):
             page = browser.new_page(viewport={"width": width, "height": 900})
-            # Theme tests are entirely local: CDN-driven diagram content is
-            # historically optional and must not determine whether CSS passes.
+            # V2 diagrams must render locally. Historic V1 CDN resources are optional.
             page.route("https://**/*", lambda route: route.abort())
             signature = None
             header_height = None
             for route in (
-                "", "v2/docs/architecture/architecture.html", "v1/",
+                "", "v2/docs/architecture/architecture.html", "v2/README.html",
+                "v2/V2-ARCHITECTURE.html", "v2/docs/architecture/agent-orchestration.html",
+                "v2/docs/architecture/retrieval-and-memory.html", "v1/",
                 "v1/docs/demo.html",
                 "v1/docs/architecture/index.html",
                 "v1/docs/architecture/data-model.html",
@@ -57,6 +58,26 @@ def check_theme(root):
                     signature, header_height = current_signature, height
                 assert current_signature == signature, route
                 assert abs(height - header_height) <= 2, (route, width, height, header_height)
+                assert computed(page, ".site-header", "position") == "sticky", route
+                if page.evaluate("document.documentElement.scrollHeight - innerHeight") > 200:
+                    page.evaluate("window.scrollTo(0, 200)")
+                    page.wait_for_function("window.scrollY >= 190")
+                    assert abs(page.locator(".site-header").bounding_box()["y"]) <= 1, (route, width)
+                    page.evaluate("window.scrollTo(0, 0)")
+                expected_diagrams = {
+                    "": 1, "v2/docs/architecture/architecture.html": 3,
+                    "v2/README.html": 3, "v2/V2-ARCHITECTURE.html": 1,
+                    "v2/docs/architecture/agent-orchestration.html": 1,
+                    "v2/docs/architecture/retrieval-and-memory.html": 1,
+                }.get(route, 0)
+                if expected_diagrams:
+                    page.wait_for_function(
+                        "count => document.querySelectorAll('figure[data-diagram-rendered=true] svg').length >= count",
+                        arg=expected_diagrams, timeout=30000
+                    )
+                    assert page.locator("[data-diagram-error]").count() == 0, route
+                    assert page.locator("figure.diagram svg").count() >= expected_diagrams, route
+                    assert page.locator("figure.diagram svg").first.is_visible(), route
                 v1_menu = menu.get_by_text("V1 documentation", exact=True)
                 v1_menu.click()
                 assert menu.get_by_text("Graph explorer", exact=True).is_visible(), route
@@ -86,7 +107,7 @@ def check_theme(root):
             assert page.url == base + "index.html"
             page.close()
         browser.close()
-    print("Browser theme checks passed on 10 routes at desktop and mobile widths")
+    print("Browser theme, sticky header and diagram checks passed on 14 routes at desktop and mobile widths")
 
 
 if __name__ == "__main__":
