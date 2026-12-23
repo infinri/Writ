@@ -1,6 +1,6 @@
 # Writ V2 Core documentation
 
-<img class="writ-hero" src="branding/writ-v2-hero.webp" alt="Illustrated library, independent gatekeeper and archivist representing Writ's context, governance and continuity.">
+<img class="writ-hero" src="branding/writ-v2-hero.webp" width="1774" height="887" alt="Hooded librarian retrieves knowledge, gatekeeper verifies evidence from a requester, and archivist records outcomes beneath Infinri banners.">
 
 **The agent proposes. Writ governs. Evidence determines acceptance.**
 

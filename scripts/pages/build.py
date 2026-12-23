@@ -177,18 +177,23 @@ def title_for(text):
     return match[1].strip()
 
 
+def brand_logo(page):
+    brand = relative(page, "assets/brand/infinri-logo.webp")
+    return (f'<a class="company-brand" href="https://infinri.com/" aria-label="Infinri website">'
+            f'<img src="{brand}" alt="Infinri" width="802" height="929"></a>')
+
+
 def page_html(edition, title, page, body, source=None):
     links = ([("V1 guide", "v1/index.html"), ("Install", "v1/docs/install.html"),
               ("Demo", "v1/docs/demo.html"), ("Contents", "v1/contents.html"), ("V2 docs", "index.html")] if edition.legacy else
              [("V2 guides", "index.html"), ("Install", "v2/docs/getting-started/install.html"),
               ("Packages", "v2/m11/README.html"), ("CLI and API", "v2/docs/interfaces/README.html"),
               ("Contents", "v2/contents.html"), ("V1 archive", "v1/index.html")])
-    nav = " ".join(f'<a href="{relative(page, target)}">{label}</a>' for label, target in links)
+    nav = " ".join(f'<a href="{relative(page, target)}"' + (' aria-current="page"' if page == target else '') + f'>{label}</a>' for label, target in links)
     footer = (f'<a href="{REPO}/blob/{edition.sha}/{quote(source)}">View source</a>'
               if source else "")
-    brand = relative(page, "assets/brand/infinri-logo.webp")
     favicon = relative(page, "assets/brand/favicon.png")
-    logo = f'<a class="company-brand" href="https://infinri.com/" aria-label="Infinri website"><img src="{brand}" alt="Infinri" width="40" height="37"></a>'
+    logo = brand_logo(page)
     home = relative(page, "v1/index.html" if edition.legacy else "index.html")
     product = f'<a class="product-brand" href="{home}">Writ <span>{"V1" if edition.legacy else "V2"}</span></a>'
     return f"""<!doctype html>
@@ -198,9 +203,30 @@ def page_html(edition, title, page, body, source=None):
 <body><a class="skip-link" href="#main">Skip to content</a>
 <header class="site-header"><div class="header-inner"><div class="brand-lockup">{logo}{product}</div>
 <nav aria-label="Documentation">{nav}</nav></div></header>
-<main id="main">{body}</main><footer class="site-footer"><div class="footer-inner">{logo}<span>Writ · an open-source project by Infinri</span>{footer}</div></footer></body></html>
+<main id="main" class="site-content">{body}</main><footer class="site-footer"><div class="footer-inner">{logo}<span>Writ · an open-source project by Infinri</span>{footer}</div></footer></body></html>
 """
 
+
+
+def archive_chrome(body, page, source):
+    """Brand archived HTML without replacing its historical content or diagrams."""
+    css = relative(page, "assets/archive-brand.css")
+    favicon = relative(page, "assets/brand/favicon.png")
+    head = f'<link rel="stylesheet" href="{css}">'
+    # Prefer the official favicon even if the historical page supplied one.
+    body = re.sub(r'<link\b[^>]*\brel=["\'](?:shortcut )?icon["\'][^>]*>', "", body, flags=re.I)
+    head += f'<link rel="icon" type="image/png" href="{favicon}">'
+    body = re.sub(r"</head>", lambda m: head + m.group(), body, count=1, flags=re.I)
+    logo = brand_logo(page)
+    header = (f'<div class="writ-archive-brand"><div class="writ-archive-lockup">{logo}'
+              f'<a class="writ-archive-product" href="{relative(page, "v1/index.html")}">Writ V1</a></div>'
+              f'<nav aria-label="Versions"><a href="{relative(page, "v1/index.html")}">V1 guide</a>'
+              f'<a href="{relative(page, "index.html")}">V2 documentation</a></nav></div>')
+    kind = "demo" if source == "docs/demo.html" else "reference"
+    body = re.sub(r"<body\b([^>]*)>", lambda m: f'<body{m[1]} data-writ-archive="{kind}">' + header,
+                  body, count=1, flags=re.I)
+    footer = f'<div class="writ-archive-brand writ-archive-footer">{logo}<span>Writ V1 · Infinri</span></div>'
+    return re.sub(r"</body>", lambda m: footer + m.group(), body, count=1, flags=re.I)
 
 
 def publish(edition, out):
@@ -225,9 +251,7 @@ def publish(edition, out):
             if "main" not in parser.ids:
                 body = re.sub(r"<main\b(?![^>]*\bid=)", '<main id="main"', body, count=1)
             title = unescape(re.search(r"<title>(.*?)</title>", text, re.I | re.S)[1])
-            body = re.sub(r"<body\b[^>]*>", lambda m: m.group() +
-                          f'<nav aria-label="Versions"><a href="{relative(page, "v1/index.html")}">Writ V1 guide</a>'
-                          f' · <a href="{relative(page, "index.html")}">Writ V2 documentation</a></nav>', body, count=1)
+            body = archive_chrome(body, page, source)
         write(out, page, body)
         category = source.removeprefix("v1/").split("/")
         section = category[1] if len(category) > 2 and category[0] == "docs" else "Project guides"
@@ -356,7 +380,7 @@ def validate(out, editions):
                 target /= "index.html"
             if not target.is_relative_to(out) or not target.is_file():
                 errors.append(f"{page.relative_to(out)}: missing {raw}")
-            elif target.suffix in {".css", ".js", ".mp4", ".jpg", ".gif", ".png"} and not target.stat().st_size:
+            elif target.suffix in {".css", ".js", ".mp4", ".jpg", ".gif", ".png", ".webp", ".woff2"} and not target.stat().st_size:
                 errors.append(f"{page.relative_to(out)}: empty asset {raw}")
             elif url.fragment and target in docs and unquote(url.fragment) not in docs[target][0]:
                 errors.append(f"{page.relative_to(out)}: missing anchor {raw}")
@@ -377,7 +401,7 @@ def main():
     v1 = Edition(args.v1.resolve(), True)
     v2 = Edition(Path(__file__).resolve().parents[2], False)
     (out / "assets").mkdir()
-    for asset in ("site.css", "redirect.js"):
+    for asset in ("site.css", "archive-brand.css", "redirect.js"):
         shutil.copyfile(Path(__file__).with_name(asset), out / "assets" / asset)
     publish(v2, out)
     publish(v1, out)

@@ -58,6 +58,25 @@ def smoke_test(root):
             for asset in ("assets/site.css", "assets/brand/infinri-logo.webp", "assets/brand/favicon.png"):
                 if not any(urljoin(base + route, url) == base + asset for url in parser.urls):
                     raise ValueError(f"{route} missing shared brand asset: {asset}")
+        # Every published content page carries the same official logo in both
+        # header and footer; compatibility redirects are intentionally excluded.
+        for path in root.rglob("*.html"):
+            page = HTML()
+            page.feed(path.read_text())
+            if page.redirect_target:
+                continue
+            route = path.relative_to(root).as_posix()
+            expected_logo = base + "assets/brand/infinri-logo.webp"
+            if sum(urljoin(base + route, url) == expected_logo for url in page.urls) < 2:
+                raise ValueError(f"{route} missing header/footer Infinri logos")
+            for asset in ("assets/brand/favicon.png",):
+                if not any(urljoin(base + route, url) == base + asset for url in page.urls):
+                    raise ValueError(f"{route} missing brand asset: {asset}")
+        for route in ("v1/docs/demo.html", "v1/docs/architecture/index.html"):
+            page = HTML()
+            page.feed(urlopen(base + route).read().decode())
+            if not any(urljoin(base + route, url) == base + "assets/archive-brand.css" for url in page.urls):
+                raise ValueError(f"{route} missing archive branding")
         for route in ("", "v2/README.html"):
             parser = HTML()
             parser.feed(urlopen(base + route).read().decode())
