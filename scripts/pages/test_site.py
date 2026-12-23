@@ -8,7 +8,7 @@ from threading import Thread
 from urllib.parse import quote, urljoin
 from urllib.request import urlopen
 
-from build import ARCHIVE, HTML, render
+from build import ARCHIVE, HTML, NAVIGATION, render
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -55,27 +55,40 @@ def smoke_test(root):
         for route in ("", "v2/README.html", "v2/docs/architecture/architecture.html", "v1/contents.html"):
             parser = HTML()
             parser.feed(urlopen(base + route).read().decode())
-            for asset in ("assets/site.css", "assets/brand/infinri-logo.webp", "assets/brand/favicon.png"):
-                if not any(urljoin(base + route, url) == base + asset for url in parser.urls):
+            for asset in ("assets/site.css", "assets/chrome.css", "assets/brand/infinri-logo.webp", "assets/brand/favicon.png"):
+                if not any(urljoin(base + route, url).split("?", 1)[0] == base + asset for url in parser.urls):
                     raise ValueError(f"{route} missing shared brand asset: {asset}")
         # Every published content page carries the same official logo in both
         # header and footer; compatibility redirects are intentionally excluded.
         for path in root.rglob("*.html"):
             page = HTML()
-            page.feed(path.read_text())
+            content = path.read_text()
+            page.feed(content)
             if page.redirect_target:
                 continue
             route = path.relative_to(root).as_posix()
+            if content.count('<header class="site-header">') != 1 or content.count('<footer class="site-footer">') != 1:
+                raise ValueError(f"{route} should have exactly one shared header and footer")
+            if '<header class="topbar">' in content or 'class="writ-archive-brand"' in content:
+                raise ValueError(f"{route} retained the old navigation")
+            if '<meta name="writ-site-revision"' not in content:
+                raise ValueError(f"{route} missing deployment revision")
+            if not any(urljoin(base + route, url).split("?", 1)[0] == base + "assets/chrome.css" for url in page.urls):
+                raise ValueError(f"{route} missing common chrome")
+            for _, links in NAVIGATION:
+                for _, target in links:
+                    if not any(urljoin(base + route, url) == base + target for url in page.urls):
+                        raise ValueError(f"{route} missing shared navigation link {target}")
             expected_logo = base + "assets/brand/infinri-logo.webp"
             if sum(urljoin(base + route, url) == expected_logo for url in page.urls) < 2:
                 raise ValueError(f"{route} missing header/footer Infinri logos")
             for asset in ("assets/brand/favicon.png",):
-                if not any(urljoin(base + route, url) == base + asset for url in page.urls):
+                if not any(urljoin(base + route, url).split("?", 1)[0] == base + asset for url in page.urls):
                     raise ValueError(f"{route} missing brand asset: {asset}")
-        for route in ("v1/docs/demo.html", "v1/docs/architecture/index.html"):
+        for route, style in (("v1/docs/demo.html", "site.css"), ("v1/docs/architecture/index.html", "archive-brand.css")):
             page = HTML()
             page.feed(urlopen(base + route).read().decode())
-            if not any(urljoin(base + route, url) == base + "assets/archive-brand.css" for url in page.urls):
+            if not any(urljoin(base + route, url).split("?", 1)[0] == base + "assets/" + style for url in page.urls):
                 raise ValueError(f"{route} missing archive branding")
         for route in ("", "v2/README.html"):
             parser = HTML()
